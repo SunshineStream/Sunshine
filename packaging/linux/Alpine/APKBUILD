@@ -140,12 +140,9 @@ build() {
 }
 
 check() {
-	cd "$_build_dir/tests"
-	GCOV_EXIT_AT_ERROR=1 xvfb-run -a ./test_sunshine \
-		--gtest_color=yes \
-		--gtest_output=xml:test_results.xml
-
 	cd "$_build_dir"
+	GCOV_EXIT_AT_ERROR=1 xvfb-run -a ctest --output-on-failure --no-tests=error
+
 	gcovr --gcov-executable gcov . -r "$builddir/src" \
 		--exclude-noncode-lines \
 		--exclude-throw-branches \

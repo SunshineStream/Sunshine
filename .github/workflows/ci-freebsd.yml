@@ -168,7 +168,7 @@ jobs:
         run: |
           set -e
           cd "${GITHUB_WORKSPACE}"
-          ninja -C build
+          cmake --build build
 
       - name: Package
         shell: freebsd {0}
@@ -216,7 +216,7 @@ jobs:
         shell: freebsd {0}
         run: |
           set -e
-          cd "${GITHUB_WORKSPACE}/build/tests"
+          cd "${GITHUB_WORKSPACE}/build"
 
           export DISPLAY=:1
           # Do not reset the server when enumeration closes the last X11 connection.
@@ -224,7 +224,7 @@ jobs:
           XVFB_PID=$!
           trap 'kill "${XVFB_PID}" 2>/dev/null || true; wait "${XVFB_PID}" 2>/dev/null || true' EXIT
 
-          ./test_sunshine --gtest_color=yes --gtest_output=xml:test_results.xml
+          ctest --output-on-failure --no-tests=error
 
       - name: Generate gcov report
         id: test_report

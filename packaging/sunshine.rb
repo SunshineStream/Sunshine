@@ -53,6 +53,7 @@ class Sunshine < Formula
   depends_on "cmake" => :build
   depends_on "doxygen" => :build if build.with? "docs"
   depends_on "graphviz" => :build if build.with? "docs"
+  depends_on "ninja" => :build
   depends_on "node" => :build
   depends_on "pkgconf" => :build
   depends_on "boost"
@@ -425,12 +426,12 @@ class Sunshine < Formula
 
     add_cuda_args(args)
 
-    system "cmake", "-S", ".", "-B", "build", "-G", "Unix Makefiles",
+    system "cmake", "-S", ".", "-B", "build", "-G", "Ninja",
             *standard_args,
             *args
 
-    system "make", "-C", "build"
-    system "make", "-C", "build", "install"
+    system "cmake", "--build", "build"
+    system "cmake", "--install", "build"
 
     install_test_fixtures
 

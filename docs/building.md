@@ -289,7 +289,7 @@ To omit that branch from the history view, use `git log --exclude=refs/remotes/o
 
 ```bash
 cmake -B build -G Ninja -S .
-ninja -C build
+cmake --build build
 ```
 
 > [!TIP]

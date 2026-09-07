@@ -92,13 +92,11 @@ fi
 _BUILD
 
 # run tests
-WORKDIR /build/sunshine/build/tests
+WORKDIR /build/sunshine/build
 RUN <<_TEST
 #!/bin/bash
 set -e
-export DISPLAY=:1
-Xvfb "${DISPLAY}" -screen 0 1024x768x24 &
-./test_sunshine --gtest_color=yes
+xvfb-run -a ctest --output-on-failure --no-tests=error
 _TEST
 
 FROM sunshine-base AS sunshine

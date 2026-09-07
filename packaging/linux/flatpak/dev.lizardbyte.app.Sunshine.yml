@@ -118,7 +118,7 @@ modules:
     run-tests: true
     test-rule: ""  # empty to disable
     test-commands:
-      - npm run serve & xvfb-run tests/test_sunshine --gtest_color=yes
+      - npm run serve & xvfb-run -a ctest --output-on-failure --no-tests=error
     sources:
       - generated-sources.json
       - type: git
