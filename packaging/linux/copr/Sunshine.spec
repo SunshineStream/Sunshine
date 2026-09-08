@@ -206,6 +206,9 @@ cuda_supported_architectures=("x86_64" "aarch64")
 # prepare CMAKE args
 cmake_args=(
   "-DBUILD_DOCS=OFF"
+  # The RPM macros default to shared libraries. Bundled dependencies like
+  # libdisplaydevice are linked into Sunshine and are not packaged separately.
+  "-DBUILD_SHARED_LIBS=OFF"
   "-DBUILD_WERROR=ON"
   "-DCMAKE_BUILD_TYPE=Release"
   "-DCMAKE_TEST_LAUNCHER=xvfb-run"

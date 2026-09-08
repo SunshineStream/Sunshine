@@ -400,6 +400,7 @@ function add_debian_based_deps() {
     "systemd"
     "udev"
     "wget"  # necessary for CUDA installation
+    "xauth"  # required by xvfb-run
     "xvfb"  # necessary for headless unit testing
   )
 
