@@ -379,8 +379,9 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
             The type of gamepad to emulate on the host. Automatic selection prefers a matching
             model profile when the client reports one. Compatible controllers can share a profile
             across brands and connection types. When a model cannot be matched, Sunshine uses the
-            reported controller family. For an unknown family, Sunshine can select a PlayStation-style
-            controller from motion or touchpad support. The default is an Xbox-style controller.
+            reported controller family, including Steam Controller (2nd generation). For an unknown
+            family, dual-touchpad support selects Steam Controller; motion or a single touchpad
+            can select a PlayStation-style controller. The default is an Xbox-style controller.
             @note{When gamepad_driver is `vigembus` on Windows, only auto, x360, and ds4 are available.}
         </td>
     </tr>
@@ -397,7 +398,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
             @endcode</td>
     </tr>
     <tr>
-        <td rowspan="7">Choices</td>
+        <td rowspan="8">Choices</td>
         <td>generic</td>
         <td>Generic HID gamepad</td>
     </tr>
@@ -412,6 +413,10 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>switch</td>
         <td>Switch Pro controller</td>
+    </tr>
+    <tr>
+        <td>steam_triton</td>
+        <td>Steam Controller (2nd generation)</td>
     </tr>
     <tr>
         <td>x360</td>
