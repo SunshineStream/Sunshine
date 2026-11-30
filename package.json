@@ -37,12 +37,12 @@
   "devDependencies": {
     "@codecov/vite-plugin": "2.0.1",
     "@vitejs/plugin-vue": "6.0.11",
-    "@vitest/coverage-v8": "5.1.0",
+    "@vitest/coverage-v8": "5.1.2",
     "@vue/test-utils": "2.6.0",
     "jsdom": "31.0.1",
     "serve": "14.2.8",
-    "vite": "8.3.8",
-    "vitest": "5.1.0"
+    "vite": "8.4.0",
+    "vitest": "5.1.2"
   },
   "overrides": {
     "@codecov/vite-plugin": {
