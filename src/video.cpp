@@ -1918,21 +1918,6 @@ namespace video {
     following_configured_display = is_configured_output_selected(display_names, current_display_index, output_name);
   }
 
-  void apply_display_switch_with_callbacks(
-    const display_switch_state_t::request_t &pending_switch,
-    const std::vector<std::string> &display_names,
-    int &current_display_index,
-    std::uint64_t &applied_display_generation,
-    bool &following_configured_display,
-    const std::function<std::string()> &map_configured_output
-  ) {
-    const auto previous_generation = applied_display_generation;
-    pending_switch.apply(current_display_index, display_names.size(), applied_display_generation);
-    if (applied_display_generation != previous_generation) {
-      following_configured_display = is_configured_output_selected(display_names, current_display_index, map_configured_output());
-    }
-  }
-
   /**
    * @brief Refresh display names, apply any pending explicit display switch, and update target tracking.
    * @param dev_type The encoder device type used for display lookup.
@@ -3394,7 +3379,9 @@ namespace video {
     int display_p = -1;
     std::uint64_t applied_display_generation = 0;
     bool following_configured_display = false;
-    while (encode_run_sync(synced_session_ctxs, ctx, display_names, display_p, applied_display_generation, following_configured_display) == encode_e::reinit) {}
+    while (encode_run_sync(synced_session_ctxs, ctx, display_names, display_p, applied_display_generation, following_configured_display) == encode_e::reinit) {
+      // Re-enter the sync encode loop after display reinitialization.
+    }
   }
 
   /**

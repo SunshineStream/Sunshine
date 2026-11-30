@@ -132,6 +132,7 @@ namespace video {
   /**
    * @brief Apply a pending explicit display switch and update configured-target tracking.
    *
+   * @tparam MapFn Callable returning the active capture display name mapped from the configured target.
    * @param pending_switch Latest display switch request polled from shared capture switch state.
    * @param display_names Available capture display names.
    * @param current_display_index Selected display index updated when a new switch generation is applied.
@@ -139,14 +140,25 @@ namespace video {
    * @param following_configured_display Updated to reflect whether the newly selected display matches the configured target.
    * @param map_configured_output Callback mapping the configured `output_name` to an active display name.
    */
+  template<typename MapFn>
   void apply_display_switch_with_callbacks(
     const display_switch_state_t::request_t &pending_switch,
     const std::vector<std::string> &display_names,
     int &current_display_index,
     std::uint64_t &applied_display_generation,
     bool &following_configured_display,
-    const std::function<std::string()> &map_configured_output
-  );
+    const MapFn &map_configured_output
+  ) {
+    const auto previous_generation = applied_display_generation;
+    pending_switch.apply(current_display_index, display_names.size(), applied_display_generation);
+    if (applied_display_generation != previous_generation) {
+      const auto output_name = map_configured_output();
+      following_configured_display = !output_name.empty() &&
+                                     current_display_index >= 0 &&
+                                     std::cmp_less(current_display_index, display_names.size()) &&
+                                     display_names[current_display_index] == output_name;
+    }
+  }
 
   /**
    * @brief Map an FFmpeg hardware device type to Sunshine's memory type.
