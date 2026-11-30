@@ -8,6 +8,7 @@
 // standard includes
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <limits>
 #include <optional>
 #include <string>
@@ -75,270 +76,248 @@ TEST(VideoEncoderProbingTest, InactiveDevicesBlockProbingOnlyOnWindows) {
 #endif
 }
 
+namespace {
+  auto static_displays(std::vector<std::string> names) {
+    return [names = std::move(names)]() {
+      return names;
+    };
+  }
+
+  auto static_output(std::string name) {
+    return [name = std::move(name)]() {
+      return name;
+    };
+  }
+
+  auto counting_reapply(int &calls, const bool result) {
+    return [&calls, result]() {
+      ++calls;
+      return result;
+    };
+  }
+
+  auto toggled_displays(const bool &toggled, std::vector<std::string> before, std::vector<std::string> after) {
+    return [&toggled, before = std::move(before), after = std::move(after)]() {
+      return toggled ? after : before;
+    };
+  }
+
+  auto toggled_output(const bool &toggled, std::string before, std::string after) {
+    return [&toggled, before = std::move(before), after = std::move(after)]() {
+      return toggled ? after : before;
+    };
+  }
+
+  auto recording_reapply(int &calls, bool &reapplied) {
+    return [&calls, &reapplied]() {
+      ++calls;
+      reapplied = true;
+      return true;
+    };
+  }
+}  // namespace
+
 TEST(VideoRefreshDisplaysTest, KeepsCurrentDisplayWhenStillPresent) {
   std::vector<std::string> display_names {"DISPLAY1", "DISPLAY16"};
   int display_index = 1;
+  bool following_configured = true;
   int reapply_calls = 0;
 
   video::refresh_displays_with_callbacks(
     display_names,
     display_index,
+    following_configured,
     true,
-    []() {
-      return std::vector<std::string> {"DISPLAY1", "DISPLAY16"};
-    },
-    []() {
-      return std::string {"DISPLAY16"};
-    },
-    [&reapply_calls]() {
-      ++reapply_calls;
-      return true;
-    }
+    static_displays({"DISPLAY1", "DISPLAY16"}),
+    static_output("DISPLAY16"),
+    counting_reapply(reapply_calls, true)
   );
 
   EXPECT_EQ(display_index, 1);
+  EXPECT_TRUE(following_configured);
   EXPECT_EQ(reapply_calls, 0);
 }
 
 TEST(VideoRefreshDisplaysTest, SelectsRenumberedConfiguredOutputWithoutReapply) {
   std::vector<std::string> display_names {"DISPLAY16"};
   int display_index = 0;
+  bool following_configured = false;
   int reapply_calls = 0;
 
   video::refresh_displays_with_callbacks(
     display_names,
     display_index,
+    following_configured,
     true,
-    []() {
-      return std::vector<std::string> {"DISPLAY1", "DISPLAY17"};
-    },
-    []() {
-      return std::string {"DISPLAY17"};
-    },
-    [&reapply_calls]() {
-      ++reapply_calls;
-      return true;
-    }
+    static_displays({"DISPLAY1", "DISPLAY17"}),
+    static_output("DISPLAY17"),
+    counting_reapply(reapply_calls, true)
   );
 
   EXPECT_EQ(display_index, 1);
   EXPECT_EQ(display_names[display_index], "DISPLAY17");
+  EXPECT_TRUE(following_configured);
   EXPECT_EQ(reapply_calls, 0);
 }
 
 TEST(VideoRefreshDisplaysTest, FallsBackToFirstDisplayWhenReapplyIsDisabled) {
   std::vector<std::string> display_names {"DISPLAY16"};
   int display_index = 0;
+  bool following_configured = true;
   int reapply_calls = 0;
 
   video::refresh_displays_with_callbacks(
     display_names,
     display_index,
+    following_configured,
     false,
-    []() {
-      return std::vector<std::string> {"DISPLAY1"};
-    },
-    []() {
-      return std::string {};
-    },
-    [&reapply_calls]() {
-      ++reapply_calls;
-      return true;
-    }
+    static_displays({"DISPLAY1"}),
+    static_output({}),
+    counting_reapply(reapply_calls, true)
   );
 
   EXPECT_EQ(display_index, 0);
   EXPECT_EQ(display_names[display_index], "DISPLAY1");
+  EXPECT_FALSE(following_configured);
   EXPECT_EQ(reapply_calls, 0);
 }
 
 TEST(VideoRefreshDisplaysTest, ReappliesConfigurationAndRecoversConfiguredOutputOnDisplayLoss) {
   std::vector<std::string> display_names {"DISPLAY16"};
   int display_index = 0;
+  bool following_configured = true;
   int reapply_calls = 0;
   bool reapplied = false;
 
   video::refresh_displays_with_callbacks(
     display_names,
     display_index,
+    following_configured,
     true,
-    [&reapplied]() {
-      if (!reapplied) {
-        return std::vector<std::string> {"DISPLAY1"};
-      }
-      return std::vector<std::string> {"DISPLAY1", "DISPLAY17"};
-    },
-    [&reapplied]() {
-      return reapplied ? std::string {"DISPLAY17"} : std::string {};
-    },
-    [&reapply_calls, &reapplied]() {
-      ++reapply_calls;
-      reapplied = true;
-      return true;
-    }
+    toggled_displays(reapplied, {"DISPLAY1"}, {"DISPLAY1", "DISPLAY17"}),
+    toggled_output(reapplied, {}, "DISPLAY17"),
+    recording_reapply(reapply_calls, reapplied)
   );
 
   EXPECT_EQ(reapply_calls, 1);
   ASSERT_EQ(display_names.size(), 2U);
   EXPECT_EQ(display_index, 1);
   EXPECT_EQ(display_names[display_index], "DISPLAY17");
+  EXPECT_TRUE(following_configured);
 }
 
 TEST(VideoRefreshDisplaysTest, ReappliesConfigurationWhenEnumerationIsTemporarilyEmpty) {
   std::vector<std::string> display_names {"DISPLAY16"};
   int display_index = 0;
+  bool following_configured = true;
   int reapply_calls = 0;
   bool reapplied = false;
 
   video::refresh_displays_with_callbacks(
     display_names,
     display_index,
+    following_configured,
     true,
-    [&reapplied]() {
-      return reapplied ? std::vector<std::string> {"DISPLAY16"} : std::vector<std::string> {};
-    },
-    [&reapplied]() {
-      return reapplied ? std::string {"DISPLAY16"} : std::string {};
-    },
-    [&reapply_calls, &reapplied]() {
-      ++reapply_calls;
-      reapplied = true;
-      return true;
-    }
+    toggled_displays(reapplied, {}, {"DISPLAY16"}),
+    toggled_output(reapplied, {}, "DISPLAY16"),
+    recording_reapply(reapply_calls, reapplied)
   );
 
   EXPECT_EQ(reapply_calls, 1);
   ASSERT_EQ(display_names.size(), 1U);
   EXPECT_EQ(display_index, 0);
   EXPECT_EQ(display_names[display_index], "DISPLAY16");
+  EXPECT_TRUE(following_configured);
 }
 
 TEST(VideoRefreshDisplaysTest, KeepsFallbackDisplayWhenReapplyFails) {
   std::vector<std::string> display_names {"DISPLAY16"};
   int display_index = 0;
+  bool following_configured = false;
   int reapply_calls = 0;
 
   video::refresh_displays_with_callbacks(
     display_names,
     display_index,
+    following_configured,
     true,
-    []() {
-      return std::vector<std::string> {"DISPLAY1"};
-    },
-    []() {
-      return std::string {};
-    },
-    [&reapply_calls]() {
-      ++reapply_calls;
-      return false;
-    }
+    static_displays({"DISPLAY1"}),
+    static_output({}),
+    counting_reapply(reapply_calls, false)
   );
 
   EXPECT_EQ(reapply_calls, 1);
   ASSERT_EQ(display_names.size(), 1U);
   EXPECT_EQ(display_index, 0);
   EXPECT_EQ(display_names[display_index], "DISPLAY1");
+  EXPECT_FALSE(following_configured);
 }
 
 TEST(VideoRefreshDisplaysTest, RetainsPreviousDisplayListWhenReenumerationStaysEmpty) {
   std::vector<std::string> display_names {"DISPLAY16"};
   int display_index = 0;
+  bool following_configured = true;
+  int reapply_calls = 0;
 
   video::refresh_displays_with_callbacks(
     display_names,
     display_index,
+    following_configured,
     true,
-    []() {
-      return std::vector<std::string> {};
-    },
-    []() {
-      return std::string {};
-    },
-    []() {
-      return false;
-    }
+    static_displays({}),
+    static_output({}),
+    counting_reapply(reapply_calls, false)
   );
 
   ASSERT_EQ(display_names.size(), 1U);
   EXPECT_EQ(display_names[0], "DISPLAY16");
   EXPECT_EQ(display_index, 0);
+  EXPECT_TRUE(following_configured);
 }
 
 TEST(VideoRefreshDisplaysTest, SelectsConfiguredOutputOnInitialAndEmptyEnumeration) {
+  int unused_calls = 0;
   std::vector<std::string> empty_names;
   int empty_index = -1;
-  video::refresh_displays_with_callbacks(
-    empty_names,
-    empty_index,
-    false,
-    []() {
-      return std::vector<std::string> {};
-    },
-    []() {
-      return std::string {"DISPLAY9"};
-    },
-    []() {
-      return false;
-    }
-  );
+  bool empty_following = false;
+  video::refresh_displays_with_callbacks(empty_names, empty_index, empty_following, false, static_displays({}), static_output("DISPLAY9"), counting_reapply(unused_calls, false));
   ASSERT_EQ(empty_names.size(), 1U);
   EXPECT_EQ(empty_names[0], "DISPLAY9");
   EXPECT_EQ(empty_index, 0);
+  EXPECT_TRUE(empty_following);
 
   std::vector<std::string> initial_names;
   int initial_index = -1;
-  video::refresh_displays_with_callbacks(
-    initial_names,
-    initial_index,
-    false,
-    []() {
-      return std::vector<std::string> {"DISPLAY1", "DISPLAY16"};
-    },
-    []() {
-      return std::string {"DISPLAY16"};
-    },
-    []() {
-      return false;
-    }
-  );
+  bool initial_following = false;
+  video::refresh_displays_with_callbacks(initial_names, initial_index, initial_following, false, static_displays({"DISPLAY1", "DISPLAY16"}), static_output("DISPLAY16"), counting_reapply(unused_calls, false));
   ASSERT_EQ(initial_names.size(), 2U);
   EXPECT_EQ(initial_index, 1);
   EXPECT_EQ(initial_names[initial_index], "DISPLAY16");
+  EXPECT_TRUE(initial_following);
 
   std::vector<std::string> fallback_names;
   int fallback_index = -1;
-  video::refresh_displays_with_callbacks(
-    fallback_names,
-    fallback_index,
-    false,
-    []() {
-      return std::vector<std::string> {"DISPLAY1", "DISPLAY2"};
-    },
-    []() {
-      return std::string {"DISPLAY99"};
-    },
-    []() {
-      return false;
-    }
-  );
+  bool fallback_following = false;
+  video::refresh_displays_with_callbacks(fallback_names, fallback_index, fallback_following, false, static_displays({"DISPLAY1", "DISPLAY2"}), static_output("DISPLAY99"), counting_reapply(unused_calls, false));
   EXPECT_EQ(fallback_index, 0);
+  EXPECT_FALSE(fallback_following);
 }
 
 TEST(VideoRefreshDisplaysTest, MatchesPreviousDisplayNameAfterReapplyWhenOutputMappingIsEmpty) {
   std::vector<std::string> display_names {"DISPLAY16"};
   int display_index = 0;
+  bool following_configured = false;
   bool reapplied = false;
 
   video::refresh_displays_with_callbacks(
     display_names,
     display_index,
+    following_configured,
     true,
     [&reapplied]() {
       return reapplied ? std::vector<std::string> {"DISPLAY1", "DISPLAY16"} : std::vector<std::string> {"DISPLAY1"};
     },
-    []() {
-      return std::string {};
-    },
+    static_output({}),
     [&reapplied]() {
       reapplied = true;
       return true;
@@ -348,6 +327,105 @@ TEST(VideoRefreshDisplaysTest, MatchesPreviousDisplayNameAfterReapplyWhenOutputM
   ASSERT_EQ(display_names.size(), 2U);
   EXPECT_EQ(display_index, 1);
   EXPECT_EQ(display_names[display_index], "DISPLAY16");
+  EXPECT_FALSE(following_configured);
+}
+
+TEST(VideoRefreshDisplaysTest, ReappliesWhenConfiguredTargetIsLostDespiteReusedSourceName) {
+  std::vector<std::string> display_names;
+  int display_index = -1;
+  bool following_configured = false;
+  int reapply_calls = 0;
+  bool reapplied = false;
+
+  // Initial selection establishes that capture is following the configured target on DISPLAY1.
+  video::refresh_displays_with_callbacks(display_names, display_index, following_configured, true, static_displays({"DISPLAY1"}), static_output("DISPLAY1"), counting_reapply(reapply_calls, true));
+  ASSERT_EQ(display_index, 0);
+  ASSERT_TRUE(following_configured);
+  ASSERT_EQ(reapply_calls, 0);
+
+  // Topology reset routes DISPLAY1 to a replacement monitor while the configured target goes inactive.
+  video::refresh_displays_with_callbacks(
+    display_names,
+    display_index,
+    following_configured,
+    true,
+    toggled_displays(reapplied, {"DISPLAY1"}, {"DISPLAY1", "DISPLAY2"}),
+    toggled_output(reapplied, {}, "DISPLAY2"),
+    recording_reapply(reapply_calls, reapplied)
+  );
+
+  EXPECT_EQ(reapply_calls, 1);
+  ASSERT_EQ(display_names.size(), 2U);
+  EXPECT_EQ(display_index, 1);
+  EXPECT_EQ(display_names[display_index], "DISPLAY2");
+  EXPECT_TRUE(following_configured);
+}
+
+TEST(VideoRefreshDisplaysTest, FollowsRenamedConfiguredTargetEvenWhenOldSourceNameSurvives) {
+  std::vector<std::string> display_names {"DISPLAY1"};
+  int display_index = 0;
+  bool following_configured = true;
+  int reapply_calls = 0;
+
+  video::refresh_displays_with_callbacks(display_names, display_index, following_configured, true, static_displays({"DISPLAY1", "DISPLAY2"}), static_output("DISPLAY2"), counting_reapply(reapply_calls, true));
+
+  EXPECT_EQ(reapply_calls, 0);
+  EXPECT_EQ(display_index, 1);
+  EXPECT_EQ(display_names[display_index], "DISPLAY2");
+  EXPECT_TRUE(following_configured);
+}
+
+TEST(VideoRefreshDisplaysTest, HandlesReusedSourceNameWhenReapplyFailsOrIsDisabled) {
+  std::vector<std::string> failed_names {"DISPLAY1"};
+  int failed_index = 0;
+  bool failed_following = true;
+  int failed_reapply_calls = 0;
+  video::refresh_displays_with_callbacks(failed_names, failed_index, failed_following, true, static_displays({"DISPLAY1"}), static_output({}), counting_reapply(failed_reapply_calls, false));
+  EXPECT_EQ(failed_reapply_calls, 1);
+  EXPECT_EQ(failed_index, 0);
+  EXPECT_TRUE(failed_following);
+
+  std::vector<std::string> disabled_names {"DISPLAY1"};
+  int disabled_index = 0;
+  bool disabled_following = true;
+  int disabled_reapply_calls = 0;
+  video::refresh_displays_with_callbacks(disabled_names, disabled_index, disabled_following, false, static_displays({"DISPLAY1"}), static_output({}), counting_reapply(disabled_reapply_calls, true));
+  EXPECT_EQ(disabled_reapply_calls, 0);
+  EXPECT_EQ(disabled_index, 0);
+  EXPECT_FALSE(disabled_following);
+}
+
+TEST(VideoRefreshDisplaysTest, ExplicitDisplaySwitchPreservesTargetSelectionAndTracking) {
+  std::vector<std::string> display_names {"DISPLAY1", "DISPLAY2"};
+  int display_index = 0;
+  std::uint64_t applied_generation = 0;
+  bool following_configured = true;
+  const auto map_display1 = static_output("DISPLAY1");
+
+  // Already-applied switch generation leaves selection and tracking unchanged.
+  video::apply_display_switch_with_callbacks({0, 1}, display_names, display_index, applied_generation, following_configured, map_display1);
+  EXPECT_EQ(display_index, 0);
+  EXPECT_TRUE(following_configured);
+
+  // Explicit switch away from the configured output clears configured-target tracking.
+  video::apply_display_switch_with_callbacks({1, 1}, display_names, display_index, applied_generation, following_configured, map_display1);
+  EXPECT_EQ(display_index, 1);
+  EXPECT_EQ(applied_generation, 1U);
+  EXPECT_FALSE(following_configured);
+
+  // Losing the configured output while capturing the explicitly chosen monitor must not trigger reapply.
+  int reapply_calls = 0;
+  video::refresh_displays_with_callbacks(display_names, display_index, following_configured, true, static_displays({"DISPLAY1", "DISPLAY2"}), static_output({}), counting_reapply(reapply_calls, true));
+  EXPECT_EQ(reapply_calls, 0);
+  EXPECT_EQ(display_index, 1);
+  EXPECT_EQ(display_names[display_index], "DISPLAY2");
+  EXPECT_FALSE(following_configured);
+
+  // Explicit switch back to the configured output restores configured-target tracking.
+  video::apply_display_switch_with_callbacks({2, 0}, display_names, display_index, applied_generation, following_configured, map_display1);
+  EXPECT_EQ(display_index, 0);
+  EXPECT_EQ(applied_generation, 2U);
+  EXPECT_TRUE(following_configured);
 }
 
 TEST(VideoFormatMappingTest, MapsSupportedHardwareDevicesAndRejectsUnsupportedOnes) {

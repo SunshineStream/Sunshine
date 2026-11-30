@@ -18,6 +18,7 @@
 #include "input.h"
 #include "platform/common.h"
 #include "thread_safe.h"
+#include "video_capture_groups.h"
 #include "video_colorspace.h"
 
 extern "C" {
@@ -105,12 +106,14 @@ namespace video {
   /**
    * @brief Refresh active capture display names and choose the display index to capture.
    *
-   * When the previously active display disappears, checks whether the configured output name
-   * matches another enumerated display and, if `reapply_on_display_loss` is enabled and the
-   * configured display is no longer active, invokes `reapply_display` before re-enumerating.
+   * When capture was following the configured display and `reapply_on_display_loss` is enabled,
+   * resolves the configured target's active name against the new topology before matching by the
+   * previous GDI source name so target loss is detected even when Windows reuses the source name
+   * for another monitor.
    *
    * @param display_names Current display name list, updated with the refreshed list.
    * @param current_display_index Current display index or -1 before initial selection.
+   * @param following_configured_display Tracks whether capture is currently following the configured output target.
    * @param reapply_on_display_loss True to reapply the active display configuration on display loss.
    * @param enum_displays Callback returning currently active capture display names.
    * @param map_configured_output Callback mapping the configured `output_name` to an active display name.
@@ -119,10 +122,30 @@ namespace video {
   void refresh_displays_with_callbacks(
     std::vector<std::string> &display_names,
     int &current_display_index,
+    bool &following_configured_display,
     bool reapply_on_display_loss,
     const std::function<std::vector<std::string>()> &enum_displays,
     const std::function<std::string()> &map_configured_output,
     const std::function<bool()> &reapply_display
+  );
+
+  /**
+   * @brief Apply a pending explicit display switch and update configured-target tracking.
+   *
+   * @param pending_switch Latest display switch request polled from shared capture switch state.
+   * @param display_names Available capture display names.
+   * @param current_display_index Selected display index updated when a new switch generation is applied.
+   * @param applied_display_generation Last switch generation applied by this capture worker.
+   * @param following_configured_display Updated to reflect whether the newly selected display matches the configured target.
+   * @param map_configured_output Callback mapping the configured `output_name` to an active display name.
+   */
+  void apply_display_switch_with_callbacks(
+    const display_switch_state_t::request_t &pending_switch,
+    const std::vector<std::string> &display_names,
+    int &current_display_index,
+    std::uint64_t &applied_display_generation,
+    bool &following_configured_display,
+    const std::function<std::string()> &map_configured_output
   );
 
   /**
