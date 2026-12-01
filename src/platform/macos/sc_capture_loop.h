@@ -47,8 +47,30 @@ namespace platf::sckit {
      */
     [[nodiscard]] bool take_stream_start_failure();
 
+    /**
+     * @brief Record that an HDR-configured SCStream could not be started.
+     */
+    void note_hdr_capture_failure();
+
+    /**
+     * @brief Check, without consuming it, whether an HDR capture failure is pending.
+     *
+     * @return `true` when an HDR start failure was recorded and no display has taken it yet.
+     */
+    [[nodiscard]] bool hdr_capture_failed() const;
+
+    /**
+     * @brief Consume a pending HDR capture failure.
+     *
+     * Called when a ScreenCaptureKit display is created; a `true` result forces that rebuild to
+     * initialize in SDR while remaining on ScreenCaptureKit.
+     * @return `true` when an HDR failure was pending; it is cleared either way.
+     */
+    [[nodiscard]] bool take_hdr_capture_failure();
+
   private:
     std::atomic<bool> _stream_start_failed {false};  ///< Set by a stream start failure until a display takes it.
+    std::atomic<bool> _hdr_capture_failed {false};  ///< Set by an HDR stream start failure until a display takes it.
   };
 
   /**
@@ -74,6 +96,16 @@ namespace platf::sckit {
      * @return `true` when frames may be expected; `false` when the stream could not be started.
      */
     virtual bool start() = 0;
+
+    /**
+     * @brief Report whether a failed start() was specifically due to HDR configuration.
+     *
+     * @return `true` when the next ScreenCaptureKit rebuild should retry in SDR instead of falling
+     * back to AVFoundation.
+     */
+    [[nodiscard]] virtual bool hdr_start_failed() const {
+      return false;
+    }
 
     /**
      * @brief Wait until a new frame is available or the timeout expires.

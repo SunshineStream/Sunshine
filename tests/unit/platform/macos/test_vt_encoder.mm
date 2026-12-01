@@ -8,6 +8,7 @@
   #include "../../../tests_common.h"
 
   // standard includes
+  #include <array>
   #include <cstdint>
   #include <memory>
   #include <type_traits>
@@ -18,7 +19,11 @@
   #import <VideoToolbox/VideoToolbox.h>
 
   // local includes
+  #include <src/platform/macos/av_img_t.h>
+  #include <src/platform/macos/display_helpers.h>
   #include <src/platform/macos/vt_encoder.h>
+  #include <src/video.h>
+  #include <src/video_colorspace.h>
 
 namespace {
   /**
@@ -315,5 +320,128 @@ TEST(VTEncoder, H264ExpectedFrameRateWithinLevel52IsUnchanged) {
 TEST(VTEncoder, OtherCodecsAndInvalidSizesAreNotCapped) {
   EXPECT_EQ(platf::vt::expected_frame_rate(kCMVideoCodecType_HEVC, 3840, 2160, 120), 120);
   EXPECT_EQ(platf::vt::expected_frame_rate(kCMVideoCodecType_H264, 0, 2160, 120), 120);
+}
+
+TEST(VTEncoder, MasteringDisplayColorVolumeEncodesGbrBigEndianLayout) {
+  SS_HDR_METADATA metadata {};
+  // Input uses RGB order; ISO/IEC 23008-2 D.2.28 output must be GBR order.
+  metadata.displayPrimaries[0] = {35400, 14600};  // R
+  metadata.displayPrimaries[1] = {8500, 39850};  // G
+  metadata.displayPrimaries[2] = {6550, 2300};  // B
+  metadata.whitePoint = {15635, 16450};
+  metadata.maxDisplayLuminance = 1000;
+  metadata.minDisplayLuminance = 50;
+
+  const auto actual = platf::vt::encode_mastering_display_color_volume(metadata);
+  const std::array<std::uint8_t, 24> expected = {
+    0x21, 0x34, 0x9b, 0xaa,  // G (8500, 39850)
+    0x19, 0x96, 0x08, 0xfc,  // B (6550, 2300)
+    0x8a, 0x48, 0x39, 0x08,  // R (35400, 14600)
+    0x3d, 0x13, 0x40, 0x42,  // WP (15635, 16450)
+    0x00, 0x98, 0x96, 0x80,  // Max 1000 nits = 10,000,000 (0.0001-nit units)
+    0x00, 0x00, 0x00, 0x32,  // Min 0.005 nits = 50 (0.0001-nit units)
+  };
+  EXPECT_EQ(actual, expected);
+}
+
+TEST(VTEncoder, ContentLightLevelInfoOmitsZerosAndEncodesBigEndian) {
+  SS_HDR_METADATA metadata {};
+  EXPECT_FALSE(platf::vt::encode_content_light_level_info(metadata).has_value());
+
+  metadata.maxContentLightLevel = 1000;
+  metadata.maxFrameAverageLightLevel = 400;
+  const auto actual = platf::vt::encode_content_light_level_info(metadata);
+  ASSERT_TRUE(actual.has_value());
+  const std::array<std::uint8_t, 4> expected = {0x03, 0xe8, 0x01, 0x90};
+  EXPECT_EQ(*actual, expected);
+}
+
+TEST(VTEncoder, EncodesHevcMain10HdrFrameWithMasteringMetadata) {
+  int resolved_width = 0;
+  int resolved_height = 0;
+  int resolved_pixel_format = 0;
+  auto device = platf::vt::make_encode_device(
+    platf::pix_fmt_e::p010,
+    [&](int width, int height) {
+      resolved_width = width;
+      resolved_height = height;
+    },
+    [&](int pixel_format) {
+      resolved_pixel_format = pixel_format;
+    }
+  );
+  ASSERT_NE(device, nullptr);
+  EXPECT_EQ(resolved_pixel_format, kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange);
+
+  SS_HDR_METADATA metadata {};
+  ASSERT_TRUE(platf::display_helpers::populate_hdr_metadata(10.0, 10.0, metadata));
+  device->set_hdr_metadata(metadata);
+
+  video::config_t config {};
+  config.width = 1280;
+  config.height = 720;
+  config.framerate = 60;
+  config.bitrate = 20000;
+  config.videoFormat = 1;  // HEVC
+  config.dynamicRange = 1;
+  config.encoderCscMode = 0;
+
+  const auto colorspace = video::colorspace_from_client_config(config, true);
+  ASSERT_EQ(colorspace.colorspace, video::colorspace_e::bt2020);
+  ASSERT_EQ(colorspace.bit_depth, 10);
+
+  if (!device->init_encoder(config, colorspace)) {
+    GTEST_SKIP() << "Hardware VideoToolbox HEVC Main10 encoder is unavailable on this host";
+  }
+  EXPECT_EQ(resolved_width, 1280);
+  EXPECT_EQ(resolved_height, 720);
+
+  CVPixelBufferRef raw_pb = nullptr;
+  NSDictionary *attrs = @{
+    (NSString *) kCVPixelBufferIOSurfacePropertiesKey: @ {},
+  };
+  ASSERT_EQ(
+    CVPixelBufferCreate(
+      kCFAllocatorDefault,
+      1280,
+      720,
+      kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+      (__bridge CFDictionaryRef) attrs,
+      &raw_pb
+    ),
+    kCVReturnSuccess
+  );
+  cf_ptr<CVPixelBufferRef> pb {raw_pb};
+  platf::display_helpers::fill_black(pb.get());
+
+  CMVideoFormatDescriptionRef raw_format = nullptr;
+  ASSERT_EQ(CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault, pb.get(), &raw_format), noErr);
+  cf_ptr<CMFormatDescriptionRef> format_desc {raw_format};
+
+  CMSampleTimingInfo timing = {kCMTimeInvalid, kCMTimeInvalid, kCMTimeInvalid};
+  CMSampleBufferRef raw_sample = nullptr;
+  ASSERT_EQ(
+    CMSampleBufferCreateForImageBuffer(kCFAllocatorDefault, pb.get(), YES, nullptr, nullptr, format_desc.get(), &timing, &raw_sample),
+    noErr
+  );
+  cf_ptr<CMSampleBufferRef> sample_buf {raw_sample};
+
+  platf::av_img_t img;
+  img.sample_buffer = std::make_shared<platf::av_sample_buf_t>(sample_buf.get());
+  img.pixel_buffer = std::make_shared<platf::av_pixel_buf_t>(img.sample_buffer->buf);
+  img.data = img.pixel_buffer->data();
+  img.width = 1280;
+  img.height = 720;
+
+  ASSERT_EQ(device->convert(img), 0);
+  const auto frame = device->encode_frame(0, true);
+  EXPECT_TRUE(frame.idr);
+  ASSERT_GT(frame.data.size(), 4u);
+  EXPECT_EQ(frame.data[0], 0);
+  EXPECT_EQ(frame.data[1], 0);
+  EXPECT_EQ(frame.data[2], 0);
+  EXPECT_EQ(frame.data[3], 1);
+  // Leading NAL unit on an HEVC IDR frame must be VPS (type 32).
+  EXPECT_EQ((frame.data[4] >> 1) & 0x3f, 32);
 }
 #endif
