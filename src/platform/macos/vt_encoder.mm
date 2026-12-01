@@ -8,11 +8,13 @@
  */
 // standard includes
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 // platform includes
@@ -28,6 +30,18 @@
 
 namespace {
   using namespace std::literals;
+
+  void write_be16(std::uint8_t *dst, std::uint16_t value) {
+    dst[0] = static_cast<std::uint8_t>((value >> 8) & 0xff);
+    dst[1] = static_cast<std::uint8_t>(value & 0xff);
+  }
+
+  void write_be32(std::uint8_t *dst, std::uint32_t value) {
+    dst[0] = static_cast<std::uint8_t>((value >> 24) & 0xff);
+    dst[1] = static_cast<std::uint8_t>((value >> 16) & 0xff);
+    dst[2] = static_cast<std::uint8_t>((value >> 8) & 0xff);
+    dst[3] = static_cast<std::uint8_t>(value & 0xff);
+  }
 
   /**
    * @brief Blocking one-frame-in-flight wrapper around a VTCompressionSession.
@@ -49,9 +63,15 @@ namespace {
      * @param codec CoreMedia codec type to encode.
      * @param config Client stream configuration negotiated for this session.
      * @param colorspace Colorimetry information used for encoding.
+     * @param hdr_metadata Optional static HDR10 metadata attached to HDR streams.
      * @return True when the session is ready to encode.
      */
-    bool init(CMVideoCodecType codec, const video::config_t &config, const video::sunshine_colorspace_t &colorspace) {
+    bool init(
+      CMVideoCodecType codec,
+      const video::config_t &config,
+      const video::sunshine_colorspace_t &colorspace,
+      const std::optional<SS_HDR_METADATA> &hdr_metadata
+    ) {
       width = config.width;
       height = config.height;
       framerate = config.framerate;
@@ -112,7 +132,7 @@ namespace {
       }
       set_int_property(kVTCompressionPropertyKey_ExpectedFrameRate, expected_rate, "ExpectedFrameRate"sv);
       set_int_property(kVTCompressionPropertyKey_MaxKeyFrameInterval, std::numeric_limits<int>::max(), "MaxKeyFrameInterval"sv);
-      apply_colorspace(colorspace);
+      apply_colorspace(colorspace, hdr_metadata);
 
       const auto prepare_status = VTCompressionSessionPrepareToEncodeFrames(session);
       if (prepare_status != noErr) {
@@ -296,7 +316,7 @@ namespace {
       return ok;
     }
 
-    void apply_colorspace(const video::sunshine_colorspace_t &colorspace) {
+    void apply_colorspace(const video::sunshine_colorspace_t &colorspace, const std::optional<SS_HDR_METADATA> &hdr_metadata) {
       CFStringRef primaries;
       CFStringRef transfer;
       CFStringRef matrix;
@@ -325,6 +345,22 @@ namespace {
       set_property(kVTCompressionPropertyKey_ColorPrimaries, primaries, "ColorPrimaries"sv);
       set_property(kVTCompressionPropertyKey_TransferFunction, transfer, "TransferFunction"sv);
       set_property(kVTCompressionPropertyKey_YCbCrMatrix, matrix, "YCbCrMatrix"sv);
+
+      if (video::colorspace_is_hdr(colorspace) && hdr_metadata) {
+        if (hdr_metadata->displayPrimaries[0].x != 0 || hdr_metadata->maxDisplayLuminance != 0) {
+          const auto mdcv = platf::vt::encode_mastering_display_color_volume(*hdr_metadata);
+          if (CFDataRef mdcv_data = CFDataCreate(kCFAllocatorDefault, mdcv.data(), static_cast<CFIndex>(mdcv.size()))) {
+            set_property(kVTCompressionPropertyKey_MasteringDisplayColorVolume, mdcv_data, "MasteringDisplayColorVolume"sv);
+            CFRelease(mdcv_data);
+          }
+        }
+        if (const auto clli = platf::vt::encode_content_light_level_info(*hdr_metadata)) {
+          if (CFDataRef clli_data = CFDataCreate(kCFAllocatorDefault, clli->data(), static_cast<CFIndex>(clli->size()))) {
+            set_property(kVTCompressionPropertyKey_ContentLightLevelInfo, clli_data, "ContentLightLevelInfo"sv);
+            CFRelease(clli_data);
+          }
+        }
+      }
     }
 
     VTCompressionSessionRef session = nullptr;
@@ -364,6 +400,10 @@ namespace {
       return 0;
     }
 
+    void set_hdr_metadata(const SS_HDR_METADATA &metadata) override {
+      hdr_metadata = metadata;
+    }
+
     bool init_encoder(const video::config_t &client_config, const video::sunshine_colorspace_t &colorspace) override {
       if (client_config.videoFormat == 2) {
         BOOST_LOG(info) << "VideoToolbox encoder doesn't support AV1"sv;
@@ -378,7 +418,7 @@ namespace {
 
       session = std::make_unique<vt_compression_session_t>();
       const CMVideoCodecType codec = client_config.videoFormat == 1 ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264;
-      if (!session->init(codec, client_config, colorspace)) {
+      if (!session->init(codec, client_config, colorspace, hdr_metadata)) {
         session.reset();
         return false;
       }
@@ -409,6 +449,7 @@ namespace {
 
   private:
     platf::vt::resolution_fn_t resolution_fn;
+    std::optional<SS_HDR_METADATA> hdr_metadata;
     std::unique_ptr<vt_compression_session_t> session;
     std::shared_ptr<platf::av_sample_buf_t> sample_buffer;
     std::shared_ptr<platf::av_pixel_buf_t> pixel_buffer;
@@ -547,6 +588,33 @@ namespace platf::vt {
     const std::int64_t macroblocks_per_frame = static_cast<std::int64_t>((width + 15) / 16) * ((height + 15) / 16);
     const auto level_limit = static_cast<int>(std::max<std::int64_t>(1, max_macroblocks_per_second / macroblocks_per_frame));
     return std::min(framerate, level_limit);
+  }
+
+  std::array<std::uint8_t, 24> encode_mastering_display_color_volume(const SS_HDR_METADATA &metadata) {
+    std::array<std::uint8_t, 24> payload {};
+    // ISO/IEC 23008-2 D.2.28 stores primaries in G, B, R order; SS_HDR_METADATA stores R, G, B.
+    write_be16(payload.data() + 0, metadata.displayPrimaries[1].x);
+    write_be16(payload.data() + 2, metadata.displayPrimaries[1].y);
+    write_be16(payload.data() + 4, metadata.displayPrimaries[2].x);
+    write_be16(payload.data() + 6, metadata.displayPrimaries[2].y);
+    write_be16(payload.data() + 8, metadata.displayPrimaries[0].x);
+    write_be16(payload.data() + 10, metadata.displayPrimaries[0].y);
+    write_be16(payload.data() + 12, metadata.whitePoint.x);
+    write_be16(payload.data() + 14, metadata.whitePoint.y);
+    write_be32(payload.data() + 16, static_cast<std::uint32_t>(metadata.maxDisplayLuminance) * 10000u);
+    write_be32(payload.data() + 20, static_cast<std::uint32_t>(metadata.minDisplayLuminance));
+    return payload;
+  }
+
+  std::optional<std::array<std::uint8_t, 4>> encode_content_light_level_info(const SS_HDR_METADATA &metadata) {
+    if (metadata.maxContentLightLevel == 0 && metadata.maxFrameAverageLightLevel == 0) {
+      return std::nullopt;
+    }
+
+    std::array<std::uint8_t, 4> payload {};
+    write_be16(payload.data() + 0, metadata.maxContentLightLevel);
+    write_be16(payload.data() + 2, metadata.maxFrameAverageLightLevel);
+    return payload;
   }
 
   std::unique_ptr<vt_encode_device_t> make_encode_device(pix_fmt_e pix_fmt, resolution_fn_t resolution_fn, const pixel_format_fn_t &pixel_format_fn) {
