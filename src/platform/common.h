@@ -705,6 +705,7 @@ namespace platf {
      * @param metadata Static HDR10 display and light-level metadata.
      */
     virtual void set_hdr_metadata([[maybe_unused]] const SS_HDR_METADATA &metadata) {
+      // Default no-op for VideoToolbox backends that do not consume static HDR10 metadata.
     }
 
     /**
