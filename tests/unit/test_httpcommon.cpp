@@ -58,9 +58,11 @@ TEST_P(DownloadFileTest, Run) {
 // requires running `npm run serve` prior to running the tests
 constexpr const char *URL_1 = "http://0.0.0.0:3000/hello.txt";
 constexpr const char *URL_2 = "http://0.0.0.0:3000/hello-redirect.txt";
+constexpr const char *URL_NOT_FOUND = "http://0.0.0.0:3000/missing.txt";
 #else
 constexpr const char *URL_1 = "https://httpbin.org/base64/aGVsbG8h";
 constexpr const char *URL_2 = "https://httpbin.org/redirect-to?url=/base64/aGVsbG8h";
+constexpr const char *URL_NOT_FOUND = "https://httpbin.org/status/404";
 #endif
 
 INSTANTIATE_TEST_SUITE_P(
@@ -71,3 +73,8 @@ INSTANTIATE_TEST_SUITE_P(
     std::make_tuple(URL_2, "hello-redirect.txt")
   )
 );
+
+TEST(DownloadFileErrorTest, FailsOnHttpErrorStatus) {
+  const std::string path = platf::appdata().string() + "/tests/missing.txt";
+  EXPECT_FALSE(http::download_file(URL_NOT_FOUND, path, CURL_SSLVERSION_TLSv1_0));
+}
