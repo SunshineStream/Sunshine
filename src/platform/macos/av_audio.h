@@ -18,7 +18,11 @@
 #import <CoreAudio/CoreAudio.h>
 
 // standard includes
+#include <chrono>
+#include <cstdint>
 #include <functional>
+#include <optional>
+#include <string>
 
 // lib includes
 #include <TPCircularBuffer.h>
@@ -75,6 +79,28 @@ namespace platf {
    * @return Core Audio status code from the IO callback.
    */
   OSStatus systemAudioIOProc(AudioObjectID inDevice, const AudioTimeStamp *_Nullable inNow, const AudioBufferList *_Nullable inInputData, const AudioTimeStamp *_Nullable inInputTime, AudioBufferList *_Nullable outOutputData, const AudioTimeStamp *_Nullable inOutputTime, void *_Nullable inClientData);
+
+  /**
+   * @brief Frames of audio the shared ring buffer holds: 200 ms at 48 kHz.
+   *
+   * The capture thread can run well over 100 ms late under load, and a write into a full ring loses the whole
+   * buffer, so the ring is sized for the capture thread's stalls rather than for one packet. It adds no latency:
+   * the capture thread drains the ring as data arrives.
+   */
+  constexpr UInt32 audio_ring_frames = 9600;
+
+  /**
+   * @brief Decide whether to report audio lost to a full ring buffer, at most once per `interval`.
+   *
+   * @param dropped_bytes Bytes lost since the previous call.
+   * @param bytes_per_ms Bytes of audio per millisecond, used to report the loss as a duration.
+   * @param now Current time.
+   * @param last_report Time of the previous report; updated when one is returned.
+   * @param pending_bytes Bytes lost since the previous report; accumulated, and reset when one is returned.
+   * @param interval Shortest time between reports.
+   * @return A warning to log, or `std::nullopt` when there is nothing to report yet.
+   */
+  std::optional<std::string> dropped_audio_report(std::uint64_t dropped_bytes, double bytes_per_ms, std::chrono::steady_clock::time_point now, std::chrono::steady_clock::time_point &last_report, std::uint64_t &pending_bytes, std::chrono::steady_clock::duration interval = std::chrono::seconds(10));
 }  // namespace platf
 
 /**
@@ -114,6 +140,7 @@ typedef struct {
 @public
   TPCircularBuffer audioSampleBuffer;  ///< Shared circular buffer for both audio capture paths
   dispatch_semaphore_t audioSemaphore;  ///< Real-time safe semaphore for signaling audio sample availability
+  uint64_t droppedBytes;  ///< Bytes a capture callback couldn't write because the ring was full (atomic access only)
 @private
   // System-wide audio tap components (Core Audio)
   AudioObjectID tapObjectID;  ///< Core Audio tap object identifier for system audio capture
@@ -177,6 +204,12 @@ typedef struct {
  * @brief Cleans up and deallocates the audio buffer resources.
  */
 - (void)cleanupAudioBuffer;
+
+/**
+ * @brief Read and reset the count of bytes the capture callbacks couldn't write because the ring buffer was full.
+ * @return Bytes lost since the previous call.
+ */
+- (uint64_t)takeDroppedBytes;
 
 /**
  * @brief Cleans up system tap resources in a safe, ordered manner.
