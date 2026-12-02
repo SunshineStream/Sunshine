@@ -4,6 +4,7 @@
  */
 // test includes
 #include "../tests_common.h"
+#include "../tests_log_checker.h"
 
 // lib includes
 #include <curl/curl.h>
@@ -77,4 +78,6 @@ INSTANTIATE_TEST_SUITE_P(
 TEST(DownloadFileErrorTest, FailsOnHttpErrorStatus) {
   const std::string path = platf::appdata().string() + "/tests/missing.txt";
   EXPECT_FALSE(http::download_file(URL_NOT_FOUND, path, CURL_SSLVERSION_TLSv1_0));
+  const std::string expected = std::string {"Couldn't download ["} + URL_NOT_FOUND + ", code:" + std::to_string(CURLE_HTTP_RETURNED_ERROR) + "]";
+  EXPECT_TRUE(log_checker::line_contains("test_sunshine.log", expected));
 }
