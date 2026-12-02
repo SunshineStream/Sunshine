@@ -81,6 +81,10 @@ INSTANTIATE_TEST_SUITE_P(
 TEST(DownloadFileErrorTest, FailsOnHttpErrorStatus) {
   const std::string path = platf::appdata().string() + "/tests/missing.txt";
   EXPECT_FALSE(http::download_file(URL_NOT_FOUND, path, CURL_SSLVERSION_TLSv1_0));
-  const std::string expected = std::format("Couldn't download [{}, code:{}]", URL_NOT_FOUND, static_cast<int>(CURLE_HTTP_RETURNED_ERROR));
+  // libcurl 8.7.x reports an HTTP/2 error status as CURLE_RECV_ERROR (curl/curl#13411, fixed in 8.8.0)
+  const curl_version_info_data *curl_info = curl_version_info(CURLVERSION_NOW);
+  const bool http2_recv_error = curl_info->version_num >= 0x080700 && curl_info->version_num < 0x080800 && (curl_info->features & CURL_VERSION_HTTP2) != 0;
+  const CURLcode expected_code = http2_recv_error ? CURLE_RECV_ERROR : CURLE_HTTP_RETURNED_ERROR;
+  const std::string expected = std::format("Couldn't download [{}, code:{}]", URL_NOT_FOUND, static_cast<int>(expected_code));
   EXPECT_TRUE(log_checker::line_contains("test_sunshine.log", expected));
 }
