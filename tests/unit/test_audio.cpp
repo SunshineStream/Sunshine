@@ -17,6 +17,33 @@ namespace audio {
 
 using namespace audio;
 
+TEST(LostAudioReportTest, IsRateLimited) {
+  using namespace std::chrono_literals;
+  const auto start = std::chrono::steady_clock::time_point {} + 1h;
+  auto last_report = std::chrono::steady_clock::time_point {};
+  double pending_ms = 0;
+
+  // Nothing lost: nothing to report
+  EXPECT_FALSE(lost_audio_report(0, "cause", start, last_report, pending_ms).has_value());
+
+  // 20 ms lost: reported at once, since nothing was reported before
+  auto first = lost_audio_report(20, "cause", start, last_report, pending_ms);
+  ASSERT_TRUE(first.has_value());
+  EXPECT_EQ(*first, "Lost 20 ms of audio: cause");
+  EXPECT_EQ(last_report, start);
+  EXPECT_EQ(pending_ms, 0);
+
+  // 10 ms more within the interval: held back and accumulated
+  EXPECT_FALSE(lost_audio_report(10, "cause", start + 5s, last_report, pending_ms).has_value());
+  EXPECT_EQ(pending_ms, 10);
+
+  // Another 30 ms once the interval has passed: reported together
+  auto second = lost_audio_report(30, "cause", start + 10s, last_report, pending_ms);
+  ASSERT_TRUE(second.has_value());
+  EXPECT_EQ(*second, "Lost 40 ms of audio: cause");
+  EXPECT_EQ(pending_ms, 0);
+}
+
 TEST(AudioLayoutTest, CustomMappingRemainsContiguousAndUsesAllEightChannels) {
   const stream_params_t params {8, 6, 2, {0, 1, 4, 5, 2, 3, 6, 7}};
   auto copy = params;
