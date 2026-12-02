@@ -8,12 +8,16 @@
 
 // standard includes
 #include <format>
+#include <memory>
+#include <thread>
 
 // lib includes
 #include <curl/curl.h>
+#include <Simple-Web-Server/server_http.hpp>
 
 // local includes
 #include <src/httpcommon.h>
+#include <src/utility.h>
 
 struct UrlEscapeTest: BaseTest, testing::WithParamInterface<std::tuple<std::string, std::string>> {};
 
@@ -62,11 +66,9 @@ TEST_P(DownloadFileTest, Run) {
 // requires running `npm run serve` prior to running the tests
 constexpr const char *URL_1 = "http://0.0.0.0:3000/hello.txt";
 constexpr const char *URL_2 = "http://0.0.0.0:3000/hello-redirect.txt";
-constexpr const char *URL_NOT_FOUND = "http://0.0.0.0:3000/missing.txt";  // NOSONAR(cpp:S5332): local `npm run serve` test server only serves plain HTTP.
 #else
 constexpr const char *URL_1 = "https://httpbin.org/base64/aGVsbG8h";
 constexpr const char *URL_2 = "https://httpbin.org/redirect-to?url=/base64/aGVsbG8h";
-constexpr const char *URL_NOT_FOUND = "https://httpbin.org/status/404";
 #endif
 
 INSTANTIATE_TEST_SUITE_P(
@@ -79,12 +81,30 @@ INSTANTIATE_TEST_SUITE_P(
 );
 
 TEST(DownloadFileErrorTest, FailsOnHttpErrorStatus) {
-  const std::string path = platf::appdata().string() + "/tests/missing.txt";
-  EXPECT_FALSE(http::download_file(URL_NOT_FOUND, path, CURL_SSLVERSION_TLSv1_0));
-  // libcurl 8.7.x reports an HTTP/2 error status as CURLE_RECV_ERROR (curl/curl#13411, fixed in 8.8.0)
-  const curl_version_info_data *curl_info = curl_version_info(CURLVERSION_NOW);
-  const bool http2_recv_error = curl_info->version_num >= 0x080700 && curl_info->version_num < 0x080800 && (curl_info->features & CURL_VERSION_HTTP2) != 0;
-  const CURLcode expected_code = http2_recv_error ? CURLE_RECV_ERROR : CURLE_HTTP_RETURNED_ERROR;
-  const std::string expected = std::format("Couldn't download [{}, code:{}]", URL_NOT_FOUND, static_cast<int>(expected_code));
+  SimpleWeb::Server<SimpleWeb::HTTP> server;
+  server.io_service = std::make_shared<SimpleWeb::io_context>();
+  server.config.address = "127.0.0.1";
+  server.config.port = 0;
+  server.resource["^/missing$"]["GET"] = [](const auto &response, const auto &) {
+    response->write(SimpleWeb::StatusCode::client_error_not_found, "Could not find image");
+  };
+
+  unsigned short port = 0;
+  server.start([&port](unsigned short assigned_port) {
+    port = assigned_port;
+  });
+  server.io_service->poll();
+  ASSERT_NE(port, 0);
+  std::jthread server_thread([&server] {
+    server.io_service->run();
+  });
+  auto stop_server = util::fail_guard([&server] {
+    server.io_service->stop();
+  });
+
+  const auto url = std::format("http://127.0.0.1:{}/missing", port);  // NOSONAR(cpp:S5332): Loopback HTTP/1.1 fixture.
+  const auto path = platf::appdata().string() + "/tests/missing.txt";
+  EXPECT_FALSE(http::download_file(url, path, CURL_SSLVERSION_TLSv1_0));
+  const auto expected = std::format("Couldn't download [{}, code:{}]", url, static_cast<int>(CURLE_HTTP_RETURNED_ERROR));
   EXPECT_TRUE(log_checker::line_contains("test_sunshine.log", expected));
 }
