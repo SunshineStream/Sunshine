@@ -69,6 +69,15 @@ namespace platf::display_helpers {
   bool is_display_hdr_from_edr(double max_potential_edr);
 
   /**
+   * @brief Report whether capture should initialize in HDR mode for a client stream.
+   *
+   * @param hdr_fallback Whether a previous HDR capture start failed and forced SDR fallback.
+   * @param dynamic_range Client requested dynamic range (`> 0` for HDR).
+   * @return `true` when HDR metadata and HDR capture setup should be attempted.
+   */
+  bool should_capture_hdr(bool hdr_fallback, int dynamic_range);
+
+  /**
    * @brief Report whether the CoreGraphics display currently supports HDR output.
    *
    * @param display_id Display to inspect.

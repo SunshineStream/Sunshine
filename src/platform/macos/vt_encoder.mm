@@ -31,17 +31,288 @@
 namespace {
   using namespace std::literals;
 
+  /**
+   * @brief Write a 16-bit value in big-endian byte order.
+   *
+   * @param dst Destination with space for at least two bytes.
+   * @param value Value to serialize.
+   */
   void write_be16(std::uint8_t *dst, std::uint16_t value) {
     dst[0] = static_cast<std::uint8_t>((value >> 8) & 0xff);
     dst[1] = static_cast<std::uint8_t>(value & 0xff);
   }
 
+  /**
+   * @brief Write a 32-bit value in big-endian byte order.
+   *
+   * @param dst Destination with space for at least four bytes.
+   * @param value Value to serialize.
+   */
   void write_be32(std::uint8_t *dst, std::uint32_t value) {
     dst[0] = static_cast<std::uint8_t>((value >> 24) & 0xff);
     dst[1] = static_cast<std::uint8_t>((value >> 16) & 0xff);
     dst[2] = static_cast<std::uint8_t>((value >> 8) & 0xff);
     dst[3] = static_cast<std::uint8_t>(value & 0xff);
   }
+
+  /**
+   * @brief CoreVideo colorimetry tag tuple corresponding to a Sunshine colorspace.
+   */
+  struct cv_colorspace_tags_t {
+    CFStringRef primaries;  ///< Color primaries attachment key value.
+    CFStringRef transfer;  ///< Transfer function attachment key value.
+    CFStringRef matrix;  ///< YCbCr matrix attachment key value.
+  };
+
+  /**
+   * @brief Map a Sunshine colorspace configuration to CoreVideo colorimetry constants.
+   *
+   * @param colorspace Target stream colorspace.
+   * @return Matching CoreVideo primaries, transfer, and matrix strings.
+   */
+  cv_colorspace_tags_t colorspace_cv_tags(const video::sunshine_colorspace_t &colorspace) {
+    switch (colorspace.colorspace) {
+      case video::colorspace_e::rec601:
+        return {kCVImageBufferColorPrimaries_SMPTE_C, kCVImageBufferTransferFunction_ITU_R_709_2, kCVImageBufferYCbCrMatrix_ITU_R_601_4};
+      case video::colorspace_e::rec709:
+        return {kCVImageBufferColorPrimaries_ITU_R_709_2, kCVImageBufferTransferFunction_ITU_R_709_2, kCVImageBufferYCbCrMatrix_ITU_R_709_2};
+      case video::colorspace_e::bt2020sdr:
+        return {kCVImageBufferColorPrimaries_ITU_R_2020, kCVImageBufferTransferFunction_ITU_R_709_2, kCVImageBufferYCbCrMatrix_ITU_R_2020};
+      case video::colorspace_e::bt2020:
+        return {kCVImageBufferColorPrimaries_ITU_R_2020, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, kCVImageBufferYCbCrMatrix_ITU_R_2020};
+    }
+    return {kCVImageBufferColorPrimaries_ITU_R_709_2, kCVImageBufferTransferFunction_ITU_R_709_2, kCVImageBufferYCbCrMatrix_ITU_R_709_2};
+  }
+
+  /**
+   * @brief Check whether two CoreFoundation strings compare equal cleanly with null guards.
+   *
+   * @param value CoreFoundation attachment value (possibly null).
+   * @param expected Expected CFString constant.
+   * @return `true` when `value` is equal to `expected`.
+   */
+  bool cf_string_equals(CFTypeRef value, CFStringRef expected) {
+    return value && expected && CFEqual(value, expected);
+  }
+
+  /**
+   * @brief Report whether a pixel buffer carries an HDR transfer function attachment.
+   *
+   * @param pixel_buffer Source pixel buffer to inspect.
+   * @return `true` for SMPTE ST 2084 PQ or ITU-R 2100 HLG transfer tags.
+   */
+  bool is_hdr_pixel_buffer(CVPixelBufferRef pixel_buffer) {
+    if (!pixel_buffer) {
+      return false;
+    }
+    CFTypeRef transfer = CVBufferCopyAttachment(pixel_buffer, kCVImageBufferTransferFunctionKey, nullptr);
+    const bool hdr = cf_string_equals(transfer, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ) || cf_string_equals(transfer, kCVImageBufferTransferFunction_ITU_R_2100_HLG);
+    if (transfer) {
+      CFRelease(transfer);
+    }
+    return hdr;
+  }
+
+  /**
+   * @brief Append RBSP payload bytes to an Annex B buffer with HEVC emulation-prevention bytes (`0x03`).
+   *
+   * @param rbsp Raw byte sequence payload to escape.
+   * @param out Destination Annex B byte stream.
+   */
+  void append_ebsp_bytes(const std::vector<std::uint8_t> &rbsp, std::vector<std::uint8_t> &out) {
+    unsigned zero_count = 0;
+    for (const auto byte : rbsp) {
+      if (zero_count >= 2 && byte <= 0x03) {
+        out.push_back(0x03);
+        zero_count = 0;
+      }
+      out.push_back(byte);
+      zero_count = byte == 0x00 ? zero_count + 1 : 0;
+    }
+  }
+
+  /**
+   * @brief Append an HEVC prefix SEI NAL unit carrying HDR10 mastering-display and content-light metadata when present on the format description.
+   *
+   * @param format Sample buffer format description to read HDR10 extensions from.
+   * @param out Destination Annex B byte stream.
+   */
+  void append_hevc_hdr_sei(CMFormatDescriptionRef format, std::vector<std::uint8_t> &out) {
+    const auto mdcv = static_cast<CFDataRef>(CMFormatDescriptionGetExtension(format, kCMFormatDescriptionExtension_MasteringDisplayColorVolume));
+    const auto clli = static_cast<CFDataRef>(CMFormatDescriptionGetExtension(format, kCMFormatDescriptionExtension_ContentLightLevelInfo));
+    const bool has_mdcv = mdcv && CFGetTypeID(mdcv) == CFDataGetTypeID() && CFDataGetLength(mdcv) == 24;
+    const bool has_clli = clli && CFGetTypeID(clli) == CFDataGetTypeID() && CFDataGetLength(clli) == 4;
+    if (!has_mdcv && !has_clli) {
+      return;
+    }
+
+    std::vector<std::uint8_t> rbsp;
+    rbsp.reserve(36);
+    if (has_mdcv) {
+      const auto *bytes = CFDataGetBytePtr(mdcv);
+      rbsp.push_back(137);  // mastering_display_colour_volume
+      rbsp.push_back(24);
+      rbsp.insert(rbsp.end(), bytes, bytes + 24);
+    }
+    if (has_clli) {
+      const auto *bytes = CFDataGetBytePtr(clli);
+      rbsp.push_back(144);  // content_light_level_info
+      rbsp.push_back(4);
+      rbsp.insert(rbsp.end(), bytes, bytes + 4);
+    }
+    rbsp.push_back(0x80);  // rbsp_trailing_bits()
+
+    constexpr std::uint8_t start_code_and_prefix_sei[] = {0x00, 0x00, 0x00, 0x01, 0x4e, 0x01};
+    out.insert(out.end(), std::begin(start_code_and_prefix_sei), std::end(start_code_and_prefix_sei));
+    append_ebsp_bytes(rbsp, out);
+  }
+
+  /**
+   * @brief Lazy hardware pixel format / colorspace / scale converter for shared capture streams.
+   */
+  class vt_pixel_converter_t {
+  public:
+    ~vt_pixel_converter_t() {
+      reset();
+    }
+
+    /**
+     * @brief Release the underlying pixel transfer session and buffer pool.
+     */
+    void reset() {
+      if (buffer_pool) {
+        CVPixelBufferPoolRelease(buffer_pool);
+        buffer_pool = nullptr;
+      }
+      if (transfer_session) {
+        VTPixelTransferSessionInvalidate(transfer_session);
+        CFRelease(transfer_session);
+        transfer_session = nullptr;
+      }
+      pool_width = 0;
+      pool_height = 0;
+      pool_format = 0;
+      dest_primaries = nullptr;
+      dest_transfer = nullptr;
+      dest_matrix = nullptr;
+    }
+
+    /**
+     * @brief Convert or tone-map `src` into a pooled buffer matching the target encoder contract.
+     *
+     * @param src Shared capture pixel buffer.
+     * @param width Target width in pixels.
+     * @param height Target height in pixels.
+     * @param format Target CoreVideo pixel format (`x420` or `420v`).
+     * @param colorspace Target output colorspace and transfer function.
+     * @return Retained converted pixel buffer, or nullptr on failure.
+     */
+    CVPixelBufferRef convert(
+      CVPixelBufferRef src,
+      int width,
+      int height,
+      OSType format,
+      const video::sunshine_colorspace_t &colorspace
+    ) {
+      if (!src || width <= 0 || height <= 0 || !ensure_session(colorspace) || !ensure_pool(width, height, format)) {
+        return nullptr;
+      }
+
+      CVPixelBufferRef dst = nullptr;
+      if (CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, buffer_pool, &dst) != kCVReturnSuccess || !dst) {
+        BOOST_LOG(error) << "CVPixelBufferPoolCreatePixelBuffer failed during session conversion"sv;
+        return nullptr;
+      }
+
+      const auto tags = colorspace_cv_tags(colorspace);
+      CVBufferSetAttachment(dst, kCVImageBufferColorPrimariesKey, tags.primaries, kCVAttachmentMode_ShouldPropagate);
+      CVBufferSetAttachment(dst, kCVImageBufferTransferFunctionKey, tags.transfer, kCVAttachmentMode_ShouldPropagate);
+      CVBufferSetAttachment(dst, kCVImageBufferYCbCrMatrixKey, tags.matrix, kCVAttachmentMode_ShouldPropagate);
+
+      const auto status = VTPixelTransferSessionTransferImage(transfer_session, src, dst);
+      if (status != noErr) {
+        BOOST_LOG(error) << "VTPixelTransferSessionTransferImage failed: "sv << status;
+        CVPixelBufferRelease(dst);
+        return nullptr;
+      }
+      return dst;
+    }
+
+  private:
+    bool ensure_session(const video::sunshine_colorspace_t &colorspace) {
+      if (!transfer_session) {
+        const auto status = VTPixelTransferSessionCreate(kCFAllocatorDefault, &transfer_session);
+        if (status != noErr || !transfer_session) {
+          BOOST_LOG(error) << "VTPixelTransferSessionCreate failed: "sv << status;
+          transfer_session = nullptr;
+          return false;
+        }
+        VTSessionSetProperty(transfer_session, kVTPixelTransferPropertyKey_ScalingMode, kVTScalingMode_Normal);
+      }
+
+      const auto tags = colorspace_cv_tags(colorspace);
+      if (dest_primaries != tags.primaries || dest_transfer != tags.transfer || dest_matrix != tags.matrix) {
+        VTSessionSetProperty(transfer_session, kVTPixelTransferPropertyKey_DestinationColorPrimaries, tags.primaries);
+        VTSessionSetProperty(transfer_session, kVTPixelTransferPropertyKey_DestinationTransferFunction, tags.transfer);
+        VTSessionSetProperty(transfer_session, kVTPixelTransferPropertyKey_DestinationYCbCrMatrix, tags.matrix);
+        dest_primaries = tags.primaries;
+        dest_transfer = tags.transfer;
+        dest_matrix = tags.matrix;
+      }
+      return true;
+    }
+
+    bool ensure_pool(int width, int height, OSType format) {
+      if (buffer_pool && pool_width == width && pool_height == height && pool_format == format) {
+        return true;
+      }
+      if (buffer_pool) {
+        CVPixelBufferPoolRelease(buffer_pool);
+        buffer_pool = nullptr;
+      }
+
+      CFNumberRef width_num = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &width);
+      CFNumberRef height_num = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &height);
+      const int format_int = static_cast<int>(format);
+      CFNumberRef format_num = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &format_int);
+      CFDictionaryRef iosurface_props = CFDictionaryCreate(kCFAllocatorDefault, nullptr, nullptr, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+
+      const void *keys[] = {
+        kCVPixelBufferPixelFormatTypeKey,
+        kCVPixelBufferWidthKey,
+        kCVPixelBufferHeightKey,
+        kCVPixelBufferIOSurfacePropertiesKey,
+      };
+      const void *vals[] = {format_num, width_num, height_num, iosurface_props};
+      CFDictionaryRef attrs = CFDictionaryCreate(kCFAllocatorDefault, keys, vals, 4, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+
+      const auto status = CVPixelBufferPoolCreate(kCFAllocatorDefault, nullptr, attrs, &buffer_pool);
+      CFRelease(attrs);
+      CFRelease(iosurface_props);
+      CFRelease(format_num);
+      CFRelease(height_num);
+      CFRelease(width_num);
+
+      if (status != kCVReturnSuccess || !buffer_pool) {
+        BOOST_LOG(error) << "CVPixelBufferPoolCreate failed: "sv << status;
+        buffer_pool = nullptr;
+        return false;
+      }
+      pool_width = width;
+      pool_height = height;
+      pool_format = format;
+      return true;
+    }
+
+    VTPixelTransferSessionRef transfer_session = nullptr;
+    CVPixelBufferPoolRef buffer_pool = nullptr;
+    int pool_width = 0;
+    int pool_height = 0;
+    OSType pool_format = 0;
+    CFStringRef dest_primaries = nullptr;
+    CFStringRef dest_transfer = nullptr;
+    CFStringRef dest_matrix = nullptr;
+  };
 
   /**
    * @brief Blocking one-frame-in-flight wrapper around a VTCompressionSession.
@@ -317,34 +588,10 @@ namespace {
     }
 
     void apply_colorspace(const video::sunshine_colorspace_t &colorspace, const std::optional<SS_HDR_METADATA> &hdr_metadata) {
-      CFStringRef primaries;
-      CFStringRef transfer;
-      CFStringRef matrix;
-      switch (colorspace.colorspace) {
-        case video::colorspace_e::rec601:
-          primaries = kCVImageBufferColorPrimaries_SMPTE_C;
-          transfer = kCVImageBufferTransferFunction_ITU_R_709_2;
-          matrix = kCVImageBufferYCbCrMatrix_ITU_R_601_4;
-          break;
-        case video::colorspace_e::rec709:
-          primaries = kCVImageBufferColorPrimaries_ITU_R_709_2;
-          transfer = kCVImageBufferTransferFunction_ITU_R_709_2;
-          matrix = kCVImageBufferYCbCrMatrix_ITU_R_709_2;
-          break;
-        case video::colorspace_e::bt2020sdr:
-          primaries = kCVImageBufferColorPrimaries_ITU_R_2020;
-          transfer = kCVImageBufferTransferFunction_ITU_R_709_2;
-          matrix = kCVImageBufferYCbCrMatrix_ITU_R_2020;
-          break;
-        case video::colorspace_e::bt2020:
-          primaries = kCVImageBufferColorPrimaries_ITU_R_2020;
-          transfer = kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ;
-          matrix = kCVImageBufferYCbCrMatrix_ITU_R_2020;
-          break;
-      }
-      set_property(kVTCompressionPropertyKey_ColorPrimaries, primaries, "ColorPrimaries"sv);
-      set_property(kVTCompressionPropertyKey_TransferFunction, transfer, "TransferFunction"sv);
-      set_property(kVTCompressionPropertyKey_YCbCrMatrix, matrix, "YCbCrMatrix"sv);
+      const auto tags = colorspace_cv_tags(colorspace);
+      set_property(kVTCompressionPropertyKey_ColorPrimaries, tags.primaries, "ColorPrimaries"sv);
+      set_property(kVTCompressionPropertyKey_TransferFunction, tags.transfer, "TransferFunction"sv);
+      set_property(kVTCompressionPropertyKey_YCbCrMatrix, tags.matrix, "YCbCrMatrix"sv);
 
       if (video::colorspace_is_hdr(colorspace) && hdr_metadata) {
         if (hdr_metadata->displayPrimaries[0].x != 0 || hdr_metadata->maxDisplayLuminance != 0) {
@@ -385,6 +632,10 @@ namespace {
    */
   class vt_encode_device final: public platf::vt_encode_device_t {
   public:
+    ~vt_encode_device() override {
+      clear_retained_frames();
+    }
+
     /**
      * @brief Bind the device to the capture display and select the capture pixel format.
      *
@@ -395,8 +646,9 @@ namespace {
      */
     int init(platf::pix_fmt_e pix_fmt, platf::vt::resolution_fn_t resolution_fn, const platf::vt::pixel_format_fn_t &pixel_format_fn) {
       this->resolution_fn = std::move(resolution_fn);
+      target_pixel_format = pix_fmt == platf::pix_fmt_e::p010 ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
       // Must happen before capture starts; the capture backend snapshots it when the stream is created
-      pixel_format_fn(pix_fmt == platf::pix_fmt_e::p010 ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
+      pixel_format_fn(target_pixel_format);
       return 0;
     }
 
@@ -414,6 +666,11 @@ namespace {
         return false;
       }
 
+      clear_retained_frames();
+      pixel_converter.reset();
+      target_width = client_config.width;
+      target_height = client_config.height;
+      target_colorspace = colorspace;
       resolution_fn(client_config.width, client_config.height);
 
       session = std::make_unique<vt_compression_session_t>();
@@ -431,24 +688,61 @@ namespace {
         return -1;
       }
 
+      CVPixelBufferRef src = av_img->pixel_buffer->buf;
+      const bool size_mismatch = target_width > 0 && target_height > 0 &&
+                                 (CVPixelBufferGetWidth(src) != static_cast<size_t>(target_width) || CVPixelBufferGetHeight(src) != static_cast<size_t>(target_height));
+      const bool format_mismatch = target_pixel_format != 0 && CVPixelBufferGetPixelFormatType(src) != target_pixel_format;
+      const bool hdr_to_sdr_mismatch = !video::colorspace_is_hdr(target_colorspace) && is_hdr_pixel_buffer(src);
+
+      if (size_mismatch || format_mismatch || hdr_to_sdr_mismatch) {
+        CVPixelBufferRef converted = pixel_converter.convert(src, target_width, target_height, target_pixel_format, target_colorspace);
+        if (!converted) {
+          return -1;
+        }
+        clear_retained_frames();
+        converted_pixel_buffer = converted;
+        return 0;
+      }
+
       // Keep the frame's backing sample buffer retained while VideoToolbox reads it;
       // the img_t pool recycles the image (and releases its buffers) at any time.
       // Release order matters: the old pixel buffer must unlock (av_pixel_buf_t dtor)
       // before the old sample buffer that owns it is released.
+      release_converted_buffer();
       pixel_buffer = av_img->pixel_buffer;
       sample_buffer = av_img->sample_buffer;
       return 0;
     }
 
     platf::vt_encoded_frame encode_frame(uint64_t frame_index, bool force_idr) override {
-      if (!session || !pixel_buffer) {
+      CVPixelBufferRef buf = converted_pixel_buffer ? converted_pixel_buffer : (pixel_buffer ? pixel_buffer->buf : nullptr);
+      if (!session || !buf) {
         return {};
       }
-      return session->encode(pixel_buffer->buf, frame_index, force_idr);
+      return session->encode(buf, frame_index, force_idr);
     }
 
   private:
+    void release_converted_buffer() {
+      if (converted_pixel_buffer) {
+        CVPixelBufferRelease(converted_pixel_buffer);
+        converted_pixel_buffer = nullptr;
+      }
+    }
+
+    void clear_retained_frames() {
+      release_converted_buffer();
+      pixel_buffer.reset();
+      sample_buffer.reset();
+    }
+
     platf::vt::resolution_fn_t resolution_fn;
+    OSType target_pixel_format = 0;
+    int target_width = 0;
+    int target_height = 0;
+    video::sunshine_colorspace_t target_colorspace {};
+    vt_pixel_converter_t pixel_converter;
+    CVPixelBufferRef converted_pixel_buffer = nullptr;
     std::optional<SS_HDR_METADATA> hdr_metadata;
     std::unique_ptr<vt_compression_session_t> session;
     std::shared_ptr<platf::av_sample_buf_t> sample_buffer;
@@ -532,7 +826,31 @@ namespace platf::vt {
       }
     }
 
+    bool has_prefix_sei = false;
     bool ok = true;
+    size_t scan_offset = 0;
+    if (idr && hevc) {
+      while (scan_offset + nal_length_size <= total_length) {
+        uint64_t nal_length = 0;
+        for (int i = 0; i < nal_length_size; ++i) {
+          nal_length = (nal_length << 8) | (uint8_t) data[scan_offset + i];
+        }
+        scan_offset += nal_length_size;
+        if (!nal_length || nal_length > total_length - scan_offset) {
+          break;
+        }
+        const int nal_type = (static_cast<uint8_t>(data[scan_offset]) >> 1) & 0x3f;
+        if (nal_type == 39) {
+          has_prefix_sei = true;
+          break;
+        }
+        scan_offset += nal_length;
+      }
+      if (!has_prefix_sei) {
+        append_hevc_hdr_sei(format, out);
+      }
+    }
+
     size_t offset = 0;
     while (offset + nal_length_size <= total_length) {
       uint64_t nal_length = 0;
