@@ -18,11 +18,8 @@
 #import <CoreAudio/CoreAudio.h>
 
 // standard includes
-#include <chrono>
 #include <cstdint>
 #include <functional>
-#include <optional>
-#include <string>
 
 // lib includes
 #include <TPCircularBuffer.h>
@@ -89,18 +86,6 @@ namespace platf {
    */
   constexpr UInt32 audio_ring_frames = 9600;
 
-  /**
-   * @brief Decide whether to report audio lost to a full ring buffer, at most once per `interval`.
-   *
-   * @param dropped_bytes Bytes lost since the previous call.
-   * @param bytes_per_ms Bytes of audio per millisecond, used to report the loss as a duration.
-   * @param now Current time.
-   * @param last_report Time of the previous report; updated when one is returned.
-   * @param pending_bytes Bytes lost since the previous report; accumulated, and reset when one is returned.
-   * @param interval Shortest time between reports.
-   * @return A warning to log, or `std::nullopt` when there is nothing to report yet.
-   */
-  std::optional<std::string> dropped_audio_report(std::uint64_t dropped_bytes, double bytes_per_ms, std::chrono::steady_clock::time_point now, std::chrono::steady_clock::time_point &last_report, std::uint64_t &pending_bytes, std::chrono::steady_clock::duration interval = std::chrono::seconds(10));
 }  // namespace platf
 
 /**

@@ -3,6 +3,7 @@
  * @brief Definitions for microphone capture on macOS.
  */
 // local includes
+#include "src/audio.h"
 #include "src/config.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
@@ -18,7 +19,7 @@ namespace platf {
     AVAudio *av_audio_capture {};  ///< AV audio capture.
     double bytes_per_ms = 0;  ///< Ring buffer bytes per millisecond of audio, for reporting lost audio.
     std::chrono::steady_clock::time_point last_drop_report {};  ///< When lost audio was last reported.
-    std::uint64_t pending_dropped_bytes = 0;  ///< Bytes lost since the last report.
+    double pending_dropped_ms = 0;  ///< Audio lost since the last report, in milliseconds.
 
     ~av_mic_t() override {
       [av_audio_capture release];
@@ -62,7 +63,9 @@ namespace platf {
         remaining -= toCopy;
       }
 
-      if (auto report = dropped_audio_report([av_audio_capture takeDroppedBytes], bytes_per_ms, std::chrono::steady_clock::now(), last_drop_report, pending_dropped_bytes)) {
+      const auto dropped_bytes = [av_audio_capture takeDroppedBytes];
+      const double dropped_ms = bytes_per_ms > 0 ? dropped_bytes / bytes_per_ms : 0;
+      if (auto report = audio::lost_audio_report(dropped_ms, "capture fell behind and the ring buffer filled"sv, std::chrono::steady_clock::now(), last_drop_report, pending_dropped_ms)) {
         BOOST_LOG(warning) << *report;
       }
       return capture_e::ok;

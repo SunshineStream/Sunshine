@@ -12,6 +12,7 @@
   // standard includes
   #include <chrono>
   #include <cstdint>
+  #include <cstring>
   #include <string>
   #include <vector>
 
@@ -23,8 +24,10 @@
   #import <objc/runtime.h>
 
   // local includes
+  #include <src/audio.h>
   #import <src/platform/macos/av_audio.h>
   #include <src/platform/macos/misc.h>
+  #include <src/thread_safe.h>
 
 namespace {
   bool permission_probe_unmuted = false;  ///< Whether the test tap leaves host audio audible.
@@ -556,34 +559,47 @@ TEST_P(ProcessSystemAudioIOProcTest, ProcessAudioInput) {
 }
 
 /**
- * @brief Test that lost audio is reported at most once per interval, with everything lost in between.
+ * @brief Test that a full ring's backlog fits the queues between capture, encoder, and sender.
+ *
+ * When the capture thread resumes after a stall, it drains the ring into the encoder's queue faster than the encoder
+ * can keep up, and a full queue drops everything it holds. Hold the encoder and check that nothing is lost.
  */
-TEST_F(AVAudioTest, DroppedAudioReportIsRateLimited) {
-  using namespace std::chrono_literals;
-  const double bytes_per_ms = 48000 * 2 * sizeof(float) / 1000.0;  // 384 bytes per ms of 48 kHz stereo
-  const auto start = std::chrono::steady_clock::time_point {} + 1h;
-  auto last_report = std::chrono::steady_clock::time_point {};
-  std::uint64_t pending = 0;
+TEST_F(AVAudioTest, RingBacklogFitsEncoderQueue) {
+  @try {
+    const UInt32 frames_per_packet = 240;  // 5 ms at 48 kHz, the packet duration Moonlight requests
+    for (const UInt32 channels : {2U, 6U, 8U}) {
+      AVAudio *avAudio = [[AVAudio alloc] init];
+      [avAudio initializeAudioBuffer:channels];
 
-  // Nothing lost: nothing to report
-  EXPECT_FALSE(platf::dropped_audio_report(0, bytes_per_ms, start, last_report, pending).has_value());
+      // Fill the ring with as many whole packets as it holds, as a stalled capture thread would find it
+      std::vector<float> packet(frames_per_packet * channels, 0.5f);
+      const auto packet_bytes = static_cast<uint32_t>(packet.size() * sizeof(float));
+      std::uint32_t queued = 0;
+      while (TPCircularBufferProduceBytes(&avAudio->audioSampleBuffer, packet.data(), packet_bytes)) {
+        ++queued;
+      }
 
-  // 20 ms lost: reported at once, since nothing was reported before
-  auto first = platf::dropped_audio_report(7680, bytes_per_ms, start, last_report, pending);
-  ASSERT_TRUE(first.has_value());
-  EXPECT_NE(first->find("20 ms"), std::string::npos) << *first;
-  EXPECT_EQ(last_report, start);
-  EXPECT_EQ(pending, 0U);
+      // Drain it into a queue sized as audio::capture sizes it, with the encoder not running
+      safe::queue_t<std::vector<float>> samples(audio::max_queued_packets);
+      for (std::uint32_t i = 0; i < queued; ++i) {
+        uint32_t available = 0;
+        void *tail = TPCircularBufferTail(&avAudio->audioSampleBuffer, &available);
+        ASSERT_GE(available, packet_bytes);
+        std::memcpy(packet.data(), tail, packet_bytes);
+        TPCircularBufferConsume(&avAudio->audioSampleBuffer, packet_bytes);
+        samples.raise(packet);
+      }
 
-  // 10 ms more within the interval: held back and accumulated
-  EXPECT_FALSE(platf::dropped_audio_report(3840, bytes_per_ms, start + 5s, last_report, pending).has_value());
-  EXPECT_EQ(pending, 3840U);
+      EXPECT_EQ(samples.take_dropped(), 0U) << channels << " channels, " << queued << " packets";
+      EXPECT_EQ(samples.unsafe().size(), queued) << channels << " channels";
 
-  // Another 30 ms once the interval has passed: reported together
-  auto second = platf::dropped_audio_report(11520, bytes_per_ms, start + 10s, last_report, pending);
-  ASSERT_TRUE(second.has_value());
-  EXPECT_NE(second->find("40 ms"), std::string::npos) << *second;
-  EXPECT_EQ(pending, 0U);
+      [avAudio cleanupAudioBuffer];
+      [avAudio release];
+    }
+  }
+  @catch (NSException *exception) {
+    FAIL() << "Caught NSException: " << ([exception.reason UTF8String] ?: "unknown reason");
+  }
 }
 
 /**
