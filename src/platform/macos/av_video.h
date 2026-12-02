@@ -81,6 +81,12 @@ typedef bool (^FrameCallbackBlock)(CMSampleBufferRef);
  */
 - (void)setFrameWidth:(int)frameWidth frameHeight:(int)frameHeight;
 /**
+ * @brief Set whether the display input includes the cursor in captured frames.
+ *
+ * @param visible Whether to capture the cursor.
+ */
+- (void)setCapturesCursor:(BOOL)visible;
+/**
  * @brief Run the capture loop for this backend.
  *
  * @param frameCallback Frame callback.
