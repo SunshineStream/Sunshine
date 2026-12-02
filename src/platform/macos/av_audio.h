@@ -18,6 +18,7 @@
 #import <CoreAudio/CoreAudio.h>
 
 // standard includes
+#include <cstdint>
 #include <functional>
 
 // lib includes
@@ -75,6 +76,16 @@ namespace platf {
    * @return Core Audio status code from the IO callback.
    */
   OSStatus systemAudioIOProc(AudioObjectID inDevice, const AudioTimeStamp *_Nullable inNow, const AudioBufferList *_Nullable inInputData, const AudioTimeStamp *_Nullable inInputTime, AudioBufferList *_Nullable outOutputData, const AudioTimeStamp *_Nullable inOutputTime, void *_Nullable inClientData);
+
+  /**
+   * @brief Frames of audio the shared ring buffer holds: 200 ms at 48 kHz.
+   *
+   * The capture thread can run well over 100 ms late under load, and a write into a full ring loses the whole
+   * buffer, so the ring is sized for the capture thread's stalls rather than for one packet. It adds no latency:
+   * the capture thread drains the ring as data arrives.
+   */
+  constexpr UInt32 audio_ring_frames = 9600;
+
 }  // namespace platf
 
 /**
@@ -114,6 +125,7 @@ typedef struct {
 @public
   TPCircularBuffer audioSampleBuffer;  ///< Shared circular buffer for both audio capture paths
   dispatch_semaphore_t audioSemaphore;  ///< Real-time safe semaphore for signaling audio sample availability
+  uint64_t droppedBytes;  ///< Bytes a capture callback couldn't write because the ring was full (atomic access only)
 @private
   // System-wide audio tap components (Core Audio)
   AudioObjectID tapObjectID;  ///< Core Audio tap object identifier for system audio capture
@@ -177,6 +189,12 @@ typedef struct {
  * @brief Cleans up and deallocates the audio buffer resources.
  */
 - (void)cleanupAudioBuffer;
+
+/**
+ * @brief Read and reset the count of bytes the capture callbacks couldn't write because the ring buffer was full.
+ * @return Bytes lost since the previous call.
+ */
+- (uint64_t)takeDroppedBytes;
 
 /**
  * @brief Cleans up system tap resources in a safe, ordered manner.
