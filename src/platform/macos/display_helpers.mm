@@ -137,6 +137,10 @@ namespace platf::display_helpers {
     return std::isfinite(max_potential_edr) && max_potential_edr > 1.0;
   }
 
+  bool should_capture_hdr(bool hdr_fallback, int dynamic_range) {
+    return !hdr_fallback && dynamic_range > 0;
+  }
+
   bool is_display_hdr(CGDirectDisplayID display_id) {
 #if defined(__arm64__) || defined(__aarch64__)
     if (@available(macOS 15.0, *)) {
@@ -161,12 +165,12 @@ namespace platf::display_helpers {
     // frames, so report Rec. 2020 primaries and D65 white point (scaled by 50000).
     metadata.displayPrimaries[0].x = 35400;  // 0.708
     metadata.displayPrimaries[0].y = 14600;  // 0.292
-    metadata.displayPrimaries[1].x = 8500;   // 0.170
+    metadata.displayPrimaries[1].x = 8500;  // 0.170
     metadata.displayPrimaries[1].y = 39850;  // 0.797
-    metadata.displayPrimaries[2].x = 6550;   // 0.131
-    metadata.displayPrimaries[2].y = 2300;   // 0.046
-    metadata.whitePoint.x = 15635;           // 0.3127
-    metadata.whitePoint.y = 16450;           // 0.3290
+    metadata.displayPrimaries[2].x = 6550;  // 0.131
+    metadata.displayPrimaries[2].y = 2300;  // 0.046
+    metadata.whitePoint.x = 15635;  // 0.3127
+    metadata.whitePoint.y = 16450;  // 0.3290
 
     if (std::isfinite(max_reference_edr) && max_reference_edr > 1.0) {
       metadata.maxDisplayLuminance = static_cast<std::uint16_t>(

@@ -292,4 +292,11 @@ TEST(DisplayHelpers, PopulateHdrMetadataUsesRec2020PqDefaultsAndClampsReferenceL
   ASSERT_TRUE(platf::display_helpers::populate_hdr_metadata(200.0, 200.0, clamped_metadata));
   EXPECT_EQ(clamped_metadata.maxDisplayLuminance, 10000);
 }
+
+TEST(DisplayHelpers, ShouldCaptureHdrRequiresClientHdrAndNoFallback) {
+  EXPECT_FALSE(platf::display_helpers::should_capture_hdr(false, 0));
+  EXPECT_FALSE(platf::display_helpers::should_capture_hdr(true, 0));
+  EXPECT_FALSE(platf::display_helpers::should_capture_hdr(true, 1));
+  EXPECT_TRUE(platf::display_helpers::should_capture_hdr(false, 1));
+}
 #endif

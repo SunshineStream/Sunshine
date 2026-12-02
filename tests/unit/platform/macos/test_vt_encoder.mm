@@ -8,6 +8,7 @@
   #include "../../../tests_common.h"
 
   // standard includes
+  #include <algorithm>
   #include <array>
   #include <cstdint>
   #include <memory>
@@ -47,6 +48,34 @@ namespace {
   using cf_ptr = std::unique_ptr<std::remove_pointer_t<T>, cf_release_t>;
 
   using bytes_t = std::vector<uint8_t>;
+
+  /**
+   * @brief Split an Annex B byte stream into individual NAL unit payloads without start codes.
+   *
+   * @param data Annex B encoded bitstream bytes.
+   * @return Ordered list of NAL units extracted from `data`.
+   */
+  std::vector<bytes_t> split_annexb_nalus(const bytes_t &data) {
+    std::vector<bytes_t> nalus;
+    for (size_t i = 0; i + 4 <= data.size();) {
+      if (data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 0 && data[i + 3] == 1) {
+        const size_t start = i + 4;
+        size_t end = start;
+        while (end + 4 <= data.size() &&
+               !(data[end] == 0 && data[end + 1] == 0 && data[end + 2] == 0 && data[end + 3] == 1)) {
+          ++end;
+        }
+        if (end + 4 > data.size()) {
+          end = data.size();
+        }
+        nalus.emplace_back(data.begin() + start, data.begin() + end);
+        i = end;
+      } else {
+        ++i;
+      }
+    }
+    return nalus;
+  }
 
   // Parameter sets of a 64x64 stream produced by the VideoToolbox hardware encoder.
   const bytes_t h264_sps = {0x27, 0x64, 0x00, 0x0b, 0xac, 0x56, 0x2c, 0x30, 0xde, 0x04, 0x18, 0x45};
@@ -334,12 +363,30 @@ TEST(VTEncoder, MasteringDisplayColorVolumeEncodesGbrBigEndianLayout) {
 
   const auto actual = platf::vt::encode_mastering_display_color_volume(metadata);
   const std::array<std::uint8_t, 24> expected = {
-    0x21, 0x34, 0x9b, 0xaa,  // G (8500, 39850)
-    0x19, 0x96, 0x08, 0xfc,  // B (6550, 2300)
-    0x8a, 0x48, 0x39, 0x08,  // R (35400, 14600)
-    0x3d, 0x13, 0x40, 0x42,  // WP (15635, 16450)
-    0x00, 0x98, 0x96, 0x80,  // Max 1000 nits = 10,000,000 (0.0001-nit units)
-    0x00, 0x00, 0x00, 0x32,  // Min 0.005 nits = 50 (0.0001-nit units)
+    0x21,
+    0x34,
+    0x9b,
+    0xaa,  // G (8500, 39850)
+    0x19,
+    0x96,
+    0x08,
+    0xfc,  // B (6550, 2300)
+    0x8a,
+    0x48,
+    0x39,
+    0x08,  // R (35400, 14600)
+    0x3d,
+    0x13,
+    0x40,
+    0x42,  // WP (15635, 16450)
+    0x00,
+    0x98,
+    0x96,
+    0x80,  // Max 1000 nits = 10,000,000 (0.0001-nit units)
+    0x00,
+    0x00,
+    0x00,
+    0x32,  // Min 0.005 nits = 50 (0.0001-nit units)
   };
   EXPECT_EQ(actual, expected);
 }
@@ -375,6 +422,8 @@ TEST(VTEncoder, EncodesHevcMain10HdrFrameWithMasteringMetadata) {
 
   SS_HDR_METADATA metadata {};
   ASSERT_TRUE(platf::display_helpers::populate_hdr_metadata(10.0, 10.0, metadata));
+  metadata.maxContentLightLevel = 1000;
+  metadata.maxFrameAverageLightLevel = 400;
   device->set_hdr_metadata(metadata);
 
   video::config_t config {};
@@ -443,5 +492,171 @@ TEST(VTEncoder, EncodesHevcMain10HdrFrameWithMasteringMetadata) {
   EXPECT_EQ(frame.data[3], 1);
   // Leading NAL unit on an HEVC IDR frame must be VPS (type 32).
   EXPECT_EQ((frame.data[4] >> 1) & 0x3f, 32);
+
+  // Split Annex B stream into NAL units and validate VUI Main10/BT.2020/PQ + enclosing HDR10 prefix SEI.
+  const auto nalus = split_annexb_nalus(frame.data);
+  ASSERT_GE(nalus.size(), 5u);
+  EXPECT_EQ((nalus[0][0] >> 1) & 0x3f, 32);  // VPS
+  EXPECT_EQ((nalus[1][0] >> 1) & 0x3f, 33);  // SPS
+  EXPECT_EQ((nalus[2][0] >> 1) & 0x3f, 34);  // PPS
+
+  // Re-parse parameter sets alone (no external extensions) to verify VUI and Main10 profile.
+  const uint8_t *ps_ptrs[] = {nalus[0].data(), nalus[1].data(), nalus[2].data()};
+  const size_t ps_sizes[] = {nalus[0].size(), nalus[1].size(), nalus[2].size()};
+  CMFormatDescriptionRef raw_reparsed = nullptr;
+  ASSERT_EQ(CMVideoFormatDescriptionCreateFromHEVCParameterSets(kCFAllocatorDefault, 3, ps_ptrs, ps_sizes, 4, nullptr, &raw_reparsed), noErr);
+  cf_ptr<CMFormatDescriptionRef> reparsed {raw_reparsed};
+
+  const auto bpc = static_cast<CFNumberRef>(CMFormatDescriptionGetExtension(reparsed.get(), CFSTR("BitsPerComponent")));
+  int bpc_val = 0;
+  ASSERT_TRUE(bpc && CFNumberGetValue(bpc, kCFNumberIntType, &bpc_val));
+  EXPECT_EQ(bpc_val, 10);
+  EXPECT_TRUE(CFEqual(CMFormatDescriptionGetExtension(reparsed.get(), kCMFormatDescriptionExtension_ColorPrimaries), kCMFormatDescriptionColorPrimaries_ITU_R_2020));
+  EXPECT_TRUE(CFEqual(CMFormatDescriptionGetExtension(reparsed.get(), kCMFormatDescriptionExtension_TransferFunction), kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ));
+  EXPECT_TRUE(CFEqual(CMFormatDescriptionGetExtension(reparsed.get(), kCMFormatDescriptionExtension_YCbCrMatrix), kCMFormatDescriptionYCbCrMatrix_ITU_R_2020));
+
+  const auto atoms = static_cast<CFDictionaryRef>(CMFormatDescriptionGetExtension(reparsed.get(), kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms));
+  const auto hvcc = atoms ? static_cast<CFDataRef>(CFDictionaryGetValue(atoms, CFSTR("hvcC"))) : nullptr;
+  ASSERT_TRUE(hvcc && CFDataGetLength(hvcc) > 2);
+  EXPECT_EQ(CFDataGetBytePtr(hvcc)[1] & 0x1f, 2);  // Main 10 profile_idc
+
+  // Verify an enclosing PREFIX_SEI_NUT (type 39) precedes the IDR VCL NAL and carries MDCV + CLLI.
+  std::optional<size_t> sei_index;
+  std::optional<size_t> idr_index;
+  for (size_t idx = 0; idx < nalus.size(); ++idx) {
+    const int type = (nalus[idx][0] >> 1) & 0x3f;
+    if (type == 39 && !sei_index) {
+      sei_index = idx;
+    }
+    if (type == 19 || type == 20) {
+      idr_index = idx;
+      break;
+    }
+  }
+  ASSERT_TRUE(sei_index.has_value());
+  ASSERT_TRUE(idr_index.has_value());
+  EXPECT_LT(*sei_index, *idr_index);
+
+  const auto &sei_nalu = nalus[*sei_index];
+  ASSERT_GE(sei_nalu.size(), 2u);
+  EXPECT_EQ(sei_nalu[0], 0x4e);
+  EXPECT_EQ(sei_nalu[1], 0x01);
+
+  bytes_t unescaped;
+  unsigned zero_count = 0;
+  for (size_t k = 2; k < sei_nalu.size(); ++k) {
+    const auto byte = sei_nalu[k];
+    if (zero_count >= 2 && byte == 3) {
+      zero_count = 0;
+      continue;
+    }
+    unescaped.push_back(byte);
+    zero_count = byte == 0 ? zero_count + 1 : 0;
+  }
+
+  const auto mdcv = platf::vt::encode_mastering_display_color_volume(metadata);
+  bytes_t expected_mdcv {137, 24};
+  expected_mdcv.insert(expected_mdcv.end(), mdcv.begin(), mdcv.end());
+  EXPECT_NE(std::search(unescaped.begin(), unescaped.end(), expected_mdcv.begin(), expected_mdcv.end()), unescaped.end());
+
+  const auto clli = platf::vt::encode_content_light_level_info(metadata);
+  ASSERT_TRUE(clli.has_value());
+  bytes_t expected_clli {144, 4};
+  expected_clli.insert(expected_clli.end(), clli->begin(), clli->end());
+  EXPECT_NE(std::search(unescaped.begin(), unescaped.end(), expected_clli.begin(), expected_clli.end()), unescaped.end());
+}
+
+TEST(VTEncoder, ConvertsHdrPqFrameForSdrClientSession) {
+  auto device = platf::vt::make_encode_device(
+    platf::pix_fmt_e::nv12,
+    [](int, int) {
+    },
+    [](int) {
+    }
+  );
+  ASSERT_NE(device, nullptr);
+
+  video::config_t config {};
+  config.width = 1280;
+  config.height = 720;
+  config.framerate = 60;
+  config.bitrate = 15000;
+  config.videoFormat = 1;  // HEVC SDR
+  config.dynamicRange = 0;
+  config.encoderCscMode = 2;  // Rec. 709
+
+  const auto colorspace = video::colorspace_from_client_config(config, true);
+  ASSERT_EQ(colorspace.colorspace, video::colorspace_e::rec709);
+  ASSERT_EQ(colorspace.bit_depth, 8);
+
+  if (!device->init_encoder(config, colorspace)) {
+    GTEST_SKIP() << "Hardware VideoToolbox HEVC encoder is unavailable on this host";
+  }
+
+  // Feed a 10-bit PQ frame (simulating a shared HDR capture joined by an SDR client).
+  CVPixelBufferRef raw_pb = nullptr;
+  NSDictionary *attrs = @{
+    (NSString *) kCVPixelBufferIOSurfacePropertiesKey: @ {},
+  };
+  ASSERT_EQ(
+    CVPixelBufferCreate(
+      kCFAllocatorDefault,
+      1280,
+      720,
+      kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+      (__bridge CFDictionaryRef) attrs,
+      &raw_pb
+    ),
+    kCVReturnSuccess
+  );
+  cf_ptr<CVPixelBufferRef> pb {raw_pb};
+  platf::display_helpers::fill_black(pb.get());
+  CVBufferSetAttachment(pb.get(), kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020, kCVAttachmentMode_ShouldPropagate);
+  CVBufferSetAttachment(pb.get(), kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, kCVAttachmentMode_ShouldPropagate);
+  CVBufferSetAttachment(pb.get(), kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_2020, kCVAttachmentMode_ShouldPropagate);
+
+  CMVideoFormatDescriptionRef raw_format = nullptr;
+  ASSERT_EQ(CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault, pb.get(), &raw_format), noErr);
+  cf_ptr<CMFormatDescriptionRef> format_desc {raw_format};
+
+  CMSampleTimingInfo timing = {kCMTimeInvalid, kCMTimeInvalid, kCMTimeInvalid};
+  CMSampleBufferRef raw_sample = nullptr;
+  ASSERT_EQ(
+    CMSampleBufferCreateForImageBuffer(kCFAllocatorDefault, pb.get(), YES, nullptr, nullptr, format_desc.get(), &timing, &raw_sample),
+    noErr
+  );
+  cf_ptr<CMSampleBufferRef> sample_buf {raw_sample};
+
+  platf::av_img_t img;
+  img.sample_buffer = std::make_shared<platf::av_sample_buf_t>(sample_buf.get());
+  img.pixel_buffer = std::make_shared<platf::av_pixel_buf_t>(img.sample_buffer->buf);
+  img.data = img.pixel_buffer->data();
+  img.width = 1280;
+  img.height = 720;
+
+  ASSERT_EQ(device->convert(img), 0);
+  const auto frame = device->encode_frame(0, true);
+  EXPECT_TRUE(frame.idr);
+  ASSERT_GT(frame.data.size(), 4u);
+
+  // Extract VPS, SPS, PPS and verify the SDR client stream stays 8-bit Rec. 709 with no HDR prefix SEI.
+  const auto nalus = split_annexb_nalus(frame.data);
+  ASSERT_GE(nalus.size(), 4u);
+  for (const auto &nalu : nalus) {
+    EXPECT_NE((nalu[0] >> 1) & 0x3f, 39);
+  }
+
+  const uint8_t *ps_ptrs[] = {nalus[0].data(), nalus[1].data(), nalus[2].data()};
+  const size_t ps_sizes[] = {nalus[0].size(), nalus[1].size(), nalus[2].size()};
+  CMFormatDescriptionRef raw_reparsed = nullptr;
+  ASSERT_EQ(CMVideoFormatDescriptionCreateFromHEVCParameterSets(kCFAllocatorDefault, 3, ps_ptrs, ps_sizes, 4, nullptr, &raw_reparsed), noErr);
+  cf_ptr<CMFormatDescriptionRef> reparsed {raw_reparsed};
+
+  const auto bpc = static_cast<CFNumberRef>(CMFormatDescriptionGetExtension(reparsed.get(), CFSTR("BitsPerComponent")));
+  int bpc_val = 0;
+  ASSERT_TRUE(bpc && CFNumberGetValue(bpc, kCFNumberIntType, &bpc_val));
+  EXPECT_EQ(bpc_val, 8);
+  EXPECT_TRUE(CFEqual(CMFormatDescriptionGetExtension(reparsed.get(), kCMFormatDescriptionExtension_ColorPrimaries), kCMFormatDescriptionColorPrimaries_ITU_R_709_2));
+  EXPECT_TRUE(CFEqual(CMFormatDescriptionGetExtension(reparsed.get(), kCMFormatDescriptionExtension_TransferFunction), kCMFormatDescriptionTransferFunction_ITU_R_709_2));
 }
 #endif
