@@ -17,13 +17,14 @@
 
 namespace platf::sckit {
   /**
-   * @brief Process-wide policy deciding whether the next display may use ScreenCaptureKit.
+   * @brief Per-capture-thread policy deciding whether the next display may use ScreenCaptureKit.
    *
    * ScreenCaptureKit is selected when a display is created, but its stream can only be started once
-   * capture begins. A stream that fails to start is recorded here so that the display rebuilt right
-   * after it falls back to AVFoundation. That rebuild consumes the failure: start failures are often
-   * transient (the session locking, a display being added), and AVFoundation can't capture those cases
-   * either, so every later display tries ScreenCaptureKit again.
+   * capture begins. A stream that fails to start is recorded here on the calling capture thread so
+   * only that capture group's rebuild consumes it (either falling back to AVFoundation or retrying
+   * ScreenCaptureKit in SDR). Start failures are often transient (the session locking, a display
+   * being added), and AVFoundation can't capture those cases either, so subsequent displays try
+   * ScreenCaptureKit again.
    */
   class backend_policy_t {
   public:
@@ -68,15 +69,27 @@ namespace platf::sckit {
      */
     [[nodiscard]] bool take_hdr_capture_failure();
 
+    /**
+     * @brief Consume a pending HDR capture failure only for a matching HDR VideoToolbox display request.
+     *
+     * SDR and software display initializations return `false` without clearing a pending HDR failure
+     * so they cannot steer an HDR capture group's retry back into HDR.
+     *
+     * @param hwdevice_type Hardware device type requested for the display.
+     * @param dynamic_range Requested client dynamic range (> 0 when HDR is requested).
+     * @return `true` when `hwdevice_type` is VideoToolbox HDR and an HDR failure was pending.
+     */
+    [[nodiscard]] bool take_hdr_capture_failure_for(mem_type_e hwdevice_type, int dynamic_range);
+
   private:
     std::atomic<bool> _stream_start_failed {false};  ///< Set by a stream start failure until a display takes it.
     std::atomic<bool> _hdr_capture_failed {false};  ///< Set by an HDR stream start failure until a display takes it.
   };
 
   /**
-   * @brief Access the process-wide backend policy.
+   * @brief Access the thread-local backend policy for the current capture thread.
    *
-   * @return Shared policy instance.
+   * @return Thread-local policy instance scoped to the caller's capture group or probe thread.
    */
   backend_policy_t &backend_policy();
 

@@ -627,7 +627,6 @@ namespace platf {
       if (sckit::backend_policy().take_stream_start_failure()) {
         BOOST_LOG(info) << "SCCapture stream failed to start; using AVFoundation for this display"sv;
       } else if ([SCCapture isAvailable]) {
-        const bool hdr_fallback {sckit::backend_policy().take_hdr_capture_failure()};
         auto display = std::make_shared<sc_display_t>();
         display->display_id = display_id;
         display->display_power_guard = std::move(display_power_guard);
@@ -639,6 +638,7 @@ namespace platf {
           display_helpers::init_display_geometry(*display, display_id);
 
           if (hwdevice_type == platf::mem_type_e::videotoolbox) {
+            const bool hdr_fallback {sckit::backend_policy().take_hdr_capture_failure_for(hwdevice_type, config.dynamicRange)};
             const bool want_hdr {display_helpers::should_capture_hdr(hdr_fallback, config.dynamicRange)};
             if (want_hdr) {
               SS_HDR_METADATA metadata {};
