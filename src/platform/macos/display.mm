@@ -269,8 +269,7 @@ namespace platf {
     }
 
     capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, const std::atomic<bool> *cursor) override {
-      [av_capture setCapturesCursor:cursor->load()];
-      auto signal = [av_capture capture:^(CMSampleBufferRef sampleBuffer) {
+      FrameCallbackBlock frame_callback = ^(CMSampleBufferRef sampleBuffer) {
         const auto frame_timestamp = frame_timestamp_from_pts(sampleBuffer);
         auto new_sample_buffer = std::make_shared<av_sample_buf_t>(sampleBuffer);
         auto new_pixel_buffer = std::make_shared<av_pixel_buf_t>(new_sample_buffer->buf);
@@ -308,20 +307,12 @@ namespace platf {
         }
 
         return true;
-      }];
-
-      if (!signal) {
-        return capture_e::capture_error;
-      }
-
-      // capture() blocks until the pipeline stops the session, so a cursor toggle can only be
-      // noticed by re-reading the flag while waiting. Timeouts are included because the toggle
-      // must take effect even while the screen is static and no frames arrive.
-      while (dispatch_semaphore_wait(signal, dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC)) != 0) {
-        [av_capture setCapturesCursor:cursor->load()];
-      }
-
-      return capture_e::ok;
+      };
+      const bool completed = [av_capture capture:frame_callback
+                                cursorVisibility:^BOOL {
+                                  return cursor->load();
+                                }];
+      return completed ? capture_e::ok : capture_e::capture_error;
     }
 
     /**

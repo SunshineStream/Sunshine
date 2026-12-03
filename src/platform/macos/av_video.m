@@ -110,6 +110,20 @@
   }
 }
 
+- (BOOL)capture:(FrameCallbackBlock)frameCallback cursorVisibility:(BOOL (^)(void))cursorVisibility {
+  [self setCapturesCursor:cursorVisibility()];
+  dispatch_semaphore_t signal = [self capture:frameCallback];
+  if (!signal) {
+    return NO;
+  }
+
+  // Poll even when a static screen produces no frames.
+  while (dispatch_semaphore_wait(signal, dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC)) != 0) {
+    [self setCapturesCursor:cursorVisibility()];
+  }
+  return YES;
+}
+
 - (void)captureOutput:(AVCaptureOutput *)captureOutput
   didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
          fromConnection:(AVCaptureConnection *)connection {

@@ -87,11 +87,20 @@ typedef bool (^FrameCallbackBlock)(CMSampleBufferRef);
  */
 - (void)setCapturesCursor:(BOOL)visible;
 /**
- * @brief Run the capture loop for this backend.
+ * @brief Start frame delivery.
  *
  * @param frameCallback Frame callback.
- * @return Capture status reported to the streaming pipeline.
+ * @return Semaphore signaled when capture stops, or nil if capture could not start.
  */
 - (dispatch_semaphore_t)capture:(FrameCallbackBlock)frameCallback;
+
+/**
+ * @brief Apply cursor visibility before starting capture and poll it until capture stops.
+ *
+ * @param frameCallback Frame callback.
+ * @param cursorVisibility Returns whether captured frames should include the cursor.
+ * @return YES when capture stops normally, or NO if capture could not start.
+ */
+- (BOOL)capture:(FrameCallbackBlock)frameCallback cursorVisibility:(BOOL (^)(void))cursorVisibility;
 
 @end
