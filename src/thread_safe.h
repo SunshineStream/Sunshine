@@ -8,10 +8,12 @@
 #include <array>
 #include <atomic>
 #include <condition_variable>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 // local includes
@@ -432,8 +434,10 @@ namespace safe {
 
       if (_queue.size() >= _max_elements) {
         if (_overflow_policy == overflow_policy_e::reject) {
+          ++_dropped;
           return false;
         }
+        _dropped += _queue.size();
         _queue.clear();
       }
 
@@ -504,6 +508,19 @@ namespace safe {
     }
 
     /**
+     * @brief Read and reset the count of items lost because the queue was full.
+     *
+     * Counts the items cleared under `drop_oldest`, or the items refused under `reject`, since the previous call.
+     *
+     * @return Items lost since the previous call.
+     */
+    std::uint64_t take_dropped() {
+      std::lock_guard lg {_lock};
+
+      return std::exchange(_dropped, 0);
+    }
+
+    /**
      * @brief Return the wrapped pointer without synchronization checks.
      *
      * @return Mutable queue storage for callers that already hold external synchronization.
@@ -541,6 +558,7 @@ namespace safe {
 
     std::vector<T> _queue;
     overflow_policy_e _overflow_policy;
+    std::uint64_t _dropped {0};
   };
 
   /**
@@ -838,17 +856,18 @@ namespace safe {
      * @brief Create a typed queue channel or reuse the live channel with the same identifier.
      *
      * @param id Identifier for the controller, session, display, or resource.
+     * @param max_elements Bound for a new queue; ignored when the channel already exists.
      * @return Typed queue channel associated with the supplied identifier.
      */
     template<class T>
-    queue_t<T> queue(const std::string_view &id) {
+    queue_t<T> queue(const std::string_view &id, std::uint32_t max_elements = 32) {
       std::lock_guard lg {mutex};
 
       if (auto it = id_to_post.find(id); it != std::end(id_to_post)) {
         return lock<queue_t<T>>(it->second);
       }
 
-      auto post = std::make_shared<typename queue_t<T>::element_type>(shared_from_this(), 32);
+      auto post = std::make_shared<typename queue_t<T>::element_type>(shared_from_this(), max_elements);
       id_to_post.try_emplace(std::string {id}, post);
 
       return post;
