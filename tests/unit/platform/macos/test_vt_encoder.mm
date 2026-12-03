@@ -109,16 +109,87 @@ namespace {
   }
 
   /**
+   * @brief Create an HEVC format description from the VPS, SPS, and PPS fixtures with optional extensions.
+   *
+   * @param extensions Format description extensions dictionary, or null.
+   * @return Format description.
+   */
+  cf_ptr<CMFormatDescriptionRef> make_hevc_format_with_extensions(CFDictionaryRef extensions) {
+    const uint8_t *pointers[] = {hevc_vps.data(), hevc_sps.data(), hevc_pps.data()};
+    const size_t sizes[] = {hevc_vps.size(), hevc_sps.size(), hevc_pps.size()};
+    CMFormatDescriptionRef format = nullptr;
+    EXPECT_EQ(CMVideoFormatDescriptionCreateFromHEVCParameterSets(kCFAllocatorDefault, 3, pointers, sizes, 4, extensions, &format), noErr);
+    return cf_ptr<CMFormatDescriptionRef> {format};
+  }
+
+  /**
    * @brief Create an HEVC format description from the VPS, SPS and PPS fixtures.
    *
    * @return Format description.
    */
   cf_ptr<CMFormatDescriptionRef> make_hevc_format() {
-    const uint8_t *pointers[] = {hevc_vps.data(), hevc_sps.data(), hevc_pps.data()};
-    const size_t sizes[] = {hevc_vps.size(), hevc_sps.size(), hevc_pps.size()};
-    CMFormatDescriptionRef format = nullptr;
-    EXPECT_EQ(CMVideoFormatDescriptionCreateFromHEVCParameterSets(kCFAllocatorDefault, 3, pointers, sizes, 4, nullptr, &format), noErr);
-    return cf_ptr<CMFormatDescriptionRef> {format};
+    return make_hevc_format_with_extensions(nullptr);
+  }
+
+  /**
+   * @brief Unescape an HEVC prefix SEI NAL unit and extract all parsed SEI payload types.
+   *
+   * @param nalu Prefix SEI NAL unit bytes starting with the 2-byte NAL header.
+   * @return Ordered list of `payloadType` values found inside `nalu`.
+   */
+  std::vector<size_t> extract_hevc_prefix_sei_payload_types(const bytes_t &nalu) {
+    std::vector<size_t> types;
+    if (nalu.size() <= 2) {
+      return types;
+    }
+
+    bytes_t rbsp;
+    unsigned zero_count = 0;
+    for (size_t k = 2; k < nalu.size(); ++k) {
+      const auto byte = nalu[k];
+      if (zero_count >= 2 && byte == 3) {
+        zero_count = 0;
+        continue;
+      }
+      rbsp.push_back(byte);
+      zero_count = byte == 0 ? zero_count + 1 : 0;
+    }
+
+    size_t pos = 0;
+    while (pos < rbsp.size()) {
+      if (rbsp[pos] == 0x80 && std::all_of(rbsp.begin() + static_cast<std::ptrdiff_t>(pos + 1), rbsp.end(), [](uint8_t b) {
+            return b == 0;
+          })) {
+        break;
+      }
+
+      size_t payload_type = 0;
+      while (pos < rbsp.size() && rbsp[pos] == 0xff) {
+        payload_type += 255;
+        ++pos;
+      }
+      if (pos >= rbsp.size()) {
+        break;
+      }
+      payload_type += rbsp[pos++];
+
+      size_t payload_size = 0;
+      while (pos < rbsp.size() && rbsp[pos] == 0xff) {
+        payload_size += 255;
+        ++pos;
+      }
+      if (pos >= rbsp.size()) {
+        break;
+      }
+      payload_size += rbsp[pos++];
+
+      if (payload_size > rbsp.size() - pos) {
+        break;
+      }
+      types.push_back(payload_type);
+      pos += payload_size;
+    }
+    return types;
   }
 
   /**
@@ -221,6 +292,90 @@ TEST(VTEncoder, HevcIdrPrependsVpsSpsPps) {
   bytes_t out;
   ASSERT_TRUE(platf::vt::append_annexb(sample.get(), true, out));
   EXPECT_EQ(out, annexb({hevc_vps, hevc_sps, hevc_pps, hevc_idr_slice}));
+}
+
+TEST(VTEncoder, HevcIdrAppendsMissingHdrSeiAlongsideUnrelatedPrefixSei) {
+  const bytes_t clli_bytes {0x03, 0xe8, 0x01, 0x90};
+  cf_ptr<CFDataRef> clli_data {CFDataCreate(kCFAllocatorDefault, clli_bytes.data(), static_cast<CFIndex>(clli_bytes.size()))};
+  const void *keys[] = {kCMFormatDescriptionExtension_ContentLightLevelInfo};
+  const void *vals[] = {clli_data.get()};
+  cf_ptr<CFDictionaryRef> extensions {CFDictionaryCreate(kCFAllocatorDefault, keys, vals, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks)};
+  auto format = make_hevc_format_with_extensions(extensions.get());
+
+  bytes_t unrelated {0x4e, 0x01, 5, 17};
+  unrelated.insert(unrelated.end(), 17, 0x11);
+  unrelated.push_back(0x80);
+  const bytes_t expected_clli {0x4e, 0x01, 144, 4, 0x03, 0xe8, 0x01, 0x90, 0x80};
+  auto sample = make_sample(format.get(), avcc({unrelated, hevc_idr_slice}));
+
+  bytes_t out;
+  ASSERT_TRUE(platf::vt::append_annexb(sample.get(), true, out));
+  const auto nalus = split_annexb_nalus(out);
+  EXPECT_NE(std::find(nalus.begin(), nalus.end(), unrelated), nalus.end());
+  EXPECT_NE(std::find(nalus.begin(), nalus.end(), expected_clli), nalus.end());
+}
+
+TEST(VTEncoder, HevcIdrAppendsOnlyMissingHdrPayloadAndAvoidsDuplicates) {
+  SS_HDR_METADATA metadata {};
+  metadata.displayPrimaries[0] = {35400, 14600};
+  metadata.displayPrimaries[1] = {8500, 39850};
+  metadata.displayPrimaries[2] = {6550, 2300};
+  metadata.whitePoint = {15635, 16450};
+  metadata.maxDisplayLuminance = 1000;
+  metadata.minDisplayLuminance = 50;
+  const auto mdcv = platf::vt::encode_mastering_display_color_volume(metadata);
+  const bytes_t clli_bytes {0x03, 0xe8, 0x01, 0x90};
+
+  cf_ptr<CFDataRef> mdcv_data {CFDataCreate(kCFAllocatorDefault, mdcv.data(), static_cast<CFIndex>(mdcv.size()))};
+  cf_ptr<CFDataRef> clli_data {CFDataCreate(kCFAllocatorDefault, clli_bytes.data(), static_cast<CFIndex>(clli_bytes.size()))};
+  const void *keys[] = {
+    kCMFormatDescriptionExtension_MasteringDisplayColorVolume,
+    kCMFormatDescriptionExtension_ContentLightLevelInfo,
+  };
+  const void *vals[] = {mdcv_data.get(), clli_data.get()};
+  cf_ptr<CFDictionaryRef> extensions {CFDictionaryCreate(kCFAllocatorDefault, keys, vals, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks)};
+  auto format = make_hevc_format_with_extensions(extensions.get());
+
+  // Existing MDCV payload in the bitstream -> append only CLLI, preserving existing MDCV NAL.
+  bytes_t existing_mdcv {0x4e, 0x01, 137, 24};
+  existing_mdcv.insert(existing_mdcv.end(), mdcv.begin(), mdcv.end());
+  existing_mdcv.push_back(0x80);
+  const bytes_t expected_clli {0x4e, 0x01, 144, 4, 0x03, 0xe8, 0x01, 0x90, 0x80};
+  {
+    auto sample = make_sample(format.get(), avcc({existing_mdcv, hevc_idr_slice}));
+    bytes_t out;
+    ASSERT_TRUE(platf::vt::append_annexb(sample.get(), true, out));
+    const auto nalus = split_annexb_nalus(out);
+    EXPECT_NE(std::find(nalus.begin(), nalus.end(), existing_mdcv), nalus.end());
+    EXPECT_NE(std::find(nalus.begin(), nalus.end(), expected_clli), nalus.end());
+
+    size_t mdcv_count = 0;
+    size_t clli_count = 0;
+    for (const auto &nalu : nalus) {
+      if (((nalu[0] >> 1) & 0x3f) == 39) {
+        for (const auto type : extract_hevc_prefix_sei_payload_types(nalu)) {
+          mdcv_count += type == 137 ? 1 : 0;
+          clli_count += type == 144 ? 1 : 0;
+        }
+      }
+    }
+    EXPECT_EQ(mdcv_count, 1u);
+    EXPECT_EQ(clli_count, 1u);
+  }
+
+  // Existing combined SEI with both MDCV and CLLI -> emit no duplicate HDR SEI NAL.
+  bytes_t combined_sei {0x4e, 0x01, 137, 24};
+  combined_sei.insert(combined_sei.end(), mdcv.begin(), mdcv.end());
+  combined_sei.push_back(144);
+  combined_sei.push_back(4);
+  combined_sei.insert(combined_sei.end(), clli_bytes.begin(), clli_bytes.end());
+  combined_sei.push_back(0x80);
+  {
+    auto sample = make_sample(format.get(), avcc({combined_sei, hevc_idr_slice}));
+    bytes_t out;
+    ASSERT_TRUE(platf::vt::append_annexb(sample.get(), true, out));
+    EXPECT_EQ(out, annexb({hevc_vps, hevc_sps, hevc_pps, combined_sei, hevc_idr_slice}));
+  }
 }
 
 TEST(VTEncoder, HonorsTwoByteNalLengths) {
@@ -639,11 +794,15 @@ TEST(VTEncoder, ConvertsHdrPqFrameForSdrClientSession) {
   EXPECT_TRUE(frame.idr);
   ASSERT_GT(frame.data.size(), 4u);
 
-  // Extract VPS, SPS, PPS and verify the SDR client stream stays 8-bit Rec. 709 with no HDR prefix SEI.
+  // Extract VPS, SPS, PPS and verify the SDR client stream stays 8-bit Rec. 709 with no HDR SEI payloads.
   const auto nalus = split_annexb_nalus(frame.data);
   ASSERT_GE(nalus.size(), 4u);
   for (const auto &nalu : nalus) {
-    EXPECT_NE((nalu[0] >> 1) & 0x3f, 39);
+    if (((nalu[0] >> 1) & 0x3f) == 39) {
+      const auto payload_types = extract_hevc_prefix_sei_payload_types(nalu);
+      EXPECT_EQ(std::find(payload_types.begin(), payload_types.end(), 137u), payload_types.end());
+      EXPECT_EQ(std::find(payload_types.begin(), payload_types.end(), 144u), payload_types.end());
+    }
   }
 
   const uint8_t *ps_ptrs[] = {nalus[0].data(), nalus[1].data(), nalus[2].data()};

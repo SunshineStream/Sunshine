@@ -35,8 +35,15 @@ namespace platf::sckit {
     return _hdr_capture_failed.exchange(false);
   }
 
+  bool backend_policy_t::take_hdr_capture_failure_for(mem_type_e hwdevice_type, int dynamic_range) {
+    if (hwdevice_type != mem_type_e::videotoolbox || dynamic_range <= 0) {
+      return false;
+    }
+    return take_hdr_capture_failure();
+  }
+
   backend_policy_t &backend_policy() {
-    static backend_policy_t policy;
+    thread_local backend_policy_t policy;
     return policy;
   }
 

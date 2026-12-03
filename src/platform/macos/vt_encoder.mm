@@ -132,16 +132,91 @@ namespace {
   }
 
   /**
-   * @brief Append an HEVC prefix SEI NAL unit carrying HDR10 mastering-display and content-light metadata when present on the format description.
+   * @brief Tracks which HDR10 static metadata SEI payloads are already present in an access unit.
+   */
+  struct hevc_hdr_sei_presence_t {
+    bool mdcv {false};  ///< Mastering display colour volume (SEI payload type 137).
+    bool clli {false};  ///< Content light level info (SEI payload type 144).
+  };
+
+  /**
+   * @brief Scan an HEVC prefix SEI NAL unit for existing MDCV (137) and CLLI (144) payloads.
+   *
+   * @param nal Raw EBSP bytes starting with the 2-byte HEVC NAL unit header.
+   * @param nal_size Number of bytes in `nal`.
+   * @param presence Presence flags updated when payload 137 or 144 is found.
+   */
+  void scan_hevc_prefix_sei_hdr_payloads(const std::uint8_t *nal, std::size_t nal_size, hevc_hdr_sei_presence_t &presence) {
+    if (!nal || nal_size <= 2) {
+      return;
+    }
+
+    std::vector<std::uint8_t> rbsp;
+    rbsp.reserve(nal_size - 2);
+    unsigned zero_count = 0;
+    for (std::size_t i = 2; i < nal_size; ++i) {
+      const auto byte = nal[i];
+      if (zero_count >= 2 && byte == 0x03) {
+        zero_count = 0;
+        continue;
+      }
+      rbsp.push_back(byte);
+      zero_count = byte == 0x00 ? zero_count + 1 : 0;
+    }
+
+    std::size_t pos = 0;
+    while (pos < rbsp.size()) {
+      if (rbsp[pos] == 0x80 && std::all_of(rbsp.begin() + static_cast<std::ptrdiff_t>(pos + 1), rbsp.end(), [](std::uint8_t b) {
+            return b == 0x00;
+          })) {
+        break;
+      }
+
+      std::size_t payload_type = 0;
+      while (pos < rbsp.size() && rbsp[pos] == 0xff) {
+        payload_type += 255;
+        ++pos;
+      }
+      if (pos >= rbsp.size()) {
+        break;
+      }
+      payload_type += rbsp[pos++];
+
+      std::size_t payload_size = 0;
+      while (pos < rbsp.size() && rbsp[pos] == 0xff) {
+        payload_size += 255;
+        ++pos;
+      }
+      if (pos >= rbsp.size()) {
+        break;
+      }
+      payload_size += rbsp[pos++];
+
+      if (payload_size > rbsp.size() - pos) {
+        break;
+      }
+      if (payload_type == 137) {
+        presence.mdcv = true;
+      } else if (payload_type == 144) {
+        presence.clli = true;
+      }
+      pos += payload_size;
+    }
+  }
+
+  /**
+   * @brief Append an HEVC prefix SEI NAL unit carrying missing HDR10 mastering-display and content-light metadata when present on the format description.
    *
    * @param format Sample buffer format description to read HDR10 extensions from.
+   * @param include_mdcv Whether mastering display colour volume (137) should be emitted if available.
+   * @param include_clli Whether content light level info (144) should be emitted if available.
    * @param out Destination Annex B byte stream.
    */
-  void append_hevc_hdr_sei(CMFormatDescriptionRef format, std::vector<std::uint8_t> &out) {
+  void append_hevc_hdr_sei(CMFormatDescriptionRef format, bool include_mdcv, bool include_clli, std::vector<std::uint8_t> &out) {
     const auto mdcv = static_cast<CFDataRef>(CMFormatDescriptionGetExtension(format, kCMFormatDescriptionExtension_MasteringDisplayColorVolume));
     const auto clli = static_cast<CFDataRef>(CMFormatDescriptionGetExtension(format, kCMFormatDescriptionExtension_ContentLightLevelInfo));
-    const bool has_mdcv = mdcv && CFGetTypeID(mdcv) == CFDataGetTypeID() && CFDataGetLength(mdcv) == 24;
-    const bool has_clli = clli && CFGetTypeID(clli) == CFDataGetTypeID() && CFDataGetLength(clli) == 4;
+    const bool has_mdcv = include_mdcv && mdcv && CFGetTypeID(mdcv) == CFDataGetTypeID() && CFDataGetLength(mdcv) == 24;
+    const bool has_clli = include_clli && clli && CFGetTypeID(clli) == CFDataGetTypeID() && CFDataGetLength(clli) == 4;
     if (!has_mdcv && !has_clli) {
       return;
     }
@@ -239,6 +314,12 @@ namespace {
     }
 
   private:
+    /**
+     * @brief Create a pixel transfer session or update its destination colorimetry.
+     *
+     * @param colorspace Destination colorimetry for the converted frame.
+     * @return `true` when a transfer session is available.
+     */
     bool ensure_session(const video::sunshine_colorspace_t &colorspace) {
       if (!transfer_session) {
         const auto status = VTPixelTransferSessionCreate(kCFAllocatorDefault, &transfer_session);
@@ -262,6 +343,14 @@ namespace {
       return true;
     }
 
+    /**
+     * @brief Create or reuse a pixel buffer pool matching the target frame geometry and format.
+     *
+     * @param width Target frame width in pixels.
+     * @param height Target frame height in pixels.
+     * @param format Target CoreVideo pixel format (`x420` or `420v`).
+     * @return `true` when a matching buffer pool is ready.
+     */
     bool ensure_pool(int width, int height, OSType format) {
       if (buffer_pool && pool_width == width && pool_height == height && pool_format == format) {
         return true;
@@ -723,6 +812,9 @@ namespace {
     }
 
   private:
+    /**
+     * @brief Release the owned converted pixel buffer and clear its pointer.
+     */
     void release_converted_buffer() {
       if (converted_pixel_buffer) {
         CVPixelBufferRelease(converted_pixel_buffer);
@@ -730,6 +822,12 @@ namespace {
       }
     }
 
+    /**
+     * @brief Release any owned converted pixel buffer and drop retained source buffers.
+     *
+     * Clears `pixel_buffer` before `sample_buffer` so the pixel buffer base address unlocks before
+     * the backing sample buffer is released.
+     */
     void clear_retained_frames() {
       release_converted_buffer();
       pixel_buffer.reset();
@@ -826,11 +924,11 @@ namespace platf::vt {
       }
     }
 
-    bool has_prefix_sei = false;
+    hevc_hdr_sei_presence_t hdr_sei_presence;
     bool ok = true;
     size_t scan_offset = 0;
     if (idr && hevc) {
-      while (scan_offset + nal_length_size <= total_length) {
+      while (scan_offset + nal_length_size <= total_length && !(hdr_sei_presence.mdcv && hdr_sei_presence.clli)) {
         uint64_t nal_length = 0;
         for (int i = 0; i < nal_length_size; ++i) {
           nal_length = (nal_length << 8) | (uint8_t) data[scan_offset + i];
@@ -841,14 +939,11 @@ namespace platf::vt {
         }
         const int nal_type = (static_cast<uint8_t>(data[scan_offset]) >> 1) & 0x3f;
         if (nal_type == 39) {
-          has_prefix_sei = true;
-          break;
+          scan_hevc_prefix_sei_hdr_payloads(reinterpret_cast<const std::uint8_t *>(data + scan_offset), static_cast<std::size_t>(nal_length), hdr_sei_presence);
         }
         scan_offset += nal_length;
       }
-      if (!has_prefix_sei) {
-        append_hevc_hdr_sei(format, out);
-      }
+      append_hevc_hdr_sei(format, !hdr_sei_presence.mdcv, !hdr_sei_presence.clli, out);
     }
 
     size_t offset = 0;
