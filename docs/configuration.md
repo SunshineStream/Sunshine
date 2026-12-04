@@ -1425,6 +1425,43 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
 </table>
 
+### virtual_display
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            **macOS only.** When a stream starts, create a virtual display at the client's resolution and frame
+            rate and stream it instead of a physical display; remove it when the stream ends (or, with an app still
+            running, when the app quits). The display is added next to your others, so your desktop, Dock and menu
+            bar stay where they are. [output_name](#output_name) and the `dd_` options are ignored while it is up.
+
+            Apps open on the main display unless they let you pick a monitor, so you may need to move an app's
+            window onto the virtual display. For games with a monitor setting, app commands get
+            `SUNSHINE_VIRTUAL_DISPLAY_ID` (the CoreGraphics display id) and `SUNSHINE_VIRTUAL_DISPLAY_INDEX` (its
+            index with the main display first and the others in CoreGraphics' order, which is how Wine numbers
+            monitors).
+
+            A stream can't start while the Mac is locked or its displays are asleep: adding or removing a display
+            then can wedge WindowServer. If a stream ends while the Mac is locked, the display stays until a few
+            seconds after it is unlocked.
+            @note{Uses CoreGraphics' private CGVirtualDisplay API.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            virtual_display = enabled
+            @endcode</td>
+    </tr>
+</table>
+
 ### dd_configuration_option
 
 <table>

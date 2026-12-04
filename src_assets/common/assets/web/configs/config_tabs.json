@@ -50,6 +50,7 @@
       "external_audio": "disabled",
       "adapter_name": "",
       "output_name": "",
+      "virtual_display": "disabled",
       "dd_configuration_option": "disabled",
       "dd_resolution_option": "auto",
       "dd_manual_resolution": "",

@@ -36,10 +36,13 @@
 #endif
 
 #ifdef __APPLE__
+  #include "platform/macos/virtual_display.h"
+
   #include <display_device/macos/display_power.h>
   #include <display_device/macos/mac_api_layer.h>
   #include <display_device/macos/mac_display_device.h>
   #include <display_device/macos/settings_manager.h>
+  #include <virtual_display/driver/macos_virtual_display.h>
 #endif
 
 namespace display_device {
@@ -122,6 +125,138 @@ namespace display_device {
       std::optional<std::chrono::milliseconds> test_retry_interval {};  ///< Override for the revert retry delay.
 #endif
     } DD_DATA;
+
+    /**
+     * @brief A global for the virtual display manager. Separate from DD_DATA, since a display can take seconds to
+     *        create and the capture path checks for it.
+     */
+    struct {
+      std::mutex mutex {};
+      std::unique_ptr<virtual_display_t> instance {nullptr};  ///< Created on first use; nullptr if unsupported.
+      bool made {false};  ///< Whether creating the instance was tried.
+    } VD_DATA;
+
+#ifdef __APPLE__
+    /**
+     * @brief Stable identity for Sunshine's display, so macOS remembers its arrangement from one stream to the next.
+     */
+    constexpr std::uint64_t MACOS_VIRTUAL_DISPLAY_ID {0x53554E31};
+
+    /**
+     * @brief virtual_display_t over libvirtualdisplay's macOS backend.
+     */
+    class macos_virtual_display_t: public virtual_display_t {
+    public:
+      macos_virtual_display_t():
+          display {virtual_display::driver::make_macos_display_system(), {.diagnostics = [](const std::string &line) {
+                     BOOST_LOG(info) << line;
+                   }}} {}
+
+      virtual_display_status_e create(const virtual_display_request_t &request) override {
+        namespace vdd = virtual_display::driver;
+        const auto result {display.create_temporary_display({
+          .display_id = MACOS_VIRTUAL_DISPLAY_ID,
+          .width = request.width,
+          .height = request.height,
+          .refresh_rate_millihz = request.refresh_rate_millihz,
+          .display_name = "Sunshine",
+        })};
+        if (!result.ok()) {
+          BOOST_LOG(warning) << "Virtual display not created (" << vdd::to_string(result.status) << "): " << result.detail;
+        }
+        switch (result.status) {
+          case vdd::MacDisplayStatus::Success:
+            return virtual_display_status_e::ok;
+          case vdd::MacDisplayStatus::SessionLocked:
+            return virtual_display_status_e::session_locked;
+          case vdd::MacDisplayStatus::DisplaysAsleep:
+            return virtual_display_status_e::displays_asleep;
+          case vdd::MacDisplayStatus::InvalidRequest:
+            return virtual_display_status_e::unsupported_mode;
+          case vdd::MacDisplayStatus::Unavailable:
+          case vdd::MacDisplayStatus::Failed:
+            break;
+        }
+        return virtual_display_status_e::failed;
+      }
+
+      void remove() override {
+        display.remove_temporary_display();
+      }
+
+      [[nodiscard]] std::optional<std::string> name() const override {
+        const auto os_display_id {display.os_display_id()};
+        return os_display_id ? std::optional<std::string> {std::to_string(*os_display_id)} : std::nullopt;
+      }
+
+      [[nodiscard]] bool removal_pending() const override {
+        return display.is_removal_pending();
+      }
+
+    private:
+      virtual_display::driver::MacVirtualDisplay display;
+    };
+#endif
+
+    /**
+     * @brief Make the platform's virtual display.
+     * @return The display, or nullptr where virtual displays aren't supported.
+     */
+    std::unique_ptr<virtual_display_t> make_virtual_display() {
+#ifdef __APPLE__
+      return std::make_unique<macos_virtual_display_t>();
+#else
+      return nullptr;
+#endif
+    }
+
+    /**
+     * @brief Get the virtual display, creating it on first use. Call with VD_DATA.mutex held.
+     * @return The display, or nullptr where virtual displays aren't supported.
+     */
+    virtual_display_t *virtual_display_unlocked() {
+      if (!VD_DATA.made) {
+        VD_DATA.instance = make_virtual_display();
+        VD_DATA.made = true;
+      }
+      return VD_DATA.instance.get();
+    }
+
+    /**
+     * @brief Remove the virtual display, if one is up. Returns at once; see virtual_display_t::remove.
+     */
+    void release_virtual_display() {
+      std::lock_guard lock {VD_DATA.mutex};
+      if (VD_DATA.instance) {
+        VD_DATA.instance->remove();
+      }
+    }
+
+    /**
+     * @brief Describe a virtual display failure for the client.
+     * @param status Why the display isn't up.
+     * @param session Session information, for the mode.
+     * @return The message.
+     */
+    std::string virtual_display_message(const virtual_display_status_e status, const rtsp_stream::launch_session_t &session) {
+#ifdef __APPLE__
+      constexpr std::string_view host {"the Mac"};
+#else
+      constexpr std::string_view host {"the host"};
+#endif
+      switch (status) {
+        case virtual_display_status_e::session_locked:
+          return "Can't start the stream: " + std::string {host} + " is locked. Unlock it, then start the stream again.";
+        case virtual_display_status_e::displays_asleep:
+          return "Can't start the stream: " + std::string {host} + "'s displays are asleep. Wake it, then start the stream again.";
+        case virtual_display_status_e::unsupported_mode:
+          return "The client's mode " + std::to_string(session.width) + 'x' + std::to_string(session.height) + '@' + std::to_string(session.fps) + " isn't supported by the virtual display.";
+        case virtual_display_status_e::ok:
+        case virtual_display_status_e::failed:
+          break;
+      }
+      return "Can't start the stream: the virtual display couldn't be created.";
+    }
 
     /**
      * @brief Helper class for capturing audio context when the API demands it.
@@ -905,6 +1040,11 @@ namespace display_device {
         }
 
         DD_DATA.sm_instance = nullptr;
+
+        // Removes the display while logging still works.
+        std::lock_guard vd_lock {VD_DATA.mutex};
+        VD_DATA.instance = nullptr;
+        VD_DATA.made = false;
       }
     };
 
@@ -930,6 +1070,10 @@ namespace display_device {
   }
 
   std::string map_output_name(const std::string &output_name) {
+    if (auto name {virtual_display_name()}) {
+      return std::move(*name);
+    }
+
     std::lock_guard lock {DD_DATA.mutex};
     if (!DD_DATA.sm_instance) {
       // Fallback to giving back the output name if the platform is not supported.
@@ -950,6 +1094,12 @@ namespace display_device {
   }
 
   void configure_display(const config::video_t &video_config, const rtsp_stream::launch_session_t &session) {
+    if (virtual_display_name()) {
+      // It was made at the client's mode; there is nothing to verify or change.
+      BOOST_LOG(info) << "Streaming the virtual display; skipping display device configuration.";
+      return;
+    }
+
     const auto result {parse_configuration(video_config, session)};
     if (const auto *parsed_config {std::get_if<SingleDisplayConfiguration>(&result)}; parsed_config) {
       configure_display(*parsed_config);
@@ -998,7 +1148,61 @@ namespace display_device {
                                   {.m_sleep_durations = {DEFAULT_RETRY_INTERVAL}});
   }
 
+  std::optional<std::string> prepare_virtual_display(const config::video_t &video_config, const rtsp_stream::launch_session_t &session) {
+    if (!video_config.virtual_display) {
+      // Turned off since the last stream: don't leave one behind.
+      release_virtual_display();
+      return std::nullopt;
+    }
+
+    std::lock_guard lock {VD_DATA.mutex};
+    auto *const virtual_display {virtual_display_unlocked()};
+    if (!virtual_display) {
+      BOOST_LOG(warning) << "Virtual displays aren't supported on this platform; streaming the configured display.";
+      return std::nullopt;
+    }
+
+    const auto status {virtual_display->create({
+      .width = static_cast<std::uint32_t>(std::max(session.width, 0)),
+      .height = static_cast<std::uint32_t>(std::max(session.height, 0)),
+      .refresh_rate_millihz = static_cast<std::uint32_t>(std::max(session.fps, 0)) * 1000,
+    })};
+    if (status == virtual_display_status_e::ok) {
+      return std::nullopt;
+    }
+    return virtual_display_message(status, session);
+  }
+
+  std::optional<std::string> virtual_display_name() {
+    std::lock_guard lock {VD_DATA.mutex};
+    return VD_DATA.instance ? VD_DATA.instance->name() : std::nullopt;
+  }
+
+  bool virtual_display_removal_pending() {
+    std::lock_guard lock {VD_DATA.mutex};
+    return VD_DATA.instance && VD_DATA.instance->removal_pending();
+  }
+
+  std::vector<std::pair<std::string, std::string>> virtual_display_environment() {
+    std::vector<std::pair<std::string, std::string>> environment;
+    const auto name {virtual_display_name()};
+    if (!name) {
+      return environment;
+    }
+
+    environment.emplace_back("SUNSHINE_VIRTUAL_DISPLAY_ID", *name);
+#ifdef __APPLE__
+    if (is_unsigned_integer(*name)) {
+      if (const auto index {platf::virtual_display::display_index(static_cast<CGDirectDisplayID>(std::stoul(*name)))}) {
+        environment.emplace_back("SUNSHINE_VIRTUAL_DISPLAY_INDEX", std::to_string(*index));
+      }
+    }
+#endif
+    return environment;
+  }
+
   void revert_configuration() {
+    release_virtual_display();
     std::lock_guard lock {DD_DATA.mutex};
     revert_configuration_unlocked(revert_option_e::try_indefinitely_with_delay);
   }
@@ -1110,6 +1314,12 @@ namespace display_device {
 
   std::shared_ptr<SettingsPersistenceInterface> test_make_watched_persistence() {
     return std::make_shared<watched_settings_persistence_t>(std::make_shared<memory_settings_persistence_t>());
+  }
+
+  void test_install_virtual_display(std::unique_ptr<virtual_display_t> virtual_display) {
+    std::lock_guard lock {VD_DATA.mutex};
+    VD_DATA.instance = std::move(virtual_display);
+    VD_DATA.made = true;
   }
 
   void test_install_settings_manager(std::unique_ptr<SettingsManagerInterface> manager, const std::shared_ptr<SettingsPersistenceInterface> &persistence) {

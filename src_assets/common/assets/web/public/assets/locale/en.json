@@ -499,6 +499,8 @@
     "vk_quality_speed": "speed -- prefer speed",
     "vk_quality_balanced": "balanced -- balanced (default)",
     "vk_quality_quality": "quality -- prefer quality",
+    "virtual_display": "Stream a virtual display",
+    "virtual_display_desc": "Create a display at the client's resolution and frame rate when a stream starts, stream it instead of a physical display, and remove it when the stream ends. Your desktop stays where it is. Display Id is ignored while this is on. Streams can't start while the Mac is locked.",
     "virtual_sink": "Virtual Sink",
     "virtual_sink_desc": "Manually specify a virtual audio device to use. If unset, the device is chosen automatically. We strongly recommend leaving this field blank to use automatic device selection!",
     "virtual_sink_placeholder": "Steam Streaming Speakers",

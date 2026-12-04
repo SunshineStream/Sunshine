@@ -15,6 +15,7 @@
 // platform includes
 #ifdef __APPLE__
   #include "platform/macos/misc.h"
+  #include "platform/macos/virtual_display.h"
 
   #include <mach-o/dyld.h>
 #endif
@@ -156,6 +157,17 @@ void mainThreadLoop(const std::shared_ptr<safe::event_t<bool>> &shutdown_event) 
   // Conditions that would require the main thread event loop
 #ifndef _WIN32
   run_loop = tray_is_enabled && config::sunshine.system_tray;  // On Windows, tray runs in separate thread, so no main loop needed for tray
+#endif
+
+#ifdef __APPLE__
+  if (!run_loop) {
+    // The virtual display needs CoreGraphics to see display changes, which arrive on the main run loop.
+    BOOST_LOG(info) << "Running the main run loop for display change events"sv;
+    platf::virtual_display::run_main_event_loop([&shutdown_event]() {
+      return shutdown_event->peek();
+    });
+    return;
+  }
 #endif
 
   if (!run_loop) {

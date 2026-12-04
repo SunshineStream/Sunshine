@@ -6,9 +6,13 @@
 
 // standard includes
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 // lib includes
 #include <display_device/display_power_interface.h>
@@ -83,6 +87,94 @@ namespace display_device {
    * @examples_end
    */
   void configure_display(const config::video_t &video_config, const rtsp_stream::launch_session_t &session);
+
+  /**
+   * @brief Why a virtual display isn't up.
+   */
+  enum class virtual_display_status_e {
+    ok,  ///< The display is up at the requested mode.
+    session_locked,  ///< The session is locked. Try again after unlocking it.
+    displays_asleep,  ///< The displays are asleep. Try again after waking them.
+    unsupported_mode,  ///< The mode is out of the backend's range.
+    failed,  ///< The backend couldn't create the display.
+  };
+
+  /**
+   * @brief A virtual display to create.
+   */
+  struct virtual_display_request_t {
+    std::uint32_t width {};  ///< Width in pixels.
+    std::uint32_t height {};  ///< Height in pixels.
+    std::uint32_t refresh_rate_millihz {};  ///< Refresh rate in millihertz.
+  };
+
+  /**
+   * @brief One virtual display, from libvirtualdisplay's backend for the platform.
+   */
+  class virtual_display_t {
+  public:
+    virtual ~virtual_display_t() = default;
+
+    /**
+     * @brief Create the display, or keep the one already up for the same request.
+     * @param request The display to create.
+     * @return Why it isn't up, or ok.
+     */
+    [[nodiscard]] virtual virtual_display_status_e create(const virtual_display_request_t &request) = 0;
+
+    /**
+     * @brief Remove the display in the background. It waits while removing it isn't safe.
+     */
+    virtual void remove() = 0;
+
+    /**
+     * @brief Get the display's capture selector.
+     * @return The selector, or an empty optional if there is no display or its removal is pending.
+     */
+    [[nodiscard]] virtual std::optional<std::string> name() const = 0;
+
+    /**
+     * @brief Check whether the removal is waiting for the session to be unlocked and awake.
+     * @return True if pending.
+     */
+    [[nodiscard]] virtual bool removal_pending() const = 0;
+  };
+
+  /**
+   * @brief Create the virtual display for a stream, or keep the one already up, if the configuration asks for one.
+   *
+   * Call before configure_display() and before probing encoders: while the virtual display is up, it is the
+   * display Sunshine captures (map_output_name() returns it), and display device configuration is skipped.
+   * revert_configuration() removes it. On platforms without virtual display support, this does nothing.
+   *
+   * @param video_config User's video related configuration.
+   * @param session Session information; the display is created at its width, height and frame rate.
+   * @return An empty optional on success or when no virtual display is wanted, else a message for the client.
+   */
+  [[nodiscard]] std::optional<std::string> prepare_virtual_display(const config::video_t &video_config, const rtsp_stream::launch_session_t &session);
+
+  /**
+   * @brief Get the virtual display's capture selector, if one is up.
+   * @return The selector, or an empty optional.
+   */
+  [[nodiscard]] std::optional<std::string> virtual_display_name();
+
+  /**
+   * @brief Check whether a virtual display is waiting until it's safe to remove it (the session is locked or
+   *        the displays are asleep). Nothing may wake the displays meanwhile.
+   * @return True while its removal is pending.
+   */
+  [[nodiscard]] bool virtual_display_removal_pending();
+
+  /**
+   * @brief Environment for app commands describing the virtual display, if one is up.
+   *
+   * SUNSHINE_VIRTUAL_DISPLAY_ID is its display id. On macOS, SUNSHINE_VIRTUAL_DISPLAY_INDEX is its index with the
+   * main display first and the other displays in CoreGraphics' order, which is how Wine numbers monitors.
+   *
+   * @return Variable names and values; empty without a virtual display.
+   */
+  [[nodiscard]] std::vector<std::pair<std::string, std::string>> virtual_display_environment();
 
   /**
    * @brief Configure the display device using the provided configuration.
@@ -183,6 +275,11 @@ namespace display_device {
 #ifdef SUNSHINE_TESTS
   class SettingsManagerInterface;
   class SettingsPersistenceInterface;
+  /**
+   * @brief Replace the virtual display.
+   * @param virtual_display Used by later virtual display calls; nullptr acts as an unsupported platform.
+   */
+  void test_install_virtual_display(std::unique_ptr<virtual_display_t> virtual_display);
 
   /**
    * @brief Create in-memory persistence that records whether settings are still stored.

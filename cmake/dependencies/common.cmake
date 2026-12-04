@@ -41,6 +41,11 @@ add_subdirectory("${CMAKE_SOURCE_DIR}/third-party/lizardbyte-common")
 # libdisplaydevice
 CPMGetPackage(libdisplaydevice)
 
+# libvirtualdisplay, for the macOS virtual display
+if(APPLE)
+    CPMGetPackage(libvirtualdisplay)
+endif()
+
 if(SUNSHINE_ENABLE_TRAY)
     if(SUNSHINE_USE_STATIC_QT)
         set(_sunshine_find_library_suffixes "${CMAKE_FIND_LIBRARY_SUFFIXES}")

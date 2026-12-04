@@ -587,9 +587,15 @@ namespace platf {
       return nullptr;
     }
 
-    BOOST_LOG(debug) << "Waking display for capture selector ["sv << display_name << ']';
-    if (!display_device::wake_display(display_name, 1s)) {
-      BOOST_LOG(debug) << "Display wake attempt did not expose the requested display ["sv << display_name << ']';
+    // Waking the displays while a virtual display waits for removal (Mac locked) would make WindowServer
+    // process the deferred hotplug, which has wedged it until a forced restart.
+    if (display_device::virtual_display_removal_pending()) {
+      BOOST_LOG(debug) << "Not waking displays: a virtual display is waiting for the Mac to unlock"sv;
+    } else {
+      BOOST_LOG(debug) << "Waking display for capture selector ["sv << display_name << ']';
+      if (!display_device::wake_display(display_name, 1s)) {
+        BOOST_LOG(debug) << "Display wake attempt did not expose the requested display ["sv << display_name << ']';
+      }
     }
 
     auto display_power_guard = display_device::keep_display_awake("Sunshine display capture");

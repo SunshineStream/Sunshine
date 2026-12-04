@@ -92,7 +92,20 @@ const config = ref(props.config)
         :config="config"
     />
 
+    <PlatformLayout :platform="platform">
+      <template #macos>
+        <!-- Virtual Display -->
+        <Checkbox class="mb-3"
+                  id="virtual_display"
+                  locale-prefix="config"
+                  v-model="config.virtual_display"
+                  default="false"
+        ></Checkbox>
+      </template>
+    </PlatformLayout>
+
     <DisplayOutputSelector
+      v-if="platform !== 'macos' || config.virtual_display !== 'enabled'"
       :platform="platform"
       :config="config"
     />

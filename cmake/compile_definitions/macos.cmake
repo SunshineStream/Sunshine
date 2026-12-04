@@ -26,6 +26,7 @@ if(NOT BOOST_USE_STATIC AND NOT CPM_BOOST_USED)
 endif()
 
 list(APPEND SUNSHINE_EXTERNAL_LIBRARIES
+        libvirtualdisplay::driver
         ${APP_KIT_LIBRARY}
         ${APP_SERVICES_LIBRARY}
         ${AUDIO_TOOLBOX_LIBRARY}
@@ -63,6 +64,8 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/macos/sc_capture.mm"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/sc_capture_loop.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/sc_capture_loop.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/macos/virtual_display.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/macos/virtual_display.mm"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/vt_encoder.h"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/vt_encoder.mm"
         "${tpcircularbuffer_SOURCE_DIR}/TPCircularBuffer.c"
