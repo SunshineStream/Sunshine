@@ -700,6 +700,15 @@ namespace platf {
    */
   struct vt_encode_device_t: encode_device_t {
     /**
+     * @brief Supply display HDR10 static metadata before initializing the encoder.
+     *
+     * @param metadata Static HDR10 display and light-level metadata.
+     */
+    virtual void set_hdr_metadata([[maybe_unused]] const SS_HDR_METADATA &metadata) {
+      // Default no-op for VideoToolbox backends that do not consume static HDR10 metadata.
+    }
+
+    /**
      * @brief Initialize the platform encoder for the client stream configuration.
      *
      * @param client_config Client stream configuration negotiated for this session.

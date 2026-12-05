@@ -5,9 +5,11 @@
 #pragma once
 
 // standard includes
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 // platform includes
@@ -77,6 +79,22 @@ namespace platf::vt {
    * @return Frame rate to set as `kVTCompressionPropertyKey_ExpectedFrameRate`.
    */
   int expected_frame_rate(CMVideoCodecType codec, int width, int height, int framerate);
+
+  /**
+   * @brief Encode Mastering Display Color Volume SEI payload (ISO/IEC 23008-2 D.2.28) in GBR big-endian layout.
+   *
+   * @param metadata Static HDR metadata from the captured display (primaries in RGB order).
+   * @return 24-byte big-endian payload suitable for `kVTCompressionPropertyKey_MasteringDisplayColorVolume`.
+   */
+  std::array<std::uint8_t, 24> encode_mastering_display_color_volume(const SS_HDR_METADATA &metadata);
+
+  /**
+   * @brief Encode Content Light Level Info SEI payload in big-endian layout when non-zero.
+   *
+   * @param metadata Static HDR metadata from the captured display.
+   * @return 4-byte big-endian payload for `kVTCompressionPropertyKey_ContentLightLevelInfo`, or `std::nullopt` when both light levels are zero.
+   */
+  std::optional<std::array<std::uint8_t, 4>> encode_content_light_level_info(const SS_HDR_METADATA &metadata);
 
   /**
    * @brief Create a native VideoToolbox encode device bound to the capture display.
