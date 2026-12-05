@@ -389,7 +389,13 @@ namespace pipewire {
           d.queue_buffer(d.stream, buffer);
         } else {
           // A read may still be in flight: the producer does not get the buffer back
-          fail_stream();
+          try {
+            fail_stream();
+          } catch (const std::exception &e) {
+            BOOST_LOG(error) << "[pipewire] Standard exception caught in ~buffer_hold_t: "sv << e.what();
+          } catch (...) {
+            BOOST_LOG(error) << "[pipewire] Unknown exception caught in ~buffer_hold_t"sv;
+          }
         }
       }
       pw_thread_loop_unlock(d.loop);
