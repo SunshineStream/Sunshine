@@ -83,9 +83,10 @@ if(CUDA_FOUND)
 endif()
 
 # libdrm headers are required for DRM (KMS), Wayland, Vulkan, and PipeWire
-# (KWin, Portal). The library itself is linked for DRM (KMS) and for Wayland,
+# (KWin, Portal). The library itself is linked for DRM (KMS), for Wayland,
 # where capture queries the render node's PCI identity to choose between
-# zero-copy VRAM and the RAM bridge.
+# zero-copy VRAM and the RAM bridge, and for PipeWire, where capture uses
+# DRM syncobjs for explicit sync.
 if(${SUNSHINE_ENABLE_DRM} OR ${SUNSHINE_ENABLE_WAYLAND} OR ${SUNSHINE_ENABLE_VULKAN}
    OR ${SUNSHINE_ENABLE_KWIN} OR ${SUNSHINE_ENABLE_PORTAL})
     find_package(LIBDRM REQUIRED)
@@ -94,7 +95,8 @@ else()
 endif()
 if(LIBDRM_FOUND)
     include_directories(SYSTEM ${LIBDRM_INCLUDE_DIRS})
-    if(${SUNSHINE_ENABLE_DRM} OR ${SUNSHINE_ENABLE_WAYLAND})
+    if(${SUNSHINE_ENABLE_DRM} OR ${SUNSHINE_ENABLE_WAYLAND}
+       OR ${SUNSHINE_ENABLE_KWIN} OR ${SUNSHINE_ENABLE_PORTAL})
         list(APPEND PLATFORM_LIBRARIES ${LIBDRM_LIBRARIES})
     endif()
     if(${SUNSHINE_ENABLE_DRM})
