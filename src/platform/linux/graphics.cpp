@@ -1436,11 +1436,11 @@ namespace egl {
     }
 
     // Preferred: hand over a fence, so that the producer waits for our GPU work on its side
-    if (const int fence_fd = ops.export_fence(); fence_fd >= 0) {
-      read_sync->add_read_fence(fence_fd);
+    if (const int fence_fd = ops.export_fence(); fence_fd >= 0 && read_sync->add_read_fence(fence_fd)) {
       return;
     }
 
+    // Nothing can wait for the reads later, so they are finished before the image is released
     ops.finish();
   }
 

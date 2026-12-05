@@ -412,6 +412,7 @@ namespace {
         },
         .wait_fence = [this](int fence_fd) {
           waited_fences.push_back(fence_fd);
+          return fence_signals;
         },
       };
     }
@@ -431,6 +432,7 @@ namespace {
     bool acquired = true;  ///< Result of waiting for an acquire point.
     bool attach = true;  ///< Whether a fence can be attached to a release point.
     bool merge = true;  ///< Whether two fences can be merged.
+    bool fence_signals = true;  ///< Whether a fence that is waited for signals in time.
 
     std::vector<int> imported;  ///< Syncobj fds imported so far.
     std::vector<uint32_t> destroyed;  ///< Handles destroyed so far.
@@ -542,9 +544,10 @@ namespace {
      *
      * @param frame Frame to capture.
      * @param img Receives the captured image.
+     * @param deadline Time the snapshot may take. Generous by default, since the frame is already there.
      * @return Status reported to the capture loop.
      */
-    platf::capture_e snapshot_frame(frame_buffer_t &frame, std::shared_ptr<platf::img_t> &img) {
+    platf::capture_e snapshot_frame(frame_buffer_t &frame, std::shared_ptr<platf::img_t> &img, std::chrono::milliseconds deadline = 1s) {
       pipewire::pipewire_t::set_current_dmabuf(stream.data, &frame.pw);
       pipewire.set_frame_ready(true);
       return snapshot(
@@ -553,7 +556,7 @@ namespace {
           return true;
         },
         img,
-        1s,
+        deadline,
         false
       );
     }
@@ -962,23 +965,45 @@ TEST_F(PipeWireExplicitSyncTest, HoldWaitsForTheProducerAndSignalsTheReleasePoin
   EXPECT_EQ(stream.queued, (std::vector {&frame.pw}));
 }
 
-TEST_F(PipeWireExplicitSyncTest, HoldWithoutSyncobjHandlesLeavesTheTimelineToTheProducer) {
+TEST_F(PipeWireExplicitSyncTest, HoldWithoutSyncobjHandlesIsNotReadable) {
   sync_stream_t stream;
   stream.import_acquire = false;
   stream.import_release = false;
   frame_buffer_t frame {-1};
+  const int fence = open_fence();
+  ASSERT_GE(fence, 0);
   {
     pipewire::buffer_hold_t hold {stream.data, &frame.pw, frame.find_timeline()};
     // Without a release handle the promise to signal the release point cannot be made, which is logged once.
     EXPECT_NE(frame.timeline.flags & SPA_META_SYNC_TIMELINE_UNSCHEDULED_RELEASE, 0U);
     EXPECT_TRUE(stream.data.sync.import_warned);
-    // Without an acquire handle there is nothing to wait on.
-    EXPECT_TRUE(hold.wait_acquire(5ms));
+    // The buffer can neither be waited for nor handed back properly, so it must not be read.
+    EXPECT_FALSE(hold.wait_acquire(5ms));
     EXPECT_TRUE(stream.waited.empty());
+    // Nothing could wait for a read later: its consumer has to finish it.
+    EXPECT_FALSE(hold.add_read_fence(fence));
+    EXPECT_FALSE(is_open(fence));
   }
 
   EXPECT_TRUE(stream.signalled.empty());
+  EXPECT_TRUE(stream.attached.empty());
   EXPECT_TRUE(stream.destroyed.empty());
+  EXPECT_EQ(stream.queued, (std::vector {&frame.pw}));
+}
+
+TEST_F(PipeWireExplicitSyncTest, HoldWithoutAcquireHandleIsNotReadableButStillReleased) {
+  sync_stream_t stream;
+  stream.import_acquire = false;
+  frame_buffer_t frame {-1};
+  {
+    pipewire::buffer_hold_t hold {stream.data, &frame.pw, frame.find_timeline()};
+    EXPECT_TRUE(stream.data.sync.import_warned);
+    EXPECT_FALSE(hold.wait_acquire(5ms));
+    EXPECT_TRUE(stream.waited.empty());
+  }
+
+  // The release point was promised, so it is signalled for the unread buffer.
+  EXPECT_EQ(stream.signalled, (std::vector<std::pair<uint32_t, uint64_t>> {{handle_of(RELEASE_FD), RELEASE_POINT}}));
   EXPECT_EQ(stream.queued, (std::vector {&frame.pw}));
 }
 
@@ -989,7 +1014,7 @@ TEST_F(PipeWireExplicitSyncTest, ReadFenceIsAttachedToTheReleasePoint) {
   ASSERT_GE(fence, 0);
   {
     pipewire::buffer_hold_t hold {stream.data, &frame.pw, frame.find_timeline()};
-    hold.add_read_fence(fence);
+    EXPECT_TRUE(hold.add_read_fence(fence));
     EXPECT_TRUE(is_open(fence));
   }
 
@@ -1010,8 +1035,8 @@ TEST_F(PipeWireExplicitSyncTest, ReadFencesOfSeveralConsumersAreMerged) {
   ASSERT_GE(second, 0);
   {
     pipewire::buffer_hold_t hold {stream.data, &frame.pw, frame.find_timeline()};
-    hold.add_read_fence(first);
-    hold.add_read_fence(second);
+    EXPECT_TRUE(hold.add_read_fence(first));
+    EXPECT_TRUE(hold.add_read_fence(second));
     EXPECT_EQ(stream.merged, (std::vector<std::pair<int, int>> {{first, second}}));
     // Only the merged fence is kept.
     EXPECT_FALSE(is_open(first));
@@ -1025,7 +1050,7 @@ TEST_F(PipeWireExplicitSyncTest, ReadFencesOfSeveralConsumersAreMerged) {
   EXPECT_FALSE(is_open(merged));
 }
 
-TEST_F(PipeWireExplicitSyncTest, ReadFenceThatCannotBeMergedIsWaitedFor) {
+TEST_F(PipeWireExplicitSyncTest, ReadFenceThatCannotBeMergedIsLeftToItsConsumer) {
   sync_stream_t stream;
   stream.merge = false;
   frame_buffer_t frame {-1};
@@ -1035,9 +1060,10 @@ TEST_F(PipeWireExplicitSyncTest, ReadFenceThatCannotBeMergedIsWaitedFor) {
   ASSERT_GE(second, 0);
   {
     pipewire::buffer_hold_t hold {stream.data, &frame.pw, frame.find_timeline()};
-    hold.add_read_fence(first);
-    hold.add_read_fence(second);
-    EXPECT_EQ(stream.waited_fences, (std::vector {second}));
+    EXPECT_TRUE(hold.add_read_fence(first));
+    // The second read cannot be tracked, so its consumer is told to finish it. No bounded wait stands in for that.
+    EXPECT_FALSE(hold.add_read_fence(second));
+    EXPECT_TRUE(stream.waited_fences.empty());
     EXPECT_TRUE(is_open(first));
     EXPECT_FALSE(is_open(second));
   }
@@ -1054,12 +1080,35 @@ TEST_F(PipeWireExplicitSyncTest, ReleaseWaitsForAFenceThatCannotBeAttached) {
   ASSERT_GE(fence, 0);
   {
     pipewire::buffer_hold_t hold {stream.data, &frame.pw, frame.find_timeline()};
-    hold.add_read_fence(fence);
+    EXPECT_TRUE(hold.add_read_fence(fence));
   }
 
   // The read is finished on the CPU before the producer is told that the buffer is free.
   EXPECT_EQ(stream.waited_fences, (std::vector {fence}));
   EXPECT_EQ(stream.signalled, (std::vector<std::pair<uint32_t, uint64_t>> {{handle_of(RELEASE_FD), RELEASE_POINT}}));
+  EXPECT_EQ(stream.queued, (std::vector {&frame.pw}));
+  EXPECT_FALSE(is_open(fence));
+}
+
+TEST_F(PipeWireExplicitSyncTest, BufferWithAPendingReadIsWithheldAndTheStreamRestarted) {
+  sync_stream_t stream;
+  stream.data.shared = std::make_shared<pipewire::shared_state_t>();
+  stream.attach = false;
+  stream.fence_signals = false;
+  frame_buffer_t frame {-1};
+  const int fence = open_fence();
+  ASSERT_GE(fence, 0);
+  {
+    pipewire::buffer_hold_t hold {stream.data, &frame.pw, frame.find_timeline()};
+    EXPECT_TRUE(hold.add_read_fence(fence));
+  }
+
+  // The read may still be in flight and the producer cannot wait for it: it must not get the buffer back.
+  EXPECT_EQ(stream.waited_fences, (std::vector {fence}));
+  EXPECT_TRUE(stream.signalled.empty());
+  EXPECT_TRUE(stream.queued.empty());
+  // The capture loop rebuilds the stream instead.
+  EXPECT_TRUE(stream.data.shared->stream_dead.load());
   EXPECT_FALSE(is_open(fence));
 }
 
@@ -1288,7 +1337,7 @@ TEST_F(PipeWireExplicitSyncTest, SyncobjOperationsWorkOnARealDevice) {
   ASSERT_EQ(merged, -1);
   #endif
   const int fence = merged >= 0 ? merged : first_fence;
-  ops.wait_fence(fence);
+  EXPECT_TRUE(ops.wait_fence(fence));
 
   // A point with a fence attached is reached when the fence signals.
   EXPECT_FALSE(ops.wait(timeline, 2, 1ms));
@@ -1329,6 +1378,26 @@ TEST_F(PipeWireExplicitSyncTest, NegotiationDropsThePendingFrame) {
   EXPECT_EQ(stream.queued, (std::vector {&frame.pw}));
 }
 
+TEST_F(PipeWireExplicitSyncTest, PendingReadOfARemovedBufferDoesNotRestartTheStream) {
+  sync_stream_t stream;
+  stream.data.shared = std::make_shared<pipewire::shared_state_t>();
+  stream.attach = false;
+  stream.fence_signals = false;
+  frame_buffer_t frame {-1};
+  const int fence = open_fence();
+  ASSERT_GE(fence, 0);
+  auto hold = std::make_shared<pipewire::buffer_hold_t>(stream.data, &frame.pw, frame.find_timeline());
+  EXPECT_TRUE(hold->add_read_fence(fence));
+
+  pipewire::pipewire_t::invalidate_buffers(stream.data);
+  hold.reset();
+
+  // The producer cannot reuse a buffer that no longer exists, so there is nothing to protect.
+  EXPECT_TRUE(stream.queued.empty());
+  EXPECT_FALSE(stream.data.shared->stream_dead.load());
+  EXPECT_FALSE(is_open(fence));
+}
+
 TEST_F(PipeWireExplicitSyncTest, SnapshotKeepsTheBufferUntilTheImageIsDropped) {
   const int plane_fd = open_fence();
   ASSERT_GE(plane_fd, 0);
@@ -1355,7 +1424,7 @@ TEST_F(PipeWireExplicitSyncTest, SnapshotKeepsTheBufferUntilTheImageIsDropped) {
   close(plane_fd);
 }
 
-TEST_F(PipeWireExplicitSyncTest, SnapshotUsesAFrameWhoseAcquirePointDoesNotSignal) {
+TEST_F(PipeWireExplicitSyncTest, SnapshotDropsAFrameWhoseAcquirePointDoesNotSignal) {
   const int plane_fd = open_fence();
   ASSERT_GE(plane_fd, 0);
   {
@@ -1364,16 +1433,32 @@ TEST_F(PipeWireExplicitSyncTest, SnapshotUsesAFrameWhoseAcquirePointDoesNotSigna
     frame_buffer_t frame {plane_fd};
     std::shared_ptr<platf::img_t> img;
 
-    // A producer that never signals must not stall the stream: the frame is handed out as it is.
-    ASSERT_EQ(display->snapshot_frame(frame, img), platf::capture_e::ok);
+    // The producer may still be writing the frame: it is not handed out.
+    EXPECT_EQ(display->snapshot_frame(frame, img, 20ms), platf::capture_e::timeout);
     EXPECT_EQ(display->stream.waited.size(), 1U);
-    EXPECT_EQ(img.get(), display->pooled.get());
-    EXPECT_TRUE(display->stream.queued.empty());
 
-    // Its buffer is still kept until the image is dropped.
-    img.reset();
+    // The frame is given back unread.
     EXPECT_EQ(display->stream.queued, (std::vector {&frame.pw}));
-    pipewire::pipewire_t::close_img_fds(static_cast<egl::img_descriptor_t *>(display->pooled.get()));
+    EXPECT_EQ(static_cast<egl::img_descriptor_t *>(display->pooled.get())->sd.fds[0], -1);
+  }
+  close(plane_fd);
+}
+
+TEST_F(PipeWireExplicitSyncTest, SnapshotDropsAFrameWhoseSyncobjsCannotBeImported) {
+  const int plane_fd = open_fence();
+  ASSERT_GE(plane_fd, 0);
+  for (const bool acquire_fails : {true, false}) {
+    auto display = std::make_shared<sync_display_t>();
+    display->stream.import_acquire = !acquire_fails;
+    display->stream.import_release = acquire_fails;
+    frame_buffer_t frame {plane_fd};
+    std::shared_ptr<platf::img_t> img;
+
+    // Without either syncobj the frame can neither be waited for nor handed back properly.
+    EXPECT_EQ(display->snapshot_frame(frame, img, 20ms), platf::capture_e::timeout);
+    EXPECT_TRUE(display->stream.waited.empty());
+    EXPECT_EQ(display->stream.queued, (std::vector {&frame.pw}));
+    EXPECT_EQ(static_cast<egl::img_descriptor_t *>(display->pooled.get())->sd.fds[0], -1);
   }
   close(plane_fd);
 }
@@ -1406,10 +1491,12 @@ TEST(PipeWireReadSyncTest, ReadsAreReportedWithAFenceOrFinished) {
    * @brief Read sync that records the fences it receives.
    */
   struct recorder_t: egl::read_sync_t {
-    void add_read_fence(int fence_fd) override {
+    bool add_read_fence(int fence_fd) override {
       fences.push_back(fence_fd);
+      return accepts;
     }
 
+    bool accepts = true;  ///< Whether the fences are taken over.
     std::vector<int> fences;  ///< Fences received so far.
   };
 
@@ -1439,10 +1526,16 @@ TEST(PipeWireReadSyncTest, ReadsAreReportedWithAFenceOrFinished) {
   EXPECT_EQ(recorder->fences, (std::vector {42}));
   EXPECT_EQ(finished, 0);
 
+  // A fence the backend cannot wait for does not replace finishing the reads.
+  recorder->accepts = false;
+  egl::finish_reads(img, ops);
+  EXPECT_EQ(recorder->fences.size(), 2U);
+  EXPECT_EQ(finished, 1);
+
   // Without a fence to hand over, the reads are finished before the image is released.
   fence_fd = -1;
   egl::finish_reads(img, ops);
-  EXPECT_EQ(recorder->fences.size(), 1U);
-  EXPECT_EQ(finished, 1);
+  EXPECT_EQ(recorder->fences.size(), 2U);
+  EXPECT_EQ(finished, 2);
 }
 #endif

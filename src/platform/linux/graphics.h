@@ -627,8 +627,10 @@ namespace egl {
      * @brief Report a pending GPU read of the image's DMA-BUF.
      *
      * @param fence_fd sync_file descriptor that signals when the read has completed. Ownership is transferred.
+     * @return True when the backend waits for the fence. False when it cannot, in which case the
+     *         caller has to finish the read before it returns.
      */
-    virtual void add_read_fence(int fence_fd) = 0;
+    virtual bool add_read_fence(int fence_fd) = 0;
   };
 
   // Allow cursor and the underlying image to be kept together
@@ -684,8 +686,8 @@ namespace egl {
   /**
    * @brief Report the GPU reads of a captured DMA-BUF image to its capture backend, if the image requires it.
    *
-   * A fence for the pending work is handed to the backend when one can be exported. Otherwise
-   * the reads are finished before returning.
+   * A fence for the pending work is handed to the backend when one can be exported and the
+   * backend can wait for it. Otherwise the reads are finished before returning.
    *
    * @param img Image whose DMA-BUF was sampled.
    * @param ops Steps of reporting the reads.
