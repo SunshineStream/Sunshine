@@ -1776,12 +1776,15 @@ namespace cuda {
         return platf::capture_e::ok;
       }
 
-      // Reinitialize the capture session.
       /**
-       * @brief Reinitialize NvFBC capture after a recoverable failure.
+       * @brief Create the NvFBC session for the current cursor visibility.
        *
-       * @param cursor Cursor image or visibility state to composite.
-       * @return Reinit status.
+       * With the cursor hidden, keep push mode and direct capture enabled so NvFBC
+       * can attach to a fullscreen application after startup. The driver supplies
+       * desktop frames on damage events while direct capture is inactive.
+       *
+       * @param cursor Whether to composite the mouse cursor into captured frames.
+       * @return Capture status for session creation.
        */
       platf::capture_e reinit(bool cursor) {
         if (handle.stop()) {
