@@ -9,8 +9,10 @@
   #include "../../../tests_common.h"
 
   // standard includes
+  #include <algorithm>
   #include <array>
   #include <chrono>
+  #include <cstddef>
   #include <cstdint>
   #include <vector>
 
@@ -25,6 +27,7 @@ namespace {
   constexpr auto fps_119_88 = 8'341'666ns;  ///< Frame interval of a 119.88 fps stream.
   constexpr auto hz_119_88 = 8'341'675ns;  ///< Refresh interval of a 1920x1080 119.88 Hz mode.
   constexpr auto hz_240 = 4'166'666ns;  ///< Refresh interval of a 240 Hz mode.
+  constexpr bool new_frames_only = true;  ///< Construct a pacer that captures only new frames.
 
   /**
    * @brief Whether a pacer decision captures a frame.
@@ -33,7 +36,7 @@ namespace {
    * @return True for a new frame or a repeat.
    */
   bool captured(platf::kms::vblank_capture_e action) {
-    return action != platf::kms::vblank_capture_e::none;
+    return action == platf::kms::vblank_capture_e::new_frame || action == platf::kms::vblank_capture_e::repeat;
   }
 
   /**
@@ -241,6 +244,87 @@ TEST(KmsVblankTest, TellsNewFramesFromRepeats) {
   EXPECT_EQ(pacer.on_vblank({2, 0}, start + hz_119_88 * 3), repeat);
 }
 
+TEST(KmsVblankNewFramesTest, CapturesEveryNewFrameAtMatchingRates) {
+  platf::kms::vblank_pacer_t pacer {fps_119_88, hz_119_88, new_frames_only};
+  EXPECT_EQ(run(pacer, hz_119_88, 100, 1).size(), 100);
+}
+
+TEST(KmsVblankNewFramesTest, SkipsVblanksWithoutNewFrame) {
+  platf::kms::vblank_pacer_t pacer {fps_119_88, hz_119_88, new_frames_only};
+  const auto captures = run(pacer, hz_119_88, 100, 2);
+  ASSERT_EQ(captures.size(), 50);
+  for (std::size_t i = 0; i < captures.size(); ++i) {
+    EXPECT_EQ(captures[i], static_cast<int>(i) * 2);
+  }
+}
+
+TEST(KmsVblankNewFramesTest, StaysAtStreamRateOnDoubleRateDisplay) {
+  platf::kms::vblank_pacer_t pacer {fps_120, hz_240, new_frames_only};
+  const auto captures = run(pacer, hz_240, 100, 1);
+  ASSERT_EQ(captures.size(), 50);
+  for (std::size_t i = 1; i < captures.size(); ++i) {
+    EXPECT_EQ(captures[i] - captures[i - 1], 2);
+  }
+}
+
+TEST(KmsVblankNewFramesTest, StaysAtStreamRateOnSlightlyFasterDisplay) {
+  platf::kms::vblank_pacer_t pacer {fps_119_88, fps_120, new_frames_only};
+  constexpr int vblanks = 3000;
+  const auto captures = run(pacer, fps_120, vblanks, 1);
+  const auto allowed = (fps_120 * (vblanks - 1)) / fps_119_88 + 1;
+  EXPECT_LE(static_cast<std::int64_t>(captures.size()), allowed);
+  EXPECT_GE(static_cast<std::int64_t>(captures.size()), allowed - 1);
+}
+
+TEST(KmsVblankNewFramesTest, NewFrameInClosedSlotWaitsForNextVblank) {
+  platf::kms::vblank_pacer_t pacer {fps_120, hz_240, new_frames_only};
+  EXPECT_TRUE(captured(pacer.on_vblank({1, 0}, start)));
+  EXPECT_FALSE(captured(pacer.on_vblank({2, 0}, start + hz_240)));
+  EXPECT_EQ(pacer.on_vblank({2, 0}, start + hz_240 * 2), platf::kms::vblank_capture_e::new_frame);
+}
+
+TEST(KmsVblankNewFramesTest, ReportsIdleTimeoutEveryFourRefreshesOfStaticScreen) {
+  using enum platf::kms::vblank_capture_e;
+  platf::kms::vblank_pacer_t pacer {fps_119_88, hz_119_88, new_frames_only};
+  EXPECT_EQ(pacer.on_vblank({1, 0}, start), new_frame);
+  std::vector<int> idle_timeouts;
+  for (int i = 1; i <= 12; ++i) {
+    const auto action = pacer.on_vblank({1, 0}, start + hz_119_88 * i);
+    EXPECT_FALSE(captured(action));
+    if (action == idle_timeout) {
+      idle_timeouts.push_back(i);
+    }
+  }
+  EXPECT_EQ(idle_timeouts, (std::vector<int> {4, 8, 12}));
+}
+
+TEST(KmsVblankNewFramesTest, CapturesNewFrameRightAfterIdleTimeout) {
+  using enum platf::kms::vblank_capture_e;
+  platf::kms::vblank_pacer_t pacer {fps_119_88, hz_119_88, new_frames_only};
+  pacer.on_vblank({1, 0}, start);
+  for (int i = 1; i <= 4; ++i) {
+    pacer.on_vblank({1, 0}, start + hz_119_88 * i);
+  }
+  EXPECT_EQ(pacer.on_vblank({2, 0}, start + hz_119_88 * 5), new_frame);
+  EXPECT_EQ(pacer.last_gap(), 5);
+}
+
+TEST(KmsVblankNewFramesTest, ReportsGapsInRefreshes) {
+  platf::kms::vblank_pacer_t pacer {fps_119_88, hz_119_88, new_frames_only};
+  const std::vector<int> new_frames {0, 1, 3, 6, 9};
+  std::vector<int> gaps;
+  std::uint32_t fb_id = 0;
+  for (int i = 0; i < 10; ++i) {
+    if (std::ranges::find(new_frames, i) != new_frames.end()) {
+      ++fb_id;
+    }
+    if (captured(pacer.on_vblank({fb_id, 0}, start + hz_119_88 * i))) {
+      gaps.push_back(pacer.last_gap());
+    }
+  }
+  EXPECT_EQ(gaps, (std::vector<int> {0, 1, 2, 3, 3}));
+}
+
 TEST(KmsVblankFallbackTest, SingleFailureKeepsVblank) {
   platf::kms::vblank_fallback_t fallback {1s, 60s};
   EXPECT_EQ(fallback.fail(start), 0);
@@ -277,6 +361,16 @@ TEST(KmsVblankStatsTest, DueOncePerInterval) {
   stats.reset(start + 20s);
   EXPECT_EQ(stats.new_frames, 0);
   EXPECT_FALSE(stats.due(start + 39s, 20s));
+}
+
+TEST(KmsVblankStatsTest, CountsGapsUpToFourRefreshes) {
+  platf::kms::vblank_stats_t stats;
+  for (const int gap : {0, 1, 2, 3, 4, 7}) {
+    stats.add_gap(gap);
+  }
+  EXPECT_EQ(stats.gaps, (std::array<int, 4> {1, 1, 1, 2}));
+  stats.reset(start);
+  EXPECT_EQ(stats.gaps, (std::array<int, 4> {}));
 }
 
 #endif

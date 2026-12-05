@@ -776,7 +776,7 @@ namespace config {
 
     {},  // capture
     false,  // fp16_sdr_gamma_encoded
-    false,  // kms_vblank_capture
+    video_t::kms_vblank_capture_e::disabled,  // kms_vblank_capture
     {},  // encoder
     {},  // adapter_name
     {},  // output_name
@@ -1325,6 +1325,24 @@ namespace config {
   }
 
   /**
+   * @brief Parse the KMS vblank capture mode from configuration text.
+   *
+   * @param value Configuration text: `new_frames`, or a boolean form selecting `enabled` or `disabled`.
+   * @return Parsed capture mode.
+   */
+  video_t::kms_vblank_capture_e kms_vblank_capture_from_view(const std::string_view value) {
+    std::string mode {value};
+    std::ranges::transform(mode, std::begin(mode), [](unsigned char ch) {
+      return (char) std::tolower(ch);
+    });
+
+    if (mode == "new_frames"sv) {
+      return video_t::kms_vblank_capture_e::new_frames;
+    }
+    return to_bool(mode) ? video_t::kms_vblank_capture_e::enabled : video_t::kms_vblank_capture_e::disabled;
+  }
+
+  /**
    * @brief Consume a boolean setting from the parsed configuration map.
    *
    * @param vars Parsed configuration entries; consumed keys are erased.
@@ -1770,7 +1788,7 @@ namespace config {
 
     string_f(vars, "capture", video.capture);
     bool_f(vars, "fp16_sdr_gamma_encoded", video.fp16_sdr_gamma_encoded);
-    bool_f(vars, "kms_vblank_capture", video.kms_vblank_capture);
+    generic_f(vars, "kms_vblank_capture", video.kms_vblank_capture, kms_vblank_capture_from_view);
     string_f(vars, "encoder", video.encoder);
     string_f(vars, "adapter_name", video.adapter_name);
     string_f(vars, "output_name", video.output_name);

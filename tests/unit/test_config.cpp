@@ -68,7 +68,7 @@ TEST(ConfigDefaultsTest, TreatsFp16SdrCapturesAsLinear) {
 }
 
 TEST(ConfigDefaultsTest, PacesKmsCaptureOnTimer) {
-  EXPECT_FALSE(config::video.kms_vblank_capture);
+  EXPECT_EQ(config::video.kms_vblank_capture, config::video_t::kms_vblank_capture_e::disabled);
 }
 
 TEST(ConfigDefaultsTest, PreservesAmdEncoderNumericDefaults) {
@@ -225,7 +225,7 @@ TEST_F(ConfigPersistenceTest, ParsesFp16SdrGammaEncodedOption) {
 }
 
 /**
- * @brief Verify the KMS vblank capture option parses enabled and disabled values.
+ * @brief Verify the KMS vblank capture option parses its modes and boolean forms.
  */
 TEST_F(ConfigPersistenceTest, ParsesKmsVblankCaptureOption) {
   const auto original_video = config::video;
@@ -236,11 +236,19 @@ TEST_F(ConfigPersistenceTest, ParsesKmsVblankCaptureOption) {
   ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
   config::stream.file_apps = apps_file.string();
 
-  config::apply_config_for_test("kms_vblank_capture = enabled\n");
-  EXPECT_TRUE(config::video.kms_vblank_capture);
-
-  config::apply_config_for_test("kms_vblank_capture = disabled\n");
-  EXPECT_FALSE(config::video.kms_vblank_capture);
+  using enum config::video_t::kms_vblank_capture_e;
+  constexpr std::array cases {
+    std::pair {"disabled"sv, disabled},
+    std::pair {"false"sv, disabled},
+    std::pair {"enabled"sv, enabled},
+    std::pair {"On"sv, enabled},
+    std::pair {"new_frames"sv, new_frames},
+    std::pair {"NEW_FRAMES"sv, new_frames},
+  };
+  for (const auto &[setting, expected] : cases) {
+    config::apply_config_for_test(std::string {"kms_vblank_capture = "} + std::string {setting} + "\n");
+    EXPECT_EQ(config::video.kms_vblank_capture, expected) << setting;
+  }
 }
 
 /**

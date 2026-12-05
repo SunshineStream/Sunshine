@@ -5,6 +5,8 @@
 #pragma once
 
 // standard includes
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -70,6 +72,7 @@ namespace platf::kms {
     none,  ///< Do not capture at this vblank.
     new_frame,  ///< Capture a frame committed since the last capture.
     repeat,  ///< Capture the previous frame again to keep the stream cadence.
+    idle_timeout,  ///< Nothing new was shown for a while: report a capture timeout without capturing.
   };
 
   /**
@@ -222,6 +225,10 @@ namespace platf::kms {
    * capture into the wrong slot. Every slot gets exactly one capture: at its first vblank that shows a new
    * frame, or else at its last vblank, which repeats the previous frame. The stream keeps the cadence the
    * client asked for, while new frames are captured as soon as they are shown.
+   *
+   * When only new frames are captured, a slot without a new frame gets no capture, and a new frame is captured
+   * only once its slot is open and a full frame interval has passed since the previous capture, so the stream
+   * never exceeds the client's framerate. After four refreshes without a new frame the pacer reports an idle timeout.
    */
   class vblank_pacer_t {
   public:
@@ -230,11 +237,14 @@ namespace platf::kms {
      *
      * @param frame_interval Interval between frames requested by the client.
      * @param refresh_interval Refresh interval of the captured display mode.
+     * @param new_frames_only Capture only vblanks that show a new frame instead of repeating frames.
      */
-    vblank_pacer_t(std::chrono::nanoseconds frame_interval, std::chrono::nanoseconds refresh_interval):
+    vblank_pacer_t(std::chrono::nanoseconds frame_interval, std::chrono::nanoseconds refresh_interval, bool new_frames_only = false):
         frame_interval_ {frame_interval},
         refresh_interval_ {refresh_interval},
-        slack_ {refresh_interval / 2} {
+        slack_ {refresh_interval / 2},
+        idle_timeout_ {4 * refresh_interval},
+        new_frames_only_ {new_frames_only} {
     }
 
     /**
@@ -268,6 +278,10 @@ namespace platf::kms {
         return capture(vblank);
       }
 
+      if (new_frames_only_) {
+        return on_vblank_new_frames(vblank);
+      }
+
       if (vblank + slack_ < *next_slot_) {
         return vblank_capture_e::none;
       }
@@ -279,7 +293,36 @@ namespace platf::kms {
       return vblank_capture_e::none;
     }
 
+    /**
+     * @brief Refreshes between the last two captures.
+     *
+     * @return The gap in refresh intervals, or 0 before the second capture.
+     */
+    int last_gap() const {
+      return last_gap_;
+    }
+
   private:
+    /**
+     * @brief Decide at a vblank when only new frames are captured.
+     *
+     * @param vblank Time of the vblank.
+     * @return What to do at this vblank.
+     */
+    vblank_capture_e on_vblank_new_frames(std::chrono::steady_clock::time_point vblank) {
+      const bool open = vblank + slack_ >= *next_slot_ && vblank + slack_ >= *last_capture_ + frame_interval_;
+      if (dirty_ && open) {
+        return capture(vblank);
+      }
+
+      if (vblank - std::max(*last_capture_, idle_since_.value_or(*last_capture_)) + slack_ >= idle_timeout_) {
+        idle_since_ = vblank;
+        return vblank_capture_e::idle_timeout;
+      }
+
+      return vblank_capture_e::none;
+    }
+
     /**
      * @brief Consume the open slot for a capture at the given vblank.
      *
@@ -293,6 +336,7 @@ namespace platf::kms {
         *next_slot_ += frame_interval_;
       }
       const auto result = (dirty_ || !last_capture_) ? vblank_capture_e::new_frame : vblank_capture_e::repeat;
+      last_gap_ = last_capture_ ? static_cast<int>((vblank - *last_capture_ + slack_) / refresh_interval_) : 0;
       dirty_ = false;
       last_capture_ = vblank;
       return result;
@@ -301,6 +345,10 @@ namespace platf::kms {
     std::chrono::nanoseconds frame_interval_;  ///< Interval between frames requested by the client.
     std::chrono::nanoseconds refresh_interval_;  ///< Refresh interval of the captured display mode.
     std::chrono::nanoseconds slack_;  ///< Tolerance for vblank jitter around a slot.
+    std::chrono::nanoseconds idle_timeout_;  ///< Time without a new frame after which an idle timeout is reported.
+    bool new_frames_only_;  ///< Capture only vblanks that show a new frame.
+    std::optional<std::chrono::steady_clock::time_point> idle_since_;  ///< Vblank of the last idle timeout.
+    int last_gap_ = 0;  ///< Refreshes between the last two captures.
     std::optional<std::chrono::steady_clock::time_point> next_slot_;  ///< When the next capture slot opens.
     std::optional<plane_state_t> last_state_;  ///< Plane state seen at the previous vblank.
     std::optional<std::chrono::steady_clock::time_point> last_capture_;  ///< Vblank of the last capture.
@@ -386,6 +434,8 @@ namespace platf::kms {
     int timer = 0;  ///< Captures paced by the timer.
     int timeouts = 0;  ///< Vblank waits that failed or timed out.
     std::uint64_t missed = 0;  ///< Vblanks that passed between two waits without being waited for.
+    int idle_timeouts = 0;  ///< Capture timeouts reported while no new frame was shown.
+    std::array<int, 4> gaps {};  ///< Captures by refreshes since the previous one: 1, 2, 3, 4 or more.
     std::optional<std::chrono::steady_clock::time_point> since;  ///< Start of the current interval.
 
     /**
@@ -400,6 +450,17 @@ namespace platf::kms {
         since = now;
       }
       return now - *since >= interval;
+    }
+
+    /**
+     * @brief Count the gap before a capture.
+     *
+     * @param refreshes Refreshes since the previous capture, or 0 for the first capture.
+     */
+    void add_gap(int refreshes) {
+      if (refreshes > 0) {
+        ++gaps[std::min<std::size_t>(refreshes, gaps.size()) - 1];
+      }
     }
 
     /**

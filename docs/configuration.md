@@ -2485,8 +2485,25 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>Example</td>
         <td colspan="2">@code{}
-            kms_vblank_capture = enabled
+            kms_vblank_capture = new_frames
             @endcode</td>
+    </tr>
+    <tr>
+        <td rowspan="3">Choices</td>
+        <td>disabled</td>
+        <td>Capture on a timer at the client's framerate.</td>
+    </tr>
+    <tr>
+        <td>enabled</td>
+        <td>Capture once per frame interval at a vertical blank. When nothing new was shown during an interval,
+            the last frame is captured again, so the stream keeps the client's framerate.</td>
+    </tr>
+    <tr>
+        <td>new_frames</td>
+        <td>Capture only at vertical blanks that show a new frame, up to the client's framerate, so a client with a
+            variable refresh rate display can present frames at the pace they were rendered. When nothing new is
+            shown, the encoder repeats the last frame as set by [minimum_fps_target](#minimum_fps_target); set it
+            below the lowest framerate expected from the content, for example `20`.</td>
     </tr>
 </table>
 
