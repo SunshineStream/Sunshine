@@ -1713,58 +1713,258 @@ namespace video {
     }
   }
 
-  /**
-   * @brief Update the list of display names before or during a stream.
-   * @details This will attempt to keep `current_display_index` pointing at the same display.
-   * @param dev_type The encoder device type used for display lookup.
-   * @param display_names The list of display names to repopulate.
-   * @param current_display_index The current display index or -1 if not yet known.
-   */
-  void refresh_displays(platf::mem_type_e dev_type, std::vector<std::string> &display_names, int &current_display_index) {
-    // It is possible that the output name may be empty even if it wasn't before (device disconnected) or vice-versa
-    const auto output_name {display_device::map_output_name(config::video.output_name)};
+  namespace {
+    /**
+     * @brief Find the index of a non-empty display name in a list of enumerated displays.
+     * @param display_names Available capture display names.
+     * @param target Display name to locate.
+     * @return Zero-based index into `display_names`, or `std::nullopt` when absent or empty.
+     */
+    std::optional<int> find_display_index(const std::vector<std::string> &display_names, const std::string_view target) {
+      if (target.empty()) {
+        return std::nullopt;
+      }
+
+      for (int x = 0; x < display_names.size(); ++x) {
+        if (display_names[x] == target) {
+          return x;
+        }
+      }
+
+      return std::nullopt;
+    }
+
+    /**
+     * @brief Select the first matching display index from preferred and fallback names, defaulting to `0`.
+     * @param display_names Available capture display names.
+     * @param preferred Primary display name to search for first.
+     * @param fallback Optional secondary display name to search for if `preferred` is absent.
+     * @return Zero-based index into `display_names`.
+     */
+    int select_display_index(const std::vector<std::string> &display_names, const std::string_view preferred, const std::string_view fallback = {}) {
+      if (const auto idx = find_display_index(display_names, preferred); idx.has_value()) {
+        return *idx;
+      }
+      return find_display_index(display_names, fallback).value_or(0);
+    }
+
+    /**
+     * @brief Check whether the currently selected capture display matches the mapped configured output.
+     * @param display_names Available capture display names.
+     * @param display_index Zero-based index into `display_names`.
+     * @param output_name Active capture display name mapped from the configured target, if any.
+     * @return True when `output_name` is non-empty and matches `display_names[display_index]`.
+     */
+    bool is_configured_output_selected(
+      const std::vector<std::string> &display_names,
+      const int display_index,
+      const std::string_view output_name
+    ) {
+      return !output_name.empty() &&
+             display_index >= 0 &&
+             display_index < display_names.size() &&
+             display_names[display_index] == output_name;
+    }
+
+    /**
+     * @brief Reapply the active display configuration and refresh enumerated outputs when enabled.
+     * @tparam ReapplyFn Callable attempting to reapply the active display configuration and returning `bool`.
+     * @tparam EnumFn Callable returning currently active capture display names.
+     * @tparam MapFn Callable mapping the configured output to an active display name.
+     * @param reapply_on_display_loss True when automatic mid-stream reapply is enabled.
+     * @param reapply_display Callback attempting to reapply the active display configuration.
+     * @param enum_displays Callback returning currently active capture display names.
+     * @param map_configured_output Callback mapping the configured output to an active display name.
+     * @param display_names Output list updated only when re-enumeration produces at least one display.
+     * @param output_name Mapped output name refreshed after a successful re-enumeration.
+     * @return True if configuration was reapplied and a non-empty display list was enumerated.
+     */
+    template<typename ReapplyFn, typename EnumFn, typename MapFn>
+    bool try_reapply_displays(
+      const bool reapply_on_display_loss,
+      const ReapplyFn &reapply_display,
+      const EnumFn &enum_displays,
+      const MapFn &map_configured_output,
+      std::vector<std::string> &display_names,
+      std::string &output_name
+    ) {
+      if (!reapply_on_display_loss || !reapply_display()) {
+        return false;
+      }
+
+      auto reapplied_displays = enum_displays();
+      if (reapplied_displays.empty()) {
+        return false;
+      }
+
+      display_names = std::move(reapplied_displays);
+      output_name = map_configured_output();
+      return true;
+    }
+
+    /**
+     * @brief Resolve a previously followed configured target against the refreshed topology, reapplying on loss.
+     * @tparam ReapplyFn Callable attempting to reapply the active display configuration and returning `bool`.
+     * @tparam EnumFn Callable returning currently active capture display names.
+     * @tparam MapFn Callable mapping the configured output to an active display name.
+     * @param current_display_name Capture source name used before the topology refresh.
+     * @param display_names Refreshed display list, updated if reapply runs.
+     * @param output_name Mapped configured target name, updated if reapply runs.
+     * @param reapply_display Callback attempting to reapply the active display configuration.
+     * @param enum_displays Callback returning currently active capture display names.
+     * @param map_configured_output Callback mapping the configured output to an active display name.
+     * @return Selected zero-based display index into `display_names`.
+     */
+    template<typename ReapplyFn, typename EnumFn, typename MapFn>
+    int resolve_followed_configured_display(
+      const std::string_view current_display_name,
+      std::vector<std::string> &display_names,
+      std::string &output_name,
+      const ReapplyFn &reapply_display,
+      const EnumFn &enum_displays,
+      const MapFn &map_configured_output
+    ) {
+      if (const auto idx = find_display_index(display_names, output_name); idx.has_value()) {
+        return *idx;
+      }
+
+      BOOST_LOG(warning) << "Configured display is no longer active (previous active display ["sv << current_display_name << "])"sv;
+      if (try_reapply_displays(true, reapply_display, enum_displays, map_configured_output, display_names, output_name)) {
+        return select_display_index(display_names, output_name, current_display_name);
+      }
+
+      return select_display_index(display_names, current_display_name);
+    }
+  }  // namespace
+
+  void refresh_displays_with_callbacks(
+    std::vector<std::string> &display_names,
+    int &current_display_index,
+    bool &following_configured_display,
+    const bool reapply_on_display_loss,
+    const std::function<std::vector<std::string>()> &enum_displays,
+    const std::function<std::string()> &map_configured_output,
+    const std::function<bool()> &reapply_display
+  ) {
     std::string current_display_name;
 
     // If we have a current display index, let's start with that
     if (current_display_index >= 0 && current_display_index < display_names.size()) {
       current_display_name = display_names.at(current_display_index);
     }
+    const bool was_following_configured = !current_display_name.empty() && following_configured_display;
 
-    // Refresh the display names
+    // Refresh the display names before resolving the configured output against the new topology
     auto old_display_names = std::move(display_names);
-    display_names = platf::display_names(dev_type);
+    display_names = enum_displays();
+    // It is possible that the output name may be empty even if it wasn't before (device disconnected) or vice-versa
+    auto output_name {map_configured_output()};
 
-    // If we now have no displays, let's put the old display array back and fail
+    // If we now have no displays, try reapplying configuration if enabled before falling back to old list
     if (display_names.empty() && !old_display_names.empty()) {
-      BOOST_LOG(error) << "No displays were found after reenumeration!"sv;
-      display_names = std::move(old_display_names);
+      if (!try_reapply_displays(reapply_on_display_loss, reapply_display, enum_displays, map_configured_output, display_names, output_name)) {
+        BOOST_LOG(error) << "No displays were found after reenumeration!"sv;
+        display_names = std::move(old_display_names);
+        return;
+      }
+
+      current_display_index = select_display_index(display_names, output_name, current_display_name);
+      following_configured_display = was_following_configured || is_configured_output_selected(display_names, current_display_index, output_name);
       return;
-    } else if (display_names.empty()) {
+    }
+    if (display_names.empty()) {
       display_names.emplace_back(output_name);
     }
 
     // We now have a new display name list, so reset the index back to 0
     current_display_index = 0;
 
-    // If we had a name previously, let's try to find it in the new list
-    if (!current_display_name.empty()) {
-      for (int x = 0; x < display_names.size(); ++x) {
-        if (display_names[x] == current_display_name) {
-          current_display_index = x;
-          return;
-        }
-      }
-
-      // The old display was removed, so we'll start back at the first display again
-      BOOST_LOG(warning) << "Previous active display ["sv << current_display_name << "] is no longer present"sv;
-    } else {
-      for (int x = 0; x < display_names.size(); ++x) {
-        if (display_names[x] == output_name) {
-          current_display_index = x;
-          return;
-        }
-      }
+    if (current_display_name.empty()) {
+      current_display_index = select_display_index(display_names, output_name);
+      following_configured_display = is_configured_output_selected(display_names, current_display_index, output_name);
+      return;
     }
+
+    if (was_following_configured && reapply_on_display_loss) {
+      current_display_index = resolve_followed_configured_display(
+        current_display_name,
+        display_names,
+        output_name,
+        reapply_display,
+        enum_displays,
+        map_configured_output
+      );
+      following_configured_display = true;
+      return;
+    }
+
+    if (const auto idx = find_display_index(display_names, current_display_name); idx.has_value()) {
+      current_display_index = *idx;
+      following_configured_display = is_configured_output_selected(display_names, current_display_index, output_name);
+      return;
+    }
+
+    // The old display was removed; check if the configured output is still active under a new name
+    BOOST_LOG(warning) << "Previous active display ["sv << current_display_name << "] is no longer present"sv;
+    if (const auto idx = find_display_index(display_names, output_name); idx.has_value()) {
+      current_display_index = *idx;
+      following_configured_display = true;
+      return;
+    }
+
+    if (try_reapply_displays(reapply_on_display_loss, reapply_display, enum_displays, map_configured_output, display_names, output_name)) {
+      current_display_index = select_display_index(display_names, output_name, current_display_name);
+    }
+    following_configured_display = is_configured_output_selected(display_names, current_display_index, output_name);
+  }
+
+  /**
+   * @brief Refresh display names, apply any pending explicit display switch, and update target tracking.
+   * @param dev_type The encoder device type used for display lookup.
+   * @param switch_display_event Shared monitor switch event.
+   * @param display_names The list of display names to repopulate.
+   * @param current_display_index The current display index or -1 if not yet known.
+   * @param applied_display_generation Last monitor switch generation applied by this worker.
+   * @param following_configured_display Tracks whether capture is currently following the configured output target.
+   */
+  void refresh_and_apply_display_switch(
+    const platf::mem_type_e dev_type,
+    const safe::mail_raw_t::event_t<int> &switch_display_event,
+    std::vector<std::string> &display_names,
+    int &current_display_index,
+    std::uint64_t &applied_display_generation,
+    bool &following_configured_display
+  ) {
+    const auto map_configured_output = []() {
+      return display_device::map_output_name(config::video.output_name);
+    };
+    if (const auto pending_switch = capture_display_switches().poll(switch_display_event); pending_switch.generation != applied_display_generation && pending_switch.index.has_value()) {
+      // Explicit display switch takes precedence over reapplying a previously followed configured target.
+      following_configured_display = false;
+    }
+
+    refresh_displays_with_callbacks(
+      display_names,
+      current_display_index,
+      following_configured_display,
+      config::video.dd.reapply_on_display_loss,
+      [dev_type]() {
+        return platf::display_names(dev_type);
+      },
+      map_configured_output,
+      []() {
+        return display_device::reapply_configuration_on_display_loss();
+      }
+    );
+
+    apply_display_switch_with_callbacks(
+      capture_display_switches().poll(switch_display_event),
+      display_names,
+      current_display_index,
+      applied_display_generation,
+      following_configured_display,
+      map_configured_output
+    );
   }
 
   /**
@@ -1809,8 +2009,15 @@ namespace video {
     // get the most up-to-date list available monitors
     std::vector<std::string> display_names;
     int display_p = -1;
-    refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
-    capture_display_switches().poll(switch_display_event).apply(display_p, display_names.size(), applied_display_generation);
+    bool following_configured_display = false;
+    refresh_and_apply_display_switch(
+      encoder.platform_formats->dev_type,
+      switch_display_event,
+      display_names,
+      display_p,
+      applied_display_generation,
+      following_configured_display
+    );
     auto disp = platf::display(encoder.platform_formats->dev_type, display_names[display_p], capture_ctxs.front().config);
     if (!disp) {
       return;
@@ -1998,11 +2205,15 @@ namespace video {
               // only support a single display session per device/application.
               disp.reset();
 
-              // Refresh display names since a display removal might have caused the reinitialization
-              refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
-
-              // Process any pending display switch with the new list of displays
-              capture_display_switches().poll(switch_display_event).apply(display_p, display_names.size(), applied_display_generation);
+              // Refresh display names and apply any pending display switch with the new list of displays
+              refresh_and_apply_display_switch(
+                encoder.platform_formats->dev_type,
+                switch_display_event,
+                display_names,
+                display_p,
+                applied_display_generation,
+                following_configured_display
+              );
 
               // reset_display() will sleep between retries
               reset_display(disp, encoder.platform_formats->dev_type, display_names[display_p], capture_ctxs.front().config);
@@ -2979,6 +3190,7 @@ namespace video {
    * @param display_names Cached display names.
    * @param display_p Active display index.
    * @param applied_display_generation Last monitor switch applied by this worker.
+   * @param following_configured_display Tracks whether capture is currently following the configured display target.
    * @return Encoder loop result.
    */
   encode_e encode_run_sync(
@@ -2986,7 +3198,8 @@ namespace video {
     encode_session_ctx_queue_t &encode_session_ctx_queue,
     std::vector<std::string> &display_names,
     int &display_p,
-    std::uint64_t &applied_display_generation
+    std::uint64_t &applied_display_generation,
+    bool &following_configured_display
   ) {
     std::shared_ptr<platf::display_t> disp;
 
@@ -3004,11 +3217,15 @@ namespace video {
     const auto &encoder = *synced_session_ctxs.front()->encoder_p;
 
     while (encode_session_ctx_queue.running()) {
-      // Refresh display names since a display removal might have caused the reinitialization
-      refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
-
-      // Process any pending display switch with the new list of displays
-      capture_display_switches().poll(switch_display_event).apply(display_p, display_names.size(), applied_display_generation);
+      // Refresh display names and apply any pending display switch with the new list of displays
+      refresh_and_apply_display_switch(
+        encoder.platform_formats->dev_type,
+        switch_display_event,
+        display_names,
+        display_p,
+        applied_display_generation,
+        following_configured_display
+      );
 
       // reset_display() will sleep between retries
       reset_display(disp, encoder.platform_formats->dev_type, display_names[display_p], synced_session_ctxs.front()->config);
@@ -3161,7 +3378,10 @@ namespace video {
     std::vector<std::string> display_names;
     int display_p = -1;
     std::uint64_t applied_display_generation = 0;
-    while (encode_run_sync(synced_session_ctxs, ctx, display_names, display_p, applied_display_generation) == encode_e::reinit) {}
+    bool following_configured_display = false;
+    while (encode_run_sync(synced_session_ctxs, ctx, display_names, display_p, applied_display_generation, following_configured_display) == encode_e::reinit) {
+      // Re-enter the sync encode loop after display reinitialization.
+    }
   }
 
   /**
