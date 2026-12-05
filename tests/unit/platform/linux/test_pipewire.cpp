@@ -386,7 +386,7 @@ namespace {
         reinterpret_cast<sync_stream_t *>(stream)->queued.push_back(buffer);  // NOSONAR(cpp:S3630): see above
         return 0;
       };
-      data.syncobj = pipewire::syncobj_ops_t {
+      data.sync.ops = pipewire::syncobj_ops_t {
         .import_handle = [this](int syncobj_fd) {
           imported.push_back(syncobj_fd);
           const bool fails = (syncobj_fd == ACQUIRE_FD && !import_acquire) || (syncobj_fd == RELEASE_FD && !import_release);
@@ -944,7 +944,7 @@ TEST_F(PipeWireExplicitSyncTest, HoldWaitsForTheProducerAndSignalsTheReleasePoin
     EXPECT_EQ(stream.imported, (std::vector {ACQUIRE_FD, RELEASE_FD}));
     // The producer is told that the release point will be signalled.
     EXPECT_EQ(frame.timeline.flags & SPA_META_SYNC_TIMELINE_UNSCHEDULED_RELEASE, 0U);
-    EXPECT_FALSE(stream.data.syncobj_import_warned);
+    EXPECT_FALSE(stream.data.sync.import_warned);
 
     EXPECT_TRUE(hold.wait_acquire(5ms));
     stream.acquired = false;
@@ -971,7 +971,7 @@ TEST_F(PipeWireExplicitSyncTest, HoldWithoutSyncobjHandlesLeavesTheTimelineToThe
     pipewire::buffer_hold_t hold {stream.data, &frame.pw, frame.find_timeline()};
     // Without a release handle the promise to signal the release point cannot be made, which is logged once.
     EXPECT_NE(frame.timeline.flags & SPA_META_SYNC_TIMELINE_UNSCHEDULED_RELEASE, 0U);
-    EXPECT_TRUE(stream.data.syncobj_import_warned);
+    EXPECT_TRUE(stream.data.sync.import_warned);
     // Without an acquire handle there is nothing to wait on.
     EXPECT_TRUE(hold.wait_acquire(5ms));
     EXPECT_TRUE(stream.waited.empty());
@@ -1130,7 +1130,7 @@ TEST_F(PipeWireExplicitSyncTest, NewFrameReturnsThePreviousOneUnlessItIsStillRea
 
 TEST_F(PipeWireExplicitSyncTest, FrameWithoutSyncobjSupportIsTreatedAsPlain) {
   sync_stream_t stream;
-  stream.data.syncobj.reset();
+  stream.data.sync.ops.reset();
   frame_buffer_t frame {-1};
   frame_buffer_t next {-1};
 
@@ -1243,7 +1243,7 @@ TEST_F(PipeWireExplicitSyncTest, SyncTimelineIsRequestedOnlyForDmaBufWithSyncobj
   apply_raw_format(stream.data, true, expect_plain_layout);
   EXPECT_EQ(stream.data.shared->buffer_type.load(), SPA_DATA_DmaBuf);
 
-  stream.data.explicit_sync = true;
+  stream.data.sync.requested = true;
   apply_raw_format(stream.data, false, expect_plain_layout);
   EXPECT_EQ(stream.data.shared->buffer_type.load(), SPA_DATA_MemPtr);
 
@@ -1309,12 +1309,12 @@ TEST_F(PipeWireExplicitSyncTest, SyncobjOperationsWorkOnARealDevice) {
   // A stream that may use explicit sync opens the device when a DMA-BUF format arrives.
   pipewire::stream_data_t data {};
   data.shared = std::make_shared<pipewire::shared_state_t>();
-  data.explicit_sync = true;
+  data.sync.requested = true;
   apply_raw_format(data, true, expect_timeline_layout);
-  ASSERT_GE(data.syncobj_drm_fd, 0);
-  EXPECT_TRUE(data.syncobj);
-  data.syncobj.reset();
-  close(data.syncobj_drm_fd);
+  ASSERT_GE(data.sync.drm_fd, 0);
+  EXPECT_TRUE(data.sync.ops);
+  data.sync.ops.reset();
+  close(data.sync.drm_fd);
 }
 
 TEST_F(PipeWireExplicitSyncTest, NegotiationDropsThePendingFrame) {
@@ -1417,11 +1417,11 @@ TEST(PipeWireReadSyncTest, ReadsAreReportedWithAFenceOrFinished) {
   int finished = 0;
   int fence_fd = 42;
   const egl::read_sync_ops_t ops {
-    .export_fence = [&] {
+    .export_fence = [&exported, &fence_fd] {
       exported++;
       return fence_fd;
     },
-    .finish = [&] {
+    .finish = [&finished] {
       finished++;
     },
   };
