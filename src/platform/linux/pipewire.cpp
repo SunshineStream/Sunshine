@@ -140,7 +140,7 @@ namespace pipewire {
     std::function<uint32_t(int syncobj_fd)> import_handle;  ///< Import a syncobj fd and return its handle, or 0 on failure.
     std::function<void(uint32_t handle)> destroy_handle;  ///< Destroy a handle returned by `import_handle`.
     std::function<bool(uint32_t handle, uint64_t point, std::chrono::nanoseconds timeout)> wait;  ///< Wait for a timeline point; false on timeout or failure.
-    std::function<void(uint32_t handle, uint64_t point)> signal;  ///< Signal a timeline point.
+    std::function<bool(uint32_t handle, uint64_t point)> signal;  ///< Signal a timeline point; false on failure.
     std::function<bool(uint32_t handle, uint64_t point, int fence_fd)> attach_fence;  ///< Make a timeline point signal with a sync_file fence; false on failure.
     std::function<int(int fence_fd, int other_fence_fd)> merge_fences;  ///< Merge two sync_file fences into a new one, or return -1.
     std::function<bool(int fence_fd)> wait_fence;  ///< Wait for a sync_file fence; false when it has not signalled in time.
@@ -271,7 +271,7 @@ namespace pipewire {
         return drmSyncobjTimelineWait(drm_fd, &handle, &point, 1, deadline.count(), DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT, nullptr) == 0;
       },
       .signal = [drm_fd](uint32_t handle, uint64_t point) {
-        drmSyncobjTimelineSignal(drm_fd, &handle, &point, 1);
+        return drmSyncobjTimelineSignal(drm_fd, &handle, &point, 1) == 0;
       },
       .attach_fence = [drm_fd](uint32_t handle, uint64_t point, int fence_fd) {
         uint32_t fence_handle = 0;
@@ -388,7 +388,7 @@ namespace pipewire {
         if (released) {
           d.queue_buffer(d.stream, buffer);
         } else {
-          // A read may still be in flight: the producer does not get the buffer back
+          // Without a scheduled release point the producer does not get the buffer back
           try {
             fail_stream();
           } catch (const std::exception &e) {
@@ -449,7 +449,8 @@ namespace pipewire {
      * attached to it, which leaves the waiting to the producer. A fence that cannot be attached
      * is waited for here instead.
      *
-     * @return False when a read may still be in flight and the producer could not be told to wait for it.
+     * @return False when the release point could not be scheduled. The producer only reuses a
+     *         buffer whose release point signals, so the buffer must not be returned to it then.
      */
     bool release() {
       std::scoped_lock lock(fence_mutex);
@@ -458,9 +459,7 @@ namespace pipewire {
       const bool has_fence = read_fence >= 0;
       const bool attached = has_fence && d.sync.ops->attach_fence(release_handle, release_point, read_fence);
       const bool finished = !has_fence || attached || d.sync.ops->wait_fence(read_fence);
-      if (release_handle && finished && !attached) {
-        d.sync.ops->signal(release_handle, release_point);
-      }
+      const bool released = attached || (release_handle && finished && d.sync.ops->signal(release_handle, release_point));
 
       if (release_handle) {
         d.sync.ops->destroy_handle(release_handle);
@@ -468,17 +467,17 @@ namespace pipewire {
       if (has_fence) {
         close(read_fence);
       }
-      return finished;
+      return released;
     }
 
     /**
      * @brief Have the capture loop rebuild the stream.
      *
-     * Used when the buffer cannot be returned, because the producer would reuse it while it is
-     * still read. Has to be called with the thread loop locked.
+     * Used when the buffer cannot be returned, because its release point could not be scheduled.
+     * Has to be called with the thread loop locked.
      */
     void fail_stream() const {
-      BOOST_LOG(error) << "[pipewire] A read of a captured buffer did not finish in time, restarting the stream"sv;
+      BOOST_LOG(error) << "[pipewire] The release point of a captured buffer could not be scheduled, restarting the stream"sv;
       if (!d.shared) {
         return;
       }
