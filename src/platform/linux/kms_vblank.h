@@ -1,0 +1,265 @@
+/**
+ * @file src/platform/linux/kms_vblank.h
+ * @brief Declarations for pacing KMS capture on the vertical blanks of the captured CRTC.
+ */
+#pragma once
+
+// standard includes
+#include <chrono>
+#include <cstdint>
+#include <optional>
+#include <utility>
+
+namespace platf::kms {
+  /**
+   * @brief Framebuffer state of the captured planes, used to tell whether a new frame was committed.
+   */
+  struct plane_state_t {
+    std::uint32_t fb_id;  ///< Framebuffer scanned out by the captured plane.
+    std::uint32_t cursor_fb_id;  ///< Framebuffer scanned out by the cursor plane, or 0.
+
+    /**
+     * @brief Compare two plane states.
+     *
+     * @param other The state to compare with.
+     * @return True when both states are identical.
+     */
+    bool operator==(const plane_state_t &other) const = default;
+  };
+
+  /**
+   * @brief What to capture at a vblank.
+   */
+  enum class vblank_capture_e {
+    none,  ///< Do not capture at this vblank.
+    new_frame,  ///< Capture a frame committed since the last capture.
+    repeat,  ///< Capture the previous frame again to keep the stream cadence.
+  };
+
+  /**
+   * @brief Convert a DRM vblank timestamp to a steady clock time point.
+   *
+   * DRM reports vblank timestamps on CLOCK_MONOTONIC, which is the clock behind std::chrono::steady_clock on Linux.
+   *
+   * @param sec Seconds of the vblank timestamp.
+   * @param usec Microseconds of the vblank timestamp.
+   * @return The vblank time on the steady clock.
+   */
+  inline std::chrono::steady_clock::time_point vblank_time(long sec, long usec) {
+    return std::chrono::steady_clock::time_point {std::chrono::seconds {sec} + std::chrono::microseconds {usec}};
+  }
+
+  /**
+   * @brief Refresh interval of a display mode.
+   *
+   * @param clock_khz Pixel clock of the mode in kHz.
+   * @param htotal Total horizontal pixels of the mode.
+   * @param vtotal Total vertical lines of the mode.
+   * @return The refresh interval, or zero when the mode is invalid.
+   */
+  inline std::chrono::nanoseconds mode_refresh_interval(std::uint32_t clock_khz, std::uint32_t htotal, std::uint32_t vtotal) {
+    if (clock_khz == 0 || htotal == 0 || vtotal == 0) {
+      return std::chrono::nanoseconds::zero();
+    }
+    return std::chrono::nanoseconds {static_cast<std::int64_t>(htotal) * vtotal * 1'000'000 / clock_khz};
+  }
+
+  /**
+   * @brief Decides on each vertical blank whether the captured plane should be captured.
+   *
+   * Capture follows the vblanks of the display instead of a timer that runs on its own clock. Each frame
+   * interval of the stream is a slot, with half a refresh of tolerance so vblank jitter does not move a
+   * capture into the wrong slot. Every slot gets exactly one capture: at its first vblank that shows a new
+   * frame, or else at its last vblank, which repeats the previous frame. The stream keeps the cadence the
+   * client asked for, while new frames are captured as soon as they are shown.
+   */
+  class vblank_pacer_t {
+  public:
+    /**
+     * @brief Construct a pacer.
+     *
+     * @param frame_interval Interval between frames requested by the client.
+     * @param refresh_interval Refresh interval of the captured display mode.
+     */
+    vblank_pacer_t(std::chrono::nanoseconds frame_interval, std::chrono::nanoseconds refresh_interval):
+        frame_interval_ {frame_interval},
+        refresh_interval_ {refresh_interval},
+        slack_ {refresh_interval / 2} {
+    }
+
+    /**
+     * @brief Whether vblank pacing can serve the requested framerate on this display.
+     *
+     * A display that refreshes slower than the stream cannot provide a vblank for every frame, so capture
+     * keeps the timer there. One percent of tolerance accepts fractional modes such as 119.88 Hz for 120 fps.
+     *
+     * @param frame_interval Interval between frames requested by the client.
+     * @param refresh_interval Refresh interval of the captured display mode.
+     * @return True when the display refreshes at least as fast as the stream.
+     */
+    static bool usable(std::chrono::nanoseconds frame_interval, std::chrono::nanoseconds refresh_interval) {
+      return refresh_interval > std::chrono::nanoseconds::zero() && refresh_interval * 100 <= frame_interval * 101;
+    }
+
+    /**
+     * @brief Record a vblank and decide whether to capture.
+     *
+     * @param state Plane state read right after the vblank.
+     * @param vblank Time of the vblank.
+     * @return What to capture at this vblank.
+     */
+    vblank_capture_e on_vblank(const plane_state_t &state, std::chrono::steady_clock::time_point vblank) {
+      if (last_state_ && *last_state_ != state) {
+        dirty_ = true;
+      }
+      last_state_ = state;
+
+      if (!next_slot_) {
+        return capture(vblank);
+      }
+
+      if (vblank + slack_ < *next_slot_) {
+        return vblank_capture_e::none;
+      }
+
+      const bool last_in_slot = vblank + refresh_interval_ + slack_ >= *next_slot_ + frame_interval_;
+      if (dirty_ || last_in_slot) {
+        return capture(vblank);
+      }
+
+      return vblank_capture_e::none;
+    }
+
+  private:
+    /**
+     * @brief Consume the open slot for a capture at the given vblank.
+     *
+     * @param vblank Time of the vblank.
+     * @return Whether the capture is a new frame or a repeat.
+     */
+    vblank_capture_e capture(std::chrono::steady_clock::time_point vblank) {
+      if (!next_slot_ || vblank - *next_slot_ > frame_interval_) {
+        next_slot_ = vblank + frame_interval_;
+      } else {
+        *next_slot_ += frame_interval_;
+      }
+      const auto result = (dirty_ || !last_capture_) ? vblank_capture_e::new_frame : vblank_capture_e::repeat;
+      dirty_ = false;
+      last_capture_ = vblank;
+      return result;
+    }
+
+    std::chrono::nanoseconds frame_interval_;  ///< Interval between frames requested by the client.
+    std::chrono::nanoseconds refresh_interval_;  ///< Refresh interval of the captured display mode.
+    std::chrono::nanoseconds slack_;  ///< Tolerance for vblank jitter around a slot.
+    std::optional<std::chrono::steady_clock::time_point> next_slot_;  ///< When the next capture slot opens.
+    std::optional<plane_state_t> last_state_;  ///< Plane state seen at the previous vblank.
+    std::optional<std::chrono::steady_clock::time_point> last_capture_;  ///< Vblank of the last capture.
+    bool dirty_ = false;  ///< A new frame was committed since the last capture.
+  };
+
+  /**
+   * @brief Tracks failed vblank waits, falling back to timer pacing for a while before trying again.
+   *
+   * A CRTC can stop delivering vblanks for a few seconds, for example while a game switches to fullscreen.
+   * After consecutive failed waits, capture uses the timer for the retry delay and goes back to vblanks
+   * afterwards. A single late vblank only costs one timer-paced capture. Warnings are logged at most once
+   * per log interval.
+   */
+  class vblank_fallback_t {
+  public:
+    /**
+     * @brief Construct a fallback tracker.
+     *
+     * @param retry_delay How long to use timer pacing after failed vblank waits.
+     * @param log_interval Minimum time between two warnings.
+     * @param failures_before_fallback Consecutive failed waits that switch capture to the timer.
+     */
+    vblank_fallback_t(std::chrono::steady_clock::duration retry_delay, std::chrono::steady_clock::duration log_interval, int failures_before_fallback = 2):
+        retry_delay_ {retry_delay},
+        log_interval_ {log_interval},
+        failures_before_fallback_ {failures_before_fallback} {
+    }
+
+    /**
+     * @brief Whether capture should wait for vblanks now.
+     *
+     * @param now The current time.
+     * @return True unless a recent failure put capture on the timer.
+     */
+    bool use_vblank(std::chrono::steady_clock::time_point now) const {
+      return !retry_at_ || now >= *retry_at_;
+    }
+
+    /**
+     * @brief Record a successful vblank wait.
+     */
+    void succeed() {
+      consecutive_ = 0;
+    }
+
+    /**
+     * @brief Record a failed vblank wait.
+     *
+     * @param now The current time.
+     * @return The number of fallbacks to report, or 0 when there is nothing to log yet.
+     */
+    int fail(std::chrono::steady_clock::time_point now) {
+      if (++consecutive_ < failures_before_fallback_) {
+        return 0;
+      }
+      consecutive_ = 0;
+      retry_at_ = now + retry_delay_;
+      ++unreported_;
+      if (logged_at_ && now - *logged_at_ < log_interval_) {
+        return 0;
+      }
+      logged_at_ = now;
+      return std::exchange(unreported_, 0);
+    }
+
+  private:
+    std::chrono::steady_clock::duration retry_delay_;  ///< How long to use timer pacing after a failure.
+    std::chrono::steady_clock::duration log_interval_;  ///< Minimum time between two warnings.
+    int failures_before_fallback_;  ///< Consecutive failed waits that switch capture to the timer.
+    int consecutive_ = 0;  ///< Failed waits since the last successful one.
+    std::optional<std::chrono::steady_clock::time_point> retry_at_;  ///< When vblank pacing is tried again.
+    std::optional<std::chrono::steady_clock::time_point> logged_at_;  ///< When the last warning was logged.
+    int unreported_ = 0;  ///< Fallbacks since the last warning.
+  };
+
+  /**
+   * @brief Counts how KMS capture was paced, for a periodic debug line.
+   */
+  struct vblank_stats_t {
+    int new_frames = 0;  ///< Captures at a vblank that showed a new frame.
+    int repeats = 0;  ///< Captures at a vblank that repeated the previous frame.
+    int timer = 0;  ///< Captures paced by the timer.
+    int timeouts = 0;  ///< Vblank waits that failed or timed out.
+    std::optional<std::chrono::steady_clock::time_point> since;  ///< Start of the current interval.
+
+    /**
+     * @brief Whether the interval is over, starting one if none is running.
+     *
+     * @param now The current time.
+     * @param interval Length of an interval.
+     * @return True when the counts should be logged and reset.
+     */
+    bool due(std::chrono::steady_clock::time_point now, std::chrono::steady_clock::duration interval) {
+      if (!since) {
+        since = now;
+      }
+      return now - *since >= interval;
+    }
+
+    /**
+     * @brief Reset the counts and start a new interval.
+     *
+     * @param now The current time.
+     */
+    void reset(std::chrono::steady_clock::time_point now) {
+      *this = {};
+      since = now;
+    }
+  };
+}  // namespace platf::kms
