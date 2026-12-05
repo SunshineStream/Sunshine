@@ -134,8 +134,12 @@ jobs:
           # Run Xvfb for headless testing
           Xvfb "${DISPLAY}" -screen 0 1024x768x24 &
 
-          # Check PKGBUILD
-          sudo -u builder namcap -i PKGBUILD
+          # Fail the build on PKGBUILD warnings and errors.
+          report=$(sudo -u builder namcap -i PKGBUILD)
+          printf '%s\n' "$report"
+          if grep -qE '^PKGBUILD( \([^)]*\))? [EW]:' <<< "$report"; then
+            exit 1
+          fi
 
           # Export PKGBUILD options so they're available to makepkg
           export _use_cuda="${_use_cuda}"
