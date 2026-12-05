@@ -304,6 +304,12 @@ namespace platf::virtualhid {
       result.buttons.set(y, flags & Y);
       result.buttons.set(misc1, support.supports_misc1_button && (flags & MISC_BUTTON));
       result.buttons.set(touchpad, support.supports_touchpad_button && (flags & TOUCHPAD_BUTTON));
+      // Rear paddles (e.g. 8BitDo L4/R4/PL/PR), only when the virtual profile can expose them.
+      const auto paddle_count = support.supported_rear_paddle_count;
+      result.buttons.set(paddle1, paddle_count >= 1U && (flags & PADDLE1));
+      result.buttons.set(paddle2, paddle_count >= 2U && (flags & PADDLE2));
+      result.buttons.set(paddle3, paddle_count >= 3U && (flags & PADDLE3));
+      result.buttons.set(paddle4, paddle_count >= 4U && (flags & PADDLE4));
 
       if (support.supports_touchpad_button && config::input.ds4_back_as_touchpad_click && configured_gamepad_supports_touchpad() && (flags & BACK)) {
         result.buttons.set(touchpad);
