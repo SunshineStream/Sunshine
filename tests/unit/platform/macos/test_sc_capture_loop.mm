@@ -140,6 +140,254 @@ namespace {
   };
 }  // namespace
 
+/**
+ * @brief Stand-in for SCRunningApplication.
+ */
+@interface FakeRunningApplication: NSObject
+@property (nonatomic, copy) NSString *bundleIdentifier;  ///< Owning application's bundle identifier.
+@end
+
+@implementation FakeRunningApplication
+
+- (void)dealloc {
+  [_bundleIdentifier release];
+  [super dealloc];
+}
+
+@end
+
+/**
+ * @brief Stand-in for SCWindow.
+ */
+@interface FakeWindow: NSObject
+@property (nonatomic, copy) NSString *title;  ///< Window title.
+@property (nonatomic, retain) FakeRunningApplication *owningApplication;  ///< Owning application, or nil for WindowServer.
+@end
+
+@implementation FakeWindow
+
+- (void)dealloc {
+  [_title release];
+  [_owningApplication release];
+  [super dealloc];
+}
+
+@end
+
+/**
+ * @brief Stand-in for SCDisplay.
+ */
+@interface FakeDisplay: NSObject
+@property (nonatomic, assign) CGDirectDisplayID displayID;  ///< Display identifier.
+@end
+
+@implementation FakeDisplay
+@end
+
+/**
+ * @brief Stand-in for SCShareableContent.
+ */
+@interface FakeShareableContent: NSObject
+@property (nonatomic, retain) NSArray *windows;  ///< FakeWindow objects.
+@property (nonatomic, retain) NSArray *displays;  ///< FakeDisplay objects.
+@end
+
+@implementation FakeShareableContent
+
+- (void)dealloc {
+  [_windows release];
+  [_displays release];
+  [super dealloc];
+}
+
+@end
+
+/**
+ * @brief Content filter recorded by TestSCCapture instead of an SCContentFilter.
+ */
+@interface FakeContentFilter: NSObject
+@property (nonatomic, retain) id display;  ///< Display the filter captures.
+@property (nonatomic, retain) NSArray *excludedWindows;  ///< Windows the filter leaves out.
+@end
+
+@implementation FakeContentFilter
+
+- (void)dealloc {
+  [_display release];
+  [_excludedWindows release];
+  [super dealloc];
+}
+
+@end
+
+/**
+ * @brief Stand-in for a started SCStream, recording filter updates.
+ */
+@interface FakeStream: NSObject
+@property (nonatomic, retain) id initialFilter;  ///< Content filter the stream was started with.
+@property (nonatomic, retain) NSMutableArray *updates;  ///< Filters passed to updateContentFilter, in order.
+@property (nonatomic, retain) NSError *updateError;  ///< Error each update completes with, or nil.
+@property (nonatomic, assign) int completions;  ///< Update completion handlers that ran.
+@end
+
+@implementation FakeStream
+
+- (instancetype)init {
+  self = [super init];
+  if (self) {
+    _updates = [[NSMutableArray alloc] init];
+  }
+  return self;
+}
+
+- (void)dealloc {
+  [_initialFilter release];
+  [_updates release];
+  [_updateError release];
+  [super dealloc];
+}
+
+- (void)updateContentFilter:(id)filter completionHandler:(void (^)(NSError *))completionHandler {
+  [self.updates addObject:filter];
+  completionHandler(self.updateError);
+  self.completions = self.completions + 1;
+}
+
+- (void)stopCaptureWithCompletionHandler:(void (^)(NSError *))completionHandler {
+  completionHandler(nil);
+}
+
+@end
+
+/**
+ * @brief SCCapture with ScreenCaptureKit replaced by fakes and the delayed check run by hand.
+ */
+API_AVAILABLE(macos(14.0))
+@interface TestSCCapture: SCCapture
+@property (nonatomic, retain) FakeShareableContent *currentContent;  ///< Returned by each content lookup; nil fails it.
+@property (nonatomic, retain) NSMutableArray *filters;  ///< Content filters created, in order.
+@property (nonatomic, retain) NSMutableArray *startedStreams;  ///< Streams started, in order.
+@property (nonatomic, retain) NSMutableArray *scheduled;  ///< Delayed blocks, run by the test.
+@end
+
+@implementation TestSCCapture
+
+- (instancetype)init {
+  self = [super init];
+  if (self) {
+    _filters = [[NSMutableArray alloc] init];
+    _startedStreams = [[NSMutableArray alloc] init];
+    _scheduled = [[NSMutableArray alloc] init];
+  }
+  return self;
+}
+
+- (void)dealloc {
+  [self stopCapture];
+  [_currentContent release];
+  [_filters release];
+  [_startedStreams release];
+  [_scheduled release];
+  [super dealloc];
+}
+
+- (SCShareableContent *)copyCurrentShareableContent {
+  return (SCShareableContent *) [self.currentContent retain];
+}
+
+- (SCContentFilter *)newContentFilterWithDisplay:(SCDisplay *)display excludingWindows:(NSArray<SCWindow *> *)excludedWindows {
+  FakeContentFilter *filter = [[FakeContentFilter alloc] init];
+  filter.display = display;
+  filter.excludedWindows = excludedWindows;
+  [self.filters addObject:filter];
+  return (SCContentFilter *) filter;
+}
+
+- (SCStream *)startConfiguredStream {
+  FakeStream *stream = [[FakeStream alloc] init];
+  stream.initialFilter = self.contentFilter;
+  [self.startedStreams addObject:stream];
+  return (SCStream *) stream;
+}
+
+- (void)afterDelay:(NSTimeInterval)delay perform:(dispatch_block_t)block {
+  dispatch_block_t copied = [block copy];
+  [self.scheduled addObject:copied];
+  [copied release];
+}
+
+/**
+ * @brief Run a delayed block that captureVideo scheduled.
+ *
+ * @param index Position of the block in scheduling order.
+ */
+- (void)runScheduled:(NSUInteger)index {
+  ((dispatch_block_t) self.scheduled[index])();
+}
+
+@end
+
+namespace {
+  constexpr CGDirectDisplayID test_display_id = 7;  ///< Display the tests capture.
+
+  /**
+   * @brief Make a fake window.
+   *
+   * @param title Window title.
+   * @param bundle_identifier Owning application's bundle identifier, or nil for a WindowServer window.
+   * @return Autoreleased window.
+   */
+  FakeWindow *make_window(NSString *title, NSString *bundle_identifier) {
+    FakeWindow *window = [[[FakeWindow alloc] init] autorelease];
+    window.title = title;
+    if (bundle_identifier) {
+      FakeRunningApplication *app = [[[FakeRunningApplication alloc] init] autorelease];
+      app.bundleIdentifier = bundle_identifier;
+      window.owningApplication = app;
+    }
+    return window;
+  }
+
+  /**
+   * @brief Make fake shareable content.
+   *
+   * @param display_ids Displays it lists.
+   * @param windows Windows it lists.
+   * @return Autoreleased content.
+   */
+  FakeShareableContent *make_content(std::vector<CGDirectDisplayID> display_ids, NSArray *windows) {
+    NSMutableArray *displays = [NSMutableArray array];
+    for (auto id : display_ids) {
+      FakeDisplay *display = [[[FakeDisplay alloc] init] autorelease];
+      display.displayID = id;
+      [displays addObject:display];
+    }
+    FakeShareableContent *content = [[[FakeShareableContent alloc] init] autorelease];
+    content.displays = displays;
+    content.windows = windows;
+    return content;
+  }
+
+  /**
+   * @brief Make a capture of `test_display_id` that sees `content`.
+   *
+   * @param content Shareable content for display lookup and every refresh.
+   * @return Retained capture.
+   */
+  API_AVAILABLE(macos(14.0))
+
+  TestSCCapture *make_capture(FakeShareableContent *content) {
+    TestSCCapture *capture = [[TestSCCapture alloc] init];
+    capture.displayID = test_display_id;
+    capture.frameRate = 60;
+    capture.pixelFormat = kCVPixelFormatType_32BGRA;
+    [capture setFrameWidth:1920 frameHeight:1080];
+    capture.shareableContent = (SCShareableContent *) content;
+    capture.currentContent = content;
+    return capture;
+  }
+}  // namespace
+
 TEST(SCCaptureLoop, StreamStartFailureReturnsReinitAndRecordsFailure) {
   fake_frame_source_t source;
   source.start_result = false;
@@ -273,6 +521,131 @@ TEST(SCCaptureLoop, StopDelegateMarksStreamFailedUnlessStopping) {
     EXPECT_FALSE(capture.streamFailed);
 
     [capture release];
+  }
+}
+
+TEST(SCCaptureLoop, PrivacyIndicatorWindowIsRecognized) {
+  EXPECT_TRUE(SCIsPrivacyIndicatorWindow(@"StatusIndicator", nil));
+  EXPECT_TRUE(SCIsPrivacyIndicatorWindow(@"StatusIndicator", @""));
+  // An app's own window that happens to use the title is still captured.
+  EXPECT_FALSE(SCIsPrivacyIndicatorWindow(@"StatusIndicator", @"com.example.app"));
+  EXPECT_FALSE(SCIsPrivacyIndicatorWindow(@"Menubar", nil));
+  EXPECT_FALSE(SCIsPrivacyIndicatorWindow(nil, nil));
+}
+
+TEST(SCCaptureLoop, InitialFilterExcludesOnlyTheSystemPrivacyIndicator) {
+  if (@available(macOS 14.0, *)) {
+    @autoreleasepool {
+      FakeWindow *indicator = make_window(@"StatusIndicator", nil);
+      NSArray *windows = @[indicator, make_window(@"StatusIndicator", @"com.example.app"), make_window(@"Menubar", nil)];
+      TestSCCapture *capture = make_capture(make_content({test_display_id}, windows));
+
+      ASSERT_NE([capture captureVideo], nullptr);
+      ASSERT_EQ(capture.filters.count, 1U);
+      FakeContentFilter *filter = capture.filters[0];
+      EXPECT_EQ([filter.display displayID], test_display_id);
+      EXPECT_TRUE([filter.excludedWindows isEqualToArray:@[indicator]]);
+      ASSERT_EQ(capture.startedStreams.count, 1U);
+      EXPECT_EQ([capture.startedStreams[0] initialFilter], filter);
+
+      [capture release];
+    }
+  }
+}
+
+TEST(SCCaptureLoop, DelayedCheckExcludesPrivacyIndicatorThatAppearsAfterStart) {
+  if (@available(macOS 14.0, *)) {
+    @autoreleasepool {
+      TestSCCapture *capture = make_capture(make_content({test_display_id}, @[make_window(@"Menubar", nil)]));
+      ASSERT_NE([capture captureVideo], nullptr);
+      EXPECT_EQ([capture.filters[0] excludedWindows].count, 0U);
+      ASSERT_EQ(capture.scheduled.count, 1U);
+
+      // Starting the capture made macOS show the indicator
+      FakeWindow *indicator = make_window(@"StatusIndicator", nil);
+      capture.currentContent = make_content({1, test_display_id}, @[indicator]);
+      [capture runScheduled:0];
+
+      FakeStream *stream = capture.startedStreams[0];
+      ASSERT_EQ(stream.updates.count, 1U);
+      FakeContentFilter *update = stream.updates[0];
+      EXPECT_EQ([update.display displayID], test_display_id);
+      EXPECT_TRUE([update.excludedWindows isEqualToArray:@[indicator]]);
+
+      [capture release];
+    }
+  }
+}
+
+TEST(SCCaptureLoop, DelayedCheckSkipsStoppedOrReplacedStream) {
+  if (@available(macOS 14.0, *)) {
+    @autoreleasepool {
+      FakeShareableContent *with_indicator = make_content({test_display_id}, @[make_window(@"StatusIndicator", nil)]);
+
+      // Stopped before the check runs
+      TestSCCapture *stopped = make_capture(with_indicator);
+      ASSERT_NE([stopped captureVideo], nullptr);
+      [stopped stopCapture];
+      [stopped runScheduled:0];
+      EXPECT_EQ([stopped.startedStreams[0] updates].count, 0U);
+      [stopped release];
+
+      // Replaced by a newer stream before the check runs: only the newer stream's check applies
+      TestSCCapture *replaced = make_capture(with_indicator);
+      ASSERT_NE([replaced captureVideo], nullptr);
+      ASSERT_NE([replaced captureVideo], nullptr);
+      ASSERT_EQ(replaced.scheduled.count, 2U);
+      [replaced runScheduled:0];
+      EXPECT_EQ([replaced.startedStreams[0] updates].count, 0U);
+      EXPECT_EQ([replaced.startedStreams[1] updates].count, 0U);
+      [replaced runScheduled:1];
+      EXPECT_EQ([replaced.startedStreams[1] updates].count, 1U);
+      [replaced release];
+    }
+  }
+}
+
+TEST(SCCaptureLoop, DelayedCheckSkipsUpdateWithoutDisplayOrIndicator) {
+  if (@available(macOS 14.0, *)) {
+    @autoreleasepool {
+      TestSCCapture *capture = make_capture(make_content({test_display_id}, @[]));
+      ASSERT_NE([capture captureVideo], nullptr);
+      FakeStream *stream = capture.startedStreams[0];
+
+      // Content lookup failed
+      capture.currentContent = nil;
+      [capture runScheduled:0];
+      EXPECT_EQ(stream.updates.count, 0U);
+
+      // The captured display is gone
+      capture.currentContent = make_content({1}, @[make_window(@"StatusIndicator", nil)]);
+      [capture runScheduled:0];
+      EXPECT_EQ(stream.updates.count, 0U);
+
+      // No indicator yet
+      capture.currentContent = make_content({test_display_id}, @[make_window(@"StatusIndicator", @"com.example.app")]);
+      [capture runScheduled:0];
+      EXPECT_EQ(stream.updates.count, 0U);
+
+      [capture release];
+    }
+  }
+}
+
+TEST(SCCaptureLoop, DelayedCheckHandlesFilterUpdateError) {
+  if (@available(macOS 14.0, *)) {
+    @autoreleasepool {
+      TestSCCapture *capture = make_capture(make_content({test_display_id}, @[make_window(@"StatusIndicator", nil)]));
+      ASSERT_NE([capture captureVideo], nullptr);
+      FakeStream *stream = capture.startedStreams[0];
+      stream.updateError = [NSError errorWithDomain:@"test" code:1 userInfo:nil];
+
+      [capture runScheduled:0];
+      EXPECT_EQ(stream.updates.count, 1U);
+      EXPECT_EQ(stream.completions, 1);
+
+      [capture release];
+    }
   }
 }
 #endif
