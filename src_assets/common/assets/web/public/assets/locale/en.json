@@ -317,6 +317,8 @@
     "keybindings_source": "Source code",
     "keyboard": "Enable Keyboard Input",
     "keyboard_desc": "Allows guests to control the host system with the keyboard",
+    "kms_vblank_capture": "Capture on vertical blank (KMS)",
+    "kms_vblank_capture_desc": "Capture each frame right after the vertical blank that shows it, instead of on a timer that runs independently of the display. This lowers capture latency by up to one refresh and avoids repeated or skipped frames. Capture falls back to the timer when the display refreshes slower than the stream. Applies to KMS capture only.",
     "lan_encryption_mode": "LAN Encryption Mode",
     "lan_encryption_mode_1": "Enabled for supported clients",
     "lan_encryption_mode_2": "Required for all clients",
