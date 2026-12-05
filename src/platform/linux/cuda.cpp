@@ -1297,12 +1297,14 @@ namespace cuda {
       };
 
       // Perform the color conversion and scaling in GL, then copy the planes to the target CUDA frame
-      return gl_cuda_handoff(shared.is_active(), plane_count, make_gl_cuda_handoff_ops(copy, [this] {
+      return gl_cuda_handoff(shared.is_active(), plane_count, make_gl_cuda_handoff_ops(copy, [this, &descriptor] {
                                if (is_yuv444) {
                                  sws.convert_yuv444(textures.yuv444->buf);
                                } else {
                                  sws.convert_nv12(textures.nv12->buf);
                                }
+                               // Nothing reads the captured buffer after the conversion
+                               egl::finish_reads(display.get(), descriptor);
                              }));
     }
 
