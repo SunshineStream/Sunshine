@@ -1909,6 +1909,34 @@ namespace cuda {
       NVFBC_CREATE_CAPTURE_SESSION_PARAMS capture_params;  ///< NvFBC capture-session parameters used for frame grabs.
     };
   }  // namespace nvfbc
+
+#ifdef SUNSHINE_TESTS
+  namespace test {
+    /**
+     * @brief Run NvFBC display session reinitialization against an injected function table.
+     *
+     * @param funcs NvFBC API function table to use for the call.
+     * @param cursor Whether to composite the mouse cursor into captured frames.
+     * @return Capture status returned by `display_t::reinit()`.
+     */
+    platf::capture_e reinit_nvfbc_display(const NVFBC_API_FUNCTION_LIST &funcs, bool cursor) {
+      const auto saved_func = nvfbc::func;
+      auto restore_func = util::fail_guard([&saved_func] {
+        nvfbc::func = saved_func;
+      });
+      nvfbc::func = funcs;
+
+      nvfbc::display_t display;
+      display.handle.handle = 1;
+      display.capture_params = NVFBC_CREATE_CAPTURE_SESSION_PARAMS {.dwVersion = NVFBC_CREATE_CAPTURE_SESSION_PARAMS_VER};
+      auto stop_session = util::fail_guard([&display] {
+        display.handle.stop();
+      });
+
+      return display.reinit(cursor);
+    }
+  }  // namespace test
+#endif
 }  // namespace cuda
 
 namespace platf {
