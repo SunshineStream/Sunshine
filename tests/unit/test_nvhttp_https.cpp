@@ -23,7 +23,7 @@
 
 #ifdef _WIN32
   // lib includes
-  #include <windows.h>
+  #include <Windows.h>
 #endif
 
 // local includes
@@ -287,7 +287,7 @@ namespace {
       }
     }
 
-    static constexpr std::string_view png {"\x89PNG\r\n\x1a\n\0image", 14};  ///< PNG signature followed by binary fixture bytes.
+    static constexpr std::string_view png {"\x{89}PNG\r\n\x{1a}\n\x{00}image", 14};  ///< PNG signature followed by binary fixture bytes.
     const fs::path fallback {DEFAULT_APP_IMAGE_PATH};  ///< Default image in the test asset directory.
     fs::path scratch;  ///< Private fixture directory.
     std::vector<proc::ctx_t> original_apps;  ///< App registry before setup.
