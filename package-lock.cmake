@@ -72,7 +72,7 @@ CPMDeclarePackage(libdisplaydevice
 # libvirtualhid
 # renovate: datasource=git-refs depName=LizardByte/libvirtualhid
 # ref=master
-set(LIBVIRTUALHID_COMMIT bef56cead609cb5d181c85cf20f4f521f70061f2)
+set(LIBVIRTUALHID_COMMIT 606aa7c8eafad2625060e34c62641eabf6e20383)
 CPMDeclarePackage(libvirtualhid
         NAME libvirtualhid
         GIT_REPOSITORY https://github.com/LizardByte/libvirtualhid.git
