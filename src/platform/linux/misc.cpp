@@ -808,7 +808,13 @@ namespace platf {
 
     auto const max_iovs_per_msg = send_info.payload_buffers.size() + (send_info.headers ? 1 : 0);
 
-#ifdef UDP_SEGMENT
+#if defined(UDP_SEGMENT) && defined(SUNSHINE_ENABLE_UDP_GSO)
+    // UDP GSO is disabled by default for fixed-size video packets. Some NICs
+    // (observed with NVIDIA nvethernet) re-segment at the path MTU instead of
+    // the requested segment size, which shifts every following packet boundary
+    // and corrupts the RTP stream. sendmmsg() below sends exactly one datagram
+    // per packet and is correct on all paths. Define SUNSHINE_ENABLE_UDP_GSO
+    // to opt back in.
     {
       // UDP GSO on Linux currently only supports sending 64K or 64 segments at a time
       size_t seg_index = 0;
@@ -1323,7 +1329,7 @@ namespace platf {
   /**
    * @brief List display names accepted by the selected capture backend.
    */
-  std::vector<std::string> display_names(mem_type_e hwdevice_type) {
+  std::vector<std::string> display_names([[maybe_unused]] mem_type_e hwdevice_type) {
 #ifdef SUNSHINE_BUILD_CUDA
     // display using NvFBC only supports mem_type_e::cuda
     if (sources[source::NVFBC] && hwdevice_type == mem_type_e::cuda) {
