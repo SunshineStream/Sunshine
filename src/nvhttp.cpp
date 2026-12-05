@@ -11,6 +11,7 @@
 #include <chrono>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -1618,21 +1619,48 @@ namespace nvhttp {
 
   /**
    * @brief Return an application asset requested by the client.
+   * @details Return 404 for a missing image and 500 if the selected image cannot be read.
    *
    * @param response HTTP response object to populate.
    * @param request HTTP request data from the client.
    */
   void appasset(resp_https_t response, req_https_t request) {
     print_req<SunshineHTTPS>(request);
+    // Simple-Web-Server adds Content-Length only before the close flag is set.
+    auto close_connection = util::fail_guard([&response]() {
+      response->close_connection_after_response = true;
+    });
 
     auto args = request->parse_query_string();
-    auto app_image = proc::proc.get_app_image((int) util::from_view(get_arg(args, "appid")));
+    const auto app_image = proc::proc.get_app_image((int) util::from_view(get_arg(args, "appid")));
 
-    std::ifstream in(app_image, std::ios::binary);
-    SimpleWeb::CaseInsensitiveMultimap headers;
-    headers.emplace("Content-Type", "image/png");
-    response->write(SimpleWeb::StatusCode::success_ok, in, headers);
-    response->close_connection_after_response = true;
+    std::error_code ec;
+    const auto status = fs::status(app_image, ec);
+    if (status.type() == fs::file_type::not_found) {
+      BOOST_LOG(warning) << "App image is missing: "sv << app_image;
+      response->write(SimpleWeb::StatusCode::client_error_not_found);
+      return;
+    }
+    if (ec || !fs::is_regular_file(status)) {
+      BOOST_LOG(warning) << "App image is not an accessible regular file: "sv << app_image;
+      response->write(SimpleWeb::StatusCode::server_error_internal_server_error);
+      return;
+    }
+
+    // Read the image before writing headers so Content-Length always matches the response body.
+    std::ifstream in(app_image, std::ios::binary | std::ios::ate);
+    const std::streamoff size = in.tellg();
+    std::string image;
+    if (size >= 0 && !std::cmp_greater(size, image.max_size())) {
+      image.resize(static_cast<std::size_t>(size));
+      if (in.seekg(0).read(image.data(), size)) {
+        response->write(SimpleWeb::StatusCode::success_ok, image, {{"Content-Type", "image/png"}});
+        return;
+      }
+    }
+
+    BOOST_LOG(warning) << "Could not read app image: "sv << app_image;
+    response->write(SimpleWeb::StatusCode::server_error_internal_server_error);
   }
 
   void setup(const std::string &pkey, const std::string &cert) {
@@ -1874,6 +1902,7 @@ namespace nvhttp {
       };
 
       auto server = std::make_unique<test_https_server_t>(certificate_file, private_key_file);
+      server->resource["^/appasset$"]["GET"] = appasset;
       handler_scope = server->handler_runner;
       return server;
     }
