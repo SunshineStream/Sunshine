@@ -47,7 +47,6 @@ constexpr int SPA_VIDEO_TRANSFER_SMPTE2084 = 14;  ///< Protocol or platform cons
 constexpr uint32_t SPA_DATA_SyncObj = 5;  ///< Data type of a block holding a DRM syncobj.
 constexpr uint32_t SPA_META_SyncTimeline = 9;  ///< Metadata type of struct spa_meta_sync_timeline.
 constexpr uint32_t SPA_PARAM_BUFFERS_metaType = 7;  ///< Key of the metadata types a buffer layout requires.
-constexpr uint32_t SPA_META_SYNC_TIMELINE_UNSCHEDULED_RELEASE = 1U << 0;  ///< Flag cleared by a consumer that signals the release point.
 
 /**
  * @brief Timeline points of a buffer that uses explicit sync.
@@ -58,6 +57,11 @@ struct spa_meta_sync_timeline {
   uint64_t acquire_point;  ///< Point that signals once the buffer may be read.
   uint64_t release_point;  ///< Point to signal once the buffer is no longer read.
 };
+#endif
+
+#ifndef SPA_META_SYNC_TIMELINE_UNSCHEDULED_RELEASE
+// The flag was added after the timeline itself, in PipeWire 1.4.x
+constexpr uint32_t SPA_META_SYNC_TIMELINE_UNSCHEDULED_RELEASE = 1U << 0;  ///< Flag cleared by a consumer that signals the release point.
 #endif
 
 #if PW_CHECK_VERSION(0, 3, 75)
@@ -139,7 +143,7 @@ namespace pipewire {
     std::function<void(uint32_t handle, uint64_t point)> signal;  ///< Signal a timeline point.
     std::function<bool(uint32_t handle, uint64_t point, int fence_fd)> attach_fence;  ///< Make a timeline point signal with a sync_file fence; false on failure.
     std::function<int(int fence_fd, int other_fence_fd)> merge_fences;  ///< Merge two sync_file fences into a new one, or return -1.
-    std::function<void(int fence_fd)> wait_fence;  ///< Block until a sync_file fence has signalled.
+    std::function<bool(int fence_fd)> wait_fence;  ///< Wait for a sync_file fence; false when it has not signalled in time.
   };
 
   /**
@@ -292,7 +296,7 @@ namespace pipewire {
       },
       .wait_fence = [](int fence_fd) {
         struct pollfd pfd {fence_fd, POLLIN, 0};
-        poll(&pfd, 1, FENCE_WAIT_TIMEOUT_MS);
+        return poll(&pfd, 1, FENCE_WAIT_TIMEOUT_MS) > 0 && (pfd.revents & POLLIN) != 0;
       },
     };
   }
@@ -358,8 +362,9 @@ namespace pipewire {
       if (release_handle) {
         // Promise the producer that the release point is signalled by us
         timeline.meta->flags &= ~SPA_META_SYNC_TIMELINE_UNSCHEDULED_RELEASE;
-      } else if (!std::exchange(d.sync.import_warned, true)) {
-        BOOST_LOG(warning) << "[pipewire] Could not import the release syncobj of a buffer, its release point will not be signalled"sv;
+      }
+      if (!(acquire_handle && release_handle) && !std::exchange(d.sync.import_warned, true)) {
+        BOOST_LOG(warning) << "[pipewire] Could not import the syncobjs of a buffer, its frame is not used"sv;
       }
     }
 
@@ -372,7 +377,7 @@ namespace pipewire {
      * May run on any thread. The thread loop lock, which is recursive, is taken to return the buffer.
      */
     ~buffer_hold_t() override {
-      release();
+      const bool released = release();
       if (acquire_handle) {
         d.sync.ops->destroy_handle(acquire_handle);
       }
@@ -380,7 +385,12 @@ namespace pipewire {
       pw_thread_loop_lock(d.loop);
       // The buffer no longer exists once PipeWire has removed its buffers
       if (d.stream && generation == d.sync.buffer_generation) {
-        d.queue_buffer(d.stream, buffer);
+        if (released) {
+          d.queue_buffer(d.stream, buffer);
+        } else {
+          // A read may still be in flight: the producer does not get the buffer back
+          fail_stream();
+        }
       }
       pw_thread_loop_unlock(d.loop);
     }
@@ -392,32 +402,37 @@ namespace pipewire {
      * Reading one early yields what the buffer held before, which is an older frame.
      *
      * @param timeout Maximum time to wait.
-     * @return True when the buffer is ready or cannot be waited on, false on timeout.
+     * @return True when the buffer may be read. False on timeout, and for a buffer whose syncobjs could
+     *         not be imported: it can then neither be waited for nor handed back properly.
      */
     bool wait_acquire(std::chrono::nanoseconds timeout) const {
-      return !acquire_handle || d.sync.ops->wait(acquire_handle, acquire_point, timeout);
+      return acquire_handle && release_handle && d.sync.ops->wait(acquire_handle, acquire_point, timeout);
     }
 
     /**
      * @brief Report a pending GPU read of the buffer.
      *
      * @param fence_fd sync_file descriptor that signals when the read has completed. Ownership is transferred.
+     * @return True when the release of the buffer waits for the fence. False when the fence could not
+     *         be recorded, in which case the caller has to finish the read before it returns.
      */
-    void add_read_fence(int fence_fd) override {
+    bool add_read_fence(int fence_fd) override {
       std::scoped_lock lock(fence_mutex);
-      if (read_fence < 0) {
+      if (release_handle && read_fence < 0) {
         read_fence = fence_fd;
-        return;
+        return true;
       }
 
-      // Another consumer reads the buffer as well: the release has to wait for both
-      if (const int merged = d.sync.ops->merge_fences(read_fence, fence_fd); merged >= 0) {
-        close(read_fence);
-        read_fence = merged;
-      } else {
-        d.sync.ops->wait_fence(fence_fd);
-      }
+      // Another consumer reads the buffer as well: the release has to wait for both. Without a
+      // release point nothing can wait for the fence later.
+      const int merged = release_handle ? d.sync.ops->merge_fences(read_fence, fence_fd) : -1;
       close(fence_fd);
+      if (merged < 0) {
+        return false;
+      }
+      close(read_fence);
+      read_fence = merged;
+      return true;
     }
 
   private:
@@ -425,25 +440,47 @@ namespace pipewire {
      * @brief Make the release point signal once every reported read has completed.
      *
      * Without pending reads the point is signalled right away. Otherwise the read fence is
-     * attached to it, which leaves the waiting to the producer.
+     * attached to it, which leaves the waiting to the producer. A fence that cannot be attached
+     * is waited for here instead.
+     *
+     * @return False when a read may still be in flight and the producer could not be told to wait for it.
      */
-    void release() {
+    bool release() {
       std::scoped_lock lock(fence_mutex);
 
-      if (release_handle) {
-        const bool attached = read_fence >= 0 && d.sync.ops->attach_fence(release_handle, release_point, read_fence);
-        if (!attached) {
-          if (read_fence >= 0) {
-            d.sync.ops->wait_fence(read_fence);
-          }
-          d.sync.ops->signal(release_handle, release_point);
-        }
-        d.sync.ops->destroy_handle(release_handle);
+      // A fence is only recorded for a buffer with a release handle
+      const bool has_fence = read_fence >= 0;
+      const bool attached = has_fence && d.sync.ops->attach_fence(release_handle, release_point, read_fence);
+      const bool finished = !has_fence || attached || d.sync.ops->wait_fence(read_fence);
+      if (release_handle && finished && !attached) {
+        d.sync.ops->signal(release_handle, release_point);
       }
 
-      if (read_fence >= 0) {
+      if (release_handle) {
+        d.sync.ops->destroy_handle(release_handle);
+      }
+      if (has_fence) {
         close(read_fence);
       }
+      return finished;
+    }
+
+    /**
+     * @brief Have the capture loop rebuild the stream.
+     *
+     * Used when the buffer cannot be returned, because the producer would reuse it while it is
+     * still read. Has to be called with the thread loop locked.
+     */
+    void fail_stream() const {
+      BOOST_LOG(error) << "[pipewire] A read of a captured buffer did not finish in time, restarting the stream"sv;
+      if (!d.shared) {
+        return;
+      }
+      {
+        std::scoped_lock lock(d.frame_mutex);
+        d.shared->stream_dead.store(true);
+      }
+      d.frame_cv.notify_all();
     }
 
     stream_data_t &d;  ///< Stream data of the stream the buffer belongs to.
@@ -1711,8 +1748,10 @@ namespace pipewire {
         // Check if we got valid data (either DMA-BUF fd or memory pointer), then filter duplicates
         if (status == platf::capture_e::ok && (img_egl->sd.fds[0] >= 0 || img_egl->data != nullptr) && !is_buffer_redundant(img_egl)) {
           // Explicit sync: the DMA-BUF must not be read before the producer has finished rendering into it
-          if (hold) {
-            wait_for_producer(*hold);
+          if (hold && !wait_for_producer(*hold)) {
+            img_egl->reset();
+            retries++;
+            continue;
           }
 
           // Update frame metadata
@@ -1925,18 +1964,19 @@ namespace pipewire {
     /**
      * @brief Wait until the producer has finished rendering the frame behind a hold.
      *
-     * Rendering does not take as long as the timeout, so a point that is still pending then is
-     * not going to signal. The frame is used as it is in that case, which is what happened
-     * without explicit sync. Only the first frame of such a run is logged.
+     * A frame that does not become ready within the timeout must not be read. Only the first
+     * frame of a run of such frames is logged.
      *
      * @param hold Hold of the frame's buffer.
+     * @return True when the frame may be read.
      */
-    void wait_for_producer(const buffer_hold_t &hold) {
-      const bool timed_out = !hold.wait_acquire(ACQUIRE_TIMEOUT);
-      if (timed_out && !acquire_timed_out) {
-        BOOST_LOG(warning) << "[pipewire] Timed out waiting for the producer to finish a frame, frames may be stale"sv;
+    bool wait_for_producer(const buffer_hold_t &hold) {
+      const bool ready = hold.wait_acquire(ACQUIRE_TIMEOUT);
+      if (!ready && !acquire_failed) {
+        BOOST_LOG(warning) << "[pipewire] A frame did not become ready to be read in time, dropping it"sv;
       }
-      acquire_timed_out = timed_out;
+      acquire_failed = !ready;
+      return ready;
     }
 
     /**
@@ -1974,7 +2014,7 @@ namespace pipewire {
       return {std::move(owner), raw};
     }
 
-    bool acquire_timed_out = false;  ///< Whether the last frame using explicit sync was handed out before its acquire point signalled.
+    bool acquire_failed = false;  ///< Whether the last frame using explicit sync was dropped because it did not become ready.
 
     bool is_buffer_redundant(const egl::img_descriptor_t *img) {
       // Check for corrupted frame
