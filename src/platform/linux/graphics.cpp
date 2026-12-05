@@ -1456,7 +1456,7 @@ namespace egl {
 
     if (display != cached_display) {
       const char *extensions = eglQueryString(display, EGL_EXTENSIONS);
-      cached_result = eglDupNativeFenceFDANDROID && extensions && std::string_view {extensions}.contains("EGL_ANDROID_native_fence_sync"sv);
+      cached_result = eglDupNativeFenceFDANDROID && extensions && std::string_view {extensions}.contains("EGL_ANDROID_native_fence_sync");
       cached_display = display;
     }
     return cached_result;
