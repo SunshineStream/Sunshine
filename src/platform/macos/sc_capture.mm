@@ -256,12 +256,18 @@ API_AVAILABLE(macos(14.0))
   NSArray<SCWindow *> *excluded = privacyIndicatorWindows(content);
   if (display && excluded.count > 0) {
     SCContentFilter *filter = [self newContentFilterWithDisplay:display excludingWindows:excluded];
-    [current updateContentFilter:filter
-               completionHandler:^(NSError *update_error) {
-                 if (update_error) {
-                   BOOST_LOG(warning) << "SCCapture could not exclude the privacy indicator: "sv << error_description(update_error);
-                 }
-               }];
+    // The lookup can block long enough for the capture to stop or move to a new stream; recheck under
+    // the lock stopCapture takes so the update never reaches a stream that is being torn down.
+    @synchronized(self) {
+      if (!self.stopping && self.stream == current) {
+        [current updateContentFilter:filter
+                   completionHandler:^(NSError *update_error) {
+                     if (update_error) {
+                       BOOST_LOG(warning) << "SCCapture could not exclude the privacy indicator: "sv << error_description(update_error);
+                     }
+                   }];
+      }
+    }
     [filter release];
   }
   [content release];

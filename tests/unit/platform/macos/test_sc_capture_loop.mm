@@ -268,7 +268,13 @@ API_AVAILABLE(macos(14.0))
 @property (nonatomic, retain) NSMutableArray *filters;  ///< Content filters created, in order.
 @property (nonatomic, retain) NSMutableArray *startedStreams;  ///< Streams started, in order.
 @property (nonatomic, retain) NSMutableArray *scheduled;  ///< Delayed blocks, run by the test.
+@property (nonatomic) BOOL stopDuringLookup;  ///< Stop the capture from inside the next content lookup.
 @end
+
+/**
+ * @brief Number of TestSCCapture instances deallocated so far.
+ */
+static int test_capture_deallocs = 0;
 
 @implementation TestSCCapture
 
@@ -288,10 +294,15 @@ API_AVAILABLE(macos(14.0))
   [_filters release];
   [_startedStreams release];
   [_scheduled release];
+  ++test_capture_deallocs;
   [super dealloc];
 }
 
 - (SCShareableContent *)copyCurrentShareableContent {
+  if (self.stopDuringLookup) {
+    self.stopDuringLookup = NO;
+    [self stopCapture];
+  }
   return (SCShareableContent *) [self.currentContent retain];
 }
 
@@ -369,22 +380,46 @@ namespace {
   }
 
   /**
+   * @brief Release a test capture, first dropping the scheduled blocks that retain it.
+   */
+  struct capture_disposer_t {
+    /**
+     * @brief Clear the capture's scheduled blocks, then release it.
+     *
+     * @param capture Capture to release.
+     */
+    API_AVAILABLE(macos(14.0))
+
+    void operator()(TestSCCapture *capture) const {
+      [capture.scheduled removeAllObjects];
+      [capture release];
+    }
+  };
+
+  /**
+   * @brief Owner of a test capture that releases it when the test exits, including early on a failed `ASSERT_*`.
+   */
+  API_AVAILABLE(macos(14.0))
+  typedef std::unique_ptr<TestSCCapture, capture_disposer_t> capture_owner_t;
+
+  /**
    * @brief Make a capture of `test_display_id` that sees `content`.
    *
    * @param content Shareable content for display lookup and every refresh.
-   * @return Retained capture.
+   * @return Owner of the capture.
    */
   API_AVAILABLE(macos(14.0))
 
-  TestSCCapture *make_capture(FakeShareableContent *content) {
-    TestSCCapture *capture = [[TestSCCapture alloc] init];
+  capture_owner_t make_capture(FakeShareableContent *content) {
+    capture_owner_t owner {[[TestSCCapture alloc] init]};
+    TestSCCapture *capture = owner.get();
     capture.displayID = test_display_id;
     capture.frameRate = 60;
     capture.pixelFormat = kCVPixelFormatType_32BGRA;
     [capture setFrameWidth:1920 frameHeight:1080];
     capture.shareableContent = (SCShareableContent *) content;
     capture.currentContent = content;
-    return capture;
+    return owner;
   }
 }  // namespace
 
@@ -538,7 +573,8 @@ TEST(SCCaptureLoop, InitialFilterExcludesOnlyTheSystemPrivacyIndicator) {
     @autoreleasepool {
       FakeWindow *indicator = make_window(@"StatusIndicator", nil);
       NSArray *windows = @[indicator, make_window(@"StatusIndicator", @"com.example.app"), make_window(@"Menubar", nil)];
-      TestSCCapture *capture = make_capture(make_content({test_display_id}, windows));
+      capture_owner_t capture_owner = make_capture(make_content({test_display_id}, windows));
+      TestSCCapture *capture = capture_owner.get();
 
       ASSERT_NE([capture captureVideo], nullptr);
       ASSERT_EQ(capture.filters.count, 1U);
@@ -547,8 +583,6 @@ TEST(SCCaptureLoop, InitialFilterExcludesOnlyTheSystemPrivacyIndicator) {
       EXPECT_TRUE([filter.excludedWindows isEqualToArray:@[indicator]]);
       ASSERT_EQ(capture.startedStreams.count, 1U);
       EXPECT_EQ([capture.startedStreams[0] initialFilter], filter);
-
-      [capture release];
     }
   }
 }
@@ -556,7 +590,8 @@ TEST(SCCaptureLoop, InitialFilterExcludesOnlyTheSystemPrivacyIndicator) {
 TEST(SCCaptureLoop, DelayedCheckExcludesPrivacyIndicatorThatAppearsAfterStart) {
   if (@available(macOS 14.0, *)) {
     @autoreleasepool {
-      TestSCCapture *capture = make_capture(make_content({test_display_id}, @[make_window(@"Menubar", nil)]));
+      capture_owner_t capture_owner = make_capture(make_content({test_display_id}, @[make_window(@"Menubar", nil)]));
+      TestSCCapture *capture = capture_owner.get();
       ASSERT_NE([capture captureVideo], nullptr);
       EXPECT_EQ([capture.filters[0] excludedWindows].count, 0U);
       ASSERT_EQ(capture.scheduled.count, 1U);
@@ -571,8 +606,6 @@ TEST(SCCaptureLoop, DelayedCheckExcludesPrivacyIndicatorThatAppearsAfterStart) {
       FakeContentFilter *update = stream.updates[0];
       EXPECT_EQ([update.display displayID], test_display_id);
       EXPECT_TRUE([update.excludedWindows isEqualToArray:@[indicator]]);
-
-      [capture release];
     }
   }
 }
@@ -583,15 +616,16 @@ TEST(SCCaptureLoop, DelayedCheckSkipsStoppedOrReplacedStream) {
       FakeShareableContent *with_indicator = make_content({test_display_id}, @[make_window(@"StatusIndicator", nil)]);
 
       // Stopped before the check runs
-      TestSCCapture *stopped = make_capture(with_indicator);
+      capture_owner_t stopped_owner = make_capture(with_indicator);
+      TestSCCapture *stopped = stopped_owner.get();
       ASSERT_NE([stopped captureVideo], nullptr);
       [stopped stopCapture];
       [stopped runScheduled:0];
       EXPECT_EQ([stopped.startedStreams[0] updates].count, 0U);
-      [stopped release];
 
       // Replaced by a newer stream before the check runs: only the newer stream's check applies
-      TestSCCapture *replaced = make_capture(with_indicator);
+      capture_owner_t replaced_owner = make_capture(with_indicator);
+      TestSCCapture *replaced = replaced_owner.get();
       ASSERT_NE([replaced captureVideo], nullptr);
       ASSERT_NE([replaced captureVideo], nullptr);
       ASSERT_EQ(replaced.scheduled.count, 2U);
@@ -600,15 +634,45 @@ TEST(SCCaptureLoop, DelayedCheckSkipsStoppedOrReplacedStream) {
       EXPECT_EQ([replaced.startedStreams[1] updates].count, 0U);
       [replaced runScheduled:1];
       EXPECT_EQ([replaced.startedStreams[1] updates].count, 1U);
-      [replaced release];
     }
+  }
+}
+
+TEST(SCCaptureLoop, DelayedCheckSkipsUpdateWhenStoppedDuringLookup) {
+  if (@available(macOS 14.0, *)) {
+    @autoreleasepool {
+      capture_owner_t capture_owner = make_capture(make_content({test_display_id}, @[make_window(@"StatusIndicator", nil)]));
+      TestSCCapture *capture = capture_owner.get();
+      ASSERT_NE([capture captureVideo], nullptr);
+      FakeStream *stream = capture.startedStreams[0];
+
+      // The session ends while the content lookup is still pending
+      capture.stopDuringLookup = YES;
+      [capture runScheduled:0];
+      EXPECT_EQ(stream.updates.count, 0U);
+    }
+  }
+}
+
+TEST(SCCaptureLoop, CaptureOwnerReleasesCaptureWithScheduledBlocks) {
+  if (@available(macOS 14.0, *)) {
+    const int deallocs_before = test_capture_deallocs;
+    @autoreleasepool {
+      capture_owner_t capture_owner = make_capture(make_content({test_display_id}, @[make_window(@"StatusIndicator", nil)]));
+      TestSCCapture *capture = capture_owner.get();
+      ASSERT_NE([capture captureVideo], nullptr);
+      ASSERT_EQ(capture.scheduled.count, 1U);
+      [capture runScheduled:0];
+    }
+    EXPECT_EQ(test_capture_deallocs, deallocs_before + 1);
   }
 }
 
 TEST(SCCaptureLoop, DelayedCheckSkipsUpdateWithoutDisplayOrIndicator) {
   if (@available(macOS 14.0, *)) {
     @autoreleasepool {
-      TestSCCapture *capture = make_capture(make_content({test_display_id}, @[]));
+      capture_owner_t capture_owner = make_capture(make_content({test_display_id}, @[]));
+      TestSCCapture *capture = capture_owner.get();
       ASSERT_NE([capture captureVideo], nullptr);
       FakeStream *stream = capture.startedStreams[0];
 
@@ -626,8 +690,6 @@ TEST(SCCaptureLoop, DelayedCheckSkipsUpdateWithoutDisplayOrIndicator) {
       capture.currentContent = make_content({test_display_id}, @[make_window(@"StatusIndicator", @"com.example.app")]);
       [capture runScheduled:0];
       EXPECT_EQ(stream.updates.count, 0U);
-
-      [capture release];
     }
   }
 }
@@ -635,7 +697,8 @@ TEST(SCCaptureLoop, DelayedCheckSkipsUpdateWithoutDisplayOrIndicator) {
 TEST(SCCaptureLoop, DelayedCheckHandlesFilterUpdateError) {
   if (@available(macOS 14.0, *)) {
     @autoreleasepool {
-      TestSCCapture *capture = make_capture(make_content({test_display_id}, @[make_window(@"StatusIndicator", nil)]));
+      capture_owner_t capture_owner = make_capture(make_content({test_display_id}, @[make_window(@"StatusIndicator", nil)]));
+      TestSCCapture *capture = capture_owner.get();
       ASSERT_NE([capture captureVideo], nullptr);
       FakeStream *stream = capture.startedStreams[0];
       stream.updateError = [NSError errorWithDomain:@"test" code:1 userInfo:nil];
@@ -643,8 +706,6 @@ TEST(SCCaptureLoop, DelayedCheckHandlesFilterUpdateError) {
       [capture runScheduled:0];
       EXPECT_EQ(stream.updates.count, 1U);
       EXPECT_EQ(stream.completions, 1);
-
-      [capture release];
     }
   }
 }
