@@ -198,7 +198,8 @@ namespace {
      */
     void SetUp() override {
       ASSERT_NO_FATAL_FAILURE(NvhttpHttpsTest::SetUp());
-      original_apps.swap(proc::proc.get_apps());
+      original_catalog = proc::proc.catalog();
+      proc::proc.update_catalog(proc::catalog_t {});
       apps_saved = true;
 
       const auto fixture_dir = fs::path {SUNSHINE_TEST_BIN_DIR} / ("appasset-" + uuid_util::uuid_t::generate().string());
@@ -217,7 +218,7 @@ namespace {
      */
     void TearDown() override {
       if (apps_saved) {
-        original_apps.swap(proc::proc.get_apps());
+        proc::proc.update_catalog(*original_catalog);
       }
       std::error_code ec;
       if (fallback_isolated) {
@@ -243,7 +244,9 @@ namespace {
       proc::ctx_t app;
       app.id = "1";
       app.image_path = path.string();
-      proc::proc.get_apps().push_back(std::move(app));
+      proc::catalog_t catalog;
+      catalog.apps.push_back(std::move(app));
+      proc::proc.update_catalog(std::move(catalog));
     }
 
     /**
@@ -290,7 +293,7 @@ namespace {
     static constexpr std::string_view png {"\x{89}PNG\r\n\x{1a}\n\x{00}image", 14};  ///< PNG signature followed by binary fixture bytes.
     const fs::path fallback {DEFAULT_APP_IMAGE_PATH};  ///< Default image in the test asset directory.
     fs::path scratch;  ///< Private fixture directory.
-    std::vector<proc::ctx_t> original_apps;  ///< App registry before setup.
+    std::shared_ptr<const proc::catalog_t> original_catalog;  ///< Catalog snapshot before setup.
     bool apps_saved = false;  ///< Whether setup swapped out the app registry.
     bool fallback_saved = false;  ///< Whether setup moved an existing fallback into the fixture directory.
     bool fallback_isolated = false;  ///< Whether setup is free to use the fallback path.

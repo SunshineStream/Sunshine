@@ -424,12 +424,12 @@ protected:
   }
 
   /**
-   * @brief Redirect apps.json to a temporary directory and restore process state on destruction.
+   * @brief Redirect apps.json to a temporary directory and restore the process catalog on destruction.
    */
   class ScopedSaveAppAppsFile {
   public:
     /**
-     * @brief Create the temporary apps.json directory and take ownership of `proc::proc`.
+     * @brief Create the temporary apps.json directory and snapshot the active catalog.
      *
      * @param subdir Directory name under `SUNSHINE_TEST_BIN_DIR`.
      */
@@ -443,12 +443,12 @@ protected:
     ScopedSaveAppAppsFile &operator=(const ScopedSaveAppAppsFile &) = delete;
 
     /**
-     * @brief Restore `file_apps`/`proc::proc` and remove the temporary directory.
+     * @brief Restore `file_apps`/the process catalog and remove the temporary directory.
      */
     ~ScopedSaveAppAppsFile() noexcept {
       try {
         config::stream.file_apps = previous_file_apps;
-        proc::proc = std::move(previous_proc);
+        proc::proc.update_catalog(*previous_catalog);
         std::error_code ec;
         std::filesystem::remove_all(test_dir, ec);
       } catch (...) {
@@ -458,7 +458,7 @@ protected:
 
     std::filesystem::path test_dir;  ///< Temporary directory for apps.json.
     std::string previous_file_apps {config::stream.file_apps};  ///< Prior apps.json path.
-    proc::proc_t previous_proc {std::move(proc::proc)};  ///< Prior process manager state.
+    std::shared_ptr<const proc::catalog_t> previous_catalog {proc::proc.catalog()};  ///< Prior catalog snapshot.
   };
 
   /**

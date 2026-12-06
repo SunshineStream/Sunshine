@@ -13,8 +13,16 @@
 #endif
 
 // standard includes
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
 #include <optional>
+#include <stop_token>
+#include <thread>
 #include <unordered_map>
+#include <vector>
 
 // local includes
 #include "config.h"
@@ -46,7 +54,7 @@ namespace proc {
    * cmd -- Runs indefinitely until:
    *    No session is running and a different set of commands it to be executed
    *    Command exits
-   * working_dir -- the process working directory. This is required for some games to run properly.
+   * working_dir -- the working dir. This is required for some games to run properly.
    * cmd_output --
    *    empty    -- The output of the commands are appended to the output of sunshine
    *    "null"   -- The output of the commands are discarded
@@ -82,29 +90,133 @@ namespace proc {
   };
 
   /**
-   * @brief Tracks launched child processes and terminates them during shutdown.
+   * @brief Parsed application catalog: app list plus base environment.
+   *
+   * Published behind `std::shared_ptr<const catalog_t>` so config reloads swap
+   * one immutable snapshot for another. Readers hold the shared pointer and
+   * never race a reload; session-specific `SUNSHINE_APP_*`/`SUNSHINE_CLIENT_*`
+   * variables live only on the launched session, never in the catalog.
    */
-  class proc_t {
-  public:
-    KITTY_DEFAULT_CONSTR_MOVE_THROW(proc_t)
+  struct catalog_t {
+    std::vector<ctx_t> apps;  ///< Configured applications.
+    boost::process::v1::environment base_env;  ///< Base environment from apps.json.
 
     /**
-     * @brief Construct a process manager.
-     *
-     * @param env Environment used when launching processes.
-     * @param apps Application launch contexts.
+     * @brief Default-construct an empty catalog.
      */
-    proc_t(
-      boost::process::v1::environment &&env,
-      std::vector<ctx_t> &&apps
-    ):
-        _app_id(0),
-        _env(std::move(env)),
-        _apps(std::move(apps)) {
+    catalog_t() = default;
+
+    /**
+     * @brief Build a catalog from parsed configuration data.
+     *
+     * @param apps Parsed application list to publish.
+     * @param base_env Parsed base environment to publish.
+     */
+    catalog_t(std::vector<ctx_t> &&apps, boost::process::v1::environment &&base_env) noexcept:
+        apps {std::move(apps)},
+        base_env {std::move(base_env)} {
     }
 
     /**
+     * @brief Move-construct a catalog snapshot.
+     */
+    catalog_t(catalog_t &&) noexcept = default;
+
+    /**
+     * @brief Move-assign a catalog snapshot.
+     *
+     * @return Reference to this catalog.
+     */
+    catalog_t &operator=(catalog_t &&) noexcept = default;
+
+    /**
+     * @brief Copy-construct a catalog snapshot.
+     */
+    catalog_t(const catalog_t &) = default;
+
+    /**
+     * @brief Copy-assign a catalog snapshot.
+     *
+     * @return Reference to this catalog.
+     */
+    catalog_t &operator=(const catalog_t &) = default;
+  };
+
+  /**
+   * @brief Tracks launched child processes and terminates them during shutdown.
+   *
+   * One session at a time owns `_active`, exclusively under `_transition_mutex`.
+   * Status queries (`running()`) only read the last published status under the
+   * leaf status mutex, so they never touch the transition gate at all.
+   */
+  class proc_t {
+  public:
+    /**
+     * @brief Construct an idle process manager with an empty catalog.
+     */
+    proc_t();
+
+    proc_t(const proc_t &) = delete;
+    proc_t(proc_t &&) = delete;
+    proc_t &operator=(const proc_t &) = delete;
+    proc_t &operator=(proc_t &&) = delete;
+
+    /**
+     * @brief Launch lifecycle phase published for status queries.
+     */
+    enum class phase_e {
+      idle,  ///< No session active.
+      launching,  ///< Session built, child not yet published.
+      running,  ///< Session active (or placebo Desktop session).
+      terminating,  ///< Session claimed, teardown in progress.
+    };
+
+    /**
+     * @brief Immutable status snapshot for non-blocking status queries.
+     */
+    struct status_snapshot_t {
+      phase_e phase = phase_e::idle;  ///< Current lifecycle phase.
+      int app_id = 0;  ///< Active app id, or 0 when idle/terminating.
+      std::string last_app_name;  ///< Name of the most recently launched app.
+    };
+
+    /**
+     * @brief One owned launch session; moved as a unit, never partially shared.
+     */
+    struct active_session_t {
+      int app_id {};  ///< Launched app id.
+      ctx_t app;  ///< Copy of the launched app context.
+      boost::process::v1::environment env;  ///< Session environment (base plus session keys).
+      file_t pipe;  ///< Log pipe opened before prep commands run.
+      boost::process::v1::child process;  ///< Launched root process.
+      boost::process::v1::group process_group;  ///< Launched process group.
+      std::chrono::steady_clock::time_point launch_time {};  ///< Time the session was published.
+      std::size_t prep_completed {};  ///< Leading prep commands completed, undone in reverse.
+      bool placebo {};  ///< Desktop session with no root process to track.
+
+      /**
+       * @brief Default-construct an empty session.
+       */
+      active_session_t() = default;
+
+      /**
+       * @brief Move-construct a session, transferring ownership of the launch.
+       */
+      active_session_t(active_session_t &&) noexcept = default;
+
+      /**
+       * @brief Move-assign a session, transferring ownership of the launch.
+       *
+       * @return Reference to this session.
+       */
+      active_session_t &operator=(active_session_t &&) noexcept = default;
+    };
+
+    /**
      * @brief Launch the configured application process.
+     *
+     * Holds the transition mutex for the whole launch, so the previous
+     * session's teardown (including display revert) always completes first.
      *
      * @param app_id App ID.
      * @param launch_session Launch session.
@@ -113,24 +225,58 @@ namespace proc {
     int execute(int app_id, std::shared_ptr<rtsp_stream::launch_session_t> launch_session);
 
     /**
-     * @return `_app_id` if a process is running, otherwise returns `0`
+     * @brief Report the currently running app without ever blocking.
+     *
+     * Reads only the last published status under the leaf status mutex, so
+     * the call is O(1) and never waits on the transition gate, prep/undo
+     * command waits, or teardown. Natural exits surface on the next watcher
+     * poll.
+     *
+     * @return `_app_id` if an app is running or launching; otherwise `0`.
      */
     int running();
+
+    /**
+     * @brief Terminate the launched application process.
+     *
+     * Holds the transition mutex, so the teardown (including display revert)
+     * fully orders against concurrent launches and polls.
+     *
+     * @param force_revert_display Revert the host display even when no session is active.
+     */
+    void terminate(bool force_revert_display = false);
+
+    /**
+     * @brief Stop the background watcher and tear down any active session.
+     *
+     * Never holds the transition mutex while joining the watcher thread, so
+     * an in-flight watcher teardown can always finish. Called by the process
+     * subsystem deinitializer during shutdown.
+     */
+    void shutdown();
 
     ~proc_t();
 
     /**
-     * @brief Return the configured applications.
+     * @brief Return a copy of the configured applications.
      *
-     * @return Immutable application list owned by the process manager.
+     * Reads the immutable catalog snapshot, so the copy never races a config
+     * reload and never requires holding a lock while iterating.
+     *
+     * @return Copy of the application list from the active catalog.
      */
-    const std::vector<ctx_t> &get_apps() const;
+    std::vector<ctx_t> get_apps() const;
+
     /**
-     * @brief Return the configured applications.
+     * @brief Return the active application catalog.
      *
-     * @return Mutable application list owned by the process manager.
+     * The shared pointer stays valid after the call, so callers iterate the
+     * snapshot without racing a config reload.
+     *
+     * @return Active immutable catalog.
      */
-    std::vector<ctx_t> &get_apps();
+    std::shared_ptr<const catalog_t> catalog() const;
+
     /**
      * @brief Get app image.
      *
@@ -138,54 +284,107 @@ namespace proc {
      * @return Validated image path for the requested application.
      */
     std::string get_app_image(int app_id);
+
     /**
      * @brief Get last run app name.
      *
      * @return Name of the most recently launched application.
      */
     std::string get_last_run_app_name();
-    /**
-     * @brief Terminate the launched application process.
-     */
-    void terminate();
 
     /**
-     * @brief Update the cached app list and environment without disturbing running process state.
+     * @brief Replace the active catalog with freshly parsed configuration.
      *
-     * This replaces only the application configuration data (_apps and _env) from a newly parsed
-     * proc_t, preserving the current _app_id, _process, _process_group, and other fields that
-     * track an in-flight streaming session.
+     * In-flight sessions keep their own environment copy, so a reload can
+     * never disturb a running launch or teardown.
      *
-     * @param other The newly parsed proc_t whose apps and env will be moved into this instance.
+     * @param catalog Replacement catalog to publish.
      */
-    void update_apps_and_env(proc_t &&other);
+    void update_catalog(catalog_t catalog);
 
 #ifdef SUNSHINE_TESTS
     /**
-     * @brief Get the current process environment (strictly for unit tests).
+     * @brief Override the watcher poll interval (strictly for unit tests).
+     *
+     * @param interval Poll interval; zero restores the production default.
      */
-    const boost::process::v1::environment &get_env() const {
-      return _env;
+    void set_watcher_interval_for_tests(std::chrono::milliseconds interval) {
+      _watcher_interval_override_ms.store(interval.count());
     }
 #endif
 
   private:
-    int _app_id;
+    /**
+     * @brief Publish a status snapshot for non-blocking queries.
+     *
+     * The caller must hold the transition mutex.
+     *
+     * @param status Snapshot to publish.
+     */
+    void publish_locked(status_snapshot_t status);
 
-    boost::process::v1::environment _env;
-    std::vector<ctx_t> _apps;
-    ctx_t _app;
-    std::chrono::steady_clock::time_point _app_launch_time;
+    /**
+     * @brief Terminate the active session, if any, under the transition mutex.
+     *
+     * @param force_revert_display Revert the host display even when no session is active.
+     */
+    void terminate_locked(bool force_revert_display);
 
-    // If no command associated with _app_id, yet it's still running
-    bool placebo {};
+    /**
+     * @brief Tear down one claimed session: gamepads, process group, undo commands, display revert.
+     *
+     * Runs under the transition mutex, never under the status or catalog
+     * mutexes. Undo commands use the session's own environment and log pipe;
+     * launch failures skip the wait and continue with the next undo.
+     *
+     * @param session Claimed session to tear down.
+     * @param revert_display Revert the host display when the session ran an app.
+     */
+    void teardown_session(active_session_t &&session, bool revert_display);
 
-    boost::process::v1::child _process;
-    boost::process::v1::group _process_group;
+    /**
+     * @brief Start the background watcher thread on first launch.
+     *
+     * The caller must hold the transition mutex. Never started in the
+     * constructor, so static construction cannot deadlock on a loader lock.
+     */
+    void ensure_watcher_locked();
 
-    file_t _pipe;
-    std::vector<cmd_t>::const_iterator _app_prep_it;
-    std::vector<cmd_t>::const_iterator _app_prep_begin;
+    /**
+     * @brief Background watcher: detect natural exits and reap zombies.
+     *
+     * @param stop Stop token owned by the watcher thread.
+     */
+    void watcher_main(std::stop_token stop);
+
+    /**
+     * @brief Poll one active session for natural exit; tear down when reaped.
+     *
+     * The caller must hold the transition mutex. The root process is queried
+     * before any blanket `waitpid(-1)` reap, so its exit status is never
+     * stolen from under `wait_all` group tracking.
+     */
+    void poll_active_locked();
+
+    /**
+     * @brief Watcher poll interval for the current session state.
+     *
+     * The caller must hold the transition mutex.
+     *
+     * @return Active-session poll interval, or the slower placebo interval.
+     */
+    std::chrono::milliseconds watcher_interval_locked() const;
+
+    mutable std::mutex _transition_mutex;  ///< Serializes complete launch and cleanup transitions.
+    mutable std::mutex _catalog_mutex;  ///< Leaf guard for the published catalog pointer.
+    std::shared_ptr<const catalog_t> _catalog {std::make_shared<catalog_t>()};  ///< Active immutable configuration snapshot.
+    mutable std::mutex _status_mutex;  ///< Leaf guard for the published status snapshot.
+    status_snapshot_t _status;  ///< Last published lifecycle status.
+    std::optional<active_session_t> _active;  ///< Owned session, exclusively under the transition mutex.
+    std::condition_variable _watcher_cv;  ///< Wakes the watcher on session changes and shutdown.
+    bool _stopping = false;  ///< Shutdown requested; guarded by the transition mutex.
+    std::atomic<long long> _watcher_interval_override_ms {0};  ///< Test-only poll interval override.
+    std::jthread _watcher;  ///< Background exit watcher, declared last so it stops first on destruction.
   };
 
   /**
@@ -201,7 +400,7 @@ namespace proc {
   /**
    * @brief Prepare a configured command for execution.
    *
-   * @param command Configured command line.
+   * @param command Command line with any package-specific launcher prefix applied.
    * @return Command line with any package-specific launcher prefix applied.
    */
   std::string prepare_command(const std::string &command);
@@ -224,9 +423,9 @@ namespace proc {
    * @brief Parse serialized text into the corresponding runtime representation.
    *
    * @param file_name File name.
-   * @return Parsed value or parse status.
+   * @return Parsed catalog or parse status.
    */
-  std::optional<proc::proc_t> parse(const std::string &file_name);
+  std::optional<proc::catalog_t> parse_catalog(const std::string &file_name);
 
   /**
    * @brief Initialize proc functions
@@ -237,7 +436,7 @@ namespace proc {
   /**
    * @brief Terminates all child processes in a process group.
    * @param child_process The child process itself.
-   * @param group The group of all children in the process tree.
+   * @param group The group of all children in the tree.
    * @param exit_timeout The timeout to wait for the process group to gracefully exit.
    */
   void terminate_process_group(boost::process::v1::child &child_process, boost::process::v1::group &group, std::chrono::seconds exit_timeout);
