@@ -56,7 +56,6 @@ class Sunshine < Formula
   depends_on "pkgconf" => :build
   depends_on "boost"
   depends_on "curl"
-  depends_on "icu4c@79"
   depends_on "miniupnpc"
   depends_on "openssl@4"
   depends_on "opus"
@@ -413,18 +412,6 @@ class Sunshine < Formula
     else
       args << "-DBOOST_USE_STATIC=ON"
       ohai "Enabled statically linking Boost libraries"
-
-      unless formula_any_version_installed?("icu4c")
-        odie <<~EOS
-          icu4c must be installed to link against static Boost libraries,
-          either install icu4c or use brew install sunshine --with-static-boost instead
-        EOS
-      end
-      ENV.append "CXXFLAGS", "-I#{formula_opt_include("icu4c")}"
-      icu4c_lib_path = formula_opt_lib("icu4c").to_s
-      ENV.append "LDFLAGS", "-L#{icu4c_lib_path}"
-      ENV["LIBRARY_PATH"] = icu4c_lib_path
-      ohai "Linking against ICU libraries at: #{icu4c_lib_path}"
     end
 
     add_cuda_args(args)
