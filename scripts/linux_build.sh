@@ -460,6 +460,8 @@ function add_ubuntu_deps() {
       "libboost-filesystem-dev"
       "libboost-log-dev"
       "libboost-program-options-dev"
+      # Ubuntu's static Boost.Regex requires the ICU linker files.
+      "libicu-dev"
     )
   fi
 

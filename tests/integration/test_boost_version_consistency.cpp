@@ -113,7 +113,7 @@ TEST(BoostVersionConsistencyTest, SupportedBuildsInstallStaticSystemPackages) {
   EXPECT_EQ(linux_script.find("libboost-locale-dev"), std::string::npos);
   EXPECT_NE(linux_script.find("\"libboost-log-dev\""), std::string::npos);
   EXPECT_NE(linux_script.find("\"libboost-program-options-dev\""), std::string::npos);
-  EXPECT_EQ(linux_script.find("libicu-dev"), std::string::npos);
+  EXPECT_NE(linux_script.find("\"libicu-dev\""), std::string::npos);
   EXPECT_NE(linux_script.find("\"26.04\" | sort -V"), std::string::npos);
   EXPECT_NE(linux_script.find("version >= 44"), std::string::npos);
   EXPECT_NE(arch_package.find("'boost'"), std::string::npos);
