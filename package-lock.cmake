@@ -11,6 +11,8 @@
 # See https://github.com/LizardByte/.github/blob/master/renovate/cmake.json5 for the configuration of renovate.
 # See https://github.com/LizardByte/.github/blob/master/renovate/README.md#cpm-package-lock for annotation instructions.
 
+set(PATCH_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/patches")
+
 # Boost
 # renovate: datasource=github-release-attachments depName=boostorg/boost
 # versioning=regex:^boost-(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)(?<prerelease>\.[A-Za-z0-9.-]+)?$
