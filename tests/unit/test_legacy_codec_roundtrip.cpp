@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstddef>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <memory>
 #include <optional>
@@ -270,7 +271,7 @@ TEST_P(LegacyCodecRoundTripTest, DecodesProductionPacketsForTheNegotiatedCodec) 
   const auto decoded = decode_with_ffmpeg(ffmpeg, stream_path, mpeg2 ? "mpegvideo" : "h263", log_path);
   ASSERT_EQ(decoded.exit_code, 0) << decoded.log;
   EXPECT_EQ(decoded.frames.size(), static_cast<std::size_t>(encoded_frames)) << decoded.log;
-  const auto size = " s:" + std::to_string(config.width) + "x" + std::to_string(config.height) + " ";
+  const auto size = std::format(" s:{}x{} ", config.width, config.height);
   for (const auto &frame : decoded.frames) {
     EXPECT_NE(frame.find(" fmt:yuv420p "), std::string::npos) << frame;
     EXPECT_NE(frame.find(size), std::string::npos) << frame;
