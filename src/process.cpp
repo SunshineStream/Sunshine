@@ -51,15 +51,43 @@ namespace proc {
 
   proc_t proc;  ///< Global process registry used to track and terminate child processes.
 
-  /// Application ID of the synthetic "Input Only" app entry, or empty when input-only mode is disabled.
-  std::string input_only_app_id;
+  namespace {
+    /**
+     * @brief Storage for the synthetic "Input Only" application ID.
+     */
+    struct input_only_app_id_storage_t {
+      std::mutex mutex;  ///< Guards app_id, which is written on config refresh and read from request handlers.
+      std::string app_id;  ///< Application ID of the synthetic "Input Only" app entry, or empty when input-only mode is disabled.
+    };
 
-  std::mutex input_only_app_id_mutex;
+    /**
+     * @brief Access the process-wide input-only application ID storage.
+     *
+     * @return Mutable reference to the storage created on first use.
+     */
+    input_only_app_id_storage_t &input_only_app_id_storage() {
+      static input_only_app_id_storage_t storage;
+      return storage;
+    }
+  }  // namespace
 
   std::string
     get_input_only_app_id() {
-    std::lock_guard<std::mutex> lock(input_only_app_id_mutex);
-    return input_only_app_id;
+    auto &storage = input_only_app_id_storage();
+    std::scoped_lock lock(storage.mutex);
+    return storage.app_id;
+  }
+
+  /**
+   * @brief Set the synthetic "Input Only" application ID.
+   *
+   * @param id The new application ID; an empty string clears the cached ID.
+   */
+  void
+    set_input_only_app_id(std::string id) {
+    auto &storage = input_only_app_id_storage();
+    std::scoped_lock lock(storage.mutex);
+    storage.app_id = std::move(id);
   }
 
   /**
@@ -895,25 +923,21 @@ namespace proc {
         ctx.exit_timeout = std::chrono::seconds {5};
         ctx.input_only = true;
 
-        auto possible_ids = calculate_app_id(ctx.name, ctx.image_path, i++);
-        if (ids.count(std::get<0>(possible_ids)) == 0) {
+        auto [preferred_id, indexed_id] = calculate_app_id(ctx.name, ctx.image_path, i++);
+        if (!ids.contains(preferred_id)) {
           // Avoid using index to generate id if possible
-          ctx.id = std::get<0>(possible_ids);
+          ctx.id = preferred_id;
         } else {
           // Fallback to include index on collision
-          ctx.id = std::get<1>(possible_ids);
+          ctx.id = indexed_id;
         }
         ids.insert(ctx.id);
 
-        {
-          std::lock_guard<std::mutex> lock(input_only_app_id_mutex);
-          input_only_app_id = ctx.id;
-        }
+        set_input_only_app_id(ctx.id);
 
         apps.emplace_back(std::move(ctx));
       } else {
-        std::lock_guard<std::mutex> lock(input_only_app_id_mutex);
-        input_only_app_id.clear();
+        set_input_only_app_id("");
       }
 
       return proc::proc_t {

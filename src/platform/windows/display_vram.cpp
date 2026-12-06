@@ -545,7 +545,7 @@ namespace platf::dxgi {
       return convert_d3d_frame(
         rtvs_cleared,
         img.blank,
-        [&]() -> bool {
+        [this, &draw]() {
           auto black = create_black_texture_for_rtv_clear();
           if (!black) {
             return false;
@@ -553,7 +553,7 @@ namespace platf::dxgi {
           draw(black, out_Y_or_YUV_viewports_for_clear, out_UV_viewport_for_clear);
           return true;
         },
-        [&]() -> int {
+        [this, &draw, &img]() {
           auto &img_ctx = img_ctx_map[img.id];
 
           // Open the shared capture texture with our ID3D11Device

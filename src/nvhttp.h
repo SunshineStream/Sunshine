@@ -130,6 +130,14 @@ namespace nvhttp {
   resume_state_t resolve_resume_state();
 
   /**
+   * @brief Build the resume state snapshot from the session state observed after the cleanup.
+   *
+   * @param no_active_sessions Whether no active session remains after the cleanup.
+   * @return Resolved app id, input-only mode, and active session state.
+   */
+  resume_state_t make_resume_state(bool no_active_sessions);
+
+  /**
    * @brief Resolve the app state for a resume request using a supplied session cleanup.
    *
    * The cleanup callback runs before the app and mode snapshots are taken. Tests use this
@@ -139,7 +147,14 @@ namespace nvhttp {
    *        whether no active session remains.
    * @return Resolved app id, input-only mode, and active session state.
    */
-  resume_state_t resolve_resume_state(const std::function<bool()> &cleanup_stopping_sessions);
+  template<typename Cleanup>
+  resume_state_t resolve_resume_state(const Cleanup &cleanup_stopping_sessions) {
+    // Joining stopping sessions can terminate the last input-only placeholder, so the
+    // app and mode snapshots must be taken after the cleanup.
+    const bool no_active_sessions {cleanup_stopping_sessions()};
+
+    return make_resume_state(no_active_sessions);
+  }
 
   /**
    * @brief Snapshot of the host state used to handle a launch request.
@@ -174,6 +189,14 @@ namespace nvhttp {
   launch_state_t resolve_launch_state();
 
   /**
+   * @brief Build the launch state snapshot from the session count observed after the cleanup.
+   *
+   * @param active_sessions Number of sessions still active after the cleanup.
+   * @return Running app id and active session count observed after the cleanup.
+   */
+  launch_state_t make_launch_state(int active_sessions);
+
+  /**
    * @brief Resolve the host state for a launch request using a supplied session cleanup.
    *
    * The cleanup callback runs before the running-app snapshot is taken. Tests use this seam
@@ -183,7 +206,14 @@ namespace nvhttp {
    *        number of sessions still active afterwards.
    * @return Running app id and active session count observed after the cleanup.
    */
-  launch_state_t resolve_launch_state(const std::function<int()> &cleanup_stopping_sessions);
+  template<typename Cleanup>
+  launch_state_t resolve_launch_state(const Cleanup &cleanup_stopping_sessions) {
+    // Joining stopping sessions can terminate the last input-only placeholder, so the
+    // running-app snapshot must be taken after the cleanup.
+    const int active_sessions {cleanup_stopping_sessions()};
+
+    return make_launch_state(active_sessions);
+  }
 
   /**
    * @brief Simple-Web-Server HTTPS backend configured for Sunshine certificate handling.

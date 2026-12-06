@@ -1379,6 +1379,63 @@ namespace nvhttp {
   }
 
   /**
+   * @brief Report whether the requested appid selects the synthetic "Input Only" placeholder.
+   *
+   * @param appid Appid requested by the client.
+   * @return True when input-only mode is enabled and appid matches the placeholder app id.
+   */
+  static bool is_input_only_app(std::int64_t appid) {
+    // Compare numerically so zero-padded or otherwise formatted appids from quirky
+    // clients still resolve to the placeholder entry.
+    const std::string input_only_id = proc::get_input_only_app_id();
+    return config::input.enable_input_only_mode && !input_only_id.empty() && (int) appid == (int) util::from_view(input_only_id);
+  }
+
+  /**
+   * @brief Prepare the display and encoders before launching when no other session depends on them.
+   *
+   * @param tree Response tree populated with a 503 error when the encoders fail to initialize.
+   * @param launch_session Session that is about to be launched.
+   * @param is_input_only Whether the session is the input-only placeholder.
+   * @param current_is_input_only Whether the currently running app is the input-only placeholder.
+   * @param active_sessions Sessions still active after the stopping-session cleanup.
+   * @param revert_display_configuration Updated when this launch owns the display configuration.
+   * @return True when the launch may continue, false when a 503 response was written and the launch must stop.
+   */
+  static bool
+    prepare_display_and_encoders(pt::ptree &tree, const std::shared_ptr<rtsp_stream::launch_session_t> &launch_session, bool is_input_only, bool current_is_input_only, int active_sessions, bool &revert_display_configuration) {
+    // A real app launched on top of a running input-only placeholder needs the display
+    // prepared, even though other sessions are still active.
+    if (active_sessions == 0 || (current_is_input_only && !is_input_only)) {
+      // The display should be restored in case something fails as there are no other sessions
+      // that depend on it. An input-only session never changes it, so there is nothing to revert.
+      revert_display_configuration = !is_input_only;
+
+      // We want to prepare display only if there are no active sessions at
+      // the moment. This should be done before probing encoders as it could
+      // change the active displays. Input-only sessions must not change the
+      // physical display configuration since they show no video.
+      if (!is_input_only) {
+        display_device::configure_display(config::video, *launch_session);
+      }
+
+      // Probe encoders again before streaming to ensure our chosen
+      // encoder matches the active GPU (which could have changed
+      // due to hotplugging, driver crash, primary monitor change,
+      // or any number of other factors).
+      if (video::probe_encoders()) {
+        tree.put("root.<xmlattr>.status_code", 503);
+        tree.put("root.<xmlattr>.status_message", "Failed to initialize video capture/encoding. Is a display connected and turned on?");
+        tree.put("root.gamesession", 0);
+
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  /**
    * @brief Launch the requested application for a GameStream session.
    *
    * @param host_audio Host audio.
@@ -1425,10 +1482,7 @@ namespace nvhttp {
 
     auto current_appid = proc::proc.running();
 
-    // Compare numerically so zero-padded or otherwise formatted appids from quirky
-    // clients still resolve to the placeholder entry.
-    const std::string input_only_id = proc::get_input_only_app_id();
-    const bool is_input_only = config::input.enable_input_only_mode && !input_only_id.empty() && (int) appid == (int) util::from_view(input_only_id);
+    const bool is_input_only = is_input_only_app(appid);
 
     // The running placeholder is recognized even if the mode was toggled off after it started.
     const bool current_is_input_only = proc::proc.is_input_only_running();
@@ -1451,32 +1505,8 @@ namespace nvhttp {
     // taken before the cleanup.
     const auto launch_state = resolve_launch_state();
 
-    // A real app launched on top of a running input-only placeholder needs the display
-    // prepared, even though other sessions are still active.
-    if (launch_state.active_sessions == 0 || (current_is_input_only && !is_input_only)) {
-      // The display should be restored in case something fails as there are no other sessions
-      // that depend on it. An input-only session never changes it, so there is nothing to revert.
-      revert_display_configuration = !is_input_only;
-
-      // We want to prepare display only if there are no active sessions at
-      // the moment. This should be done before probing encoders as it could
-      // change the active displays. Input-only sessions must not change the
-      // physical display configuration since they show no video.
-      if (!is_input_only) {
-        display_device::configure_display(config::video, *launch_session);
-      }
-
-      // Probe encoders again before streaming to ensure our chosen
-      // encoder matches the active GPU (which could have changed
-      // due to hotplugging, driver crash, primary monitor change,
-      // or any number of other factors).
-      if (video::probe_encoders()) {
-        tree.put("root.<xmlattr>.status_code", 503);
-        tree.put("root.<xmlattr>.status_message", "Failed to initialize video capture/encoding. Is a display connected and turned on?");
-        tree.put("root.gamesession", 0);
-
-        return;
-      }
+    if (!prepare_display_and_encoders(tree, launch_session, is_input_only, current_is_input_only, launch_state.active_sessions, revert_display_configuration)) {
+      return;
     }
 
     auto encryption_mode = net::encryption_mode_for_address(request->remote_endpoint().address());
@@ -1729,11 +1759,7 @@ namespace nvhttp {
     conf_intern.servercert = cert;
   }
 
-  resume_state_t resolve_resume_state(const std::function<bool()> &cleanup_stopping_sessions) {
-    // Joining stopping sessions can terminate the last input-only placeholder, so the
-    // app and mode snapshots must be taken after the cleanup.
-    const bool no_active_sessions {cleanup_stopping_sessions()};
-
+  resume_state_t make_resume_state(bool no_active_sessions) {
     return {proc::proc.running(), proc::proc.is_input_only_running(), no_active_sessions};
   }
 
@@ -1743,11 +1769,7 @@ namespace nvhttp {
     });
   }
 
-  launch_state_t resolve_launch_state(const std::function<int()> &cleanup_stopping_sessions) {
-    // Joining stopping sessions can terminate the last input-only placeholder, so the
-    // running-app snapshot must be taken after the cleanup.
-    const int active_sessions {cleanup_stopping_sessions()};
-
+  launch_state_t make_launch_state(int active_sessions) {
     return {proc::proc.running(), active_sessions};
   }
 

@@ -201,11 +201,11 @@ TEST(WindowsRtvClearTest, FirstFrameBlankConversionInImmediateClearFormatFamily)
     const auto result = platf::dxgi::convert_d3d_frame(
       rtvs_cleared,
       true,
-      [&]() -> bool {
+      [&drawn_clear_calls]() {
         ++drawn_clear_calls;
         return true;
       },
-      [&]() -> int {
+      [&frame_draw_calls]() {
         ++frame_draw_calls;
         return 0;
       }
@@ -228,11 +228,11 @@ TEST(WindowsRtvClearTest, FirstFrameBlankConversionInDeferredClearFormatFamily) 
 
     int drawn_clear_calls = 0;
     int frame_draw_calls = 0;
-    auto draw_black_rtv_clear = [&]() -> bool {
+    auto draw_black_rtv_clear = [&drawn_clear_calls]() {
       ++drawn_clear_calls;
       return true;
     };
-    auto draw_captured_frame = [&]() -> int {
+    auto draw_captured_frame = [&frame_draw_calls]() {
       ++frame_draw_calls;
       return 0;
     };
@@ -266,10 +266,10 @@ TEST(WindowsRtvClearTest, DeferredClearFailureOnBlankFirstFrameFailsConversion) 
   const auto result = platf::dxgi::convert_d3d_frame(
     rtvs_cleared,
     true,
-    []() -> bool {
+    []() {
       return false;
     },
-    [&]() -> int {
+    [&frame_drawn]() {
       frame_drawn = true;
       return 0;
     }

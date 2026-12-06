@@ -1963,35 +1963,27 @@ namespace video {
         return true;
       };
 
-      // Shared display reinitialization sequence. Returns false when the capture thread must exit.
-      auto do_reinit = [&]() -> bool {
-        reinit_event.raise(true);
+      // Sessions can stop at any time, including while the display is being reinitialized.
+      auto prune_stopped_sessions = [&capture_ctxs]() {
+        KITTY_WHILE_LOOP(auto capture_ctx = std::begin(capture_ctxs), capture_ctx != std::end(capture_ctxs), {
+          if (!capture_ctx->images->running()) {
+            capture_ctx = capture_ctxs.erase(capture_ctx);
+            continue;
+          }
 
-        // Some classes of images contain references to the display --> display won't delete unless img is deleted
-        for (auto &img : imgs) {
-          img.reset();
-        }
+          ++capture_ctx;
+        });
+      };
 
-        // Sessions can stop at any time, including while the display is being reinitialized.
-        auto prune_stopped_sessions = [&capture_ctxs]() {
-          KITTY_WHILE_LOOP(auto capture_ctx = std::begin(capture_ctxs), capture_ctx != std::end(capture_ctxs), {
-            if (!capture_ctx->images->running()) {
-              capture_ctx = capture_ctxs.erase(capture_ctx);
-              continue;
-            }
-
-            ++capture_ctx;
-          });
-        };
-
+      // display_wp is modified in this thread only
+      // Wait for the other shared_ptr's of display to be destroyed.
+      // New displays will only be created in this thread.
+      auto wait_for_display_release = [&prune_stopped_sessions, &display_wp, &capture_ctxs]() {
         // Prune up front: if the display refcount is already 1, the wait loop below never runs
         // and stopped sessions would be left behind, including at the front of capture_ctxs
         // whose config is used to create the new display.
         prune_stopped_sessions();
 
-        // display_wp is modified in this thread only
-        // Wait for the other shared_ptr's of display to be destroyed.
-        // New displays will only be created in this thread.
         while (display_wp->use_count() != 1) {
           // Free images that weren't consumed by the encoders. These can reference the display and prevent
           // the ref count from reaching 1. We do this here rather than on the encoder thread to avoid race
@@ -2014,8 +2006,10 @@ namespace video {
 
         // Sessions may have stopped while we were waiting for the display to be released.
         prune_stopped_sessions();
+      };
 
-        // Pick up sessions that joined while the display was being reinitialized.
+      // Pick up sessions that joined while the display was being reinitialized.
+      auto pick_up_sessions_or_wait = [&capture_ctxs, &capture_ctx_queue]() {
         while (capture_ctx_queue->peek()) {
           capture_ctxs.emplace_back(std::move(*capture_ctx_queue->pop()));
         }
@@ -2031,6 +2025,11 @@ namespace video {
           }
         }
 
+        return true;
+      };
+
+      // Re-enumerate displays, apply any pending display switch and recreate the display until it succeeds or the queue stops.
+      auto reset_display_with_retries = [&capture_ctx_queue, &disp, &encoder, &display_names, &display_p, &capture_ctxs, &switch_display_event, &applied_display_generation]() {
         while (capture_ctx_queue->running()) {
           // Release the display before reenumerating displays, since some capture backends
           // only support a single display session per device/application.
@@ -2048,6 +2047,24 @@ namespace video {
             break;
           }
         }
+      };
+
+      // Shared display reinitialization sequence. Returns false when the capture thread must exit.
+      auto do_reinit = [&reinit_event, &imgs, &disp, &display_wp, &wait_for_display_release, &pick_up_sessions_or_wait, &reset_display_with_retries]() {
+        reinit_event.raise(true);
+
+        // Some classes of images contain references to the display --> display won't delete unless img is deleted
+        for (auto &img : imgs) {
+          img.reset();
+        }
+
+        wait_for_display_release();
+
+        if (!pick_up_sessions_or_wait()) {
+          return false;
+        }
+
+        reset_display_with_retries();
         if (!disp) {
           return false;
         }
@@ -2082,12 +2099,8 @@ namespace video {
           capture_ctxs.emplace_back(std::move(*capture_ctx_queue->pop()));
         }
 
-        if (capture_display_switches().poll(switch_display_event).generation != applied_display_generation) {
-          if (!do_reinit()) {
-            return;
-          }
-
-          continue;
+        if (capture_display_switches().poll(switch_display_event).generation != applied_display_generation && !do_reinit()) {
+          return;
         }
 
         // Keep idling or pick up newly queued sessions by re-evaluating capture_needed at the top
@@ -2932,23 +2945,23 @@ namespace video {
         }
 
         bool idr_requested = idr_events->peek();
-        if (!encoded_initial_frame || idr_requested || rfi_requested) {
-          if (idr_requested) {
-            idr_events->pop();
-          }
-
-          session->request_idr_frame();
-          if (encode(frame_nr++, *session, packets, channel_data, {})) {
-            BOOST_LOG(error) << "Could not encode dummy video packet"sv;
-            return;
-          }
-
-          session->request_normal_frame();
-          encoded_initial_frame = true;
+        if (encoded_initial_frame && !idr_requested && !rfi_requested) {
+          std::this_thread::sleep_for(100ms);
           continue;
         }
 
-        std::this_thread::sleep_for(100ms);
+        if (idr_requested) {
+          idr_events->pop();
+        }
+
+        session->request_idr_frame();
+        if (encode(frame_nr++, *session, packets, channel_data, {})) {
+          BOOST_LOG(error) << "Could not encode dummy video packet"sv;
+          return;
+        }
+
+        session->request_normal_frame();
+        encoded_initial_frame = true;
       }
       return;
     }
@@ -3260,7 +3273,7 @@ namespace video {
 
     // Creates encoder sessions for clients that joined since the last pass.
     // Returns false when the queue was stopped or a session could not be created.
-    auto accept_pending_sessions = [&](platf::img_t &seed_img) -> bool {
+    auto accept_pending_sessions = [&encode_session_ctx_queue, &synced_session_ctxs, &disp, &encoder, &ec, &synced_sessions](platf::img_t &seed_img) {
       while (encode_session_ctx_queue.peek()) {
         auto encode_session_ctx = encode_session_ctx_queue.pop();
         if (!encode_session_ctx) {
@@ -3282,7 +3295,7 @@ namespace video {
     };
 
     // Drops sessions whose stream has shut down. Returns false when the last session went away.
-    auto prune_shutdown_sessions = [&]() -> bool {
+    auto prune_shutdown_sessions = [&synced_sessions, &synced_session_ctxs]() {
       KITTY_WHILE_LOOP(auto pos = std::begin(synced_sessions), pos != std::end(synced_sessions), {
         auto ctx = pos->ctx;
         if (!ctx->shutdown_event->peek()) {
@@ -3302,10 +3315,29 @@ namespace video {
       return !synced_sessions.empty();
     };
 
+    // Encodes the blank frame for one input-only session and records that the session has
+    // received its initial frame.
+    auto encode_input_only_frame = [](sync_session_t &synced_session) {
+      auto ctx = synced_session.ctx;
+
+      synced_session.session->request_idr_frame();
+      if (encode(ctx->frame_nr++, *synced_session.session, ctx->packets, ctx->channel_data, {})) {
+        BOOST_LOG(error) << "Could not encode dummy video packet"sv;
+        ctx->shutdown_event->raise(true);
+
+        return;
+      }
+
+      // Track it on the synced session, not on the context: the context survives display
+      // reinitialization, while a recreated encoder session needs a fresh initial IDR frame.
+      synced_session.encoded_initial_frame = true;
+      synced_session.session->request_normal_frame();
+    };
+
     // Emits the initial frame, or a requested refresh, for every input-only session. The frame
     // content is the blank image converted when the session was created, so no captured video
     // can leak to an input-only client.
-    auto serve_input_only_sessions = [&]() {
+    auto serve_input_only_sessions = [&synced_sessions, &encode_input_only_frame]() {
       for (auto &synced_session : synced_sessions) {
         auto ctx = synced_session.ctx;
         if (!ctx->config.input_only) {
@@ -3321,18 +3353,7 @@ namespace video {
           continue;
         }
 
-        synced_session.session->request_idr_frame();
-        if (encode(ctx->frame_nr++, *synced_session.session, ctx->packets, ctx->channel_data, {})) {
-          BOOST_LOG(error) << "Could not encode dummy video packet"sv;
-          ctx->shutdown_event->raise(true);
-
-          continue;
-        }
-
-        // Track it on the synced session, not on the context: the context survives display
-        // reinitialization, while a recreated encoder session needs a fresh initial IDR frame.
-        synced_session.encoded_initial_frame = true;
-        synced_session.session->request_normal_frame();
+        encode_input_only_frame(synced_session);
       }
     };
 

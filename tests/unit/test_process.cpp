@@ -11,6 +11,7 @@
 #include <format>
 #include <fstream>
 #include <optional>
+#include <string_view>
 #include <system_error>
 #include <thread>
 
@@ -856,12 +857,12 @@ protected:
   void SetUp() override {
     ProcessRefreshTest::SetUp();
     saved_enable_input_only_mode = config::input.enable_input_only_mode;
-    saved_input_only_app_id = proc::input_only_app_id;
+    saved_input_only_app_id = proc::get_input_only_app_id();
   }
 
   void TearDown() override {
     config::input.enable_input_only_mode = saved_enable_input_only_mode;
-    proc::input_only_app_id = saved_input_only_app_id;
+    proc::set_input_only_app_id(saved_input_only_app_id);
     ProcessRefreshTest::TearDown();
   }
 
@@ -871,7 +872,7 @@ protected:
    * @param id Identifier of the placeholder entry.
    * @return Context that launches no command and streams no captured video.
    */
-  static proc::ctx_t make_placeholder_ctx(const std::string &id) {
+  static proc::ctx_t make_placeholder_ctx(std::string_view id) {
     proc::ctx_t ctx;
     ctx.name = "Input Only";
     ctx.id = id;
@@ -888,7 +889,7 @@ protected:
    * @param id Identifier of the application entry.
    * @return Context that launches no command and captures video normally.
    */
-  static proc::ctx_t make_regular_ctx(const std::string &id) {
+  static proc::ctx_t make_regular_ctx(std::string_view id) {
     proc::ctx_t ctx;
     ctx.name = "Desktop";
     ctx.id = id;
@@ -912,7 +913,7 @@ protected:
  */
 TEST_F(ProcessInputOnlyTest, Parse_AddsInputOnlyEntryWhenEnabled) {
   config::input.enable_input_only_mode = true;
-  proc::input_only_app_id.clear();
+  proc::set_input_only_app_id("");
 
   const auto path = test_dir / "apps_input_only_enabled.json";
   writeAppsJson(path, {"Game One", "Game Two"});
@@ -928,7 +929,7 @@ TEST_F(ProcessInputOnlyTest, Parse_AddsInputOnlyEntryWhenEnabled) {
   EXPECT_TRUE(entry.cmd.empty());
   EXPECT_FALSE(entry.id.empty());
   EXPECT_TRUE(entry.input_only);
-  EXPECT_EQ(proc::input_only_app_id, entry.id);
+  EXPECT_EQ(proc::get_input_only_app_id(), entry.id);
 
   // Existing apps keep stable IDs regardless of the input-only flag
   EXPECT_EQ(apps[0].name, "Game One");
@@ -942,7 +943,7 @@ TEST_F(ProcessInputOnlyTest, Parse_AddsInputOnlyEntryWhenEnabled) {
  */
 TEST_F(ProcessInputOnlyTest, Parse_OmitsInputOnlyEntryWhenDisabled) {
   config::input.enable_input_only_mode = false;
-  proc::input_only_app_id = "stale-id";
+  proc::set_input_only_app_id("stale-id");
 
   const auto path = test_dir / "apps_input_only_disabled.json";
   writeAppsJson(path, {"Game One", "Game Two"});
@@ -955,7 +956,7 @@ TEST_F(ProcessInputOnlyTest, Parse_OmitsInputOnlyEntryWhenDisabled) {
   for (const auto &app : apps) {
     EXPECT_NE(app.name, "Input Only");
   }
-  EXPECT_TRUE(proc::input_only_app_id.empty());
+  EXPECT_TRUE(proc::get_input_only_app_id().empty());
 }
 
 /**
@@ -1026,7 +1027,7 @@ TEST_F(ProcessInputOnlyTest, IsInputOnlyRunning_IgnoredWhenModeToggledOffMidSess
 
   // Disabling the mode clears the cached id, but a running placeholder must stay recognized
   config::input.enable_input_only_mode = false;
-  proc::input_only_app_id.clear();
+  proc::set_input_only_app_id("");
 
   EXPECT_TRUE(process.is_input_only_running());
   EXPECT_TRUE(proc::get_input_only_app_id().empty());
