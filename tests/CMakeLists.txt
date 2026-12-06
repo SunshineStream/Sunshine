@@ -10,8 +10,6 @@ if(NOT DEFINED CMAKE_CUDA_STANDARD)
     set(CMAKE_CUDA_STANDARD_REQUIRED ON)
 endif()
 
-include_directories("${CMAKE_SOURCE_DIR}")
-
 enable_testing()
 
 # Add GoogleTest directory to the project
@@ -122,7 +120,7 @@ if(SUNSHINE_ENABLE_TRAY AND (WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux
 
     if(WIN32 OR APPLE)
         configure_file(
-                "${CMAKE_SOURCE_DIR}/third-party/libvirtualhid/libvirtualhid.svg"
+                "${libvirtualhid_SOURCE_DIR}/libvirtualhid.svg"
                 "${SUNSHINE_TRAY_TEST_ICON_DESTINATION_DIR}/logo-libvirtualhid.svg"
                 COPYONLY)
     endif()
@@ -139,14 +137,22 @@ if(SUNSHINE_ENABLE_TRAY AND (WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux
                 COPYONLY)
     endforeach()
 
+    if(APPLE)
+        foreach(icon IN ITEMS sunshine playing pausing locked)
+            configure_file(
+                    "${CMAKE_SOURCE_DIR}/src_assets/macos/tray/macos-tray-${icon}.svg"
+                    "${SUNSHINE_TRAY_TEST_ICON_DESTINATION_DIR}/macos-tray-${icon}.svg"
+                    COPYONLY)
+        endforeach()
+    endif()
+
     add_library(sunshine_tray_test_helpers STATIC
-            ${CMAKE_SOURCE_DIR}/third-party/tray/tests/notification_utils.cpp
-            ${CMAKE_SOURCE_DIR}/third-party/tray/tests/screenshot_utils.cpp)
+            "${tray_SOURCE_DIR}/tests/notification_utils.cpp"
+            "${tray_SOURCE_DIR}/tests/screenshot_utils.cpp")
     set_target_properties(sunshine_tray_test_helpers PROPERTIES
             CXX_STANDARD 17
             CXX_STANDARD_REQUIRED ON)
-    target_include_directories(sunshine_tray_test_helpers PRIVATE
-            ${CMAKE_SOURCE_DIR}/third-party/tray)
+    target_include_directories(sunshine_tray_test_helpers PUBLIC "${tray_SOURCE_DIR}/tests")
     target_link_libraries(sunshine_tray_test_helpers PRIVATE
             lizardbyte::common)
 
@@ -183,6 +189,7 @@ list(REMOVE_ITEM SUNSHINE_SOURCES ${CMAKE_SOURCE_DIR}/src/main.cpp)
 add_executable(${PROJECT_NAME}
         ${TEST_SOURCES}
         ${SUNSHINE_SOURCES})
+target_include_directories(${PROJECT_NAME} BEFORE PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Copy integration-test fixtures to the build directory.
 # Preserve repository-relative paths for source and installed-test layouts.
@@ -301,3 +308,7 @@ if (WIN32)
         )
     endif()
 endif ()
+
+# Exercise the same negotiation implementation used by the client transport.
+target_sources(${PROJECT_NAME} PRIVATE
+        "${moonlight-common-c_SOURCE_DIR}/src/VideoFormats.c")

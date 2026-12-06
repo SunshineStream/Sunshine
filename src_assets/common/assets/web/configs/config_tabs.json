@@ -61,6 +61,7 @@
         "refresh_rate_only": []
       },
       "max_bitrate": 0,
+      "max_stream_resolution": "",
       "minimum_fps_target": 0
     }
   },
@@ -103,6 +104,8 @@
       "min_threads": 2,
       "hevc_mode": 0,
       "av1_mode": 0,
+      "mpeg2_mode": 0,
+      "h263p_mode": 0,
       "capture": "",
       "fp16_sdr_gamma_encoded": "disabled",
       "encoder": ""

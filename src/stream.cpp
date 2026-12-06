@@ -1929,7 +1929,7 @@ namespace stream {
    */
   void audioBroadcastThread(udp::socket &sock) {
     auto shutdown_event = mail::man->event<bool>(mail::broadcast_shutdown);
-    auto packets = mail::man->queue<audio::packet_t>(mail::audio_packets);
+    auto packets = mail::man->queue<audio::packet_t>(mail::audio_packets, audio::max_queued_packets);
 
     audio_packet_t audio_packet;
     fec::rs_t rs {reed_solomon_new(RTPA_DATA_SHARDS, RTPA_FEC_SHARDS)};
@@ -2111,7 +2111,7 @@ namespace stream {
     broadcast_shutdown_event->raise(true);
 
     auto video_packets = mail::man->queue<video::packet_t>(mail::video_packets);
-    auto audio_packets = mail::man->queue<audio::packet_t>(mail::audio_packets);
+    auto audio_packets = mail::man->queue<audio::packet_t>(mail::audio_packets, audio::max_queued_packets);
 
     // Minimize delay stopping video/audio threads
     video_packets->stop();
