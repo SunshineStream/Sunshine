@@ -160,6 +160,22 @@ namespace audio {
   }
 
   /**
+   * @brief Select the capture sink for startup.
+   */
+  bool select_audio_capture_sink(platf::audio_control_t &control, const capture_routing_t &routing) {
+    switch (routing.action) {
+      case sink_action_e::none:
+        return true;
+      case sink_action_e::swap_default:
+        return control.select_sink(routing.target, platf::sink_route_mode_e::swap_default) == 0;
+      case sink_action_e::capture_only:
+        BOOST_LOG(info) << "Keeping host default sink; capturing [" << routing.target << "] without swapping";
+        return control.select_sink(routing.target, platf::sink_route_mode_e::capture_only) == 0;
+    }
+    return false;
+  }
+
+  /**
    * @brief Run the capture loop for this backend.
    */
   void capture(safe::mail_t mail, config_t config, stream::session_t *channel_data) {
@@ -191,39 +207,28 @@ namespace audio {
       return;
     }
 
-    // Order of priority:
-    // 1. Virtual sink
-    // 2. Audio sink
-    // 3. Host
-    std::string *sink = &ref->sink.host;
-    if (!config::audio.sink.empty()) {
-      sink = &config::audio.sink;
-    }
-
-    // Prefer the virtual sink if host playback is disabled or there's no other sink
-    if (ref->sink.null && (!config.flags[config_t::HOST_AUDIO] || sink->empty())) {
-      auto &null = *ref->sink.null;
-      switch (stream.channelCount) {
-        case 2:
-          sink = &null.stereo;
-          break;
-        case 6:
-          sink = &null.surround51;
-          break;
-        case 8:
-          sink = &null.surround71;
-          break;
-      }
-    }
-
     // Only the first to start a session may change the default sink
     if (!ref->sink_flag->exchange(true, std::memory_order_acquire)) {
-      // If the selected sink is different than the current one, change sinks.
-      ref->restore_sink = ref->sink.host != *sink;
-      if (ref->restore_sink) {
-        if (control->set_sink(*sink)) {
-          return;
-        }
+      // One decision point for swap-vs-capture: the recorded restore flag keeps
+      // teardown symmetric with startup on every platform.
+      const capture_routing_input_t input {
+        .keep_default_requested = config::audio.keep_default_sink,
+        .platform_supports_keep_default = control->supports_keep_default_sink(),
+        .host_audio_enabled = config.flags[config_t::HOST_AUDIO],
+        .channel_count = stream.channelCount,
+        .host_sink = ref->sink.host,
+        .config_sink = config::audio.sink,
+        .null_sinks = ref->sink.null,
+      };
+      const auto routing = resolve_capture_routing(input);
+      ref->restore_sink = (routing.action == sink_action_e::swap_default);
+      BOOST_LOG(info) << "Audio capture action ["sv << sink_action_name(routing.action)
+                      << "], target ["sv << routing.target
+                      << "], keep_default_sink requested ["sv << config::audio.keep_default_sink
+                      << "], keep_default_sink supported ["sv << control->supports_keep_default_sink() << ']';
+      // If the selected sink cannot be selected, there is no audio to capture.
+      if (!select_audio_capture_sink(*control, routing)) {
+        return;
       }
     }
 
@@ -308,12 +313,17 @@ namespace audio {
       return false;
     }
 
-    const std::string &sink = ctx.sink.host.empty() ? config::audio.sink : ctx.sink.host;
-    if (sink.empty()) {
+    const auto probe = resolve_availability_probe_sink(
+      config::audio.keep_default_sink,
+      ctx.control->supports_keep_default_sink(),
+      ctx.sink.host,
+      config::audio.sink
+    );
+    if (probe.empty()) {
       return false;
     }
 
-    return ctx.control->is_sink_available(sink);
+    return ctx.control->is_sink_available(std::string {probe});
   }
 
   /**
@@ -360,7 +370,8 @@ namespace audio {
   }
 
   void stop_audio_control(audio_ctx_t &ctx) {
-    // restore audio-sink if applicable
+    // restore audio-sink if applicable. Startup recorded whether it swapped;
+    // keep-default sessions never swap, so there is nothing to restore.
     if (!ctx.restore_sink) {
       return;
     }
@@ -369,7 +380,7 @@ namespace audio {
     const std::string &sink = ctx.sink.host.empty() ? config::audio.sink : ctx.sink.host;
     if (!sink.empty()) {
       // Best effort, it's allowed to fail
-      ctx.control->set_sink(sink);
+      ctx.control->restore_sink(sink);
     }
   }
 

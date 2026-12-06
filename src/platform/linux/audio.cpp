@@ -331,13 +331,25 @@ namespace platf {
     public:
       loop_t loop;  ///< PulseAudio threaded mainloop instance.
       ctx_t ctx;  ///< PulseAudio threaded mainloop context.
-      std::string requested_sink;  ///< Requested sink.
+
+      static constexpr const char *stereo_name = "sink-sunshine-stereo";  ///< Persistent stereo null sink name.
+      static constexpr const char *surround51_name = "sink-sunshine-surround51";  ///< Persistent 5.1 null sink name.
+      static constexpr const char *surround71_name = "sink-sunshine-surround71";  ///< Persistent 7.1 null sink name.
+
+      /**
+       * @brief Lifecycle state for one Sunshine null sink.
+       */
+      struct null_sink_t {
+        std::uint32_t module_index = PA_INVALID_INDEX;  ///< Owning PulseAudio module index, when module-backed.
+        bool present = false;  ///< Sink exists in the graph (pre-existing or loaded by this session).
+        bool owned = false;  ///< Loaded by this session; safe to unload on teardown.
+      };
 
       struct {
-        std::uint32_t stereo = PA_INVALID_INDEX;  ///< PulseAudio module index for the stereo null sink.
-        std::uint32_t surround51 = PA_INVALID_INDEX;  ///< PulseAudio module index for the 5.1 null sink.
-        std::uint32_t surround71 = PA_INVALID_INDEX;  ///< PulseAudio module index for the 7.1 null sink.
-      } index;  ///< PulseAudio module indexes for Sunshine-created null sinks.
+        null_sink_t stereo;  ///< Stereo null sink lifecycle.
+        null_sink_t surround51;  ///< 5.1 null sink lifecycle.
+        null_sink_t surround71;  ///< 7.1 null sink lifecycle.
+      } index;  ///< Per-sink lifecycle bookkeeping.
 
       std::unique_ptr<safe::event_t<ctx_event_e>> events;  ///< Event queue receiving PulseAudio context state changes.
       std::unique_ptr<std::function<void(ctx_t::pointer)>> events_cb;  ///< Callback that translates PulseAudio context updates into events.
@@ -459,15 +471,60 @@ namespace platf {
       }
 
       /**
+       * @brief Adopt a pre-existing Sunshine null sink found during enumeration.
+       * @details Reuses sinks from persistent configuration or a live session without taking
+       *          ownership, so teardown never unloads what this session didn't create. The present
+       *          guard also keeps repeat sink_info() calls from demoting owned sinks to adopted.
+       *
+       * @param sink Lifecycle state for the sink.
+       * @param name Sunshine null sink name to match.
+       * @param found PulseAudio introspection info for the enumerated sink.
+       * @param nullcount Running count of Sunshine virtual sinks found.
+       */
+      void adopt_sink(null_sink_t &sink, const char *name, const pa_sink_info *found, int &nullcount) {
+        if (std::strcmp(found->name, name)) {
+          return;
+        }
+
+        if (!sink.present) {
+          sink.module_index = found->owner_module;
+          sink.present = true;
+        }
+
+        ++nullcount;
+      }
+
+      /**
+       * @brief Create the Sunshine null sink for one layout when it is missing.
+       *
+       * @param sink Lifecycle state for the sink.
+       * @param name Sunshine null sink name to create.
+       * @param channel_mapping Channel mapping.
+       * @param channels Number of audio channels in the stream.
+       * @param layout Human-readable layout name for logging.
+       * @param nullcount Running count of Sunshine virtual sinks found.
+       */
+      void ensure_sink(null_sink_t &sink, const char *name, const std::uint8_t *channel_mapping, int channels, const char *layout, int &nullcount) {
+        if (sink.present) {
+          return;
+        }
+
+        sink.module_index = load_null(name, channel_mapping, channels);
+        if (sink.module_index == PA_INVALID_INDEX) {
+          BOOST_LOG(warning) << "Couldn't create virtual sink for "sv << layout << ": "sv << pa_strerror(pa_context_errno(ctx.get()));
+        } else {
+          sink.present = true;
+          sink.owned = true;
+          ++nullcount;
+        }
+      }
+
+      /**
        * @brief Query host and virtual sink names available to Sunshine.
        *
        * @return Host and virtual sink names when the backend can report them.
        */
       std::optional<sink_t> sink_info() override {
-        constexpr auto stereo = "sink-sunshine-stereo";
-        constexpr auto surround51 = "sink-sunshine-surround51";
-        constexpr auto surround71 = "sink-sunshine-surround71";
-
         auto alarm = safe::make_alarm<int>();
 
         sink_t sink;
@@ -487,20 +544,9 @@ namespace platf {
             return;
           }
 
-          // Ensure Sunshine won't create a sink that already exists.
-          if (!std::strcmp(sink_info->name, stereo)) {
-            index.stereo = sink_info->owner_module;
-
-            ++nullcount;
-          } else if (!std::strcmp(sink_info->name, surround51)) {
-            index.surround51 = sink_info->owner_module;
-
-            ++nullcount;
-          } else if (!std::strcmp(sink_info->name, surround71)) {
-            index.surround71 = sink_info->owner_module;
-
-            ++nullcount;
-          }
+          adopt_sink(index.stereo, stereo_name, sink_info, nullcount);
+          adopt_sink(index.surround51, surround51_name, sink_info, nullcount);
+          adopt_sink(index.surround71, surround71_name, sink_info, nullcount);
         };
 
         op_t op {pa_context_get_sink_info_list(ctx.get(), cb<pa_sink_info *>, &f)};
@@ -520,31 +566,15 @@ namespace platf {
         auto sink_name = get_default_sink_name();
         sink.host = sink_name;
 
-        if (index.stereo == PA_INVALID_INDEX) {
-          index.stereo = load_null(stereo, speaker::map_stereo.data(), static_cast<int>(speaker::map_stereo.size()));
-          if (index.stereo == PA_INVALID_INDEX) {
-            BOOST_LOG(warning) << "Couldn't create virtual sink for stereo: "sv << pa_strerror(pa_context_errno(ctx.get()));
-          } else {
-            ++nullcount;
-          }
-        }
-
-        if (index.surround51 == PA_INVALID_INDEX) {
-          index.surround51 = load_null(surround51, speaker::map_surround51.data(), static_cast<int>(speaker::map_surround51.size()));
-          if (index.surround51 == PA_INVALID_INDEX) {
-            BOOST_LOG(warning) << "Couldn't create virtual sink for surround-51: "sv << pa_strerror(pa_context_errno(ctx.get()));
-          } else {
-            ++nullcount;
-          }
-        }
-
-        if (index.surround71 == PA_INVALID_INDEX) {
-          index.surround71 = load_null(surround71, speaker::map_surround71.data(), static_cast<int>(speaker::map_surround71.size()));
-          if (index.surround71 == PA_INVALID_INDEX) {
-            BOOST_LOG(warning) << "Couldn't create virtual sink for surround-71: "sv << pa_strerror(pa_context_errno(ctx.get()));
-          } else {
-            ++nullcount;
-          }
+        // Keep-default captures the configured (or host) monitor directly, so avoid
+        // creating new virtual sinks that would clutter the graph. Still ensure them
+        // when the user explicitly pinned one of the Sunshine null sinks.
+        const std::string &pinned_sink = config::audio.sink;
+        const bool pinned_virtual_sink = pinned_sink == stereo_name || pinned_sink == surround51_name || pinned_sink == surround71_name;
+        if (!config::audio.keep_default_sink || pinned_virtual_sink) {
+          ensure_sink(index.stereo, stereo_name, speaker::map_stereo.data(), static_cast<int>(speaker::map_stereo.size()), "stereo", nullcount);
+          ensure_sink(index.surround51, surround51_name, speaker::map_surround51.data(), static_cast<int>(speaker::map_surround51.size()), "surround-51", nullcount);
+          ensure_sink(index.surround71, surround71_name, speaker::map_surround71.data(), static_cast<int>(speaker::map_surround71.size()), "surround-71", nullcount);
         }
 
         if (sink_name.empty()) {
@@ -552,7 +582,7 @@ namespace platf {
         }
 
         if (nullcount == 3) {
-          sink.null = std::make_optional(sink_t::null_t {stereo, surround51, surround71});
+          sink.null = std::make_optional(sink_t::null_t {stereo_name, surround51_name, surround71_name});
         }
 
         return std::make_optional(std::move(sink));
@@ -643,7 +673,7 @@ namespace platf {
         // the new one just set!
         auto sink_name = config::audio.sink;
         if (sink_name.empty()) {
-          sink_name = requested_sink;
+          sink_name = recorded_sink();
         }
         if (sink_name.empty()) {
           sink_name = get_default_sink_name();
@@ -654,6 +684,15 @@ namespace platf {
 
       bool is_sink_available(const std::string &sink) override {
         BOOST_LOG(warning) << "audio_control_t::is_sink_available() unimplemented: "sv << sink;
+        return true;
+      }
+
+      /**
+       * @brief Whether the backend can capture a sink without changing the host default.
+       *
+       * @return Always true: select_sink() with capture_only records the target for the monitor lookup.
+       */
+      bool supports_keep_default_sink() const override {
         return true;
       }
 
@@ -688,15 +727,37 @@ namespace platf {
           return -1;
         }
 
-        requested_sink = sink;
-
         return 0;
       }
 
+      /**
+       * @brief Unload a null sink loaded by this session; leave adopted sinks alone.
+       *
+       * Adopted sinks (persistent PipeWire config or another session's) stay
+       * loaded: unloading them would yank routed streams back to the host
+       * default mid-game.
+       *
+       * @param sink Lifecycle state for the sink.
+       * @param name Sink name for logging.
+       */
+      void unload_owned(null_sink_t &sink, const char *name) {
+        if (!sink.owned) {
+          BOOST_LOG(debug) << "Leaving adopted null-sink ["sv << name << "] loaded"sv;
+          return;
+        }
+
+        unload_null(sink.module_index);
+      }
+
       ~server_t() override {
-        unload_null(index.stereo);
-        unload_null(index.surround51);
-        unload_null(index.surround71);
+        try {
+          unload_owned(index.stereo, stereo_name);
+          unload_owned(index.surround51, surround51_name);
+          unload_owned(index.surround71, surround71_name);
+        } catch (...) {
+          // Teardown must not throw: unload failures were already logged above.
+          BOOST_LOG(warning) << "Suppressed unexpected exception while unloading null-sinks during teardown"sv;
+        }
 
         if (worker.joinable()) {
           pa_context_disconnect(ctx.get());

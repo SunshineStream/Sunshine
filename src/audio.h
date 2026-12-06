@@ -100,6 +100,154 @@ namespace audio {
   };
 
   /**
+   * @brief Startup sink behavior resolved for one capture session.
+   */
+  enum class sink_action_e : std::uint8_t {
+    none,  ///< Target already is the host sink; no sink call needed.
+    swap_default,  ///< Swap the host default and restore it at teardown.
+    capture_only,  ///< Capture without touching the host default.
+  };
+
+  /**
+   * @brief Stable name of a capture startup action, for logging.
+   *
+   * @param action Resolved sink action to name.
+   * @return Action name without the enum prefix.
+   */
+  [[nodiscard]] constexpr std::string_view sink_action_name(sink_action_e action) noexcept {
+    using enum sink_action_e;
+    switch (action) {
+      case none:
+        return "none";
+      case swap_default:
+        return "swap_default";
+      case capture_only:
+        return "capture_only";
+    }
+    return "unknown";
+  }
+
+  /**
+   * @brief Inputs for resolving the capture startup plan.
+   */
+  struct capture_routing_input_t {
+    bool keep_default_requested = false;  ///< Value of config::audio.keep_default_sink.
+    bool platform_supports_keep_default = false;  ///< Value of platf::audio_control_t::supports_keep_default_sink().
+    bool host_audio_enabled = false;  ///< Whether host playback stays enabled (Moonlight HOST_AUDIO flag).
+    int channel_count = 2;  ///< Stream channel count selecting the virtual sink layout.
+    std::string host_sink;  ///< Saved host default sink name.
+    std::string config_sink;  ///< Configured audio_sink value, possibly empty.
+    std::optional<platf::sink_t::null_t> null_sinks;  ///< Virtual sink names reported by the backend, when any.
+  };
+
+  /**
+   * @brief Capture startup plan: which sink to select and whether to swap the host default.
+   */
+  struct capture_routing_t {
+    sink_action_e action = sink_action_e::none;  ///< Whether startup swaps, captures, or does nothing.
+    std::string target;  ///< Sink name to pass to select_sink().
+  };
+
+  /**
+   * @brief Resolve the capture startup plan from session inputs.
+   *
+   * Pure function: no I/O, no global state. Encodes the historical sink
+   * selection (virtual sink when host playback is muted and no sink is
+   * configured) together with the swap-vs-capture policy. The capture-only path
+   * targets the configured sink, or the saved host sink when nothing is
+   * configured: without a swap, applications stay on the host default, so
+   * capturing the virtual sink's monitor would yield silence.
+   *
+   * @param input Session inputs describing the user request and backend capability.
+   * @return Startup plan with matching swap, restore, and target behavior.
+   */
+  [[nodiscard]] inline capture_routing_t resolve_capture_routing(const capture_routing_input_t &input) {
+    // Order of priority: explicit audio sink, virtual sink, host.
+    std::string selected {input.host_sink};
+    if (!input.config_sink.empty()) {
+      selected = input.config_sink;
+    }
+
+    // Prefer the virtual sink if host playback is disabled or there's no other sink.
+    // An explicit audio_sink pin always wins: the user chose that target on purpose.
+    if (input.config_sink.empty() && input.null_sinks && (!input.host_audio_enabled || selected.empty())) {
+      switch (input.channel_count) {
+        case 2:
+          selected = input.null_sinks->stereo;
+          break;
+        case 6:
+          selected = input.null_sinks->surround51;
+          break;
+        case 8:
+          selected = input.null_sinks->surround71;
+          break;
+        default:
+          break;
+      }
+    }
+
+    if (const bool keep_default = input.keep_default_requested && input.platform_supports_keep_default;
+        keep_default) {
+      capture_routing_t routing {};
+      routing.action = sink_action_e::capture_only;
+      routing.target = input.config_sink.empty() ? input.host_sink : input.config_sink;
+      return routing;
+    }
+
+    if (input.host_sink != selected) {
+      capture_routing_t routing {};
+      routing.action = sink_action_e::swap_default;
+      routing.target = selected;
+      return routing;
+    }
+
+    capture_routing_t routing {};
+    routing.action = sink_action_e::none;
+    routing.target = selected;
+    return routing;
+  }
+
+  /**
+   * @brief Resolve which sink the availability probe should check.
+   *
+   * Pure function: no I/O, no global state. Keep-default sessions capture the
+   * configured sink, so the probe checks that endpoint rather than the host
+   * default recorded at startup. All other sessions probe the host sink, or
+   * the configured sink when no host sink was recorded.
+   *
+   * @param keep_default_requested Value of config::audio.keep_default_sink.
+   * @param backend_supports_keep_default Value of platf::audio_control_t::supports_keep_default_sink().
+   * @param host_sink Saved host default sink name, possibly empty.
+   * @param config_sink Configured audio_sink value, possibly empty.
+   * @return Sink name the availability probe should check, possibly empty.
+   */
+  [[nodiscard]] constexpr std::string_view resolve_availability_probe_sink(
+    bool keep_default_requested,
+    bool backend_supports_keep_default,
+    std::string_view host_sink,
+    std::string_view config_sink
+  ) noexcept {
+    if (keep_default_requested && backend_supports_keep_default && !config_sink.empty()) {
+      return config_sink;
+    }
+    return host_sink.empty() ? config_sink : host_sink;
+  }
+
+  /**
+   * @brief Select the capture sink for startup.
+   *
+   * Maps the resolved action onto the platform NVI shell: swap_default selects
+   * via select_sink() in swap mode, capture_only selects in capture-only mode,
+   * and none skips the sink call entirely because the target already is the
+   * host sink.
+   *
+   * @param control Platform audio controller used for sink selection.
+   * @param routing Startup plan resolved by resolve_capture_routing().
+   * @return True when capture may proceed; false when sink selection failed and the caller must abort.
+   */
+  bool select_audio_capture_sink(platf::audio_control_t &control, const capture_routing_t &routing);
+
+  /**
    * @brief Byte buffer used for encoded audio packet payloads.
    */
   using buffer_t = util::buffer_t<std::uint8_t>;
