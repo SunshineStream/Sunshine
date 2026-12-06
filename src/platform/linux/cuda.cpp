@@ -1235,7 +1235,7 @@ namespace cuda {
       sw_format = hw_frames_ctx->sw_format;
       is_yuv444 = (sw_format == AV_PIX_FMT_YUV444P || sw_format == AV_PIX_FMT_YUV444P16LE);
 
-      auto sws_opt = egl::sws_t::make(width, height, new_frame->width, new_frame->height, sw_format, is_yuv444);
+      auto sws_opt = egl::sws_t::make(width, height, new_frame->width, new_frame->height, sw_format, is_yuv444, rotation);
       if (!sws_opt) {
         return -1;
       }
@@ -1327,6 +1327,7 @@ namespace cuda {
 
     egl::sws_t sws;  ///< Software scaler used for CUDA frame conversion fallback paths.
     gl_cuda_textures_t textures;  ///< GL textures that the color conversion renders into.
+    int rotation {0};  ///< Quarter turns, counter-clockwise, that turn the capture upright.
     AVPixelFormat sw_format;  ///< FFmpeg software pixel format produced by conversion.
 
     int height;  ///< Frame or display height in pixels.
@@ -1377,9 +1378,10 @@ namespace cuda {
    * @param height Height of captured frames.
    * @param offset_x Offset of content in captured frame.
    * @param offset_y Offset of content in captured frame.
+   * @param rotation Quarter turns, counter-clockwise, that turn the capture upright (0-3).
    * @return FFmpeg encoding device context.
    */
-  std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_gl_encode_device(int width, int height, int offset_x, int offset_y) {
+  std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_gl_encode_device(int width, int height, int offset_x, int offset_y, int rotation) {
     if (init()) {
       return nullptr;
     }
@@ -1389,6 +1391,7 @@ namespace cuda {
     if (cuda->init(width, height, offset_x, offset_y)) {
       return nullptr;
     }
+    cuda->rotation = rotation;
 
     return cuda;
   }

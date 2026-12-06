@@ -6,6 +6,19 @@ precision mediump float;
 
 out vec2 tex;
 
+// Where to sample the captured screen for a point of the encoded picture, both in texture coordinates
+// (0,0 is the first pixel of the first row). rotation counts quarter turns, counter-clockwise, that
+// turn the capture upright: 0 none, 1 when the screen shows its picture turned 90° clockwise (its top
+// on the right), 2 upside down, 3 turned 90° counter-clockwise. The cursor pass leaves it at 0.
+uniform int rotation;
+
+vec2 source_coord(vec2 t) {
+	if (rotation == 1) return vec2(1.0 - t.y, t.x);
+	if (rotation == 2) return vec2(1.0 - t.x, 1.0 - t.y);
+	if (rotation == 3) return vec2(t.y, 1.0 - t.x);
+	return t;
+}
+
 void main()
 {
 	float idHigh = float(gl_VertexID >> 1);
@@ -18,5 +31,5 @@ void main()
 	float v = idLow * 2.0;
 
 	gl_Position = vec4(x, y, 0.0, 1.0);
-	tex = vec2(u, v);
+	tex = source_coord(vec2(u, v));
 }

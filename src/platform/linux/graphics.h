@@ -663,9 +663,11 @@ namespace egl {
      * @param out_width Destination frame width in pixels.
      * @param out_height Destination frame height in pixels.
      * @param tex Texture resource used by the converter.
+     * @param rotation Quarter turns, counter-clockwise, that turn the source upright (0-3); the
+     *        output keeps the turned picture's aspect ratio.
      * @return Constructed NV12 object.
      */
-    static std::optional<sws_t> make_nv12(int in_width, int in_height, int out_width, int out_height, gl::tex_t &&tex);
+    static std::optional<sws_t> make_nv12(int in_width, int in_height, int out_width, int out_height, gl::tex_t &&tex, int rotation = 0);
     /**
      * @brief Create a software-scaling pipeline that renders to YUV444 planes.
      *
@@ -674,9 +676,11 @@ namespace egl {
      * @param out_width Destination frame width in pixels.
      * @param out_height Destination frame height in pixels.
      * @param tex Texture resource used by the converter.
+     * @param rotation Quarter turns, counter-clockwise, that turn the source upright (0-3); the
+     *        output keeps the turned picture's aspect ratio.
      * @return Constructed YUV444 object.
      */
-    static std::optional<sws_t> make_yuv444(int in_width, int in_height, int out_width, int out_height, gl::tex_t &&tex);
+    static std::optional<sws_t> make_yuv444(int in_width, int in_height, int out_width, int out_height, gl::tex_t &&tex, int rotation = 0);
 
     /**
      * @brief Allocate the underlying object and wrap it in the owning handle.
@@ -687,9 +691,11 @@ namespace egl {
      * @param out_height Destination frame height in pixels.
      * @param format Destination FFmpeg pixel format.
      * @param is_yuv444 Whether the destination uses three full-resolution planes.
+     * @param rotation Quarter turns, counter-clockwise, that turn the source upright (0-3); the
+     *        output keeps the turned picture's aspect ratio.
      * @return Created backend object, or null when creation fails.
      */
-    static std::optional<sws_t> make(int in_width, int in_height, int out_width, int out_height, AVPixelFormat format, bool is_yuv444);
+    static std::optional<sws_t> make(int in_width, int in_height, int out_width, int out_height, AVPixelFormat format, bool is_yuv444, int rotation = 0);
 
     // Convert the loaded image into the first two framebuffers
     /**
