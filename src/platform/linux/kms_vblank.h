@@ -50,6 +50,20 @@ namespace platf::kms {
   }
 
   /**
+   * @brief Time from a vblank timestamp to the capture it triggered.
+   *
+   * Drivers stamp a vblank with the time scanout of the new frame starts, which can be after the vblank event
+   * is delivered, so a capture right after the event is negative.
+   *
+   * @param vblank Timestamp of the vblank.
+   * @param grabbed When the framebuffer was read.
+   * @return The signed delay in milliseconds.
+   */
+  inline double capture_delay_ms(std::chrono::steady_clock::time_point vblank, std::chrono::steady_clock::time_point grabbed) {
+    return std::chrono::duration<double, std::milli>(grabbed - vblank).count();
+  }
+
+  /**
    * @brief Refresh interval of a display mode.
    *
    * @param clock_khz Pixel clock of the mode in kHz.

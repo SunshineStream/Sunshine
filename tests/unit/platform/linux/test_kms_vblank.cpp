@@ -79,6 +79,12 @@ TEST(KmsVblankTest, VblankTimeUsesSteadyClockEpoch) {
   EXPECT_EQ(time.time_since_epoch(), 12s + 345'678us);
 }
 
+TEST(KmsVblankTest, CaptureDelayIsSigned) {
+  EXPECT_DOUBLE_EQ(platf::kms::capture_delay_ms(start, start + 40us), 0.04);
+  EXPECT_DOUBLE_EQ(platf::kms::capture_delay_ms(start + 285us, start), -0.285);
+  EXPECT_DOUBLE_EQ(platf::kms::capture_delay_ms(start, start), 0.0);
+}
+
 TEST(KmsVblankTest, CapturesEveryNewFrameAtMatchingRates) {
   platf::kms::vblank_pacer_t pacer {fps_119_88, hz_119_88};
   const auto captures = run(pacer, hz_119_88, 1000, 1);
