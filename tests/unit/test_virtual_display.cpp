@@ -179,10 +179,20 @@ TEST_F(VirtualDisplayTest, FailedModeChangeIsRecoveredOnNextLaunch) {
   ASSERT_TRUE(error.has_value());
   EXPECT_NE(error->find("couldn't be created"), std::string::npos) << *error;
   EXPECT_FALSE(display_device::virtual_display_name().has_value()) << "the display was lost";
+  EXPECT_TRUE(display_device::virtual_display_lost()) << "capture must end instead of falling back";
 
   EXPECT_FALSE(display_device::prepare_virtual_display(video_config, session).has_value());
   EXPECT_TRUE(display_device::virtual_display_name().has_value());
+  EXPECT_FALSE(display_device::virtual_display_lost());
   EXPECT_EQ(host()->live_display_count(), 1u);
+}
+
+TEST_F(VirtualDisplayTest, HeldDisplayIsNotLost) {
+  EXPECT_FALSE(display_device::virtual_display_lost()) << "no virtual display";
+  ASSERT_FALSE(display_device::prepare_virtual_display(video_config, session).has_value());
+  EXPECT_FALSE(display_device::virtual_display_lost());
+  display_device::revert_configuration();
+  EXPECT_FALSE(display_device::virtual_display_lost()) << "released on purpose";
 }
 
 TEST_F(VirtualDisplayTest, RemovalPendingIsPassedThrough) {

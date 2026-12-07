@@ -2013,6 +2013,12 @@ namespace video {
               // only support a single display session per device/application.
               disp.reset();
 
+              if (display_device::virtual_display_lost()) {
+                // Another display would show the client a screen it didn't ask for, so end the stream.
+                BOOST_LOG(error) << "The virtual display went away; ending the stream"sv;
+                return;
+              }
+
               // Refresh display names since a display removal might have caused the reinitialization
               refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
 
@@ -3039,6 +3045,12 @@ namespace video {
     const auto &encoder = *synced_session_ctxs.front()->encoder_p;
 
     while (encode_session_ctx_queue.running()) {
+      if (display_device::virtual_display_lost()) {
+        // Another display would show the client a screen it didn't ask for, so end the stream.
+        BOOST_LOG(error) << "The virtual display went away; ending the stream"sv;
+        return encode_e::capture_error;
+      }
+
       // Refresh display names since a display removal might have caused the reinitialization
       refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
 

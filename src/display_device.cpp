@@ -1165,6 +1165,11 @@ namespace display_device {
     return name.empty() ? std::nullopt : std::optional {std::move(name)};
   }
 
+  bool virtual_display_lost() {
+    std::lock_guard lock {VD_DATA.mutex};
+    return VD_DATA.lease && VD_DATA.lease->display().target.name.empty();
+  }
+
   bool virtual_display_removal_pending() {
     std::lock_guard lock {VD_DATA.mutex};
     return VD_DATA.backend && VD_DATA.backend->is_removal_pending();
