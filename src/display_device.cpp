@@ -22,6 +22,7 @@
 #include <display_device/json.h>
 #include <display_device/retry_scheduler.h>
 #include <display_device/settings_manager_interface.h>
+#include <virtual_display/driver/display_backend.h>
 
 // local includes
 #include "audio.h"
@@ -42,7 +43,6 @@
   #include <display_device/macos/mac_api_layer.h>
   #include <display_device/macos/mac_display_device.h>
   #include <display_device/macos/settings_manager.h>
-  #include <virtual_display/driver/macos_virtual_display.h>
 #endif
 
 namespace display_device {
@@ -126,136 +126,100 @@ namespace display_device {
 #endif
     } DD_DATA;
 
+    namespace vdd = virtual_display::driver;
+
     /**
-     * @brief A global for the virtual display manager. Separate from DD_DATA, since a display can take seconds to
-     *        create and the capture path checks for it.
+     * @brief Stable identity for Sunshine's display, so the OS remembers its arrangement from one stream to the next.
+     */
+    constexpr std::uint64_t VIRTUAL_DISPLAY_ID {0x53554E31};
+
+    /**
+     * @brief A global for the virtual display. Separate from DD_DATA, since a display can take seconds to create and
+     *        the capture path checks for it.
      */
     struct {
       std::mutex mutex {};
-      std::unique_ptr<virtual_display_t> instance {nullptr};  ///< Created on first use; nullptr if unsupported.
-      bool made {false};  ///< Whether creating the instance was tried.
+      std::shared_ptr<vdd::DisplayBackend> backend {};  ///< The platform's backend; nullptr where there is none.
+      bool made {false};  ///< Whether getting the backend was tried.
+      std::unique_ptr<vdd::DisplayLease> lease {};  ///< Sunshine's display, while it holds one.
     } VD_DATA;
 
-#ifdef __APPLE__
     /**
-     * @brief Stable identity for Sunshine's display, so macOS remembers its arrangement from one stream to the next.
+     * @brief Whether the backend's diagnostics may be logged. Its lines arrive on the backend's own thread, possibly
+     *        after the display device deinit; the mutex keeps a line from being logged while logging shuts down.
      */
-    constexpr std::uint64_t MACOS_VIRTUAL_DISPLAY_ID {0x53554E31};
-
-    /**
-     * @brief virtual_display_t over libvirtualdisplay's macOS backend.
-     */
-    class macos_virtual_display_t: public virtual_display_t {
-    public:
-      macos_virtual_display_t():
-          display {virtual_display::driver::make_macos_display_system(), {.diagnostics = [](const std::string &line) {
-                     BOOST_LOG(info) << line;
-                   }}} {}
-
-      virtual_display_status_e create(const virtual_display_request_t &request) override {
-        namespace vdd = virtual_display::driver;
-        const auto result {display.create_temporary_display({
-          .display_id = MACOS_VIRTUAL_DISPLAY_ID,
-          .width = request.width,
-          .height = request.height,
-          .refresh_rate_millihz = request.refresh_rate_millihz,
-          .display_name = "Sunshine",
-        })};
-        if (!result.ok()) {
-          BOOST_LOG(warning) << "Virtual display not created (" << vdd::to_string(result.status) << "): " << result.detail;
-        }
-        switch (result.status) {
-          case vdd::MacDisplayStatus::Success:
-            return virtual_display_status_e::ok;
-          case vdd::MacDisplayStatus::SessionLocked:
-            return virtual_display_status_e::session_locked;
-          case vdd::MacDisplayStatus::DisplaysAsleep:
-            return virtual_display_status_e::displays_asleep;
-          case vdd::MacDisplayStatus::InvalidRequest:
-            return virtual_display_status_e::unsupported_mode;
-          case vdd::MacDisplayStatus::Unavailable:
-          case vdd::MacDisplayStatus::Failed:
-            break;
-        }
-        return virtual_display_status_e::failed;
-      }
-
-      void remove() override {
-        display.remove_temporary_display();
-      }
-
-      [[nodiscard]] std::optional<std::string> name() const override {
-        const auto os_display_id {display.os_display_id()};
-        return os_display_id ? std::optional<std::string> {std::to_string(*os_display_id)} : std::nullopt;
-      }
-
-      [[nodiscard]] bool removal_pending() const override {
-        return display.is_removal_pending();
-      }
-
-    private:
-      virtual_display::driver::MacVirtualDisplay display;
-    };
-#endif
+    struct {
+      std::mutex mutex {};
+      bool enabled {true};  ///< Cleared by the display device deinit.
+    } VD_LOG;
 
     /**
-     * @brief Make the platform's virtual display.
-     * @return The display, or nullptr where virtual displays aren't supported.
+     * @brief Get the platform's backend, on first use. Call with VD_DATA.mutex held.
+     * @return The backend, or nullptr where libvirtualdisplay has none.
      */
-    std::unique_ptr<virtual_display_t> make_virtual_display() {
-#ifdef __APPLE__
-      return std::make_unique<macos_virtual_display_t>();
-#else
-      return nullptr;
-#endif
-    }
-
-    /**
-     * @brief Get the virtual display, creating it on first use. Call with VD_DATA.mutex held.
-     * @return The display, or nullptr where virtual displays aren't supported.
-     */
-    virtual_display_t *virtual_display_unlocked() {
+    vdd::DisplayBackend *display_backend_unlocked() {
       if (!VD_DATA.made) {
-        VD_DATA.instance = make_virtual_display();
+        VD_DATA.backend = vdd::make_display_backend({.diagnostics = [](const std::string &line) {
+          std::lock_guard lock {VD_LOG.mutex};
+          if (VD_LOG.enabled) {
+            BOOST_LOG(info) << "Virtual display: " << line;
+          }
+        }});
         VD_DATA.made = true;
       }
-      return VD_DATA.instance.get();
+      return VD_DATA.backend.get();
     }
 
     /**
-     * @brief Remove the virtual display, if one is up. Returns at once; see virtual_display_t::remove.
+     * @brief Give the virtual display back, if Sunshine holds one. Returns at once; the backend removes it, later
+     *        if removing it isn't safe yet.
      */
     void release_virtual_display() {
       std::lock_guard lock {VD_DATA.mutex};
-      if (VD_DATA.instance) {
-        VD_DATA.instance->remove();
-      }
+      VD_DATA.lease.reset();
     }
 
     /**
      * @brief Describe a virtual display failure for the client.
-     * @param status Why the display isn't up.
+     * @param status What the backend returned.
+     * @param reason Why, for TemporarilyUnavailable.
      * @param session Session information, for the mode.
      * @return The message.
      */
-    std::string virtual_display_message(const virtual_display_status_e status, const rtsp_stream::launch_session_t &session) {
+    std::string virtual_display_message(const vdd::BackendStatus status, const vdd::UnavailableReason reason, const rtsp_stream::launch_session_t &session) {
 #ifdef __APPLE__
       constexpr std::string_view host {"the Mac"};
 #else
       constexpr std::string_view host {"the host"};
 #endif
-      switch (status) {
-        case virtual_display_status_e::session_locked:
-          return "Can't start the stream: " + std::string {host} + " is locked. Unlock it, then start the stream again.";
-        case virtual_display_status_e::displays_asleep:
-          return "Can't start the stream: " + std::string {host} + "'s displays are asleep. Wake it, then start the stream again.";
-        case virtual_display_status_e::unsupported_mode:
-          return "The client's mode " + std::to_string(session.width) + 'x' + std::to_string(session.height) + '@' + std::to_string(session.fps) + " isn't supported by the virtual display.";
-        case virtual_display_status_e::ok:
-        case virtual_display_status_e::failed:
-          break;
+      if (status == vdd::BackendStatus::InvalidRequest) {
+        return "The client's mode " + std::to_string(session.width) + 'x' + std::to_string(session.height) + '@' + std::to_string(session.fps) + " isn't supported by the virtual display.";
+      }
+      if (status == vdd::BackendStatus::TemporarilyUnavailable) {
+        switch (reason) {
+          case vdd::UnavailableReason::SessionLocked:
+            return "Can't start the stream: " + std::string {host} + " is locked. Unlock it, then start the stream again.";
+          case vdd::UnavailableReason::DisplaysAsleep:
+            return "Can't start the stream: " + std::string {host} + "'s displays are asleep. Wake it, then start the stream again.";
+          case vdd::UnavailableReason::Settling:
+          case vdd::UnavailableReason::RemovalPending:
+          case vdd::UnavailableReason::BackendBusy:
+            return "Can't start the stream: the previous virtual display is still being removed. Try again in a few seconds.";
+          case vdd::UnavailableReason::None:
+            break;
+        }
       }
       return "Can't start the stream: the virtual display couldn't be created.";
+    }
+
+    /**
+     * @brief Log the display a lease holds, with the mode the OS put it at.
+     * @param lease The lease.
+     */
+    void log_virtual_display(const vdd::DisplayLease &lease) {
+      const auto display {lease.display()};
+      BOOST_LOG(info) << "Streaming virtual display " << display.target.name << " at " << vdd::describe(display.mode)
+                      << (display.active_mode && *display.active_mode != display.mode ? " (running at " + vdd::describe(*display.active_mode) + ')' : std::string {});
     }
 
     /**
@@ -1041,10 +1005,10 @@ namespace display_device {
 
         DD_DATA.sm_instance = nullptr;
 
-        // Removes the display while logging still works.
-        std::lock_guard vd_lock {VD_DATA.mutex};
-        VD_DATA.instance = nullptr;
-        VD_DATA.made = false;
+        // Gives the display back. The backend outlives this, removing the display later if it isn't safe yet.
+        release_virtual_display();
+        std::lock_guard log_lock {VD_LOG.mutex};
+        VD_LOG.enabled = false;
       }
     };
 
@@ -1156,31 +1120,54 @@ namespace display_device {
     }
 
     std::lock_guard lock {VD_DATA.mutex};
-    auto *const virtual_display {virtual_display_unlocked()};
-    if (!virtual_display) {
+    auto *const backend {display_backend_unlocked()};
+    if (!backend) {
       BOOST_LOG(warning) << "Virtual displays aren't supported on this platform; streaming the configured display.";
       return std::nullopt;
     }
-
-    const auto status {virtual_display->create({
-      .width = static_cast<std::uint32_t>(std::max(session.width, 0)),
-      .height = static_cast<std::uint32_t>(std::max(session.height, 0)),
-      .refresh_rate_millihz = static_cast<std::uint32_t>(std::max(session.fps, 0)) * 1000,
-    })};
-    if (status == virtual_display_status_e::ok) {
+    if (const auto capabilities {backend->capabilities()}; !capabilities.available()) {
+      BOOST_LOG(warning) << "Virtual displays aren't available (" << capabilities.detail << "); streaming the configured display.";
       return std::nullopt;
     }
-    return virtual_display_message(status, session);
+
+    const vdd::DisplayMode mode {
+      static_cast<std::uint32_t>(std::max(session.width, 0)),
+      static_cast<std::uint32_t>(std::max(session.height, 0)),
+      static_cast<std::uint32_t>(std::max(session.fps, 0)) * 1000,
+    };
+    vdd::BackendStatus status {};
+    vdd::UnavailableReason reason {};
+    std::string detail;
+    if (VD_DATA.lease) {
+      // The same mode keeps the display; another replaces it. A display a failed change lost is created again.
+      const auto result {VD_DATA.lease->change_mode(mode)};
+      std::tie(status, reason, detail) = std::tie(result.status, result.reason, result.detail);
+    } else {
+      auto result {backend->acquire({.display_id = VIRTUAL_DISPLAY_ID, .mode = mode, .display_name = "Sunshine", .physical_size = {}, .hdr_max_luminance_nits = 0})};
+      std::tie(status, reason, detail) = std::tie(result.status, result.reason, result.detail);
+      VD_DATA.lease = std::move(result.lease);
+    }
+
+    if (status == vdd::BackendStatus::Success) {
+      log_virtual_display(*VD_DATA.lease);
+      return std::nullopt;
+    }
+    BOOST_LOG(warning) << "Virtual display not ready at " << vdd::describe(mode) << ": " << detail;
+    return virtual_display_message(status, reason, session);
   }
 
   std::optional<std::string> virtual_display_name() {
     std::lock_guard lock {VD_DATA.mutex};
-    return VD_DATA.instance ? VD_DATA.instance->name() : std::nullopt;
+    if (!VD_DATA.lease) {
+      return std::nullopt;
+    }
+    auto name {VD_DATA.lease->display().target.name};
+    return name.empty() ? std::nullopt : std::optional {std::move(name)};
   }
 
   bool virtual_display_removal_pending() {
     std::lock_guard lock {VD_DATA.mutex};
-    return VD_DATA.instance && VD_DATA.instance->removal_pending();
+    return VD_DATA.backend && VD_DATA.backend->is_removal_pending();
   }
 
   std::vector<std::pair<std::string, std::string>> virtual_display_environment() {
@@ -1316,9 +1303,10 @@ namespace display_device {
     return std::make_shared<watched_settings_persistence_t>(std::make_shared<memory_settings_persistence_t>());
   }
 
-  void test_install_virtual_display(std::unique_ptr<virtual_display_t> virtual_display) {
+  void test_install_display_backend(std::shared_ptr<vdd::DisplayBackend> backend) {
     std::lock_guard lock {VD_DATA.mutex};
-    VD_DATA.instance = std::move(virtual_display);
+    VD_DATA.lease.reset();
+    VD_DATA.backend = std::move(backend);
     VD_DATA.made = true;
   }
 

@@ -41,10 +41,8 @@ add_subdirectory("${CMAKE_SOURCE_DIR}/third-party/lizardbyte-common")
 # libdisplaydevice
 CPMGetPackage(libdisplaydevice)
 
-# libvirtualdisplay, for the macOS virtual display
-if(APPLE)
-    CPMGetPackage(libvirtualdisplay)
-endif()
+# libvirtualdisplay: the platform's virtual display backend (macOS so far), and a fake one for tests everywhere
+CPMGetPackage(libvirtualdisplay)
 
 if(SUNSHINE_ENABLE_TRAY)
     if(SUNSHINE_USE_STATIC_QT)

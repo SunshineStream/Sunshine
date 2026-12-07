@@ -11,62 +11,21 @@
 #include <optional>
 #include <string>
 
+// lib includes
+#include <virtual_display/driver/fake_display_backend.h>
+
 // local includes
 #include <src/config.h>
 #include <src/display_device.h>
 #include <src/rtsp.h>
 
 namespace {
-  /**
-   * @brief What the fake saw, kept outside it so tests can check it after the fake is handed over.
-   */
-  struct fake_state_t {
-    display_device::virtual_display_status_e next_status {display_device::virtual_display_status_e::ok};
-    std::optional<display_device::virtual_display_request_t> created {};
-    bool up {false};
-    bool pending {false};
-    int removed {0};
-  };
-
-  /**
-   * @brief A virtual display that records calls.
-   */
-  class fake_virtual_display_t: public display_device::virtual_display_t {
-  public:
-    explicit fake_virtual_display_t(std::shared_ptr<fake_state_t> state):
-        state {std::move(state)} {}
-
-    display_device::virtual_display_status_e create(const display_device::virtual_display_request_t &request) override {
-      if (state->next_status == display_device::virtual_display_status_e::ok) {
-        state->created = request;
-        state->up = true;
-      }
-      return state->next_status;
-    }
-
-    void remove() override {
-      if (state->up) {
-        state->up = false;
-        ++state->removed;
-      }
-    }
-
-    [[nodiscard]] std::optional<std::string> name() const override {
-      return state->up ? std::optional<std::string> {"424242"} : std::nullopt;
-    }
-
-    [[nodiscard]] bool removal_pending() const override {
-      return state->pending;
-    }
-
-  private:
-    std::shared_ptr<fake_state_t> state;
-  };
+  namespace vdd = virtual_display::driver;
 
   class VirtualDisplayTest: public ::testing::Test {
   protected:
     void SetUp() override {
-      display_device::test_install_virtual_display(std::make_unique<fake_virtual_display_t>(state));
+      display_device::test_install_display_backend(backend);
       video_config.virtual_display = true;
       session.width = 1920;
       session.height = 1080;
@@ -74,10 +33,25 @@ namespace {
     }
 
     void TearDown() override {
-      display_device::test_install_virtual_display(nullptr);
+      display_device::test_install_display_backend(nullptr);
     }
 
-    std::shared_ptr<fake_state_t> state {std::make_shared<fake_state_t>()};
+    /**
+     * @brief Hold the current display, then release it while the session is locked, so its removal is pending.
+     */
+    void leave_pending_removal() {
+      ASSERT_FALSE(display_device::prepare_virtual_display(video_config, session).has_value());
+      host()->set_settles_manually(true);
+      host()->set_unavailable(vdd::UnavailableReason::SessionLocked);
+      display_device::revert_configuration();
+      ASSERT_TRUE(host()->is_removal_pending());
+    }
+
+    [[nodiscard]] const std::shared_ptr<vdd::FakeDisplayHost> &host() const {
+      return backend->host();
+    }
+
+    std::shared_ptr<vdd::FakeDisplayBackend> backend {vdd::FakeDisplayBackend::create(vdd::FakeDisplayBackend::macos_like())};
     config::video_t video_config {};
     rtsp_stream::launch_session_t session {};
   };
@@ -85,27 +59,52 @@ namespace {
 
 TEST_F(VirtualDisplayTest, CreatesDisplayAtClientMode) {
   EXPECT_FALSE(display_device::prepare_virtual_display(video_config, session).has_value());
-  ASSERT_TRUE(state->created.has_value());
-  EXPECT_EQ(state->created->width, 1920u);
-  EXPECT_EQ(state->created->height, 1080u);
-  EXPECT_EQ(state->created->refresh_rate_millihz, 60'000u);
+  const auto created {host()->created()};
+  ASSERT_EQ(created.size(), 1u);
+  EXPECT_EQ(created[0].mode, (vdd::DisplayMode {1920, 1080, 60'000}));
+  EXPECT_EQ(created[0].display_name, "Sunshine");
+  EXPECT_NE(created[0].display_id, 0u);
 }
 
 TEST_F(VirtualDisplayTest, CapturesVirtualDisplayWhileUp) {
   ASSERT_FALSE(display_device::prepare_virtual_display(video_config, session).has_value());
-  EXPECT_EQ(display_device::virtual_display_name(), std::optional<std::string> {"424242"});
-  EXPECT_EQ(display_device::map_output_name("anything"), "424242");
+  const auto name {display_device::virtual_display_name()};
+  ASSERT_TRUE(name.has_value());
+  EXPECT_FALSE(name->empty());
+  EXPECT_EQ(display_device::map_output_name("anything"), *name);
 
   const auto environment {display_device::virtual_display_environment()};
   ASSERT_FALSE(environment.empty());
   EXPECT_EQ(environment[0].first, "SUNSHINE_VIRTUAL_DISPLAY_ID");
-  EXPECT_EQ(environment[0].second, "424242");
+  EXPECT_EQ(environment[0].second, *name);
+}
+
+TEST_F(VirtualDisplayTest, SameModeKeepsDisplay) {
+  ASSERT_FALSE(display_device::prepare_virtual_display(video_config, session).has_value());
+  const auto name {display_device::virtual_display_name()};
+  ASSERT_FALSE(display_device::prepare_virtual_display(video_config, session).has_value());
+  EXPECT_EQ(host()->created().size(), 1u);
+  EXPECT_EQ(display_device::virtual_display_name(), name);
+}
+
+TEST_F(VirtualDisplayTest, OtherModeReplacesDisplay) {
+  ASSERT_FALSE(display_device::prepare_virtual_display(video_config, session).has_value());
+  const auto name {display_device::virtual_display_name()};
+  session.width = 2560;
+  session.height = 1440;
+  session.fps = 120;
+  ASSERT_FALSE(display_device::prepare_virtual_display(video_config, session).has_value());
+  const auto created {host()->created()};
+  ASSERT_EQ(created.size(), 2u);
+  EXPECT_EQ(created[1].mode, (vdd::DisplayMode {2560, 1440, 120'000}));
+  EXPECT_EQ(host()->live_display_count(), 1u);
+  EXPECT_NE(display_device::virtual_display_name(), name);
 }
 
 TEST_F(VirtualDisplayTest, RevertRemovesDisplay) {
   ASSERT_FALSE(display_device::prepare_virtual_display(video_config, session).has_value());
   display_device::revert_configuration();
-  EXPECT_EQ(state->removed, 1);
+  EXPECT_EQ(host()->removed_count(), 1u);
   EXPECT_FALSE(display_device::virtual_display_name().has_value());
   EXPECT_TRUE(display_device::virtual_display_environment().empty());
 }
@@ -114,11 +113,12 @@ TEST_F(VirtualDisplayTest, DisabledOptionRemovesLeftoverDisplay) {
   ASSERT_FALSE(display_device::prepare_virtual_display(video_config, session).has_value());
   video_config.virtual_display = false;
   EXPECT_FALSE(display_device::prepare_virtual_display(video_config, session).has_value());
-  EXPECT_EQ(state->removed, 1);
+  EXPECT_EQ(host()->removed_count(), 1u);
+  EXPECT_EQ(host()->live_display_count(), 0u);
 }
 
 TEST_F(VirtualDisplayTest, LockedSessionIsReportedToClient) {
-  state->next_status = display_device::virtual_display_status_e::session_locked;
+  host()->set_unavailable(vdd::UnavailableReason::SessionLocked);
   const auto error {display_device::prepare_virtual_display(video_config, session)};
   ASSERT_TRUE(error.has_value());
   EXPECT_NE(error->find("is locked"), std::string::npos) << *error;
@@ -126,14 +126,35 @@ TEST_F(VirtualDisplayTest, LockedSessionIsReportedToClient) {
 }
 
 TEST_F(VirtualDisplayTest, AsleepDisplaysAreReportedToClient) {
-  state->next_status = display_device::virtual_display_status_e::displays_asleep;
+  host()->set_unavailable(vdd::UnavailableReason::DisplaysAsleep);
   const auto error {display_device::prepare_virtual_display(video_config, session)};
   ASSERT_TRUE(error.has_value());
   EXPECT_NE(error->find("asleep"), std::string::npos) << *error;
+  EXPECT_TRUE(host()->created().empty()) << "not woken and retried";
+}
+
+TEST_F(VirtualDisplayTest, SettlingRemovalIsReportedToClient) {
+  leave_pending_removal();
+  host()->set_unavailable(vdd::UnavailableReason::None);  // Unlocked, but settling until complete_pending_removals.
+  session.width = 2560;
+  session.height = 1440;
+  const auto error {display_device::prepare_virtual_display(video_config, session)};
+  ASSERT_TRUE(error.has_value());
+  EXPECT_NE(error->find("still being removed"), std::string::npos) << *error;
+
+  host()->complete_pending_removals();
+  EXPECT_FALSE(display_device::prepare_virtual_display(video_config, session).has_value());
+}
+
+TEST_F(VirtualDisplayTest, SameModeReclaimsPendingDisplay) {
+  leave_pending_removal();
+  // Reusing it adds and removes nothing, so it's fine while locked.
+  EXPECT_FALSE(display_device::prepare_virtual_display(video_config, session).has_value());
+  EXPECT_EQ(host()->created().size(), 1u);
+  EXPECT_FALSE(host()->is_removal_pending());
 }
 
 TEST_F(VirtualDisplayTest, UnsupportedModeNamesTheMode) {
-  state->next_status = display_device::virtual_display_status_e::unsupported_mode;
   session.fps = 1000;
   const auto error {display_device::prepare_virtual_display(video_config, session)};
   ASSERT_TRUE(error.has_value());
@@ -141,20 +162,49 @@ TEST_F(VirtualDisplayTest, UnsupportedModeNamesTheMode) {
 }
 
 TEST_F(VirtualDisplayTest, FailureIsReportedToClient) {
-  state->next_status = display_device::virtual_display_status_e::failed;
+  host()->fail_next(vdd::BackendStatus::Failed);
   const auto error {display_device::prepare_virtual_display(video_config, session)};
   ASSERT_TRUE(error.has_value());
   EXPECT_NE(error->find("couldn't be created"), std::string::npos) << *error;
+  EXPECT_FALSE(display_device::virtual_display_name().has_value());
+}
+
+TEST_F(VirtualDisplayTest, FailedModeChangeIsRecoveredOnNextLaunch) {
+  host()->set_failed_change_mode_loses_display(true);
+  ASSERT_FALSE(display_device::prepare_virtual_display(video_config, session).has_value());
+  host()->fail_next(vdd::BackendStatus::Failed);
+  session.width = 2560;
+  session.height = 1440;
+  const auto error {display_device::prepare_virtual_display(video_config, session)};
+  ASSERT_TRUE(error.has_value());
+  EXPECT_NE(error->find("couldn't be created"), std::string::npos) << *error;
+  EXPECT_FALSE(display_device::virtual_display_name().has_value()) << "the display was lost";
+
+  EXPECT_FALSE(display_device::prepare_virtual_display(video_config, session).has_value());
+  EXPECT_TRUE(display_device::virtual_display_name().has_value());
+  EXPECT_EQ(host()->live_display_count(), 1u);
 }
 
 TEST_F(VirtualDisplayTest, RemovalPendingIsPassedThrough) {
   EXPECT_FALSE(display_device::virtual_display_removal_pending());
-  state->pending = true;
+  leave_pending_removal();
   EXPECT_TRUE(display_device::virtual_display_removal_pending());
+  host()->set_unavailable(vdd::UnavailableReason::None);
+  host()->complete_pending_removals();
+  EXPECT_FALSE(display_device::virtual_display_removal_pending());
+}
+
+TEST_F(VirtualDisplayTest, UnavailableBackendStreamsConfiguredDisplay) {
+  auto capabilities {vdd::FakeDisplayBackend::macos_like()};
+  capabilities.availability = vdd::BackendStatus::Unsupported;
+  capabilities.detail = "too old";
+  display_device::test_install_display_backend(vdd::FakeDisplayBackend::create(capabilities));
+  EXPECT_FALSE(display_device::prepare_virtual_display(video_config, session).has_value());
+  EXPECT_FALSE(display_device::virtual_display_name().has_value());
 }
 
 TEST_F(VirtualDisplayTest, UnsupportedPlatformStreamsConfiguredDisplay) {
-  display_device::test_install_virtual_display(nullptr);
+  display_device::test_install_display_backend(nullptr);
   EXPECT_FALSE(display_device::prepare_virtual_display(video_config, session).has_value());
   EXPECT_FALSE(display_device::virtual_display_name().has_value());
   EXPECT_FALSE(display_device::virtual_display_removal_pending());

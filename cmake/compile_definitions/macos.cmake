@@ -26,7 +26,6 @@ if(NOT BOOST_USE_STATIC AND NOT CPM_BOOST_USED)
 endif()
 
 list(APPEND SUNSHINE_EXTERNAL_LIBRARIES
-        libvirtualdisplay::driver
         ${APP_KIT_LIBRARY}
         ${APP_SERVICES_LIBRARY}
         ${AUDIO_TOOLBOX_LIBRARY}

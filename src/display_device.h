@@ -31,6 +31,10 @@ namespace rtsp_stream {
   struct launch_session_t;
 }
 
+namespace virtual_display::driver {
+  class DisplayBackend;
+}
+
 namespace display_device {
   /**
    * @brief Initialize the implementation and perform the initial state recovery (if needed).
@@ -89,63 +93,14 @@ namespace display_device {
   void configure_display(const config::video_t &video_config, const rtsp_stream::launch_session_t &session);
 
   /**
-   * @brief Why a virtual display isn't up.
-   */
-  enum class virtual_display_status_e {
-    ok,  ///< The display is up at the requested mode.
-    session_locked,  ///< The session is locked. Try again after unlocking it.
-    displays_asleep,  ///< The displays are asleep. Try again after waking them.
-    unsupported_mode,  ///< The mode is out of the backend's range.
-    failed,  ///< The backend couldn't create the display.
-  };
-
-  /**
-   * @brief A virtual display to create.
-   */
-  struct virtual_display_request_t {
-    std::uint32_t width {};  ///< Width in pixels.
-    std::uint32_t height {};  ///< Height in pixels.
-    std::uint32_t refresh_rate_millihz {};  ///< Refresh rate in millihertz.
-  };
-
-  /**
-   * @brief One virtual display, from libvirtualdisplay's backend for the platform.
-   */
-  class virtual_display_t {
-  public:
-    virtual ~virtual_display_t() = default;
-
-    /**
-     * @brief Create the display, or keep the one already up for the same request.
-     * @param request The display to create.
-     * @return Why it isn't up, or ok.
-     */
-    [[nodiscard]] virtual virtual_display_status_e create(const virtual_display_request_t &request) = 0;
-
-    /**
-     * @brief Remove the display in the background. It waits while removing it isn't safe.
-     */
-    virtual void remove() = 0;
-
-    /**
-     * @brief Get the display's capture selector.
-     * @return The selector, or an empty optional if there is no display or its removal is pending.
-     */
-    [[nodiscard]] virtual std::optional<std::string> name() const = 0;
-
-    /**
-     * @brief Check whether the removal is waiting for the session to be unlocked and awake.
-     * @return True if pending.
-     */
-    [[nodiscard]] virtual bool removal_pending() const = 0;
-  };
-
-  /**
    * @brief Create the virtual display for a stream, or keep the one already up, if the configuration asks for one.
    *
    * Call before configure_display() and before probing encoders: while the virtual display is up, it is the
    * display Sunshine captures (map_output_name() returns it), and display device configuration is skipped.
-   * revert_configuration() removes it. On platforms without virtual display support, this does nothing.
+   * revert_configuration() removes it. On platforms without a libvirtualdisplay backend, this does nothing.
+   *
+   * Sunshine holds one DisplayLease. A launch or resume at the mode already up keeps the display; at another mode,
+   * the lease's change_mode replaces it. A failed mode change can leave the lease without a display; the next launch or resume creates it again.
    *
    * @param video_config User's video related configuration.
    * @param session Session information; the display is created at its width, height and frame rate.
@@ -276,10 +231,11 @@ namespace display_device {
   class SettingsManagerInterface;
   class SettingsPersistenceInterface;
   /**
-   * @brief Replace the virtual display.
-   * @param virtual_display Used by later virtual display calls; nullptr acts as an unsupported platform.
+   * @brief Replace the virtual display backend, dropping any display it holds.
+   * @param backend Used by later virtual display calls, e.g. a virtual_display::driver::FakeDisplayBackend;
+   *        nullptr acts as a platform without a backend.
    */
-  void test_install_virtual_display(std::unique_ptr<virtual_display_t> virtual_display);
+  void test_install_display_backend(std::shared_ptr<virtual_display::driver::DisplayBackend> backend);
 
   /**
    * @brief Create in-memory persistence that records whether settings are still stored.
