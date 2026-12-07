@@ -112,6 +112,7 @@ modules:
       # Use the sources that Flatpak Builder stages from modules/sunshine/.
       - -DCPM_glad_SOURCE=/run/build/sunshine/flatpak-cpm/glad
       - -DCPM_libdisplaydevice_SOURCE=/run/build/sunshine/flatpak-cpm/libdisplaydevice
+      - -DCPM_libvirtualdisplay_SOURCE=/run/build/sunshine/flatpak-cpm/libvirtualdisplay
       - -DCPM_libvirtualhid_SOURCE=/run/build/sunshine/flatpak-cpm/libvirtualhid
       - -DCPM_moonlight-common-c_SOURCE=/run/build/sunshine/flatpak-cpm/moonlight-common-c
       - -DCPM_plasma_wayland_protocols_SOURCE=/run/build/sunshine/flatpak-cpm/plasma_wayland_protocols
@@ -134,6 +135,7 @@ modules:
         commit: "@GITHUB_COMMIT@"
       - modules/sunshine/glad.json
       - modules/sunshine/libdisplaydevice.json
+      - modules/sunshine/libvirtualdisplay.json
       - modules/sunshine/libvirtualhid.json
       - modules/sunshine/moonlight-common-c.json
       - modules/sunshine/plasma-wayland-protocols.json

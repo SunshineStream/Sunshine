@@ -1,0 +1,15 @@
+[
+  {
+    "type": "git",
+    "x-renovate": {
+      "datasource": "git-refs",
+      "depName": "dave-atx/libvirtualdisplay",
+      "versioning": "exact",
+      "ref": "feat/macos-virtual-display"
+    },
+    "url": "https://github.com/dave-atx/libvirtualdisplay.git",
+    "commit": "dea0c2940781724b702c04035b1e98703154c747",
+    "dest": "flatpak-cpm/libvirtualdisplay",
+    "disable-submodules": true
+  }
+]
