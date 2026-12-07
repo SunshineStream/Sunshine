@@ -388,7 +388,7 @@ int main(int argc, char *argv[]) {
 
   // Create signal handler after logging has been initialized
   auto shutdown_event = mail::man->event<bool>(mail::shutdown);
-  on_signal(SIGINT, [&force_shutdown, &display_device_deinit_guard, shutdown_event]() {
+  on_signal(SIGINT, [&force_shutdown, shutdown_event]() {
     BOOST_LOG(info) << "Interrupt handler called"sv;
 
     auto task = []() {
@@ -404,11 +404,9 @@ int main(int argc, char *argv[]) {
     if (tray_is_enabled && config::sunshine.system_tray) {
       system_tray::end_tray();
     }
-
-    display_device_deinit_guard = nullptr;
   });
 
-  on_signal(SIGTERM, [&force_shutdown, &display_device_deinit_guard, shutdown_event]() {
+  on_signal(SIGTERM, [&force_shutdown, shutdown_event]() {
     BOOST_LOG(info) << "Terminate handler called"sv;
 
     auto task = []() {
@@ -424,8 +422,6 @@ int main(int argc, char *argv[]) {
     if (tray_is_enabled && config::sunshine.system_tray) {
       system_tray::end_tray();
     }
-
-    display_device_deinit_guard = nullptr;
   });
 
 #ifdef _WIN32
@@ -560,6 +556,10 @@ int main(int argc, char *argv[]) {
   httpThread.join();
   configThread.join();
   rtspThread.join();
+
+  // The RTSP thread stops and joins every session before it exits, so capture is over: only now restore the
+  // display configuration and release a virtual display.
+  display_device_deinit_guard = nullptr;
 
   task_pool.stop();
   task_pool.join();
