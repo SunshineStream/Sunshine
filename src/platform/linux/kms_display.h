@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -53,7 +54,29 @@ namespace platf::kms {
   struct display_enumeration_t {
     std::vector<output_t> outputs;  ///< Displays in capture order.
     std::vector<card_descriptor_t> cards;  ///< DRM cards in capture order.
-    desktop_geometry_t desktop;  ///< Geometry of this enumeration's available outputs.
+    desktop_geometry_t desktop;  ///< Desktop that absolute input is mapped across.
+
+    /**
+     * @brief Build the absolute input desktop from the compositor layout, or from the enumerated outputs without one.
+     *
+     * The compositor maps absolute input across all of its outputs, including outputs on cards skipped for this memory type.
+     *
+     * @param compositor_viewports Output geometry reported by the compositor.
+     */
+    void build_desktop(std::span<const touch_port_t> compositor_viewports) {
+      for (const auto &viewport : compositor_viewports) {
+        desktop.add(viewport);
+      }
+      if (desktop.bounds().width > 0 && desktop.bounds().height > 0) {
+        return;
+      }
+
+      for (const auto &card : cards) {
+        for (const auto &[_, monitor] : card.crtc_to_monitor) {
+          desktop.add(monitor.viewport);
+        }
+      }
+    }
 
     /**
      * @brief Map a connector name or a legacy numeric display name to a capture index.

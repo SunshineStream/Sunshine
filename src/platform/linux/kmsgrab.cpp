@@ -2020,10 +2020,9 @@ namespace platf {
    *
    * This is an ugly hack :(
    * @param cds Capture display state used by the KMS backend.
+   * @param monitors Outputs reported by the Wayland compositor.
    */
-  void correlate_to_wayland(std::vector<kms::card_descriptor_t> &cds) {
-    auto monitors = wl::monitors();
-
+  void correlate_to_wayland(std::vector<kms::card_descriptor_t> &cds, const std::vector<std::unique_ptr<wl::monitor_t>> &monitors) {
     BOOST_LOG(info) << "-------- Start of KMS monitor list --------"sv;
 
     for (auto &monitor : monitors) {
@@ -2187,15 +2186,16 @@ namespace platf {
       enumeration.cards.emplace_back(entry.path().string(), std::move(crtc_to_monitor));
     }
 
+    std::vector<touch_port_t> compositor_viewports;
     if (!wl::init()) {
-      correlate_to_wayland(enumeration.cards);
+      const auto monitors = wl::monitors();
+      correlate_to_wayland(enumeration.cards, monitors);
+      compositor_viewports = monitors | std::views::transform([](const auto &monitor) {
+                               return monitor->viewport;
+                             }) |
+                             std::ranges::to<std::vector>();
     }
-
-    for (const auto &card_descriptor : enumeration.cards) {
-      for (const auto &[_, monitor_descriptor] : card_descriptor.crtc_to_monitor) {
-        enumeration.desktop.add(monitor_descriptor.viewport);
-      }
-    }
+    enumeration.build_desktop(compositor_viewports);
     const auto &bounds = enumeration.desktop.bounds();
     BOOST_LOG(debug) << "Desktop resolution: "sv << bounds.width << 'x' << bounds.height;
 
