@@ -8,6 +8,7 @@
 // standard includes
 #include <chrono>
 #include <cstddef>
+#include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -180,6 +181,23 @@ namespace {
   }
 
   /**
+   * @brief Select the FFmpeg executable that decodes the round-trip streams.
+   *
+   * An installed test binary can outlive its build tree, so the `SUNSHINE_TEST_FFMPEG_EXECUTABLE`
+   * environment variable replaces the path configured at build time when it is set and non-empty.
+   *
+   * @param override_path Value of the environment variable, or null when it is unset.
+   * @param configured_path Executable configured at build time.
+   * @return The override when it is non-empty, otherwise the configured executable.
+   */
+  std::filesystem::path select_ffmpeg_executable(const char *override_path, const std::filesystem::path &configured_path) {
+    if (override_path != nullptr && *override_path != '\0') {
+      return override_path;
+    }
+    return configured_path;
+  }
+
+  /**
    * @brief Run the same codec transport contract for MPEG-2 and H.263+.
    */
   class LegacyCodecRoundTripTest: public BaseTest, public testing::WithParamInterface<int> {};
@@ -191,7 +209,7 @@ namespace {
  * The stream is decoded by a separate FFmpeg process, so Sunshine's own FFmpeg libraries need only the encoders.
  */
 TEST_P(LegacyCodecRoundTripTest, DecodesProductionPacketsForTheNegotiatedCodec) {
-  const std::filesystem::path ffmpeg {SUNSHINE_TEST_FFMPEG_EXECUTABLE};
+  const auto ffmpeg = select_ffmpeg_executable(std::getenv("SUNSHINE_TEST_FFMPEG_EXECUTABLE"), SUNSHINE_TEST_FFMPEG_EXECUTABLE);  // NOSONAR(cpp:S1874): `_dupenv_s` not available
   ASSERT_FALSE(ffmpeg.empty()) << "Set SUNSHINE_TEST_FFMPEG_EXECUTABLE to an FFmpeg executable with MPEG-2 and H.263+ decoders";
   ASSERT_TRUE(std::filesystem::is_regular_file(ffmpeg)) << "FFmpeg executable not found: " << ffmpeg.string();
 
@@ -279,3 +297,24 @@ TEST_P(LegacyCodecRoundTripTest, DecodesProductionPacketsForTheNegotiatedCodec) 
 }
 
 INSTANTIATE_TEST_SUITE_P(LegacyFormats, LegacyCodecRoundTripTest, testing::Values(VIDEO_FORMAT_MPEG2, VIDEO_FORMAT_H263P));
+
+/**
+ * @brief The configured executable is used when no override is set.
+ */
+TEST(LegacyCodecFfmpegExecutableTest, UsesConfiguredPathWithoutOverride) {
+  EXPECT_EQ(select_ffmpeg_executable(nullptr, "configured/ffmpeg"), std::filesystem::path {"configured/ffmpeg"});
+}
+
+/**
+ * @brief An empty override counts as unset.
+ */
+TEST(LegacyCodecFfmpegExecutableTest, IgnoresEmptyOverride) {
+  EXPECT_EQ(select_ffmpeg_executable("", "configured/ffmpeg"), std::filesystem::path {"configured/ffmpeg"});
+}
+
+/**
+ * @brief A non-empty override replaces the configured executable.
+ */
+TEST(LegacyCodecFfmpegExecutableTest, PrefersNonEmptyOverride) {
+  EXPECT_EQ(select_ffmpeg_executable("staged/ffmpeg", "configured/ffmpeg"), std::filesystem::path {"staged/ffmpeg"});
+}

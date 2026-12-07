@@ -24,10 +24,6 @@ if(NOT DEFINED FFMPEG_PREPARED_BINARIES)
     set(FFMPEG_VERSION_DIR "${FFMPEG_DOWNLOAD_DIR}/ffmpeg-${BUILD_DEPS_TAG}")
     message(STATUS "Using FFmpeg from build-deps tag: ${BUILD_DEPS_TAG}")
 
-    # Set extraction directory and prepared binaries path
-    set(FFMPEG_EXTRACT_DIR "${FFMPEG_VERSION_DIR}")
-    set(FFMPEG_PREPARED_BINARIES "${FFMPEG_EXTRACT_DIR}/ffmpeg")
-
     # Set the archive filename based on architecture.
     # Sunshine only encodes, so it links the encoder-only package by default.
     if(NOT DEFINED FFMPEG_RELEASE_ASSET_NAME)
@@ -35,6 +31,12 @@ if(NOT DEFINED FFMPEG_PREPARED_BINARIES)
     else()
         set(FFMPEG_ARCHIVE_NAME "${FFMPEG_RELEASE_ASSET_NAME}")
     endif()
+
+    # Extract each asset into its own directory, so switching assets in one build tree
+    # never reuses libraries from a different package.
+    string(REGEX REPLACE "\\.tar\\.gz$" "" FFMPEG_ARCHIVE_STEM "${FFMPEG_ARCHIVE_NAME}")
+    set(FFMPEG_EXTRACT_DIR "${FFMPEG_VERSION_DIR}/${FFMPEG_ARCHIVE_STEM}")
+    set(FFMPEG_PREPARED_BINARIES "${FFMPEG_EXTRACT_DIR}/ffmpeg")
 
     # Download and extract one build-deps archive unless CHECK_FILE already exists.
     function(sunshine_fetch_ffmpeg_archive archive_name extract_dir check_file)
@@ -77,14 +79,15 @@ if(NOT DEFINED FFMPEG_PREPARED_BINARIES)
     sunshine_fetch_ffmpeg_archive("${FFMPEG_ARCHIVE_NAME}" "${FFMPEG_EXTRACT_DIR}"
             "${FFMPEG_PREPARED_BINARIES}/lib/libavcodec.a")
 
-    if(BUILD_TESTS)
+    if(BUILD_TESTS AND NOT SUNSHINE_TEST_FFMPEG_EXECUTABLE)
         # The tests decode Sunshine's legacy codec output with ffmpeg from the same release.
         # Keep it apart from the linked package so it never reaches the install payload.
         string(REGEX REPLACE "-ffmpeg(-[a-z]+)?\\.tar\\.gz$" "-ffmpeg-tools.tar.gz"
                 FFMPEG_TOOLS_ARCHIVE_NAME "${FFMPEG_ARCHIVE_NAME}")
-        set(FFMPEG_TOOLS_EXECUTABLE
-                "${FFMPEG_VERSION_DIR}/tools/ffmpeg/bin/ffmpeg${CMAKE_EXECUTABLE_SUFFIX}")
-        sunshine_fetch_ffmpeg_archive("${FFMPEG_TOOLS_ARCHIVE_NAME}" "${FFMPEG_VERSION_DIR}/tools"
+        string(REGEX REPLACE "\\.tar\\.gz$" "" FFMPEG_TOOLS_ARCHIVE_STEM "${FFMPEG_TOOLS_ARCHIVE_NAME}")
+        set(FFMPEG_TOOLS_EXTRACT_DIR "${FFMPEG_VERSION_DIR}/${FFMPEG_TOOLS_ARCHIVE_STEM}")
+        set(FFMPEG_TOOLS_EXECUTABLE "${FFMPEG_TOOLS_EXTRACT_DIR}/ffmpeg/bin/ffmpeg${CMAKE_EXECUTABLE_SUFFIX}")
+        sunshine_fetch_ffmpeg_archive("${FFMPEG_TOOLS_ARCHIVE_NAME}" "${FFMPEG_TOOLS_EXTRACT_DIR}"
                 "${FFMPEG_TOOLS_EXECUTABLE}")
     endif()
 

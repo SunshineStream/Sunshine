@@ -14,6 +14,7 @@ class Sunshine < Formula
   GCC_FORMULA = "gcc@#{GCC_VERSION}".freeze
   LLVM_PROFILE_FILE_ENV = "LLVM_PROFILE_FILE".freeze
   TEST_BINARY = "test_sunshine".freeze
+  TEST_FFMPEG_FILE = "ffmpeg".freeze
   TEST_RESULTS_XML = "tests/test_results.xml".freeze
   IS_UPSTREAM_REPO = ENV.fetch("GITHUB_REPOSITORY", "") == "SunshineStream/Sunshine"
 
@@ -294,6 +295,12 @@ class Sunshine < Formula
     coverage_buildpath = OS.mac? ? buildpath.realpath : HOMEBREW_TEMP/"coverage"
     mkdir_p artifact_dir
     (artifact_dir/COVERAGE_BUILDPATH_FILE).write coverage_buildpath.to_s
+
+    # The round-trip tests decode with ffmpeg from the build-deps tools archive. Stage it with the
+    # test artifacts before the build tree is removed, so it stays out of the bottle.
+    ffmpeg_tools = buildpath.glob("build/_deps/ffmpeg-*/*-ffmpeg-tools/ffmpeg/bin/ffmpeg")
+    odie "Expected one FFmpeg tools executable, found #{ffmpeg_tools.length}" if ffmpeg_tools.length != 1
+    cp ffmpeg_tools.first, artifact_dir/TEST_FFMPEG_FILE, preserve: true
   end
 
   ## @brief Configure the bundled tests and platform coverage tooling.
