@@ -1338,15 +1338,13 @@ namespace platf {
       }
 
       /**
-       * @brief Record the delay between the vblank that triggered a capture and the capture, for the debug log.
+       * @brief Record the signed delay from the timestamp of the vblank that triggered a capture to the capture, for the debug log.
        *
        * @param vblank Time of the vblank that triggered the capture.
        * @param grabbed When the framebuffer was read.
        */
       void log_vblank_capture(std::chrono::steady_clock::time_point vblank, std::chrono::steady_clock::time_point grabbed) {
-        if (vblank <= grabbed) {
-          flip_to_capture_logger.collect_and_log(std::chrono::duration<double, std::milli>(grabbed - vblank).count());
-        }
+        flip_to_capture_logger.collect_and_log(kms::capture_delay_ms(vblank, grabbed));
 
         if (vblank_stats.due(grabbed, 20s)) {
           BOOST_LOG(debug) << "KMS vblank capture: "sv << vblank_stats.new_frames << " new, "sv << vblank_stats.repeats << " repeated, "sv
@@ -1779,7 +1777,7 @@ namespace platf {
       std::chrono::nanoseconds vblank_timeout {};  ///< Longest wait for a vblank before falling back to the timer.
       bool vblank_warm = false;  ///< Whether a vblank wait succeeded since pacing started or resumed.
       kms::vblank_stats_t vblank_stats;  ///< Capture counts for the periodic debug line.
-      logging::min_max_avg_periodic_logger<double> flip_to_capture_logger {debug, "KMS flip-to-capture delay", "ms"};  ///< Delay between a frame's vblank and its capture.
+      logging::min_max_avg_periodic_logger<double> flip_to_capture_logger {debug, "KMS capture time minus vblank timestamp", "ms"};  ///< Signed delay between a frame's vblank timestamp and its capture.
       std::optional<std::chrono::steady_clock::time_point> last_frame_timestamp;  ///< Timestamp of the previous captured frame.
       kms::vblank_fallback_t vblank_fallback {1s, 60s};  ///< Timer fallback after failed vblank waits.
       std::optional<std::chrono::steady_clock::time_point> vblank_event;  ///< Vblank delivered by the last event.
