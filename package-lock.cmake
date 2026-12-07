@@ -29,7 +29,7 @@ CPMDeclarePackage(Boost
 
 # Build-deps supplies the FFmpeg binaries and the NV codec and Vulkan header pins.
 # renovate: datasource=github-releases depName=LizardByte/build-deps
-set(BUILD_DEPS_TAG v2026.1017.131201)
+set(BUILD_DEPS_TAG v2026.1207.15500)
 CPMDeclarePackage(build_deps
         NAME build_deps
         GIT_REPOSITORY https://github.com/LizardByte/build-deps.git
