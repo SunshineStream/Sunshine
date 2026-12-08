@@ -6,17 +6,21 @@
 
 // standard includes
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <utility>
 
 namespace platf::kms {
   /**
-   * @brief Framebuffer state of the captured planes, used to tell whether a new frame was committed.
+   * @brief State of the captured planes, used to tell whether a new frame or a cursor change was committed.
    */
   struct plane_state_t {
     std::uint32_t fb_id;  ///< Framebuffer scanned out by the captured plane.
     std::uint32_t cursor_fb_id;  ///< Framebuffer scanned out by the cursor plane, or 0.
+    std::uint64_t cursor_x;  ///< CRTC_X property of the cursor plane.
+    std::uint64_t cursor_y;  ///< CRTC_Y property of the cursor plane.
 
     /**
      * @brief Compare two plane states.
@@ -26,6 +30,38 @@ namespace platf::kms {
      */
     bool operator==(const plane_state_t &other) const = default;
   };
+
+  /**
+   * @brief IDs of the cursor plane properties that show a cursor change.
+   */
+  struct cursor_prop_ids_t {
+    std::uint32_t fb_id;  ///< ID of the FB_ID property.
+    std::uint32_t crtc_x;  ///< ID of the CRTC_X property.
+    std::uint32_t crtc_y;  ///< ID of the CRTC_Y property.
+  };
+
+  /**
+   * @brief Copy the cursor framebuffer and position from the properties of the cursor plane.
+   *
+   * Compositors move a hardware cursor by changing the position of the cursor plane, without a new framebuffer
+   * on any plane, so the position has to be compared as well.
+   *
+   * @param ids IDs of the cursor properties.
+   * @param props IDs of the properties of the cursor plane.
+   * @param values Values of those properties, in the same order.
+   * @param state The state to update.
+   */
+  inline void read_cursor_state(const cursor_prop_ids_t &ids, std::span<const std::uint32_t> props, std::span<const std::uint64_t> values, plane_state_t &state) {
+    for (std::size_t i = 0; i < props.size() && i < values.size(); ++i) {
+      if (props[i] == ids.fb_id) {
+        state.cursor_fb_id = static_cast<std::uint32_t>(values[i]);
+      } else if (props[i] == ids.crtc_x) {
+        state.cursor_x = values[i];
+      } else if (props[i] == ids.crtc_y) {
+        state.cursor_y = values[i];
+      }
+    }
+  }
 
   /**
    * @brief What to capture at a vblank.
