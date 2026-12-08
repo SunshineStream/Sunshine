@@ -19,6 +19,21 @@
 #include <wayland-util.h>
 #include <xf86drm.h>
 
+#if defined(__linux__)
+  #include <linux/dma-buf.h>
+  #include <sys/ioctl.h>
+
+  // Linux 6.0 added this UAPI. Older headers can still build for newer kernels.
+  #ifndef DMA_BUF_IOCTL_EXPORT_SYNC_FILE
+struct dma_buf_export_sync_file {
+  __u32 flags;
+  __s32 fd;
+};
+
+    #define DMA_BUF_IOCTL_EXPORT_SYNC_FILE _IOWR(DMA_BUF_BASE, 2, struct dma_buf_export_sync_file)
+  #endif
+#endif
+
 // lib includes
 #include <lizardbyte/common/env.h>
 
@@ -796,6 +811,103 @@ namespace wl {
     self->status = REINIT;
   }
 
+#if defined(__linux__)
+  fence_wait_e wait_acquire(int fd, std::chrono::steady_clock::time_point deadline, decltype(&::ppoll) poll_fence) {
+    using enum fence_wait_e;
+    if (fd < 0) {
+      return error;
+    }
+
+    pollfd descriptor {fd, POLLIN, 0};
+    for (;;) {
+      const auto remaining = deadline - std::chrono::steady_clock::now();
+      if (remaining <= 0ns) {
+        return timeout;
+      }
+
+      const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(remaining);
+      const auto nanos = std::chrono::duration_cast<std::chrono::nanoseconds>(remaining - seconds);
+      const timespec wait {seconds.count(), nanos.count()};
+      const int result = poll_fence(&descriptor, 1, &wait, nullptr);
+      if (result < 0 && errno == EINTR) {
+        continue;
+      }
+      if (result == 0) {
+        return timeout;
+      }
+      if (result < 0 || !(descriptor.revents & POLLIN) || (descriptor.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+        return error;
+      }
+      return std::chrono::steady_clock::now() < deadline ? signalled : timeout;
+    }
+  }
+
+  /**
+   * @brief Wait for the write fences on a DMA-BUF exported by GBM.
+   * @param fd DMA-BUF descriptor.
+   * @param deadline Absolute deadline for the entire frame acquisition.
+   * @return The fence wait result.
+   */
+  static fence_wait_e wait_dmabuf(int fd, std::chrono::steady_clock::time_point deadline) {
+    dma_buf_export_sync_file fence {.flags = DMA_BUF_SYNC_READ, .fd = -1};
+    while (std::chrono::steady_clock::now() < deadline) {
+      if (ioctl(fd, DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &fence) == 0) {
+        const auto result = wait_acquire(fence.fd, deadline);
+        close(fence.fd);
+        return result;
+      }
+      if (errno == ENOTTY) {
+        // Older kernels support polling the DMA-BUF itself for write completion.
+        return wait_acquire(fd, deadline);
+      }
+      if (errno != EINTR) {
+        return fence_wait_e::error;
+      }
+    }
+    return fence_wait_e::timeout;
+  }
+
+  bool dmabuf_t::finish_acquire(std::chrono::steady_clock::time_point deadline) {
+    if (current_frame->is_shm) {
+      return true;  // The protocol guarantees that SHM pixels are available at ready.
+    }
+
+    // GBM exports a descriptor per plane, in order. Wait on every plane because
+    // they can have separate backing buffers. Repeated buffers share the same deadline.
+    const auto &fds = current_frame->sd.fds;
+    auto result = fence_wait_e::error;
+    for (int fd : fds) {
+      if (fd < 0) {
+        break;
+      }
+      result = wait_dmabuf(fd, deadline);
+      if (result != fence_wait_e::signalled) {
+        break;
+      }
+    }
+    if (result == fence_wait_e::signalled) {
+      return true;
+    }
+
+    current_frame->destroy();
+    // A dropped frame may have consumed the only damage on a now-still output.
+    current_frame->frame_timestamp.reset();
+    const auto now = std::chrono::steady_clock::now();
+    ++fence_drops;
+    if (fence_drops == 1 || now - last_fence_log >= 1min) {
+      last_fence_log = now;
+      BOOST_LOG(warning) << "[wayland] Dropped DMA-BUF frame: "sv
+                         << (result == fence_wait_e::timeout ? "acquire deadline expired"sv : "fence descriptor or poll failed"sv)
+                         << " ("sv << fence_drops << " fence drops this capture)"sv;
+    }
+    return false;
+  }
+#endif
+
+  screencopy_request_e dmabuf_t::next_request(bool requested_cursor, bool cursor, bool event_driven) const {
+    return next_screencopy_request(status == WAITING, requested_cursor, cursor, event_driven, current_frame->frame_timestamp.has_value());
+  }
+
   // Ready callback
   void dmabuf_t::ready(
     zwlr_screencopy_frame_v1 *frame,
@@ -803,7 +915,7 @@ namespace wl {
     std::uint32_t tv_sec_lo,
     std::uint32_t tv_nsec
   ) {
-    // Frame is ready for use, GBM buffer now contains screen content
+    // The compositor has answered. DMA-BUF writes may still be in flight.
     current_frame->destroy();
     current_frame = get_next_frame();
 
