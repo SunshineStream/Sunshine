@@ -458,9 +458,9 @@ function add_ubuntu_deps() {
   if [[ "$(printf '%s\n' "$version" "26.04" | sort -V | head -n1)" == "26.04" ]]; then
     dependencies+=(
       "libboost-filesystem-dev"
-      "libboost-locale-dev"
       "libboost-log-dev"
       "libboost-program-options-dev"
+      # Ubuntu's static Boost.Regex requires the ICU linker files.
       "libicu-dev"
     )
   fi
