@@ -494,6 +494,7 @@ namespace nvhttp {
     std::copy(rikey.cbegin(), rikey.cend(), std::back_inserter(launch_session->gcm_key));
 
     launch_session->host_audio = host_audio;
+    launch_session->input_only = false;  // Overridden by /launch for the Input Only app
     auto mode = std::stringstream(get_arg(args, "mode", "0x0x0"));
     // Split mode by the char "x", to populate width/height/fps
     int x = 0;
@@ -1310,6 +1311,13 @@ namespace nvhttp {
     }
 
     auto current_appid = proc::proc.running();
+
+    // An active placeholder "Input Only" app should not show up as a running game
+    // to other clients (they would try to resume a session with no real app behind it).
+    if (proc::proc.is_input_only_running()) {
+      current_appid = 0;
+    }
+
     tree.put("root.PairStatus", pair_status);
     tree.put("root.currentgame", current_appid);
     tree.put("root.state", current_appid > 0 ? "SUNSHINE_SERVER_BUSY" : "SUNSHINE_SERVER_FREE");
@@ -1371,6 +1379,63 @@ namespace nvhttp {
   }
 
   /**
+   * @brief Report whether the requested appid selects the synthetic "Input Only" placeholder.
+   *
+   * @param appid Appid requested by the client.
+   * @return True when input-only mode is enabled and appid matches the placeholder app id.
+   */
+  static bool is_input_only_app(std::int64_t appid) {
+    // Compare numerically so zero-padded or otherwise formatted appids from quirky
+    // clients still resolve to the placeholder entry.
+    const std::string input_only_id = proc::get_input_only_app_id();
+    return config::input.enable_input_only_mode && !input_only_id.empty() && (int) appid == (int) util::from_view(input_only_id);
+  }
+
+  /**
+   * @brief Prepare the display and encoders before launching when no other session depends on them.
+   *
+   * @param tree Response tree populated with a 503 error when the encoders fail to initialize.
+   * @param launch_session Session that is about to be launched.
+   * @param is_input_only Whether the session is the input-only placeholder.
+   * @param current_is_input_only Whether the currently running app is the input-only placeholder.
+   * @param active_sessions Sessions still active after the stopping-session cleanup.
+   * @param revert_display_configuration Updated when this launch owns the display configuration.
+   * @return True when the launch may continue, false when a 503 response was written and the launch must stop.
+   */
+  static bool
+    prepare_display_and_encoders(pt::ptree &tree, const std::shared_ptr<rtsp_stream::launch_session_t> &launch_session, bool is_input_only, bool current_is_input_only, int active_sessions, bool &revert_display_configuration) {
+    // A real app launched on top of a running input-only placeholder needs the display
+    // prepared, even though other sessions are still active.
+    if (active_sessions == 0 || (current_is_input_only && !is_input_only)) {
+      // The display should be restored in case something fails as there are no other sessions
+      // that depend on it. An input-only session never changes it, so there is nothing to revert.
+      revert_display_configuration = !is_input_only;
+
+      // We want to prepare display only if there are no active sessions at
+      // the moment. This should be done before probing encoders as it could
+      // change the active displays. Input-only sessions must not change the
+      // physical display configuration since they show no video.
+      if (!is_input_only) {
+        display_device::configure_display(config::video, *launch_session);
+      }
+
+      // Probe encoders again before streaming to ensure our chosen
+      // encoder matches the active GPU (which could have changed
+      // due to hotplugging, driver crash, primary monitor change,
+      // or any number of other factors).
+      if (video::probe_encoders()) {
+        tree.put("root.<xmlattr>.status_code", 503);
+        tree.put("root.<xmlattr>.status_message", "Failed to initialize video capture/encoding. Is a display connected and turned on?");
+        tree.put("root.gamesession", 0);
+
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  /**
    * @brief Launch the requested application for a GameStream session.
    *
    * @param host_audio Host audio.
@@ -1412,10 +1477,17 @@ namespace nvhttp {
       return;
     }
 
-    auto appid = util::from_view(get_arg(args, "appid"));
+    auto appid_str = get_arg(args, "appid");
+    auto appid = util::from_view(appid_str);
 
     auto current_appid = proc::proc.running();
-    if (current_appid > 0) {
+
+    const bool is_input_only = is_input_only_app(appid);
+
+    // The running placeholder is recognized even if the mode was toggled off after it started.
+    const bool current_is_input_only = proc::proc.is_input_only_running();
+
+    if (current_appid > 0 && !is_input_only && !current_is_input_only) {
       tree.put("root.resume", 0);
       tree.put("root.<xmlattr>.status_code", 400);
       tree.put("root.<xmlattr>.status_message", "An app is already running on this host");
@@ -1425,27 +1497,16 @@ namespace nvhttp {
 
     host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
     auto launch_session = make_launch_session(host_audio, args);
+    launch_session->input_only = is_input_only;
 
-    if (rtsp_stream::session_count() == 0) {
-      // The display should be restored in case something fails as there are no other sessions.
-      revert_display_configuration = true;
+    // Counting sessions joins stopping sessions synchronously, and the last input-only
+    // session's teardown terminates the placeholder. Snapshot the launch state with that
+    // cleanup so the placeholder decision below is not made from the stale `current_appid`
+    // taken before the cleanup.
+    const auto launch_state = resolve_launch_state();
 
-      // We want to prepare display only if there are no active sessions at
-      // the moment. This should be done before probing encoders as it could
-      // change the active displays.
-      display_device::configure_display(config::video, *launch_session);
-
-      // Probe encoders again before streaming to ensure our chosen
-      // encoder matches the active GPU (which could have changed
-      // due to hotplugging, driver crash, primary monitor change,
-      // or any number of other factors).
-      if (video::probe_encoders()) {
-        tree.put("root.<xmlattr>.status_code", 503);
-        tree.put("root.<xmlattr>.status_message", "Failed to initialize video capture/encoding. Is a display connected and turned on?");
-        tree.put("root.gamesession", 0);
-
-        return;
-      }
+    if (!prepare_display_and_encoders(tree, launch_session, is_input_only, current_is_input_only, launch_state.active_sessions, revert_display_configuration)) {
+      return;
     }
 
     auto encryption_mode = net::encryption_mode_for_address(request->remote_endpoint().address());
@@ -1459,7 +1520,24 @@ namespace nvhttp {
       return;
     }
 
-    if (appid > 0) {
+    if (is_input_only) {
+      BOOST_LOG(info) << "Launching input only session"sv;
+
+      // An input-only session does not conflict with an already running app. Only launch
+      // the placeholder app when nothing is running after the stopping-session cleanup: if
+      // it joined the last input-only session, its teardown terminated the placeholder and
+      // this session needs a fresh one.
+      if (launch_state.should_execute_placeholder()) {
+        auto err = proc::proc.execute((int) appid, launch_session);
+        if (err) {
+          tree.put("root.<xmlattr>.status_code", err);
+          tree.put("root.<xmlattr>.status_message", "Failed to start the specified application");
+          tree.put("root.gamesession", 0);
+
+          return;
+        }
+      }
+    } else if (appid > 0) {
       auto err = proc::proc.execute((int) appid, launch_session);
       if (err) {
         tree.put("root.<xmlattr>.status_code", err);
@@ -1511,15 +1589,6 @@ namespace nvhttp {
       response->close_connection_after_response = true;
     });
 
-    auto current_appid = proc::proc.running();
-    if (current_appid == 0) {
-      tree.put("root.resume", 0);
-      tree.put("root.<xmlattr>.status_code", 503);
-      tree.put("root.<xmlattr>.status_message", "No running app to resume");
-
-      return;
-    }
-
     auto args = request->parse_query_string();
     if (
       args.find("rikey"s) == std::end(args) ||
@@ -1532,20 +1601,42 @@ namespace nvhttp {
       return;
     }
 
+    // Clean up stopping sessions before taking the app and mode snapshots. The cleanup
+    // joins them synchronously, and the last input-only session's teardown terminates the
+    // placeholder. Reading the state afterwards keeps a reconnect from resuming an app
+    // that no longer exists and silently falling back to desktop capture.
+    const auto resume_state = resolve_resume_state();
+
+    if (!resume_state.can_resume()) {
+      tree.put("root.resume", 0);
+      tree.put("root.<xmlattr>.status_code", 503);
+      tree.put("root.<xmlattr>.status_message", "No running app to resume");
+
+      return;
+    }
+
     // Newer Moonlight clients send localAudioPlayMode on /resume too,
     // so we should use it if it's present in the args and there are
     // no active sessions we could be interfering with.
-    const bool no_active_sessions {rtsp_stream::session_count() == 0};
+    const bool no_active_sessions {resume_state.no_active_sessions};
     if (no_active_sessions && args.find("localAudioPlayMode"s) != std::end(args)) {
       host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
     }
     const auto launch_session = make_launch_session(host_audio, args);
 
+    // If only the synthetic "Input Only" placeholder is running, a resume must not
+    // silently upgrade into a full desktop-capture session. The placeholder is recognized
+    // even if input-only mode was turned off after it started.
+    launch_session->input_only = resume_state.input_only;
+
     if (no_active_sessions) {
       // We want to prepare display only if there are no active sessions at
       // the moment. This should be done before probing encoders as it could
-      // change the active displays.
-      display_device::configure_display(config::video, *launch_session);
+      // change the active displays. Input-only sessions show no video, so they
+      // must not change the physical display configuration.
+      if (resume_state.should_configure_display()) {
+        display_device::configure_display(config::video, *launch_session);
+      }
 
       // Probe encoders again before streaming to ensure our chosen
       // encoder matches the active GPU (which could have changed
@@ -1666,6 +1757,26 @@ namespace nvhttp {
   void setup(const std::string &pkey, const std::string &cert) {
     conf_intern.pkey = pkey;
     conf_intern.servercert = cert;
+  }
+
+  resume_state_t make_resume_state(bool no_active_sessions) {
+    return {proc::proc.running(), proc::proc.is_input_only_running(), no_active_sessions};
+  }
+
+  resume_state_t resolve_resume_state() {
+    return resolve_resume_state([]() {
+      return rtsp_stream::session_count() == 0;
+    });
+  }
+
+  launch_state_t make_launch_state(int active_sessions) {
+    return {proc::proc.running(), active_sessions};
+  }
+
+  launch_state_t resolve_launch_state() {
+    return resolve_launch_state([]() {
+      return rtsp_stream::session_count();
+    });
   }
 
   /**
