@@ -31,14 +31,50 @@ namespace platf::vt {
    * @brief Decide whether to request low-latency rate control before standard rate control.
    *
    * A session without low-latency rate control is always tried next, so encoders that reject
-   * it still get a session. FFmpeg only enabled it for HEVC on Apple silicon, so HEVC on Intel
-   * goes straight to standard rate control.
+   * it still get a session. On Apple silicon, low-latency rate control selects a separate
+   * video-conferencing encoder that takes about 22 ms per 3840x2160 frame (M3 Pro), capping
+   * 4K streams near 45 fps, while the standard encoder set up by rate_control() takes about
+   * 12 ms with a narrower spread, so Apple silicon uses standard rate control. FFmpeg only
+   * enabled low-latency rate control for H.264 on Intel, which keeps it.
    *
    * @param codec CoreMedia codec type of the session.
    * @param arm64 Whether the host is Apple silicon.
    * @return True when low-latency rate control should be tried first.
    */
   bool try_low_latency(CMVideoCodecType codec, bool arm64);
+
+  /**
+   * @brief Rate-control settings for a compression session.
+   */
+  struct rate_control_t {
+    int timescale;  ///< CMTime timescale for frame indices; the session's declared frames per second.
+    int expected_frame_rate;  ///< Value of `kVTCompressionPropertyKey_ExpectedFrameRate`.
+    std::int64_t average_bit_rate;  ///< Value of `kVTCompressionPropertyKey_AverageBitRate` in bits per second.
+    std::int64_t data_rate_limit;  ///< Bytes allowed per second of session time, or 0 for no `DataRateLimits`.
+    int max_frames_in_flight;  ///< Most frames submitted to the session before waiting for output.
+  };
+
+  /**
+   * @brief Compute the rate-control settings for a compression session.
+   *
+   * The standard encoder on Apple silicon chooses its clock from the declared frame rate and
+   * resolution. Declared at the stream rate, it runs slow enough that 1440p60 encodes take
+   * 15-50 ms. Declaring twice the stream rate keeps it at full speed, so the session's
+   * timeline runs at twice the stream rate: frame indices are stamped at double rate and the
+   * bitrate is doubled to match, which leaves the real bitrate at the client's request.
+   * `DataRateLimits` at 1.5 times the average, the ratio Apple's live-streaming sample uses,
+   * narrows the spread of encode times. Intel and low-latency sessions keep the stream rate.
+   *
+   * @param codec CoreMedia codec type of the session.
+   * @param arm64 Whether the host is Apple silicon.
+   * @param low_latency Whether the session uses low-latency rate control.
+   * @param width Encoded width in pixels.
+   * @param height Encoded height in pixels.
+   * @param framerate Negotiated stream frame rate.
+   * @param bitrate_kbps Target bitrate of the stream in kilobits per second.
+   * @return Settings to apply to the session.
+   */
+  rate_control_t rate_control(CMVideoCodecType codec, bool arm64, bool low_latency, int width, int height, int framerate, int bitrate_kbps);
 
   /**
    * @brief Map the `vt_coder` setting to an H.264 entropy mode.
