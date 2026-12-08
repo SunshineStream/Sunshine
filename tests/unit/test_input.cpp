@@ -598,6 +598,9 @@ TEST_F(InputGamepadSessionTest, RefreshesSharedVirtualInputAfterLicenseStateChan
   EXPECT_EQ(runtime().active_device_count(), active_devices);
 }
 
+/**
+ * @brief Verify the disconnect reset releases every held mouse button, including X2.
+ */
 TEST_F(InputGamepadSessionTest, ReleasesEveryHeldMouseButtonOnDisconnect) {
   auto stream_input = input::alloc(std::make_shared<safe::mail_raw_t>(), "held-mouse-buttons");
   ASSERT_NE(stream_input, nullptr);
