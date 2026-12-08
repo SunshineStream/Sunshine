@@ -309,6 +309,16 @@ TEST(KmsVblankNewFramesTest, CapturesNewFrameRightAfterIdleTimeout) {
   EXPECT_EQ(pacer.last_gap(), 5);
 }
 
+TEST(KmsVblankNewFramesTest, CapturesCursorMovesOverStaticScreen) {
+  using enum platf::kms::vblank_capture_e;
+  platf::kms::vblank_pacer_t pacer {fps_119_88, hz_119_88, new_frames_only};
+  EXPECT_EQ(pacer.on_vblank({1, 5, 100, 200}, start), new_frame);
+  for (int i = 1; i <= 12; ++i) {
+    const std::uint64_t x = 100 + i;
+    EXPECT_EQ(pacer.on_vblank({1, 5, x, 200}, start + hz_119_88 * i), new_frame);
+  }
+}
+
 TEST(KmsVblankNewFramesTest, ReportsGapsInRefreshes) {
   platf::kms::vblank_pacer_t pacer {fps_119_88, hz_119_88, new_frames_only};
   const std::vector<int> new_frames {0, 1, 3, 6, 9};

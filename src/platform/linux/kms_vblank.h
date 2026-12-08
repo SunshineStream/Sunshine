@@ -310,8 +310,7 @@ namespace platf::kms {
      * @return What to do at this vblank.
      */
     vblank_capture_e on_vblank_new_frames(std::chrono::steady_clock::time_point vblank) {
-      const bool open = vblank + slack_ >= *next_slot_ && vblank + slack_ >= *last_capture_ + frame_interval_;
-      if (dirty_ && open) {
+      if (const bool open = vblank + slack_ >= *next_slot_ && vblank + slack_ >= *last_capture_ + frame_interval_; dirty_ && open) {
         return capture(vblank);
       }
 
