@@ -9,11 +9,8 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <functional>
-#include <future>
 #include <iostream>
 #include <mutex>
-#include <thread>
 
 // platform includes
 #ifdef __APPLE__
@@ -74,29 +71,6 @@ void on_signal(int sig, FN &&fn) {
   signal_handlers.emplace(sig, std::forward<FN>(fn));
 
   std::signal(sig, on_signal_forwarder);
-}
-
-/**
- * @brief Restore the display configuration during a forced shutdown, without letting it hold the shutdown up.
- *
- * A hung session keeps main from reaching its own restore, which would leave the display configuration (on Windows,
- * possibly with the physical monitors turned off) until Sunshine next starts. The restore runs on its own thread, so
- * the forced shutdown still goes ahead, well before the Windows service's 20 s limit, if the restore itself hangs.
- *
- * @param deinit_display_device Restores the display configuration once.
- */
-void force_display_device_deinit(const std::function<void()> &deinit_display_device) {
-  std::promise<void> restored;
-  auto done = restored.get_future();
-  // Detached, not joined: joining would make the forced shutdown wait on a restore that hangs.
-  std::thread restore([deinit_display_device, restored = std::move(restored)]() mutable {  // NOSONAR(cpp:S6168): see above
-    deinit_display_device();
-    restored.set_value();
-  });
-  restore.detach();  // NOSONAR(cpp:S5962): see above
-  if (done.wait_for(5s) != std::future_status::ready) {
-    BOOST_LOG(error) << "Restoring the display configuration didn't finish in 5 seconds"sv;
-  }
 }
 
 /**
@@ -330,6 +304,11 @@ int main(int argc, char *argv[]) {
       display_device_deinit_guard = nullptr;
     });
   };
+  lifetime::set_forced_shutdown_cleanup(deinit_display_device);
+  // The cleanup refers to locals of main, so a forced shutdown must not reach it once main returns.
+  auto clear_forced_shutdown_cleanup = util::fail_guard([]() {
+    lifetime::set_forced_shutdown_cleanup({});
+  });
 
 #ifdef _WIN32
   // Modify relevant NVIDIA control panel settings if the system has corresponding gpu
@@ -423,14 +402,12 @@ int main(int argc, char *argv[]) {
 
   // Create signal handler after logging has been initialized
   auto shutdown_event = mail::man->event<bool>(mail::shutdown);
-  on_signal(SIGINT, [&force_shutdown, &deinit_display_device, shutdown_event]() {
+  on_signal(SIGINT, [&force_shutdown, shutdown_event]() {
     BOOST_LOG(info) << "Interrupt handler called"sv;
 
-    auto task = [&deinit_display_device]() {
+    auto task = []() {
       BOOST_LOG(fatal) << "10 seconds passed, yet Sunshine's still running: Forcing shutdown"sv;
-      force_display_device_deinit(deinit_display_device);
-      logging::log_flush();
-      lifetime::debug_trap();
+      lifetime::force_shutdown();
     };
     force_shutdown = task_pool.pushDelayed(task, 10s).task_id;
 
@@ -442,14 +419,12 @@ int main(int argc, char *argv[]) {
     }
   });
 
-  on_signal(SIGTERM, [&force_shutdown, &deinit_display_device, shutdown_event]() {
+  on_signal(SIGTERM, [&force_shutdown, shutdown_event]() {
     BOOST_LOG(info) << "Terminate handler called"sv;
 
-    auto task = [&deinit_display_device]() {
+    auto task = []() {
       BOOST_LOG(fatal) << "10 seconds passed, yet Sunshine's still running: Forcing shutdown"sv;
-      force_display_device_deinit(deinit_display_device);
-      logging::log_flush();
-      lifetime::debug_trap();
+      lifetime::force_shutdown();
     };
     force_shutdown = task_pool.pushDelayed(task, 10s).task_id;
 

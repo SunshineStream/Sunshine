@@ -4,9 +4,13 @@
  */
 // standard includes
 #include <csignal>
+#include <exception>
 #include <format>
+#include <future>
 #include <iostream>
+#include <mutex>
 #include <thread>
+#include <utility>
 
 // local includes
 #include "config.h"
@@ -95,6 +99,59 @@ namespace lifetime {
 #else
     std::raise(SIGTRAP);
 #endif
+  }
+
+  namespace {
+    std::mutex forced_shutdown_cleanup_mutex;  ///< Guards forced_shutdown_cleanup.
+    std::function<void()> forced_shutdown_cleanup;  ///< Cleanup run by force_shutdown().
+  }  // namespace
+
+  void set_forced_shutdown_cleanup(std::function<void()> cleanup) {
+    std::scoped_lock lock {forced_shutdown_cleanup_mutex};
+    forced_shutdown_cleanup = std::move(cleanup);
+  }
+
+  bool run_forced_shutdown_cleanup(std::chrono::milliseconds timeout) try {
+    std::function<void()> cleanup;
+    {
+      std::scoped_lock lock {forced_shutdown_cleanup_mutex};
+      cleanup = forced_shutdown_cleanup;
+    }
+    if (!cleanup) {
+      return true;
+    }
+
+    std::promise<void> finished;
+    auto done = finished.get_future();
+    // Detached, not joined: joining would make the forced shutdown wait on a cleanup that hangs.
+    std::thread worker([cleanup = std::move(cleanup), finished = std::move(finished)]() mutable {  // NOSONAR(cpp:S6168): see above
+      try {
+        cleanup();
+        finished.set_value();
+      } catch (...) {
+        finished.set_exception(std::current_exception());
+      }
+    });
+    worker.detach();  // NOSONAR(cpp:S5962): see above
+
+    if (done.wait_for(timeout) != std::future_status::ready) {
+      BOOST_LOG(error) << "Forced-shutdown cleanup didn't finish in "sv << timeout.count() << " ms"sv;
+      return false;
+    }
+    done.get();
+    return true;
+  } catch (const std::exception &err) {
+    BOOST_LOG(error) << "Forced-shutdown cleanup failed: "sv << err.what();
+    return false;
+  } catch (...) {
+    BOOST_LOG(error) << "Forced-shutdown cleanup failed with an unknown error"sv;
+    return false;
+  }
+
+  void force_shutdown() {
+    run_forced_shutdown_cleanup();
+    logging::log_flush();
+    debug_trap();
   }
 
   char **get_argv() {
