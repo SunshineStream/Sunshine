@@ -3,12 +3,12 @@
     "type": "git",
     "x-renovate": {
       "datasource": "git-refs",
-      "depName": "dave-atx/libvirtualdisplay",
+      "depName": "LizardByte/libvirtualdisplay",
       "versioning": "exact",
-      "ref": "feat/macos-virtual-display"
+      "ref": "master"
     },
-    "url": "https://github.com/dave-atx/libvirtualdisplay.git",
-    "commit": "89cbe957a2586eec8deb4adf9a34cdb7d4cb80ad",
+    "url": "https://github.com/LizardByte/libvirtualdisplay.git",
+    "commit": "8fa31b7607e0d52867b04881781ffd5eb833093d",
     "dest": "flatpak-cpm/libvirtualdisplay",
     "disable-submodules": true
   }

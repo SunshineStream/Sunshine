@@ -68,11 +68,10 @@ CPMDeclarePackage(libdisplaydevice
 )
 
 # libvirtualdisplay
-# TODO: move to LizardByte/libvirtualdisplay once the DisplayBackend API (#31) and macOS backend (#30) are merged.
-set(LIBVIRTUALDISPLAY_COMMIT 89cbe957a2586eec8deb4adf9a34cdb7d4cb80ad)
+set(LIBVIRTUALDISPLAY_COMMIT 8fa31b7607e0d52867b04881781ffd5eb833093d)
 CPMDeclarePackage(libvirtualdisplay
         NAME libvirtualdisplay
-        GIT_REPOSITORY https://github.com/dave-atx/libvirtualdisplay.git
+        GIT_REPOSITORY https://github.com/LizardByte/libvirtualdisplay.git
         GIT_TAG ${LIBVIRTUALDISPLAY_COMMIT}
         # lizardbyte-common is only needed for its tests.
         GIT_CONFIG "submodule.active=:(exclude)third-party"
