@@ -50,6 +50,106 @@ namespace platf::kms {
   }
 
   /**
+   * @brief Convert the timestamp of a DRM CRTC sequence event to a steady clock time point.
+   *
+   * @param ns Nanoseconds of the vblank timestamp on CLOCK_MONOTONIC.
+   * @return The vblank time on the steady clock.
+   */
+  inline std::chrono::steady_clock::time_point sequence_time(std::uint64_t ns) {
+    return std::chrono::steady_clock::time_point {std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::nanoseconds {static_cast<std::int64_t>(ns)})};
+  }
+
+  /**
+   * @brief Kernel interface used to queue vblank events.
+   */
+  enum class vblank_event_e {
+    undecided,  ///< No request was queued yet.
+    sequence,  ///< CRTC sequence events, queued with drmCrtcQueueSequence().
+    vblank,  ///< Vblank events, queued with drmWaitVBlank().
+  };
+
+  /**
+   * @brief Picks the kernel interface for vblank events once, at the first request that is queued.
+   *
+   * CRTC sequence events are tried first. When they cannot be queued but a drmWaitVBlank() event can, vblank events
+   * are used from then on. While neither can be queued, for example while the CRTC is off, nothing is decided and
+   * both are tried again at the next request.
+   */
+  class vblank_event_select_t {
+  public:
+    /**
+     * @brief Whether the next request should try a CRTC sequence event.
+     *
+     * @return False once vblank events were chosen.
+     */
+    bool try_sequence() const {
+      return chosen_ != vblank_event_e::vblank;
+    }
+
+    /**
+     * @brief Whether the next request should try a drmWaitVBlank() event after a failed sequence request.
+     *
+     * @return False once sequence events were chosen.
+     */
+    bool try_vblank() const {
+      return chosen_ != vblank_event_e::sequence;
+    }
+
+    /**
+     * @brief Record a request that was queued.
+     *
+     * @param type The interface the request was queued with.
+     * @return True when this request decided the interface.
+     */
+    bool queued(vblank_event_e type) {
+      if (chosen_ != vblank_event_e::undecided) {
+        return false;
+      }
+      chosen_ = type;
+      return true;
+    }
+
+    /**
+     * @brief The interface in use.
+     *
+     * @return The chosen interface, or undecided.
+     */
+    vblank_event_e chosen() const {
+      return chosen_;
+    }
+
+  private:
+    vblank_event_e chosen_ = vblank_event_e::undecided;  ///< The interface in use.
+  };
+
+  /**
+   * @brief Counts the vblanks that passed between two received vblanks without being waited for.
+   */
+  class vblank_sequence_t {
+  public:
+    /**
+     * @brief Record the sequence number of a received vblank.
+     *
+     * @param sequence Vblank counter of the CRTC.
+     * @return The number of vblanks skipped since the previous one, or 0 after a reset or a counter wrap.
+     */
+    std::uint64_t next(std::uint64_t sequence) {
+      const auto previous = std::exchange(last_, sequence);
+      return previous && sequence > *previous ? sequence - *previous - 1 : 0;
+    }
+
+    /**
+     * @brief Forget the previous vblank, after a failed wait or timer-paced captures.
+     */
+    void reset() {
+      last_.reset();
+    }
+
+  private:
+    std::optional<std::uint64_t> last_;  ///< Sequence number of the previous vblank.
+  };
+
+  /**
    * @brief Time from a vblank timestamp to the capture it triggered.
    *
    * Drivers stamp a vblank with the time scanout of the new frame starts, which can be after the vblank event
@@ -250,6 +350,7 @@ namespace platf::kms {
     int repeats = 0;  ///< Captures at a vblank that repeated the previous frame.
     int timer = 0;  ///< Captures paced by the timer.
     int timeouts = 0;  ///< Vblank waits that failed or timed out.
+    std::uint64_t missed = 0;  ///< Vblanks that passed between two waits without being waited for.
     std::optional<std::chrono::steady_clock::time_point> since;  ///< Start of the current interval.
 
     /**

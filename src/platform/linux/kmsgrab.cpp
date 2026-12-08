@@ -8,7 +8,6 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <future>
-#include <poll.h>
 #include <ranges>
 #include <stdexcept>
 #include <thread>
@@ -30,6 +29,7 @@
 #include "kms_display.h"
 #include "kms_plane.h"
 #include "kms_vblank.h"
+#include "kms_vblank_wait.h"
 #include "src/config.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
@@ -1240,6 +1240,8 @@ namespace platf {
        */
       void init_vblank_pacing(const drmModeCrtc &crtc) {
         vblank_pacer.reset();
+        vblank_waiter.reset();
+        vblank_sequence.reset();
         vblank_warm = false;
         if (!config::video.kms_vblank_capture || !crtc.mode_valid) {
           return;
@@ -1252,71 +1254,32 @@ namespace platf {
         }
 
         vblank_pacer.emplace(delay, refresh_interval);
+        vblank_waiter.emplace(card.fd.el, crtc.crtc_id, card.get_crtc_index_by_id(crtc.crtc_id));
         vblank_timeout = std::max(2 * refresh_interval, std::chrono::nanoseconds {10ms});
         BOOST_LOG(info) << "Pacing KMS capture on vblank ("sv
                         << std::chrono::duration<double, std::milli>(refresh_interval).count() << "ms refresh)"sv;
       }
 
       /**
-       * @brief Receive a vblank event queued by wait_for_vblank().
-       *
-       * @param tv_sec Seconds of the vblank timestamp.
-       * @param tv_usec Microseconds of the vblank timestamp.
-       * @param user_data The display that queued the event.
-       */
-      static void on_vblank_event(int /* fd */, unsigned int /* sequence */, unsigned int tv_sec, unsigned int tv_usec, void *user_data) {
-        auto display = static_cast<display_t *>(user_data);
-        display->vblank_event = kms::vblank_time(tv_sec, tv_usec);
-      }
-
-      /**
        * @brief Wait for the next vblank of the captured CRTC, for at most the vblank timeout.
        *
-       * The vblank is requested as an event, so a CRTC that stops delivering vblanks only delays capture by the
-       * timeout. The first wait after pacing starts allows 100ms, because enabling the vblank interrupt while a
-       * stream starts can take longer than a refresh. An event that arrives after its wait timed out is dropped as
-       * stale by a later wait.
+       * The first wait after pacing starts allows 100ms, because enabling the vblank interrupt while a stream starts
+       * can take longer than a refresh. The kernel interface is logged once, at the first vblank received.
        *
-       * @return The time of the vblank, or nothing when the request failed or timed out.
+       * @return The vblank, or nothing when no event could be queued or the wait timed out.
        */
-      std::optional<std::chrono::steady_clock::time_point> wait_for_vblank() {
+      std::optional<kms::vblank_t> wait_for_vblank() {
         const auto timeout = vblank_warm ? vblank_timeout : std::chrono::nanoseconds {100ms};
-        const auto requested = std::chrono::steady_clock::now();
-        const auto deadline = requested + timeout;
-
-        while (true) {
-          if (!vblank_requested) {
-            drmVBlank vblank {};
-            vblank.request.type = static_cast<drmVBlankSeqType>(DRM_VBLANK_RELATIVE | DRM_VBLANK_EVENT | ((crtc_index << DRM_VBLANK_HIGH_CRTC_SHIFT) & DRM_VBLANK_HIGH_CRTC_MASK));
-            vblank.request.sequence = 1;
-            vblank.request.signal = reinterpret_cast<unsigned long>(this);
-            if (drmWaitVBlank(card.fd.el, &vblank)) {
-              return std::nullopt;
-            }
-            vblank_requested = true;
-          }
-
-          const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
-          pollfd pfd {card.fd.el, POLLIN, 0};
-          if (remaining <= 0ms || poll(&pfd, 1, static_cast<int>(remaining.count())) <= 0) {
-            vblank_requested = false;
-            errno = ETIMEDOUT;
-            return std::nullopt;
-          }
-
-          drmEventContext context {};
-          context.version = 2;
-          context.vblank_handler = on_vblank_event;
-          vblank_event.reset();
-          if (drmHandleEvent(card.fd.el, &context) || !vblank_event) {
-            continue;
-          }
-
-          vblank_requested = false;
-          if (*vblank_event + timeout >= requested) {
-            return vblank_event;
+        auto vblank = vblank_waiter->wait(timeout);
+        if (vblank && vblank_waiter->take_decided()) {
+          if (vblank_waiter->events() == kms::vblank_event_e::sequence) {
+            BOOST_LOG(info) << "Waiting for vblanks on CRTC ["sv << crtc_id << "] with CRTC sequence events"sv;
+          } else {
+            BOOST_LOG(info) << "CRTC sequence events unavailable ("sv << strerror(vblank_waiter->sequence_error())
+                            << "), waiting for vblanks on CRTC ["sv << crtc_id << "] with drmWaitVBlank events"sv;
           }
         }
+        return vblank;
       }
 
       /**
@@ -1348,7 +1311,8 @@ namespace platf {
 
         if (vblank_stats.due(grabbed, 20s)) {
           BOOST_LOG(debug) << "KMS vblank capture: "sv << vblank_stats.new_frames << " new, "sv << vblank_stats.repeats << " repeated, "sv
-                           << vblank_stats.timer << " timer-paced, "sv << vblank_stats.timeouts << " wait failures"sv;
+                           << vblank_stats.timer << " timer-paced, "sv << vblank_stats.timeouts << " wait failures, "sv
+                           << vblank_stats.missed << " missed vblanks"sv;
           vblank_stats.reset(grabbed);
         }
       }
@@ -1368,6 +1332,7 @@ namespace platf {
             const auto error = errno;
             const auto now = std::chrono::steady_clock::now();
             ++vblank_stats.timeouts;
+            vblank_sequence.reset();
             if (const auto fallbacks = vblank_fallback.fail(now)) {
               BOOST_LOG(warning) << "Couldn't wait for vblank on CRTC ["sv << crtc_id << "]: "sv << strerror(error)
                                  << " ("sv << fallbacks << " time(s)), using timer pacing for 1s"sv;
@@ -1380,12 +1345,13 @@ namespace platf {
 
           vblank_fallback.succeed();
           vblank_warm = true;
+          vblank_stats.missed += vblank_sequence.next(vblank->sequence);
 
-          const auto action = vblank_pacer->on_vblank(plane_state(), *vblank);
+          const auto action = vblank_pacer->on_vblank(plane_state(), vblank->time);
           if (action != kms::vblank_capture_e::none) {
             ++(action == kms::vblank_capture_e::new_frame ? vblank_stats.new_frames : vblank_stats.repeats);
-            vblank_timestamp = *vblank;
-            next_frame = *vblank + delay;
+            vblank_timestamp = vblank->time;
+            next_frame = vblank->time + delay;
             return;
           }
         }
@@ -1780,8 +1746,8 @@ namespace platf {
       logging::min_max_avg_periodic_logger<double> flip_to_capture_logger {debug, "KMS capture time minus vblank timestamp", "ms"};  ///< Signed delay between a frame's vblank timestamp and its capture.
       std::optional<std::chrono::steady_clock::time_point> last_frame_timestamp;  ///< Timestamp of the previous captured frame.
       kms::vblank_fallback_t vblank_fallback {1s, 60s};  ///< Timer fallback after failed vblank waits.
-      std::optional<std::chrono::steady_clock::time_point> vblank_event;  ///< Vblank delivered by the last event.
-      bool vblank_requested = false;  ///< Whether a vblank event is queued on the card.
+      std::optional<kms::vblank_waiter_t> vblank_waiter;  ///< Waits for vblanks of the captured CRTC while vblank pacing is enabled.
+      kms::vblank_sequence_t vblank_sequence;  ///< Counts vblanks missed between two waits.
 
       int plane_id;  ///< Plane ID.
       int crtc_id;  ///< Crtc ID.
