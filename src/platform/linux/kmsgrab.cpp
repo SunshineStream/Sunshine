@@ -1223,6 +1223,7 @@ namespace platf {
 
           BOOST_LOG(info) << "Found cursor plane ["sv << cursor_plane->plane_id << ']';
           cursor_plane_id = cursor_plane->plane_id;
+          find_cursor_prop_ids();
           break;
         }
 
@@ -1283,9 +1284,25 @@ namespace platf {
       }
 
       /**
-       * @brief Read the framebuffers currently committed to the captured planes.
+       * @brief Look up the IDs of the cursor plane properties read at each vblank.
+       */
+      void find_cursor_prop_ids() {
+        cursor_prop_ids = {};
+        for (const auto &[prop, value] : card.plane_props(cursor_plane_id)) {
+          if (prop->name == "FB_ID"sv) {
+            cursor_prop_ids.fb_id = prop->prop_id;
+          } else if (prop->name == "CRTC_X"sv) {
+            cursor_prop_ids.crtc_x = prop->prop_id;
+          } else if (prop->name == "CRTC_Y"sv) {
+            cursor_prop_ids.crtc_y = prop->prop_id;
+          }
+        }
+      }
+
+      /**
+       * @brief Read the framebuffers and cursor position currently committed to the captured planes.
        *
-       * @return The framebuffer state of the captured and cursor planes.
+       * @return The state of the captured and cursor planes.
        */
       kms::plane_state_t plane_state() const {
         kms::plane_state_t state {};
@@ -1293,8 +1310,8 @@ namespace platf {
           state.fb_id = plane->fb_id;
         }
         if (cursor_plane_id >= 0) {
-          if (plane_t cursor {drmModeGetPlane(card.fd.el, cursor_plane_id)}) {
-            state.cursor_fb_id = cursor->fb_id;
+          if (obj_prop_t cursor {drmModeObjectGetProperties(card.fd.el, cursor_plane_id, DRM_MODE_OBJECT_PLANE)}) {
+            kms::read_cursor_state(cursor_prop_ids, {cursor->props, cursor->count_props}, {cursor->prop_values, cursor->count_props}, state);
           }
         }
         return state;
@@ -1757,6 +1774,7 @@ namespace platf {
       std::optional<uint64_t> hdr_metadata_blob_id;  ///< HDR metadata blob ID.
 
       int cursor_plane_id;  ///< Cursor plane ID.
+      kms::cursor_prop_ids_t cursor_prop_ids {};  ///< IDs of the cursor plane properties that show a cursor change.
       cursor_t captured_cursor {};  ///< Captured cursor.
 
       card_t card;  ///< Card.
