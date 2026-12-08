@@ -57,24 +57,34 @@ namespace platf::kms {
     desktop_geometry_t desktop;  ///< Desktop that absolute input is mapped across.
 
     /**
-     * @brief Build the absolute input desktop from the compositor layout, or from the enumerated outputs without one.
+     * @brief Build the absolute input desktop from the compositor layout when it shares an output with KMS, or from the enumerated outputs otherwise.
      *
      * The compositor maps absolute input across all of its outputs, including outputs on cards skipped for this memory type.
+     * An enumerated output only has logical dimensions once it was correlated with the compositor, so an unrelated Wayland session keeps the KMS bounds.
      *
      * @param compositor_viewports Output geometry reported by the compositor.
      */
     void build_desktop(std::span<const touch_port_t> compositor_viewports) {
-      for (const auto &viewport : compositor_viewports) {
-        desktop.add(viewport);
+      bool has_correlated_output = false;
+      for (const auto &card : cards) {
+        for (const auto &[_, monitor] : card.crtc_to_monitor) {
+          const auto &viewport = monitor.viewport;
+          desktop.add(viewport);
+          if (viewport.width > 0 && viewport.height > 0 && viewport.logical_width > 0 && viewport.logical_height > 0) {
+            has_correlated_output = true;
+          }
+        }
       }
-      if (desktop.bounds().width > 0 && desktop.bounds().height > 0) {
+      if (!has_correlated_output) {
         return;
       }
 
-      for (const auto &card : cards) {
-        for (const auto &[_, monitor] : card.crtc_to_monitor) {
-          desktop.add(monitor.viewport);
-        }
+      desktop_geometry_t compositor_desktop;
+      for (const auto &viewport : compositor_viewports) {
+        compositor_desktop.add(viewport);
+      }
+      if (compositor_desktop.bounds().width > 0 && compositor_desktop.bounds().height > 0) {
+        desktop = compositor_desktop;
       }
     }
 
