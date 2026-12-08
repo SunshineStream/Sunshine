@@ -6,6 +6,8 @@
 
 // standard includes
 #include <atomic>
+#include <chrono>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -103,6 +105,30 @@ namespace lifetime {
    * @brief Breaks into the debugger or terminates Sunshine if no debugger is attached.
    */
   void debug_trap();
+
+  /**
+   * @brief Set the cleanup that a forced shutdown runs before it terminates Sunshine.
+   *
+   * The cleanup may run on another thread and more than once, so it has to be thread-safe and idempotent.
+   *
+   * @param cleanup Cleanup to run, or an empty function to clear it.
+   */
+  void set_forced_shutdown_cleanup(std::function<void()> cleanup);
+
+  /**
+   * @brief Run the forced-shutdown cleanup without letting it hold the shutdown up.
+   *
+   * The cleanup runs on its own thread, which is left behind if it hasn't finished by the timeout.
+   *
+   * @param timeout How long to wait for the cleanup to finish.
+   * @return `true` if there was no cleanup or it finished in time, `false` if it timed out, threw, or couldn't start.
+   */
+  bool run_forced_shutdown_cleanup(std::chrono::milliseconds timeout = std::chrono::seconds(5));
+
+  /**
+   * @brief Terminate Sunshine after a hang: run the forced-shutdown cleanup, flush the logs, then call debug_trap().
+   */
+  void force_shutdown();
 
   /**
    * @brief Get the argv array passed to main().
