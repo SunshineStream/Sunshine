@@ -110,7 +110,7 @@ TEST(BoostVersionConsistencyTest, SupportedBuildsInstallStaticSystemPackages) {
   EXPECT_NE(linux_script.find("\"boost-devel\""), std::string::npos);
   EXPECT_NE(linux_script.find("\"boost-static\""), std::string::npos);
   EXPECT_NE(linux_script.find("\"libboost-filesystem-dev\""), std::string::npos);
-  EXPECT_NE(linux_script.find("\"libboost-locale-dev\""), std::string::npos);
+  EXPECT_EQ(linux_script.find("libboost-locale-dev"), std::string::npos);
   EXPECT_NE(linux_script.find("\"libboost-log-dev\""), std::string::npos);
   EXPECT_NE(linux_script.find("\"libboost-program-options-dev\""), std::string::npos);
   EXPECT_NE(linux_script.find("\"libicu-dev\""), std::string::npos);
@@ -133,9 +133,9 @@ TEST(BoostVersionConsistencyTest, SupportedBuildsInstallStaticSystemPackages) {
   const auto macos_script = read_project_file("scripts/macos_build.sh");
   const auto macos_workflow = read_project_file(".github/workflows/ci-macos.yml");
   EXPECT_NE(macos_script.find("\"boost\""), std::string::npos);
-  EXPECT_NE(macos_script.find("LIBRARY_PATH"), std::string::npos);
+  EXPECT_EQ(macos_script.find("icu4c"), std::string::npos);
   EXPECT_NE(macos_workflow.find("boost \\"), std::string::npos);
-  EXPECT_NE(macos_workflow.find("LIBRARY_PATH"), std::string::npos);
+  EXPECT_EQ(macos_workflow.find("icu4c"), std::string::npos);
 #endif
   EXPECT_NE(documentation.find("packaged static Boost libraries"), std::string::npos);
 }

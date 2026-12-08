@@ -10,8 +10,6 @@ if(NOT DEFINED CMAKE_CUDA_STANDARD)
     set(CMAKE_CUDA_STANDARD_REQUIRED ON)
 endif()
 
-include_directories("${CMAKE_SOURCE_DIR}")
-
 enable_testing()
 
 # Add GoogleTest directory to the project
@@ -97,6 +95,19 @@ endif()
 list(FILTER SUNSHINE_DEFINITIONS EXCLUDE REGEX "^SUNSHINE_ASSETS_DIR=")
 list(APPEND TEST_DEFINITIONS SUNSHINE_ASSETS_DIR="${SUNSHINE_TEST_RUNTIME_DIR}/test_assets")
 
+# The legacy codec round-trip tests decode Sunshine's output in a separate FFmpeg process, so the
+# FFmpeg libraries linked into Sunshine don't need those decoders.
+set(SUNSHINE_TEST_FFMPEG_EXECUTABLE ""
+        CACHE FILEPATH "FFmpeg executable used to decode the legacy codec round-trip streams")
+set(SUNSHINE_TEST_FFMPEG "${SUNSHINE_TEST_FFMPEG_EXECUTABLE}")
+if(NOT SUNSHINE_TEST_FFMPEG AND FFMPEG_TOOLS_EXECUTABLE)
+    set(SUNSHINE_TEST_FFMPEG "${FFMPEG_TOOLS_EXECUTABLE}")
+elseif(NOT SUNSHINE_TEST_FFMPEG AND EXISTS "${FFMPEG_PREPARED_BINARIES}/bin/ffmpeg${CMAKE_EXECUTABLE_SUFFIX}")
+    set(SUNSHINE_TEST_FFMPEG "${FFMPEG_PREPARED_BINARIES}/bin/ffmpeg${CMAKE_EXECUTABLE_SUFFIX}")
+endif()
+message(STATUS "FFmpeg executable for tests: ${SUNSHINE_TEST_FFMPEG}")
+list(APPEND TEST_DEFINITIONS SUNSHINE_TEST_FFMPEG_EXECUTABLE="${SUNSHINE_TEST_FFMPEG}")
+
 if(NOT WIN32)
     find_package(Udev 255)  # we need 255+ for udevadm verify
     message(STATUS "UDEV_FOUND: ${UDEV_FOUND}")
@@ -122,7 +133,7 @@ if(SUNSHINE_ENABLE_TRAY AND (WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux
 
     if(WIN32 OR APPLE)
         configure_file(
-                "${CMAKE_SOURCE_DIR}/third-party/libvirtualhid/libvirtualhid.svg"
+                "${libvirtualhid_SOURCE_DIR}/libvirtualhid.svg"
                 "${SUNSHINE_TRAY_TEST_ICON_DESTINATION_DIR}/logo-libvirtualhid.svg"
                 COPYONLY)
     endif()
@@ -139,14 +150,22 @@ if(SUNSHINE_ENABLE_TRAY AND (WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux
                 COPYONLY)
     endforeach()
 
+    if(APPLE)
+        foreach(icon IN ITEMS sunshine playing pausing locked)
+            configure_file(
+                    "${CMAKE_SOURCE_DIR}/src_assets/macos/tray/macos-tray-${icon}.svg"
+                    "${SUNSHINE_TRAY_TEST_ICON_DESTINATION_DIR}/macos-tray-${icon}.svg"
+                    COPYONLY)
+        endforeach()
+    endif()
+
     add_library(sunshine_tray_test_helpers STATIC
-            ${CMAKE_SOURCE_DIR}/third-party/tray/tests/notification_utils.cpp
-            ${CMAKE_SOURCE_DIR}/third-party/tray/tests/screenshot_utils.cpp)
+            "${tray_SOURCE_DIR}/tests/notification_utils.cpp"
+            "${tray_SOURCE_DIR}/tests/screenshot_utils.cpp")
     set_target_properties(sunshine_tray_test_helpers PROPERTIES
             CXX_STANDARD 17
             CXX_STANDARD_REQUIRED ON)
-    target_include_directories(sunshine_tray_test_helpers PRIVATE
-            ${CMAKE_SOURCE_DIR}/third-party/tray)
+    target_include_directories(sunshine_tray_test_helpers PUBLIC "${tray_SOURCE_DIR}/tests")
     target_link_libraries(sunshine_tray_test_helpers PRIVATE
             lizardbyte::common)
 
@@ -183,6 +202,7 @@ list(REMOVE_ITEM SUNSHINE_SOURCES ${CMAKE_SOURCE_DIR}/src/main.cpp)
 add_executable(${PROJECT_NAME}
         ${TEST_SOURCES}
         ${SUNSHINE_SOURCES})
+target_include_directories(${PROJECT_NAME} BEFORE PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Copy integration-test fixtures to the build directory.
 # Preserve repository-relative paths for source and installed-test layouts.
@@ -301,3 +321,7 @@ if (WIN32)
         )
     endif()
 endif ()
+
+# Exercise the same negotiation implementation used by the client transport.
+target_sources(${PROJECT_NAME} PRIVATE
+        "${moonlight-common-c_SOURCE_DIR}/src/VideoFormats.c")
