@@ -360,14 +360,14 @@ namespace platf {
      * has no owner module, so it is listed with PA_INVALID_INDEX as its module. `found` is what
      * tells that it exists.
      *
-     * @param info Sink from the server's sink list.
+     * @param listed Sink from the server's sink list.
      * @param modules Set to the sink's owner module when it matches.
      * @param found Set when the sink matches.
      */
-    void match_null_sink(const pa_sink_info &info, null_modules_t &modules, null_found_t &found) {
+    void match_null_sink(const pa_sink_info &listed, null_modules_t &modules, null_found_t &found) {
       for (std::size_t i = 0; i < null_sinks.size(); ++i) {
-        if (!std::strcmp(info.name, null_sinks[i].name)) {
-          modules[i] = info.owner_module;
+        if (!std::strcmp(listed.name, null_sinks[i].name)) {
+          modules[i] = listed.owner_module;
           found[i] = true;
           return;
         }
@@ -735,7 +735,7 @@ namespace platf {
 
       ~server_t() override {
         for (auto module_index : index) {
-          unload_null(module_index);
+          unload_null(module_index);  // NOSONAR(cpp:S1048): unload_null logs failures instead of throwing.
         }
 
         if (worker.joinable()) {

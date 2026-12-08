@@ -61,11 +61,11 @@ namespace platf {
 
     /**
      * @brief Record a listed sink if it is one of Sunshine's virtual sinks.
-     * @param info Sink from the server's sink list.
+     * @param listed Sink from the server's sink list.
      * @param modules Set to the sink's owner module when it matches.
      * @param found Set when the sink matches.
      */
-    void match_null_sink(const pa_sink_info &info, null_modules_t &modules, null_found_t &found);
+    void match_null_sink(const pa_sink_info &listed, null_modules_t &modules, null_found_t &found);
 
     /**
      * @brief Load the virtual sinks that aren't listed.
