@@ -102,36 +102,47 @@ namespace lifetime {
   }
 
   namespace {
-    std::mutex forced_shutdown_cleanup_mutex;  ///< Guards forced_shutdown_cleanup.
-    std::function<void()> forced_shutdown_cleanup;  ///< Cleanup run by force_shutdown().
+    /**
+     * @brief The cleanup that force_shutdown() runs, and the mutex that guards it.
+     */
+    struct forced_shutdown_cleanup_t {
+      std::mutex mutex;  ///< Guards cleanup.
+      std::function<void()> cleanup;  ///< Cleanup run by force_shutdown().
+    };
+
+    /**
+     * @brief Get the forced-shutdown cleanup state.
+     * @return The process-wide forced-shutdown cleanup state.
+     */
+    forced_shutdown_cleanup_t &forced_shutdown_cleanup() {
+      static forced_shutdown_cleanup_t state;
+      return state;
+    }
   }  // namespace
 
   void set_forced_shutdown_cleanup(std::function<void()> cleanup) {
-    std::scoped_lock lock {forced_shutdown_cleanup_mutex};
-    forced_shutdown_cleanup = std::move(cleanup);
+    auto &state = forced_shutdown_cleanup();
+    std::scoped_lock lock {state.mutex};
+    state.cleanup = std::move(cleanup);
   }
 
+  // Catches everything: any failure here must still let the forced shutdown go ahead.
   bool run_forced_shutdown_cleanup(std::chrono::milliseconds timeout) try {
     std::function<void()> cleanup;
     {
-      std::scoped_lock lock {forced_shutdown_cleanup_mutex};
-      cleanup = forced_shutdown_cleanup;
+      auto &state = forced_shutdown_cleanup();
+      std::scoped_lock lock {state.mutex};
+      cleanup = state.cleanup;
     }
     if (!cleanup) {
       return true;
     }
 
-    std::promise<void> finished;
-    auto done = finished.get_future();
+    // The packaged task hands an exception from the cleanup back through the future.
+    std::packaged_task<void()> task {std::move(cleanup)};
+    auto done = task.get_future();
     // Detached, not joined: joining would make the forced shutdown wait on a cleanup that hangs.
-    std::thread worker([cleanup = std::move(cleanup), finished = std::move(finished)]() mutable {  // NOSONAR(cpp:S6168): see above
-      try {
-        cleanup();
-        finished.set_value();
-      } catch (...) {
-        finished.set_exception(std::current_exception());
-      }
-    });
+    std::thread worker {std::move(task)};  // NOSONAR(cpp:S6168): see above
     worker.detach();  // NOSONAR(cpp:S5962): see above
 
     if (done.wait_for(timeout) != std::future_status::ready) {
@@ -140,10 +151,10 @@ namespace lifetime {
     }
     done.get();
     return true;
-  } catch (const std::exception &err) {
+  } catch (const std::exception &err) {  // NOSONAR(cpp:S1181): see above
     BOOST_LOG(error) << "Forced-shutdown cleanup failed: "sv << err.what();
     return false;
-  } catch (...) {
+  } catch (...) {  // NOSONAR(cpp:S2738): see above
     BOOST_LOG(error) << "Forced-shutdown cleanup failed with an unknown error"sv;
     return false;
   }
