@@ -8,6 +8,7 @@
 // standard includes
 #include <algorithm>
 #include <array>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <string>
@@ -176,6 +177,44 @@ TEST(NvencAvcodecOptionsTest, UsesVersionStablePresetAndSpatialAqNames) {
       codec->common_options.end(),
       std::ranges::find(codec->common_options, "aq"sv, &video::encoder_t::option_t::name)
     );
+  }
+}
+
+TEST(NvencAvcodecOptionsTest, MapsClientSlicesToAv1Tiles) {
+  using tile_callback_t = std::function<const std::string(const video::config_t &)>;
+  const auto &options = video::nvenc.av1.common_options;
+
+  const auto tile_rows = std::ranges::find(options, "tile-rows"sv, &video::encoder_t::option_t::name);
+  const auto tile_columns = std::ranges::find(options, "tile-columns"sv, &video::encoder_t::option_t::name);
+  ASSERT_NE(options.end(), tile_rows);
+  ASSERT_NE(options.end(), tile_columns);
+  ASSERT_TRUE(std::holds_alternative<tile_callback_t>(tile_rows->value));
+  ASSERT_TRUE(std::holds_alternative<tile_callback_t>(tile_columns->value));
+
+  // slices per frame -> {tile rows, tile columns}; "-1" keeps the encoder's automatic layout
+  const std::array<std::tuple<int, std::string, std::string>, 5> cases {{
+    {0, "-1", "-1"},
+    {1, "-1", "-1"},
+    {2, "2", "1"},
+    {4, "2", "2"},
+    {8, "4", "2"},
+  }};
+  for (const auto &[slices, rows, columns] : cases) {
+    video::config_t config {};
+    config.slicesPerFrame = slices;
+    EXPECT_EQ(rows, std::get<tile_callback_t>(tile_rows->value)(config)) << "slices: " << slices;
+    EXPECT_EQ(columns, std::get<tile_callback_t>(tile_columns->value)(config)) << "slices: " << slices;
+  }
+}
+
+TEST(NvencAvcodecOptionsTest, Av1FallbackRestoresAutomaticTiles) {
+  const auto &fallback = video::nvenc.av1.fallback_options;
+
+  for (const auto name : {"tile-rows"sv, "tile-columns"sv}) {
+    const auto option = std::ranges::find(fallback, name, &video::encoder_t::option_t::name);
+    ASSERT_NE(fallback.end(), option) << name;
+    ASSERT_TRUE(std::holds_alternative<int>(option->value)) << name;
+    EXPECT_EQ(-1, std::get<int>(option->value)) << name;
   }
 }
 #endif

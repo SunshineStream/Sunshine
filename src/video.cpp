@@ -873,7 +873,11 @@ namespace video {
       {},  // HDR-specific options
       {},  // YUV444 SDR-specific options
       {},  // YUV444 HDR-specific options
-      {},  // Fallback options
+      {
+        // Restore the preset tile layout if the requested layout fails.
+        {"tile-rows"s, -1},
+        {"tile-columns"s, -1},
+      },
       "av1_nvenc"s,
       {},  // capabilities
     },
@@ -2059,6 +2063,13 @@ namespace video {
 
   /**
    * @brief Create an AVCodec encode session.
+   *
+   * FFmpeg's av1_nvenc ignores AVCodecContext::slices, so for NVENC AV1 the client's slice count selects the tile
+   * layout instead: counts of 0 or 1 keep the encoder's automatic layout (-1), larger counts are rounded up to a
+   * power of two and split into rows × columns biased toward rows (2 → 2×1, 4 → 2×2, 8 → 4×2), as the direct
+   * NVENC encoder does. If avcodec_open2() rejects the requested layout (for example more tile rows than the
+   * encoder supports), the session is opened once more with the format's fallback options, which reset both
+   * tile options to -1 so the driver picks the layout.
    *
    * @param disp Display being encoded.
    * @param encoder Selected encoder.
