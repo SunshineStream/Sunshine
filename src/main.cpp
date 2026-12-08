@@ -9,7 +9,11 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <future>
 #include <iostream>
+#include <mutex>
+#include <thread>
 
 // platform includes
 #ifdef __APPLE__
@@ -70,6 +74,27 @@ void on_signal(int sig, FN &&fn) {
   signal_handlers.emplace(sig, std::forward<FN>(fn));
 
   std::signal(sig, on_signal_forwarder);
+}
+
+/**
+ * @brief Restore the display configuration during a forced shutdown, without letting it hold the shutdown up.
+ *
+ * A hung session keeps main from reaching its own restore, which would leave the display configuration (on Windows,
+ * possibly with the physical monitors turned off) until Sunshine next starts. The restore runs on its own thread, so
+ * the forced shutdown still goes ahead, well before the Windows service's 20 s limit, if the restore itself hangs.
+ *
+ * @param deinit_display_device Restores the display configuration once.
+ */
+void force_display_device_deinit(const std::function<void()> &deinit_display_device) {
+  std::promise<void> restored;
+  auto done = restored.get_future();
+  std::thread([deinit_display_device, restored = std::move(restored)]() mutable {
+    deinit_display_device();
+    restored.set_value();
+  }).detach();
+  if (done.wait_for(5s) != std::future_status::ready) {
+    BOOST_LOG(error) << "Restoring the display configuration didn't finish in 5 seconds"sv;
+  }
 }
 
 /**
@@ -290,11 +315,19 @@ int main(int argc, char *argv[]) {
 
   // Adding guard here first as it also performs recovery after crash,
   // otherwise people could theoretically end up without display output.
-  // It also should be destroyed before forced shutdown to expedite the cleanup.
   auto display_device_deinit_guard = display_device::init(platf::appdata() / "display_device.state", config::video);
   if (!display_device_deinit_guard) {
     BOOST_LOG(error) << "Display device session failed to initialize"sv;
   }
+
+  // Restores the display configuration and releases a virtual display, once: at the end of main, after capture has
+  // stopped, or from the forced shutdown if a hung session keeps main from getting there.
+  std::once_flag display_device_deinit_once;
+  const auto deinit_display_device = [&display_device_deinit_guard, &display_device_deinit_once]() {
+    std::call_once(display_device_deinit_once, [&display_device_deinit_guard]() {
+      display_device_deinit_guard = nullptr;
+    });
+  };
 
 #ifdef _WIN32
   // Modify relevant NVIDIA control panel settings if the system has corresponding gpu
@@ -388,11 +421,12 @@ int main(int argc, char *argv[]) {
 
   // Create signal handler after logging has been initialized
   auto shutdown_event = mail::man->event<bool>(mail::shutdown);
-  on_signal(SIGINT, [&force_shutdown, shutdown_event]() {
+  on_signal(SIGINT, [&force_shutdown, &deinit_display_device, shutdown_event]() {
     BOOST_LOG(info) << "Interrupt handler called"sv;
 
-    auto task = []() {
+    auto task = [&deinit_display_device]() {
       BOOST_LOG(fatal) << "10 seconds passed, yet Sunshine's still running: Forcing shutdown"sv;
+      force_display_device_deinit(deinit_display_device);
       logging::log_flush();
       lifetime::debug_trap();
     };
@@ -406,11 +440,12 @@ int main(int argc, char *argv[]) {
     }
   });
 
-  on_signal(SIGTERM, [&force_shutdown, shutdown_event]() {
+  on_signal(SIGTERM, [&force_shutdown, &deinit_display_device, shutdown_event]() {
     BOOST_LOG(info) << "Terminate handler called"sv;
 
-    auto task = []() {
+    auto task = [&deinit_display_device]() {
       BOOST_LOG(fatal) << "10 seconds passed, yet Sunshine's still running: Forcing shutdown"sv;
+      force_display_device_deinit(deinit_display_device);
       logging::log_flush();
       lifetime::debug_trap();
     };
@@ -559,7 +594,7 @@ int main(int argc, char *argv[]) {
 
   // The RTSP thread stops and joins every session before it exits, so capture is over: only now restore the
   // display configuration and release a virtual display.
-  display_device_deinit_guard = nullptr;
+  deinit_display_device();
 
   task_pool.stop();
   task_pool.join();
