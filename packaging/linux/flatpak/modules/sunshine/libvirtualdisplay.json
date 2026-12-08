@@ -8,7 +8,7 @@
       "ref": "feat/macos-virtual-display"
     },
     "url": "https://github.com/dave-atx/libvirtualdisplay.git",
-    "commit": "dea0c2940781724b702c04035b1e98703154c747",
+    "commit": "89cbe957a2586eec8deb4adf9a34cdb7d4cb80ad",
     "dest": "flatpak-cpm/libvirtualdisplay",
     "disable-submodules": true
   }

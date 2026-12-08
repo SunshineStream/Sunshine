@@ -69,7 +69,7 @@ CPMDeclarePackage(libdisplaydevice
 
 # libvirtualdisplay
 # TODO: move to LizardByte/libvirtualdisplay once the DisplayBackend API (#31) and macOS backend (#30) are merged.
-set(LIBVIRTUALDISPLAY_COMMIT dea0c2940781724b702c04035b1e98703154c747)
+set(LIBVIRTUALDISPLAY_COMMIT 89cbe957a2586eec8deb4adf9a34cdb7d4cb80ad)
 CPMDeclarePackage(libvirtualdisplay
         NAME libvirtualdisplay
         GIT_REPOSITORY https://github.com/dave-atx/libvirtualdisplay.git
