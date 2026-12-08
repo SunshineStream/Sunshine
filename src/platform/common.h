@@ -414,6 +414,7 @@ namespace platf {
      * @brief Capability bit indicating controller touchpad and motion support.
      */
     constexpr caps_t controller_touch = 0x02;  // Controller touch and motion events
+    constexpr caps_t controller_model = 0x04;  ///< Controller arrival uses the high nibble for an optional model.
   };  // namespace platform_caps
 
   /**
@@ -444,13 +445,38 @@ namespace platf {
   };
 
   /**
+   * @brief Transport-independent controller models reported in the high nibble of an arrival type.
+   */
+  enum class gamepad_model_t : std::uint8_t {
+    unspecified = 0,  ///< Client reported only its controller family.
+    xbox_360 = 1,  ///< Xbox 360-compatible controller.
+    xbox_one = 2,  ///< Xbox One-compatible controller.
+    xbox_series = 3,  ///< Xbox Series-compatible controller.
+    dualshock4 = 4,  ///< DualShock 4-compatible controller.
+    dualsense = 5,  ///< DualSense-compatible controller.
+    switch_pro = 6,  ///< Nintendo Switch Pro-compatible controller.
+  };
+
+  /**
    * @brief Capabilities reported when a controller is connected.
    */
   struct gamepad_arrival_t {
-    std::uint8_t type;  ///< Protocol or controller type discriminator.
+    std::uint8_t type;  ///< Legacy controller family in the low nibble of the arrival type.
     std::uint16_t capabilities;  ///< Capability flags advertised by the controller.
     std::uint32_t supportedButtons;  ///< Button mask supported by the connected controller.
+    gamepad_model_t model = gamepad_model_t::unspecified;  ///< Optional model advertised by the client.
   };
+
+  /**
+   * @brief Decode a controller arrival while preserving the legacy family for fallback.
+   * @param type Arrival type byte, with a model in the high nibble when negotiated.
+   * @param capabilities Reported controller capabilities in host byte order.
+   * @param buttons Supported buttons in host byte order.
+   * @return Controller metadata with family and model separated.
+   */
+  constexpr gamepad_arrival_t decode_gamepad_arrival(std::uint8_t type, std::uint16_t capabilities, std::uint32_t buttons) {
+    return {static_cast<std::uint8_t>(type & 0x0F), capabilities, buttons, static_cast<gamepad_model_t>(type >> 4)};
+  }
 
   /**
    * @brief Touchpad contact data reported by a controller.

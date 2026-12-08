@@ -142,7 +142,11 @@ TEST(RtspResponseTest, CommonDispatcherPreservesResponsesWithoutServerContext) {
     EXPECT_NE(response.find("CSeq: 42\r\n"), std::string::npos);
 
     if (handler == &rtsp_stream::cmd_describe) {
-      EXPECT_NE(response.find("a=x-ss-general.featureFlags:"), std::string::npos);
+      constexpr std::string_view feature_attribute = "a=x-ss-general.featureFlags:";
+      const auto feature_offset = response.find(feature_attribute);
+      ASSERT_NE(feature_offset, std::string::npos);
+      const auto features = std::stoul(response.substr(feature_offset + feature_attribute.size()));
+      EXPECT_NE(features & platf::platform_caps::controller_model, 0U);
       EXPECT_NE(response.find("a=x-ss-general.encryptionSupported:"), std::string::npos);
       EXPECT_NE(response.find("a=fmtp:97 surround-params="), std::string::npos);
     } else {
