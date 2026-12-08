@@ -522,7 +522,7 @@ namespace rtsp_stream {
 
       auto socket = std::move(next_socket);
 
-      auto launch_session {launch_event.view(0s)};
+      auto launch_session {launch_slot.pending()};
       if (launch_session) {
         // Associate the current RTSP session with this socket and start reading
         socket->session = launch_session;
@@ -561,25 +561,56 @@ namespace rtsp_stream {
      *       the session will be discarded.
      * @param launch_session Streaming session information.
      */
-    void session_raise(std::shared_ptr<launch_session_t> launch_session) {
-      // If a launch event is still pending, don't overwrite it.
-      if (launch_event.view(0s)) {
-        return;
-      }
+    void session_raise(launch_reservation_t reservation, std::shared_ptr<launch_session_t> launch_session) {
+      const auto launch_session_id {launch_session->id};
 
       // Raise the new launch session to prepare for the RTSP handshake
-      launch_event.raise(std::move(launch_session));
+      reservation.raise(std::move(launch_session));
 
-      // Arm the timer to expire this launch session if the client times out
-      raised_timer.expires_after(config::stream.ping_timeout);
-      raised_timer.async_wait([this](const boost::system::error_code &ec) {
-        if (!ec) {
-          auto discarded = launch_event.pop(0s);
-          if (discarded) {
-            BOOST_LOG(debug) << "Event timeout: "sv << discarded->unique_id;
+      // Arm the timer to expire this launch session if the client times out. The timer belongs to the RTSP thread.
+      boost::asio::post(io_context, [this, launch_session_id]() {
+        raised_timer.expires_after(config::stream.ping_timeout);
+        raised_timer.async_wait([this, launch_session_id](const boost::system::error_code &ec) {
+          if (!ec) {
+            expire(launch_session_id);
           }
-        }
+        });
       });
+    }
+
+    /**
+     * @brief Drop a launch session whose client didn't start its stream in time.
+     * @details Its handshake is refused from now on. If no stream started, what the launch or resume changed for it
+     *          is undone, off the RTSP thread.
+     * @param launch_session_id The session's ID.
+     */
+    void expire(uint32_t launch_session_id) {
+      const auto discarded {launch_slot.take(launch_session_id)};
+      if (!discarded) {
+        return;
+      }
+      BOOST_LOG(info) << "Launch session "sv << launch_session_id << " expired before its stream started"sv;
+      if (discarded->on_abandoned && session_count() == 0) {
+        task_pool.push(discarded->on_abandoned);
+      }
+    }
+
+    /**
+     * @brief Check whether a launch session can still start its stream.
+     * @param launch_session_id The session's ID.
+     * @return False once the session expired or was dropped.
+     */
+    bool launch_pending(uint32_t launch_session_id) const {
+      return launch_slot.is_pending(launch_session_id);
+    }
+
+    /**
+     * @brief Drop the pending launch session, if any, so its handshake is refused.
+     */
+    void discard_launch() {
+      if (const auto discarded {launch_slot.take()}) {
+        BOOST_LOG(debug) << "Dropped pending launch session "sv << discarded->id;
+      }
     }
 
     /**
@@ -589,13 +620,14 @@ namespace rtsp_stream {
     void session_clear(uint32_t launch_session_id) {
       // We currently only support a single pending RTSP session,
       // so the ID should always match the one for that session.
-      auto launch_session = launch_event.view(0s);
+      auto launch_session = launch_slot.pending();
       if (launch_session) {
         if (launch_session->id != launch_session_id) {
           BOOST_LOG(error) << "Attempted to clear unexpected session: "sv << launch_session_id << " vs "sv << launch_session->id;
-        } else {
-          raised_timer.cancel();
-          launch_event.pop();
+        } else if (launch_slot.take(launch_session_id)) {
+          boost::asio::post(io_context, [this]() {
+            raised_timer.cancel();
+          });
         }
       }
     }
@@ -609,7 +641,7 @@ namespace rtsp_stream {
       return (int) _session_slots->size();
     }
 
-    safe::event_t<std::shared_ptr<launch_session_t>> launch_event;  ///< Launch event.
+    launch_slot_t launch_slot;  ///< The launch or resume between its HTTP request and the start of its stream.
 
     /**
      * @brief Clear launch sessions.
@@ -711,8 +743,90 @@ namespace rtsp_stream {
   /**
    * @brief Queue a launch session until the RTSP client connects.
    */
-  void launch_session_raise(std::shared_ptr<launch_session_t> launch_session) {
-    server.session_raise(std::move(launch_session));
+  bool launch_slot_t::reserve() {
+    std::lock_guard lock {mutex_};
+    if (reserved_ || pending_) {
+      return false;
+    }
+    reserved_ = true;
+    return true;
+  }
+
+  void launch_slot_t::unreserve() {
+    std::lock_guard lock {mutex_};
+    reserved_ = false;
+  }
+
+  void launch_slot_t::raise(std::shared_ptr<launch_session_t> launch_session) {
+    std::lock_guard lock {mutex_};
+    reserved_ = false;
+    pending_ = std::move(launch_session);
+  }
+
+  std::shared_ptr<launch_session_t> launch_slot_t::pending() const {
+    std::lock_guard lock {mutex_};
+    return pending_;
+  }
+
+  bool launch_slot_t::is_pending(const uint32_t launch_session_id) const {
+    std::lock_guard lock {mutex_};
+    return pending_ && pending_->id == launch_session_id;
+  }
+
+  std::shared_ptr<launch_session_t> launch_slot_t::take(const uint32_t launch_session_id) {
+    std::lock_guard lock {mutex_};
+    if (!pending_ || pending_->id != launch_session_id) {
+      return nullptr;
+    }
+    return std::exchange(pending_, nullptr);
+  }
+
+  std::shared_ptr<launch_session_t> launch_slot_t::take() {
+    std::lock_guard lock {mutex_};
+    return std::exchange(pending_, nullptr);
+  }
+
+  launch_reservation_t::launch_reservation_t(launch_slot_t &slot):
+      slot_ {&slot} {
+  }
+
+  launch_reservation_t::launch_reservation_t(launch_reservation_t &&other) noexcept:
+      slot_ {std::exchange(other.slot_, nullptr)} {
+  }
+
+  launch_reservation_t &launch_reservation_t::operator=(launch_reservation_t &&other) noexcept {
+    if (this != &other) {
+      if (slot_) {
+        slot_->unreserve();
+      }
+      slot_ = std::exchange(other.slot_, nullptr);
+    }
+    return *this;
+  }
+
+  launch_reservation_t::~launch_reservation_t() {
+    if (slot_) {
+      slot_->unreserve();
+    }
+  }
+
+  launch_reservation_t::operator bool() const {
+    return slot_ != nullptr;
+  }
+
+  void launch_reservation_t::raise(std::shared_ptr<launch_session_t> launch_session) {
+    std::exchange(slot_, nullptr)->raise(std::move(launch_session));
+  }
+
+  launch_reservation_t reserve_launch() {
+    if (!server.launch_slot.reserve()) {
+      return {};
+    }
+    return launch_reservation_t {server.launch_slot};
+  }
+
+  void launch_session_raise(launch_reservation_t reservation, std::shared_ptr<launch_session_t> launch_session) {
+    server.session_raise(std::move(reservation), std::move(launch_session));
   }
 
   void launch_session_clear(uint32_t launch_session_id) {
@@ -727,6 +841,7 @@ namespace rtsp_stream {
   }
 
   void terminate_sessions() {
+    server.discard_launch();
     server.clear(true);
     input::terminate_gamepads();
   }
@@ -1282,6 +1397,13 @@ namespace rtsp_stream {
       BOOST_LOG(error) << "Rejecting client that cannot comply with mandatory encryption requirement"sv;
 
       respond(sock, session, &option, 403, "Forbidden", req->sequenceNumber, {});
+      return;
+    }
+
+    // A launch session that expired was dropped, and what its launch changed for it may already be undone.
+    if (!rtsp_server->launch_pending(session.id)) {
+      BOOST_LOG(warning) << "Refusing to start a stream for expired launch session "sv << session.id;
+      respond(sock, session, &option, 454, "Session Not Found", req->sequenceNumber, {});
       return;
     }
 

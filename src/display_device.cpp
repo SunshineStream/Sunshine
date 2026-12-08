@@ -1156,6 +1156,47 @@ namespace display_device {
     return virtual_display_message(status, reason, session);
   }
 
+  namespace {
+    /**
+     * @brief The virtual display Sunshine holds, as a name and mode, to tell whether a call changed it.
+     * @return The held display, or nothing when there is no lease or the lease lost its display.
+     */
+    std::optional<std::pair<std::string, vdd::DisplayMode>> held_virtual_display() {
+      std::lock_guard lock {VD_DATA.mutex};
+      if (!VD_DATA.lease) {
+        return std::nullopt;
+      }
+      auto display {VD_DATA.lease->display()};
+      if (display.target.name.empty()) {
+        return std::nullopt;
+      }
+      return std::pair {std::move(display.target.name), display.mode};
+    }
+  }  // namespace
+
+  stream_display_t prepare_stream_display(const config::video_t &video_config, const rtsp_stream::launch_session_t &session, const std::function<int()> &probe_encoders) {
+    const auto before {held_virtual_display()};
+    stream_display_t result {.error = prepare_virtual_display(video_config, session), .changed_virtual_display = false};
+    result.changed_virtual_display = held_virtual_display() != before;
+
+    if (!result.error) {
+      // This should be done before probing encoders as it could change the active displays.
+      configure_display(video_config, session);
+
+      // Probe encoders again before streaming to ensure our chosen encoder matches the active GPU (which could have
+      // changed due to hotplugging, driver crash, primary monitor change, or any number of other factors).
+      if (probe_encoders()) {
+        result.error = "Failed to initialize video capture/encoding. Is a display connected and turned on?";
+      }
+    }
+
+    if (result.error && result.changed_virtual_display) {
+      BOOST_LOG(info) << "Undoing the virtual display change of the failed launch or resume";
+      revert_configuration();
+    }
+    return result;
+  }
+
   std::optional<std::string> virtual_display_name() {
     std::lock_guard lock {VD_DATA.mutex};
     if (!VD_DATA.lease) {

@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -107,6 +108,29 @@ namespace display_device {
    * @return An empty optional on success or when no virtual display is wanted, else a message for the client.
    */
   [[nodiscard]] std::optional<std::string> prepare_virtual_display(const config::video_t &video_config, const rtsp_stream::launch_session_t &session);
+
+  /**
+   * @brief What prepare_stream_display() did.
+   */
+  struct stream_display_t {
+    std::optional<std::string> error;  ///< Why the stream can't start, for the client; empty when the displays are ready.
+    bool changed_virtual_display;  ///< Whether the call created, replaced or lost the virtual display.
+  };
+
+  /**
+   * @brief Get the displays ready for a launch or resume that no stream is using yet.
+   *
+   * Prepares the virtual display, configures the display and probes the encoders, in that order. If a step fails
+   * after the virtual display was created, replaced or lost, the display configuration is reverted, which releases
+   * the virtual display; a display left as it was stays up for the next attempt.
+   *
+   * @param video_config User's video related configuration.
+   * @param session Session information.
+   * @param probe_encoders Probes the encoders on the prepared display; returns nonzero on failure.
+   * @return The error, if any, and whether the virtual display changed, so a caller can undo it if the attempt is
+   *         abandoned later.
+   */
+  [[nodiscard]] stream_display_t prepare_stream_display(const config::video_t &video_config, const rtsp_stream::launch_session_t &session, const std::function<int()> &probe_encoders);
 
   /**
    * @brief Get the virtual display's capture selector, if one is up.

@@ -7,6 +7,7 @@
 #include "../tests_common.h"
 
 // standard includes
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -219,4 +220,97 @@ TEST_F(VirtualDisplayTest, UnsupportedPlatformStreamsConfiguredDisplay) {
   EXPECT_FALSE(display_device::virtual_display_name().has_value());
   EXPECT_FALSE(display_device::virtual_display_removal_pending());
   EXPECT_EQ(display_device::map_output_name("7"), "7");
+}
+
+namespace {
+  /**
+   * @brief Count encoder probes and fail them on request.
+   */
+  struct probe_t {
+    int failures {0};  ///< Probes left to fail.
+    int calls {0};  ///< Probes so far.
+
+    /**
+     * @brief Get a probe callable for prepare_stream_display().
+     * @return A function returning nonzero while failures are left.
+     */
+    std::function<int()> fn() {
+      return [this]() {
+        ++calls;
+        return failures > 0 ? failures-- : 0;
+      };
+    }
+  };
+}  // namespace
+
+TEST_F(VirtualDisplayTest, StreamDisplayIsPreparedAndProbed) {
+  probe_t probe;
+  const auto prepared {display_device::prepare_stream_display(video_config, session, probe.fn())};
+  EXPECT_FALSE(prepared.error.has_value());
+  EXPECT_TRUE(prepared.changed_virtual_display) << "created";
+  EXPECT_EQ(probe.calls, 1);
+  EXPECT_TRUE(display_device::virtual_display_name().has_value());
+}
+
+TEST_F(VirtualDisplayTest, EncoderFailureAfterModeReplacementReleasesDisplay) {
+  probe_t probe;
+  ASSERT_FALSE(display_device::prepare_stream_display(video_config, session, probe.fn()).error.has_value());
+
+  // A resume at another mode replaces the display, then the encoders fail on it.
+  session.width = 1280;
+  session.height = 720;
+  probe.failures = 1;
+  const auto prepared {display_device::prepare_stream_display(video_config, session, probe.fn())};
+  ASSERT_TRUE(prepared.error.has_value());
+  EXPECT_NE(prepared.error->find("Failed to initialize video capture/encoding"), std::string::npos) << *prepared.error;
+  EXPECT_TRUE(prepared.changed_virtual_display);
+  EXPECT_FALSE(display_device::virtual_display_name().has_value()) << "released, not left at the failed mode";
+  EXPECT_FALSE(display_device::virtual_display_lost()) << "released on purpose";
+  EXPECT_EQ(host()->live_display_count(), 0u);
+
+  // The next resume creates a fresh display.
+  EXPECT_FALSE(display_device::prepare_stream_display(video_config, session, probe.fn()).error.has_value());
+  EXPECT_EQ(host()->live_display_count(), 1u);
+}
+
+TEST_F(VirtualDisplayTest, EncoderFailureAtSameModeKeepsDisplay) {
+  probe_t probe;
+  ASSERT_FALSE(display_device::prepare_stream_display(video_config, session, probe.fn()).error.has_value());
+  const auto name {display_device::virtual_display_name()};
+
+  probe.failures = 1;
+  const auto prepared {display_device::prepare_stream_display(video_config, session, probe.fn())};
+  ASSERT_TRUE(prepared.error.has_value());
+  EXPECT_FALSE(prepared.changed_virtual_display);
+  EXPECT_EQ(display_device::virtual_display_name(), name) << "unchanged, so it stays for the next attempt";
+}
+
+TEST_F(VirtualDisplayTest, RefusedResumeKeepsDisplay) {
+  probe_t probe;
+  ASSERT_FALSE(display_device::prepare_stream_display(video_config, session, probe.fn()).error.has_value());
+  const auto name {display_device::virtual_display_name()};
+
+  host()->set_unavailable(vdd::UnavailableReason::SessionLocked);
+  session.width = 1280;
+  session.height = 720;
+  const auto prepared {display_device::prepare_stream_display(video_config, session, probe.fn())};
+  ASSERT_TRUE(prepared.error.has_value());
+  EXPECT_NE(prepared.error->find("is locked"), std::string::npos) << *prepared.error;
+  EXPECT_FALSE(prepared.changed_virtual_display);
+  EXPECT_EQ(probe.calls, 1) << "not probed after the refusal";
+  EXPECT_EQ(display_device::virtual_display_name(), name);
+}
+
+TEST_F(VirtualDisplayTest, FailedReplacementThatLostTheDisplayReleasesTheLease) {
+  probe_t probe;
+  ASSERT_FALSE(display_device::prepare_stream_display(video_config, session, probe.fn()).error.has_value());
+
+  host()->set_failed_change_mode_loses_display(true);
+  host()->fail_next(vdd::BackendStatus::Failed);
+  session.width = 1280;
+  session.height = 720;
+  const auto prepared {display_device::prepare_stream_display(video_config, session, probe.fn())};
+  ASSERT_TRUE(prepared.error.has_value());
+  EXPECT_TRUE(prepared.changed_virtual_display) << "the old display is gone";
+  EXPECT_FALSE(display_device::virtual_display_lost()) << "the lease was released, not left holding nothing";
 }

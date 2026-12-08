@@ -9,6 +9,9 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
 #include <string>
 
 // local includes
@@ -108,14 +111,134 @@ namespace rtsp_stream {
     std::string rtsp_url_scheme;  ///< URL scheme selected by the RTSP SETUP flow.
     uint32_t rtsp_iv_counter;  ///< Counter value mixed into encrypted RTSP IVs.
     std::string client_cert;  ///< PEM certificate for the paired Moonlight client.
+
+    /**
+     * @brief Undoes what this launch or resume changed, such as the display configuration, if it expires before its
+     *        stream starts. Empty when it changed nothing a stream depends on.
+     */
+    std::function<void()> on_abandoned;
   };
 
   /**
+   * @brief The one launch or resume that may be between its HTTP request and the start of its stream.
+   * @details A launch or resume reserves the slot before it touches the display, so a second one can't change the
+   *          display under a client that's still connecting. Raising the attempt's launch session turns the
+   *          reservation into the pending session, which the RTSP handshake then starts. Thread-safe.
+   */
+  class launch_slot_t {
+  public:
+    /**
+     * @brief Reserve the slot for a new attempt.
+     * @return Whether the slot was free: no other attempt holds a reservation or a pending session.
+     */
+    [[nodiscard]] bool reserve();
+
+    /**
+     * @brief Give up a reservation without raising a session, after a failed launch or resume.
+     */
+    void unreserve();
+
+    /**
+     * @brief Turn the reservation into the pending session the RTSP handshake starts.
+     * @param launch_session The attempt's session.
+     */
+    void raise(std::shared_ptr<launch_session_t> launch_session);
+
+    /**
+     * @brief Get the pending session.
+     * @return The pending session, or nullptr when there is none.
+     */
+    [[nodiscard]] std::shared_ptr<launch_session_t> pending() const;
+
+    /**
+     * @brief Check whether a session is still the pending one.
+     * @param launch_session_id The session's ID.
+     * @return False once it was taken, e.g. because it expired.
+     */
+    [[nodiscard]] bool is_pending(uint32_t launch_session_id) const;
+
+    /**
+     * @brief Take the pending session, if it's the given one.
+     * @param launch_session_id The session's ID.
+     * @return The session, or nullptr when another one or none is pending.
+     */
+    std::shared_ptr<launch_session_t> take(uint32_t launch_session_id);
+
+    /**
+     * @brief Take whichever session is pending.
+     * @return The session, or nullptr when there is none.
+     */
+    std::shared_ptr<launch_session_t> take();
+
+  private:
+    mutable std::mutex mutex_;
+    bool reserved_ {false};
+    std::shared_ptr<launch_session_t> pending_;
+  };
+
+  /**
+   * @brief A reservation of the launch slot, held by a launch or resume until it raises its session.
+   * @details Releases the reservation when destroyed without having been raised.
+   */
+  class launch_reservation_t {
+  public:
+    launch_reservation_t() = default;
+
+    /**
+     * @brief Hold a reservation already made on a slot.
+     * @param slot The slot that was reserved.
+     */
+    explicit launch_reservation_t(launch_slot_t &slot);
+
+    launch_reservation_t(const launch_reservation_t &) = delete;
+    launch_reservation_t &operator=(const launch_reservation_t &) = delete;
+
+    /**
+     * @brief Take over another reservation.
+     * @param other The reservation to take over; it no longer holds one.
+     */
+    launch_reservation_t(launch_reservation_t &&other) noexcept;
+
+    /**
+     * @brief Take over another reservation, releasing any this one holds.
+     * @param other The reservation to take over; it no longer holds one.
+     * @return This reservation.
+     */
+    launch_reservation_t &operator=(launch_reservation_t &&other) noexcept;
+
+    ~launch_reservation_t();
+
+    /**
+     * @brief Check whether this holds a reservation.
+     * @return True if the slot was reserved and not yet raised or released.
+     */
+    explicit operator bool() const;
+
+    /**
+     * @brief Raise the attempt's session, which the RTSP handshake then starts.
+     * @param launch_session The attempt's session.
+     */
+    void raise(std::shared_ptr<launch_session_t> launch_session);
+
+  private:
+    launch_slot_t *slot_ {nullptr};
+  };
+
+  /**
+   * @brief Reserve the launch slot before a launch or resume touches the display.
+   * @return A reservation that converts to true, or to false when another attempt holds the slot.
+   */
+  [[nodiscard]] launch_reservation_t reserve_launch();
+
+  /**
    * @brief Queue a launch session until the RTSP client connects.
+   * @details The session expires if the client doesn't start its stream within the ping timeout. An expired session
+   *          is dropped, its handshake is refused, and its `on_abandoned` runs if no stream started.
    *
+   * @param reservation The attempt's reservation.
    * @param launch_session Session state prepared by the GameStream launch handler.
    */
-  void launch_session_raise(std::shared_ptr<launch_session_t> launch_session);
+  void launch_session_raise(launch_reservation_t reservation, std::shared_ptr<launch_session_t> launch_session);
 
   /**
    * @brief Clear state for the specified launch session.
@@ -130,7 +253,7 @@ namespace rtsp_stream {
   int session_count();
 
   /**
-   * @brief Terminates all running streaming sessions.
+   * @brief Terminates all running streaming sessions, and drops a pending launch session.
    */
   void terminate_sessions();
   /**
