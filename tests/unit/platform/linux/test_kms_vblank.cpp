@@ -79,6 +79,57 @@ TEST(KmsVblankTest, VblankTimeUsesSteadyClockEpoch) {
   EXPECT_EQ(time.time_since_epoch(), 12s + 345'678us);
 }
 
+TEST(KmsVblankTest, SequenceTimeKeepsNanoseconds) {
+  const auto time = platf::kms::sequence_time(31'374'953'854'128);
+  EXPECT_EQ(time.time_since_epoch(), 31'374'953'854'128ns);
+  EXPECT_EQ(platf::kms::sequence_time(12'345'678'000), platf::kms::vblank_time(12, 345'678));
+}
+
+TEST(KmsVblankEventsTest, TriesSequenceThenVblankUntilDecided) {
+  using enum platf::kms::vblank_event_e;
+  platf::kms::vblank_event_select_t select;
+  EXPECT_EQ(select.chosen(), undecided);
+  EXPECT_TRUE(select.try_sequence());
+  EXPECT_TRUE(select.try_vblank());
+}
+
+TEST(KmsVblankEventsTest, KeepsSequenceEventsOnceQueued) {
+  using enum platf::kms::vblank_event_e;
+  platf::kms::vblank_event_select_t select;
+  EXPECT_TRUE(select.queued(sequence));
+  EXPECT_TRUE(select.try_sequence());
+  EXPECT_FALSE(select.try_vblank());
+  EXPECT_FALSE(select.queued(sequence));
+  EXPECT_EQ(select.chosen(), sequence);
+}
+
+TEST(KmsVblankEventsTest, KeepsVblankEventsWhenSequenceFailedFirst) {
+  using enum platf::kms::vblank_event_e;
+  platf::kms::vblank_event_select_t select;
+  EXPECT_TRUE(select.queued(vblank));
+  EXPECT_FALSE(select.try_sequence());
+  EXPECT_TRUE(select.try_vblank());
+  EXPECT_FALSE(select.queued(vblank));
+  EXPECT_EQ(select.chosen(), vblank);
+}
+
+TEST(KmsVblankSequenceTest, CountsMissedVblanks) {
+  platf::kms::vblank_sequence_t sequence;
+  EXPECT_EQ(sequence.next(100), 0u);
+  EXPECT_EQ(sequence.next(101), 0u);
+  EXPECT_EQ(sequence.next(104), 2u);
+  EXPECT_EQ(sequence.next(105), 0u);
+}
+
+TEST(KmsVblankSequenceTest, IgnoresGapAfterResetOrWrap) {
+  platf::kms::vblank_sequence_t sequence;
+  EXPECT_EQ(sequence.next(0xffff'fffe), 0u);
+  EXPECT_EQ(sequence.next(3), 0u);
+  sequence.reset();
+  EXPECT_EQ(sequence.next(50), 0u);
+  EXPECT_EQ(sequence.next(51), 0u);
+}
+
 TEST(KmsVblankTest, CaptureDelayIsSigned) {
   EXPECT_DOUBLE_EQ(platf::kms::capture_delay_ms(start, start + 40us), 0.04);
   EXPECT_DOUBLE_EQ(platf::kms::capture_delay_ms(start + 285us, start), -0.285);
