@@ -1346,12 +1346,12 @@ namespace platf {
         while (vblank_pacer && vblank_fallback.use_vblank(std::chrono::steady_clock::now())) {
           const auto vblank = wait_for_vblank();
           if (!vblank) {
-            const auto error = errno;
+            const auto wait_error = errno;
             const auto now = std::chrono::steady_clock::now();
             ++vblank_stats.timeouts;
             vblank_sequence.reset();
             if (const auto fallbacks = vblank_fallback.fail(now)) {
-              BOOST_LOG(warning) << "Couldn't wait for vblank on CRTC ["sv << crtc_id << "]: "sv << strerror(error)
+              BOOST_LOG(warning) << "Couldn't wait for vblank on CRTC ["sv << crtc_id << "]: "sv << strerror(wait_error)
                                  << " ("sv << fallbacks << " time(s)), using timer pacing for 1s"sv;
             }
             if (!vblank_fallback.use_vblank(now)) {

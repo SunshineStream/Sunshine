@@ -272,8 +272,7 @@ namespace platf::kms {
         return vblank_capture_e::none;
       }
 
-      const bool last_in_slot = vblank + refresh_interval_ + slack_ >= *next_slot_ + frame_interval_;
-      if (dirty_ || last_in_slot) {
+      if (const bool last_in_slot = vblank + refresh_interval_ + slack_ >= *next_slot_ + frame_interval_; dirty_ || last_in_slot) {
         return capture(vblank);
       }
 

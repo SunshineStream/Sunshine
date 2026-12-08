@@ -78,8 +78,7 @@ namespace platf::kms {
         }
 
         const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
-        pollfd pfd {fd_, POLLIN, 0};
-        if (remaining <= std::chrono::milliseconds::zero() || poll(&pfd, 1, static_cast<int>(remaining.count())) <= 0) {
+        if (pollfd pfd {fd_, POLLIN, 0}; remaining <= std::chrono::milliseconds::zero() || poll(&pfd, 1, static_cast<int>(remaining.count())) <= 0) {
           requested_ = false;
           errno = ETIMEDOUT;
           return std::nullopt;
@@ -136,8 +135,7 @@ namespace platf::kms {
      */
     bool request() {
       if (select_.try_sequence()) {
-        std::uint64_t queued_sequence = 0;
-        if (!drmCrtcQueueSequence(fd_, crtc_id_, DRM_CRTC_SEQUENCE_RELATIVE, 1, &queued_sequence, reinterpret_cast<std::uint64_t>(this))) {
+        if (std::uint64_t queued_sequence = 0; !drmCrtcQueueSequence(fd_, crtc_id_, DRM_CRTC_SEQUENCE_RELATIVE, 1, &queued_sequence, reinterpret_cast<std::uintptr_t>(this))) {
           return queued(vblank_event_e::sequence);
         }
         sequence_error_ = errno;
@@ -147,7 +145,7 @@ namespace platf::kms {
         drmVBlank vblank {};
         vblank.request.type = static_cast<drmVBlankSeqType>(DRM_VBLANK_RELATIVE | DRM_VBLANK_EVENT | ((crtc_index_ << DRM_VBLANK_HIGH_CRTC_SHIFT) & DRM_VBLANK_HIGH_CRTC_MASK));
         vblank.request.sequence = 1;
-        vblank.request.signal = reinterpret_cast<unsigned long>(this);
+        vblank.request.signal = reinterpret_cast<std::uintptr_t>(this);
         if (!drmWaitVBlank(fd_, &vblank)) {
           return queued(vblank_event_e::vblank);
         }
@@ -192,7 +190,7 @@ namespace platf::kms {
      * @param user_data The waiter that queued the event.
      */
     static void on_sequence(int /* fd */, std::uint64_t sequence, std::uint64_t ns, std::uint64_t user_data) {
-      reinterpret_cast<vblank_waiter_t *>(user_data)->event_ = vblank_t {sequence, sequence_time(ns)};
+      reinterpret_cast<vblank_waiter_t *>(static_cast<std::uintptr_t>(user_data))->event_ = vblank_t {sequence, sequence_time(ns)};
     }
 
     int fd_;  ///< DRM card fd.
