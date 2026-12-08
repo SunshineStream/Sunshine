@@ -1379,6 +1379,51 @@ namespace platf {
       }
 
       /**
+       * @brief Capture frames until capture stops or the display needs reinitialization.
+       *
+       * @tparam Snapshot Callable that captures one frame into the given image and returns its status.
+       * @param push_captured_image_cb Callback receiving a captured image or a capture timeout.
+       * @param snapshot Captures one frame.
+       * @return Final capture status reported to the streaming pipeline.
+       */
+      template<typename Snapshot>
+      capture_e capture_frames(const push_captured_image_cb_t &push_captured_image_cb, const Snapshot &snapshot) {
+        using enum platf::capture_e;
+
+        auto next_frame = std::chrono::steady_clock::now();
+
+        sleep_overshoot_logger.reset();
+
+        while (true) {
+          pace_capture(next_frame);
+
+          std::shared_ptr<platf::img_t> img_out;
+          const auto status = snapshot(img_out);
+          switch (status) {
+            case reinit:
+            case capture_error:
+            case interrupted:
+              return status;
+            case timeout:
+              if (!push_captured_image_cb(std::move(img_out), false)) {
+                return ok;
+              }
+              break;
+            case ok:
+              if (!push_captured_image_cb(std::move(img_out), true)) {
+                return ok;
+              }
+              break;
+            default:
+              BOOST_LOG(error) << "Unrecognized capture status ["sv << std::to_underlying(status) << ']';
+              return status;
+          }
+        }
+
+        return ok;
+      }
+
+      /**
        * @brief Report whether the active display mode is HDR.
        *
        * @return True when the active display mode is HDR.
@@ -1841,39 +1886,9 @@ namespace platf {
        * @return Final capture status reported to the streaming pipeline.
        */
       capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
-        using enum platf::capture_e;
-
-        auto next_frame = std::chrono::steady_clock::now();
-
-        sleep_overshoot_logger.reset();
-
-        while (true) {
-          pace_capture(next_frame);
-
-          std::shared_ptr<platf::img_t> img_out;
-          auto status = snapshot(pull_free_image_cb, img_out, 1000ms, *cursor);
-          switch (status) {
-            case reinit:
-            case capture_error:
-            case interrupted:
-              return status;
-            case timeout:
-              if (!push_captured_image_cb(std::move(img_out), false)) {
-                return ok;
-              }
-              break;
-            case ok:
-              if (!push_captured_image_cb(std::move(img_out), true)) {
-                return ok;
-              }
-              break;
-            default:
-              BOOST_LOG(error) << "Unrecognized capture status ["sv << std::to_underlying(status) << ']';
-              return status;
-          }
-        }
-
-        return ok;
+        return capture_frames(push_captured_image_cb, [&](std::shared_ptr<platf::img_t> &img_out) {
+          return snapshot(pull_free_image_cb, img_out, 1000ms, *cursor);
+        });
       }
 
       /**
@@ -2117,39 +2132,9 @@ namespace platf {
        * @return Final capture status reported to the streaming pipeline.
        */
       capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
-        using enum platf::capture_e;
-
-        auto next_frame = std::chrono::steady_clock::now();
-
-        sleep_overshoot_logger.reset();
-
-        while (true) {
-          pace_capture(next_frame);
-
-          std::shared_ptr<platf::img_t> img_out;
-          auto status = snapshot(pull_free_image_cb, img_out, 1000ms, *cursor);
-          switch (status) {
-            case reinit:
-            case capture_error:
-            case interrupted:
-              return status;
-            case timeout:
-              if (!push_captured_image_cb(std::move(img_out), false)) {
-                return ok;
-              }
-              break;
-            case ok:
-              if (!push_captured_image_cb(std::move(img_out), true)) {
-                return ok;
-              }
-              break;
-            default:
-              BOOST_LOG(error) << "Unrecognized capture status ["sv << std::to_underlying(status) << ']';
-              return status;
-          }
-        }
-
-        return ok;
+        return capture_frames(push_captured_image_cb, [&](std::shared_ptr<platf::img_t> &img_out) {
+          return snapshot(pull_free_image_cb, img_out, 1000ms, *cursor);
+        });
       }
 
       /**
