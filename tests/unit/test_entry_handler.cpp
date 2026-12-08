@@ -147,11 +147,19 @@ TEST_F(ForcedShutdownCleanupTest, GivesUpOnCleanupThatHangs) {
 }
 
 /**
+ * @brief Error thrown by a forced-shutdown cleanup under test.
+ */
+class cleanup_error: public std::runtime_error {
+public:
+  using std::runtime_error::runtime_error;
+};
+
+/**
  * @brief Test that a cleanup that throws a standard exception is reported as a failure.
  */
 TEST_F(ForcedShutdownCleanupTest, ReportsCleanupThatThrows) {
   lifetime::set_forced_shutdown_cleanup([]() {
-    throw std::runtime_error("restore failed");
+    throw cleanup_error("restore failed");
   });
 
   EXPECT_FALSE(lifetime::run_forced_shutdown_cleanup());
