@@ -19,21 +19,6 @@
 #include <wayland-util.h>
 #include <xf86drm.h>
 
-#if defined(__linux__)
-  #include <linux/dma-buf.h>
-  #include <sys/ioctl.h>
-
-  // Linux 6.0 added this UAPI. Older headers can still build for newer kernels.
-  #ifndef DMA_BUF_IOCTL_EXPORT_SYNC_FILE
-struct dma_buf_export_sync_file {
-  __u32 flags;
-  __s32 fd;
-};
-
-    #define DMA_BUF_IOCTL_EXPORT_SYNC_FILE _IOWR(DMA_BUF_BASE, 2, struct dma_buf_export_sync_file)
-  #endif
-#endif
-
 // lib includes
 #include <lizardbyte/common/env.h>
 
@@ -812,7 +797,7 @@ namespace wl {
   }
 
 #if defined(__linux__)
-  fence_wait_e wait_acquire(int fd, std::chrono::steady_clock::time_point deadline, decltype(&::ppoll) poll_fence) {
+  fence_wait_e wait_acquire(int fd, std::chrono::steady_clock::time_point deadline, decltype(&::ppoll) poll_plane) {
     using enum fence_wait_e;
     if (fd < 0) {
       return error;
@@ -828,7 +813,7 @@ namespace wl {
       const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(remaining);
       const auto nanos = std::chrono::duration_cast<std::chrono::nanoseconds>(remaining - seconds);
       const timespec wait {seconds.count(), nanos.count()};
-      const int result = poll_fence(&descriptor, 1, &wait, nullptr);
+      const int result = poll_plane(&descriptor, 1, &wait, nullptr);
       if (result < 0 && errno == EINTR) {
         continue;
       }
@@ -842,32 +827,7 @@ namespace wl {
     }
   }
 
-  /**
-   * @brief Wait for the write fences on a DMA-BUF exported by GBM.
-   * @param fd DMA-BUF descriptor.
-   * @param deadline Absolute deadline for the entire frame acquisition.
-   * @return The fence wait result.
-   */
-  static fence_wait_e wait_dmabuf(int fd, std::chrono::steady_clock::time_point deadline) {
-    dma_buf_export_sync_file fence {.flags = DMA_BUF_SYNC_READ, .fd = -1};
-    while (std::chrono::steady_clock::now() < deadline) {
-      if (ioctl(fd, DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &fence) == 0) {
-        const auto result = wait_acquire(fence.fd, deadline);
-        close(fence.fd);
-        return result;
-      }
-      if (errno == ENOTTY) {
-        // Older kernels support polling the DMA-BUF itself for write completion.
-        return wait_acquire(fd, deadline);
-      }
-      if (errno != EINTR) {
-        return fence_wait_e::error;
-      }
-    }
-    return fence_wait_e::timeout;
-  }
-
-  bool dmabuf_t::finish_acquire(std::chrono::steady_clock::time_point deadline) {
+  bool dmabuf_t::finish_acquire(std::chrono::steady_clock::time_point deadline, decltype(&::ppoll) poll_plane) {
     if (current_frame->is_shm) {
       return true;  // The protocol guarantees that SHM pixels are available at ready.
     }
@@ -880,7 +840,7 @@ namespace wl {
       if (fd < 0) {
         break;
       }
-      result = wait_dmabuf(fd, deadline);
+      result = wait_acquire(fd, deadline, poll_plane);
       if (result != fence_wait_e::signalled) {
         break;
       }

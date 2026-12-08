@@ -461,13 +461,13 @@ namespace wl {
   };
 
   /**
-   * @brief Wait for a sync file or DMA-BUF descriptor to become readable.
-   * @param fd Fence or DMA-BUF descriptor.
+   * @brief Wait for the DMA-BUF write fence by polling for POLLIN.
+   * @param fd DMA-BUF plane descriptor.
    * @param deadline Absolute deadline for the entire frame acquisition.
-   * @param poll_fence Poll function, replaceable in unit tests.
+   * @param poll_plane Poll function, replaceable in unit tests.
    * @return The fence wait result.
    */
-  fence_wait_e wait_acquire(int fd, std::chrono::steady_clock::time_point deadline, decltype(&::ppoll) poll_fence = ::ppoll);
+  fence_wait_e wait_acquire(int fd, std::chrono::steady_clock::time_point deadline, decltype(&::ppoll) poll_plane = ::ppoll);
   #endif
 
   /**
@@ -610,9 +610,10 @@ namespace wl {
     /**
      * @brief Validate a ready frame before exposing it to the capture consumer.
      * @param deadline Absolute deadline for the entire frame acquisition.
+     * @param poll_plane Poll function, replaceable in unit tests.
      * @return True for usable frames. A failed DMA-BUF is discarded.
      */
-    bool finish_acquire(std::chrono::steady_clock::time_point deadline);
+    bool finish_acquire(std::chrono::steady_clock::time_point deadline, decltype(&::ppoll) poll_plane = ::ppoll);
   #endif
 
     status_e status {READY};  ///< Current state of the active screencopy request, initially ready.

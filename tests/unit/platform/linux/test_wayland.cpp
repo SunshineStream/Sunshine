@@ -140,6 +140,24 @@ TEST(WaylandFenceTest, InvalidDescriptor) {
   EXPECT_EQ(wl::wait_acquire(std::numeric_limits<int>::max(), deadline), wl::fence_wait_e::error);
 }
 
+TEST(WaylandFenceTest, PollErrorOverridesReadable) {
+  using namespace std::chrono_literals;
+  auto poll_error = [](pollfd *fd, nfds_t, const timespec *, const sigset_t *) {
+    fd->revents = POLLERR | POLLIN;
+    return 1;
+  };
+  EXPECT_EQ(wl::wait_acquire(0, std::chrono::steady_clock::now() + 1s, poll_error), wl::fence_wait_e::error);
+}
+
+TEST(WaylandFenceTest, WakeupWithoutPollinIsRejected) {
+  using namespace std::chrono_literals;
+  auto poll_wakeup = [](pollfd *fd, nfds_t, const timespec *, const sigset_t *) {
+    fd->revents = POLLOUT;
+    return 1;
+  };
+  EXPECT_EQ(wl::wait_acquire(0, std::chrono::steady_clock::now() + 1s, poll_wakeup), wl::fence_wait_e::error);
+}
+
 TEST(WaylandFenceTest, SignalledFenceAfterDeadlineIsDropped) {
   wl::dmabuf_t capture;
   auto &fd = capture.current_frame->sd.fds[0];
@@ -156,7 +174,6 @@ TEST(WaylandFenceTest, DroppedFirstFrameRequestsFullCopy) {
   EXPECT_EQ(capture.next_request(false, false, true), copy);
 
   // Simulate ready with a signalled first plane and a separate, pending second plane.
-  // eventfd lacks the export ioctl and exercises the direct-poll fallback.
   auto &frame = *capture.current_frame;
   frame.frame_timestamp = std::chrono::steady_clock::now();
   frame.sd.fds[0] = eventfd(1, EFD_CLOEXEC);
@@ -164,7 +181,20 @@ TEST(WaylandFenceTest, DroppedFirstFrameRequestsFullCopy) {
   frame.sd.fds[1] = eventfd(0, EFD_CLOEXEC);
   ASSERT_GE(frame.sd.fds[1], 0);
 
-  EXPECT_FALSE(capture.finish_acquire(std::chrono::steady_clock::now() + 5ms));
+  static thread_local int pending_plane;
+  static thread_local bool reached_pending_plane;
+  pending_plane = frame.sd.fds[1];
+  reached_pending_plane = false;
+  auto poll_plane = [](pollfd *fd, nfds_t count, const timespec *timeout, const sigset_t *mask) {
+    if (fd->fd == pending_plane) {
+      reached_pending_plane = true;
+      return 0;
+    }
+    return ::ppoll(fd, count, timeout, mask);
+  };
+
+  EXPECT_FALSE(capture.finish_acquire(std::chrono::steady_clock::now() + 1s, poll_plane));
+  EXPECT_TRUE(reached_pending_plane);
   EXPECT_EQ(frame.sd.fds[0], -1);
   EXPECT_EQ(frame.sd.fds[1], -1);
   EXPECT_EQ(capture.next_request(false, false, true), copy);
