@@ -9,6 +9,7 @@
   #include "../../../tests_common.h"
 
   // standard includes
+  #include <array>
   #include <chrono>
   #include <cstdint>
   #include <vector>
@@ -204,6 +205,22 @@ TEST(KmsVblankTest, CursorChangeCountsAsNewFrame) {
   EXPECT_TRUE(captured(pacer.on_vblank({1, 5}, start)));
   EXPECT_FALSE(captured(pacer.on_vblank({1, 5}, start + hz_240)));
   EXPECT_TRUE(captured(pacer.on_vblank({1, 6}, start + hz_240 * 2)));
+}
+
+TEST(KmsVblankTest, CursorMoveCountsAsNewFrame) {
+  platf::kms::vblank_pacer_t pacer {fps_120, hz_240};
+  EXPECT_TRUE(captured(pacer.on_vblank({1, 5, 100, 200}, start)));
+  EXPECT_FALSE(captured(pacer.on_vblank({1, 5, 100, 200}, start + hz_240)));
+  EXPECT_EQ(pacer.on_vblank({1, 5, 101, 200}, start + hz_240 * 2), platf::kms::vblank_capture_e::new_frame);
+}
+
+TEST(KmsVblankTest, ReadsCursorStateFromProperties) {
+  const platf::kms::cursor_prop_ids_t ids {18, 14, 15};
+  const std::array<std::uint32_t, 4> props {7, 14, 15, 18};
+  const std::array<std::uint64_t, 4> values {1, 640, 360, 42};
+  platf::kms::plane_state_t state {449, 0, 0, 0};
+  platf::kms::read_cursor_state(ids, props, values, state);
+  EXPECT_EQ(state, (platf::kms::plane_state_t {449, 42, 640, 360}));
 }
 
 TEST(KmsVblankTest, ResumesWithoutBurstAfterLongGap) {
