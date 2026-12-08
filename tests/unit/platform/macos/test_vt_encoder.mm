@@ -13,6 +13,7 @@
   #include <cstdint>
   #include <memory>
   #include <mutex>
+  #include <optional>
   #include <thread>
   #include <type_traits>
   #include <vector>
@@ -288,8 +289,66 @@ namespace {
       return device->convert(image) == 0 && device->encode_frame(frame_index, force_idr, collector.sink());
     }
 
-    std::unique_ptr<platf::vt_encode_device_t> device;  ///< Device under test.
+    // Declared first so it outlives the device, whose teardown waits for callbacks still in flight.
     frame_collector_t collector;  ///< Frames delivered by the device.
+    std::unique_ptr<platf::vt_encode_device_t> device;  ///< Device under test.
+  };
+
+  using frame_tracker_t = platf::vt::frame_tracker_t;
+
+  /**
+   * @brief Drives a frame tracker the way a compression session does, with simulated callbacks.
+   */
+  class VTFrameTrackerTest: public BaseTest {
+  protected:
+    /**
+     * @brief Add a frame whose sink records into delivered.
+     *
+     * @param frame_index Frame index to add.
+     * @param force_idr Whether to request an IDR frame.
+     * @param timeout Longest wait for room.
+     * @return The pending frame, or null when refused.
+     */
+    const frame_tracker_t::pending_frame_t *add(uint64_t frame_index, bool force_idr = false, std::chrono::milliseconds timeout = std::chrono::milliseconds(0)) {
+      return tracker.add({frame_index, force_idr, collector.sink(), nullptr}, timeout);
+    }
+
+    /**
+     * @brief Simulate a callback that returns encoded output.
+     *
+     * @param frame Frame the callback is for.
+     * @param idr Whether the output is an IDR frame.
+     * @param request_idr Whether the output asks for an IDR on the next submission.
+     */
+    void encoded(const frame_tracker_t::pending_frame_t *frame, bool idr = false, bool request_idr = false) {
+      tracker.complete(frame, [idr, request_idr] {
+        return std::optional<frame_tracker_t::output_t> {{{0, 0, 0, 1}, idr, request_idr}};
+      });
+    }
+
+    /**
+     * @brief Simulate a callback for a frame the encoder failed or dropped.
+     *
+     * @param frame Frame the callback is for.
+     */
+    void dropped(const frame_tracker_t::pending_frame_t *frame) {
+      tracker.complete(frame, [] {
+        return std::optional<frame_tracker_t::output_t> {};
+      });
+    }
+
+    /**
+     * @brief Submit and encode the session's first frame.
+     */
+    void start() {
+      const auto *first = add(1, true);
+      ASSERT_NE(first, nullptr);
+      encoded(first, true);
+      ASSERT_TRUE(tracker.submitted(first, true, std::chrono::milliseconds(0)));
+    }
+
+    frame_collector_t collector;  ///< Frames delivered by the tracker.
+    frame_tracker_t tracker {2};  ///< Tracker under test, with two frames in flight.
   };
 }  // namespace
 
@@ -582,4 +641,173 @@ TEST_P(VTEncodeDeviceTest, RefusesToSubmitWithoutAnImage) {
 INSTANTIATE_TEST_SUITE_P(Codecs, VTEncodeDeviceTest, ::testing::Values(0, 1), [](const auto &info) {
   return info.param ? "HEVC" : "H264";
 });
+
+TEST_F(VTFrameTrackerTest, DeliversOverlappingFramesInSubmissionOrder) {
+  start();
+  const auto *second = add(2);
+  ASSERT_TRUE(tracker.submitted(second, true, std::chrono::milliseconds(0)));
+  const auto *third = add(3);
+  ASSERT_TRUE(tracker.submitted(third, true, std::chrono::milliseconds(0)));
+  encoded(second);
+  encoded(third);
+
+  ASSERT_EQ(collector.count(), 3u);
+  for (uint64_t i = 0; i < 3; ++i) {
+    EXPECT_EQ(collector.frames[i].frame_index, i + 1);
+    EXPECT_EQ(collector.frames[i].idr, i == 0);
+  }
+}
+
+TEST_F(VTFrameTrackerTest, FirstSubmissionWaitsForItsOutput) {
+  const auto *first = add(1, true);
+  ASSERT_NE(first, nullptr);
+  std::thread callback([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    encoded(first, true);
+  });
+
+  EXPECT_TRUE(tracker.submitted(first, true, std::chrono::seconds(1)));
+  EXPECT_EQ(collector.count(), 1u);
+  callback.join();
+}
+
+TEST_F(VTFrameTrackerTest, FirstSubmissionFailsWhenItsOutputNeverArrives) {
+  const auto *first = add(1, true);
+  ASSERT_NE(first, nullptr);
+
+  EXPECT_FALSE(tracker.submitted(first, true, std::chrono::milliseconds(10)));
+  EXPECT_EQ(add(2), nullptr);
+}
+
+TEST_F(VTFrameTrackerTest, DropDuringSubmissionStopsLaterFrames) {
+  start();
+  const auto *second = add(2);
+  ASSERT_NE(second, nullptr);
+
+  // VideoToolbox reported the drop through the submission's info flags.
+  EXPECT_FALSE(tracker.submitted(second, false, std::chrono::milliseconds(0)));
+  EXPECT_EQ(add(3), nullptr);
+  // A late callback for the dropped frame is ignored.
+  encoded(second);
+  EXPECT_EQ(collector.count(), 1u);
+}
+
+TEST_F(VTFrameTrackerTest, FrameReturnedAheadOfAnEarlierOneIsNotSent) {
+  start();
+  const auto *second = add(2);
+  ASSERT_TRUE(tracker.submitted(second, true, std::chrono::milliseconds(0)));
+  const auto *third = add(3);
+  ASSERT_TRUE(tracker.submitted(third, true, std::chrono::milliseconds(0)));
+
+  // Frame 3 overtakes frame 2, which then fails: frame 3 must not reach the client across the gap.
+  encoded(third);
+  dropped(second);
+
+  EXPECT_EQ(collector.count(), 1u);
+  EXPECT_EQ(add(4), nullptr);
+}
+
+TEST_F(VTFrameTrackerTest, FailedOutputStopsLaterFrames) {
+  start();
+  const auto *second = add(2);
+  ASSERT_TRUE(tracker.submitted(second, true, std::chrono::milliseconds(0)));
+  const auto *third = add(3);
+  ASSERT_TRUE(tracker.submitted(third, true, std::chrono::milliseconds(0)));
+
+  dropped(second);
+  encoded(third);
+
+  EXPECT_EQ(collector.count(), 1u);
+  const auto *fourth = add(4);
+  EXPECT_EQ(fourth, nullptr);
+}
+
+TEST_F(VTFrameTrackerTest, SubmissionWaitsForRoomInFlight) {
+  start();
+  const auto *second = add(2);
+  ASSERT_TRUE(tracker.submitted(second, true, std::chrono::milliseconds(0)));
+  const auto *third = add(3);
+  ASSERT_TRUE(tracker.submitted(third, true, std::chrono::milliseconds(0)));
+
+  std::thread callback([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    encoded(second);
+  });
+  const auto *fourth = add(4, false, std::chrono::seconds(1));
+  callback.join();
+
+  EXPECT_NE(fourth, nullptr);
+  EXPECT_EQ(collector.count(), 2u);
+}
+
+TEST_F(VTFrameTrackerTest, SubmissionFailsWhenNoRoomFreesUp) {
+  start();
+  ASSERT_TRUE(tracker.submitted(add(2), true, std::chrono::milliseconds(0)));
+  ASSERT_TRUE(tracker.submitted(add(3), true, std::chrono::milliseconds(0)));
+
+  EXPECT_EQ(add(4, false, std::chrono::milliseconds(10)), nullptr);
+  EXPECT_EQ(add(5, false, std::chrono::seconds(1)), nullptr);
+}
+
+TEST_F(VTFrameTrackerTest, OutputAfterDiscardIsDropped) {
+  start();
+  const auto *second = add(2);
+  ASSERT_TRUE(tracker.submitted(second, true, std::chrono::milliseconds(0)));
+
+  tracker.discard();
+  encoded(second);
+
+  EXPECT_EQ(collector.count(), 1u);
+}
+
+TEST_F(VTFrameTrackerTest, IdrRequestedByAnOutputAppliesToTheNextSubmission) {
+  start();
+  const auto *second = add(2);
+  ASSERT_TRUE(tracker.submitted(second, true, std::chrono::milliseconds(0)));
+  // Parameter sets changed without a keyframe.
+  encoded(second, false, true);
+
+  const auto *third = add(3);
+  ASSERT_NE(third, nullptr);
+  EXPECT_TRUE(third->force_idr);
+  ASSERT_TRUE(tracker.submitted(third, true, std::chrono::milliseconds(0)));
+  encoded(third, true);
+
+  const auto *fourth = add(4);
+  ASSERT_NE(fourth, nullptr);
+  EXPECT_FALSE(fourth->force_idr);
+}
+
+TEST_F(VTFrameTrackerTest, FrameThatIgnoresAnIdrRequestIsStillSent) {
+  start();
+  const auto *second = add(2, true);
+  ASSERT_TRUE(tracker.submitted(second, true, std::chrono::milliseconds(0)));
+  // The encoder ignored the request; the frame is still sent, since it doesn't leave a gap.
+  encoded(second, false);
+  EXPECT_EQ(collector.count(), 2u);
+  EXPECT_FALSE(collector.frames[1].idr);
+}
+
+TEST_F(VTFrameTrackerTest, IgnoresCallbacksForUnknownFrames) {
+  start();
+  int unknown = 0;
+  encoded(reinterpret_cast<const frame_tracker_t::pending_frame_t *>(&unknown));
+
+  EXPECT_EQ(collector.count(), 1u);
+  EXPECT_NE(add(2), nullptr);
+}
+
+TEST(VTFrameTracker, TreatsAZeroLimitAsOneFrameInFlight) {
+  frame_tracker_t tracker {0};
+  EXPECT_NE(tracker.add({1, true, [](platf::vt_encoded_frame &&) {
+                         },
+                         nullptr},
+                        std::chrono::milliseconds(0)),
+            nullptr);
+  EXPECT_EQ(tracker.add({2, false, [](platf::vt_encoded_frame &&) {
+                         },
+                         nullptr},
+                        std::chrono::milliseconds(0)),
+            nullptr);
+}
 #endif

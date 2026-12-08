@@ -5,9 +5,15 @@
 #pragma once
 
 // standard includes
+#include <chrono>
+#include <condition_variable>
+#include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <vector>
 
 // platform includes
@@ -123,4 +129,106 @@ namespace platf::vt {
    * @return Constructed encode device object, or null on failure.
    */
   std::unique_ptr<vt_encode_device_t> make_encode_device(pix_fmt_e pix_fmt, resolution_fn_t resolution_fn, const pixel_format_fn_t &pixel_format_fn);
+
+  /**
+   * @brief Tracks the frames a compression session has in flight and decides which outputs reach the client.
+   *
+   * Every frame index gets exactly one packet, in submission order, or the session fails. Once it
+   * fails, no later output is delivered: a later frame would follow a gap the client can't recover
+   * from without the IDR frame a replacement session starts with.
+   */
+  class frame_tracker_t {
+  public:
+    /**
+     * @brief A submitted frame waiting for its encoded output.
+     */
+    struct pending_frame_t {
+      uint64_t frame_index;  ///< Frame index assigned by the video pipeline.
+      bool force_idr;  ///< Whether the frame is submitted as an IDR request.
+      vt_frame_sink_t sink;  ///< Receives the encoded frame.
+      std::shared_ptr<void> retained;  ///< Keeps the captured image alive until the encoder is done with it.
+    };
+
+    /**
+     * @brief Encoded output read from a successful callback.
+     */
+    struct output_t {
+      std::vector<uint8_t> data;  ///< Annex B bitstream.
+      bool idr = false;  ///< Whether the frame is an IDR frame.
+      bool request_idr = false;  ///< Whether the next submission must be an IDR frame.
+    };
+
+    /**
+     * @brief Reads one callback's output; returns nothing when the frame failed or was dropped.
+     */
+    using read_output_fn_t = std::function<std::optional<output_t>()>;
+
+    /**
+     * @brief Construct a tracker.
+     *
+     * @param max_frames_in_flight Most frames submitted and not yet returned by the encoder.
+     */
+    explicit frame_tracker_t(std::size_t max_frames_in_flight);
+
+    /**
+     * @brief Add a frame to the pending list once there is room for it.
+     *
+     * An IDR frame is requested here when an earlier output asked for one.
+     *
+     * @param frame Frame to add.
+     * @param timeout Longest wait for room.
+     * @return The pending frame, to pass to the encoder as its source frame refcon, or null when the
+     *         session has failed or the wait timed out. Only valid until submitted() is called.
+     */
+    const pending_frame_t *add(pending_frame_t frame, std::chrono::milliseconds timeout);
+
+    /**
+     * @brief Record the result of handing a frame to the encoder.
+     *
+     * Blocks until the first frame of the session reaches its sink, so a new session reports
+     * failure before it is used.
+     *
+     * @param frame Frame returned by add().
+     * @param accepted False when the encoder rejected or dropped the frame during submission.
+     * @param first_frame_timeout Longest wait for the first frame of the session.
+     * @return False when this or an earlier frame failed.
+     */
+    bool submitted(const pending_frame_t *frame, bool accepted, std::chrono::milliseconds first_frame_timeout);
+
+    /**
+     * @brief Handle the encoder's output callback for one frame.
+     *
+     * The output is read and handed to the frame's sink only while the session is healthy and the
+     * frame is the oldest one pending. Sinks run under the tracker's lock, so packets reach them in
+     * the order the callbacks run.
+     *
+     * @param source_frame_refcon Source frame refcon the frame was submitted with.
+     * @param read_output Reads the encoded output.
+     */
+    void complete(const void *source_frame_refcon, const read_output_fn_t &read_output);
+
+    /**
+     * @brief Drop all further output; called before the session is torn down.
+     */
+    void discard();
+
+  private:
+    /**
+     * @brief Remove a frame from the pending list. Callers hold the lock.
+     *
+     * @param source_frame_refcon Source frame refcon the frame was submitted with.
+     * @param was_oldest Set to whether the frame was the oldest one pending.
+     * @return The frame, or null when it is no longer pending.
+     */
+    std::unique_ptr<pending_frame_t> take(const void *source_frame_refcon, bool &was_oldest);
+
+    std::size_t max_frames_in_flight;  ///< Most frames submitted and not yet returned by the encoder.
+    std::mutex mutex;  ///< Guards the state below.
+    std::condition_variable cv;  ///< Signaled when a frame leaves the pending list or the state changes.
+    std::deque<std::unique_ptr<pending_frame_t>> pending;  ///< Submitted frames, oldest first.
+    bool failed = false;  ///< Whether a frame failed; later submissions and outputs are refused.
+    bool discarding = false;  ///< Whether the session is being torn down; outputs are dropped.
+    bool delivered_any = false;  ///< Whether a frame has reached its sink.
+    bool need_idr = false;  ///< Whether the next submission must be an IDR frame.
+  };
 }  // namespace platf::vt
