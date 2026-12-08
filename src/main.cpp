@@ -88,10 +88,12 @@ void on_signal(int sig, FN &&fn) {
 void force_display_device_deinit(const std::function<void()> &deinit_display_device) {
   std::promise<void> restored;
   auto done = restored.get_future();
-  std::thread([deinit_display_device, restored = std::move(restored)]() mutable {
+  // Detached, not joined: joining would make the forced shutdown wait on a restore that hangs.
+  std::thread restore([deinit_display_device, restored = std::move(restored)]() mutable {  // NOSONAR(cpp:S6168): see above
     deinit_display_device();
     restored.set_value();
-  }).detach();
+  });
+  restore.detach();  // NOSONAR(cpp:S5962): see above
   if (done.wait_for(5s) != std::future_status::ready) {
     BOOST_LOG(error) << "Restoring the display configuration didn't finish in 5 seconds"sv;
   }
