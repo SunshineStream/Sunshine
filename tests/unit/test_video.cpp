@@ -68,6 +68,18 @@ TEST(VideoEncoderProbingTest, AllowsProbingWithAnActiveDevice) {
   EXPECT_TRUE(video::allow_encoder_probing(devices));
 }
 
+TEST(VideoDisplaySelectionTest, VirtualDisplayIsSelectableBeforeItIsListed) {
+  std::vector<std::string> names {"1", "2"};
+  video::include_virtual_display(names, std::string {"240"});
+  EXPECT_EQ(names, (std::vector<std::string> {"1", "2", "240"})) << "not left to fall back to display 1";
+
+  video::include_virtual_display(names, std::string {"240"});
+  EXPECT_EQ(names.size(), 3u) << "listed once";
+
+  video::include_virtual_display(names, std::nullopt);
+  EXPECT_EQ(names.size(), 3u);
+}
+
 TEST(VideoEncoderProbingTest, InactiveDevicesBlockProbingOnlyOnWindows) {
   // A sleeping display enumerates without additional info, i.e. as inactive.
   const std::vector<display_device::EnumeratedDevice> devices(2);

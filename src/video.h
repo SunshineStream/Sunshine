@@ -10,6 +10,7 @@
 #include <functional>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -101,6 +102,15 @@ namespace video {
    * @return True if there should be no issues with the probing, false if it must be prevented.
    */
   bool allow_encoder_probing(const std::vector<display_device::EnumeratedDevice> &devices);
+
+  /**
+   * @brief Make sure capture can select the virtual display, never another display in its place.
+   * @details The OS can list a new display late. Without it in the list, capture would start at the first display,
+   *          which shows the client a desktop it didn't ask for.
+   * @param display_names Display names from enumeration; the virtual display is added if missing.
+   * @param virtual_display The virtual display's name, or nothing when there is no virtual display.
+   */
+  void include_virtual_display(std::vector<std::string> &display_names, const std::optional<std::string> &virtual_display);
 
   /**
    * @brief Map an FFmpeg hardware device type to Sunshine's memory type.

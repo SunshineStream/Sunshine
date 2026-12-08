@@ -98,7 +98,8 @@ namespace display_device {
    *
    * Call before configure_display() and before probing encoders: while the virtual display is up, it is the
    * display Sunshine captures (map_output_name() returns it), and display device configuration is skipped.
-   * revert_configuration() removes it. On platforms without a libvirtualdisplay backend, this does nothing.
+   * revert_configuration() removes it. When the configuration asks for a virtual display and the platform has no
+   * backend, or the backend isn't available, this fails rather than let the stream show a physical display.
    *
    * Sunshine holds one DisplayLease. A launch or resume at the mode already up keeps the display; at another mode,
    * the lease's change_mode replaces it. A failed mode change can leave the lease without a display; the next launch or resume creates it again.

@@ -1120,14 +1120,15 @@ namespace display_device {
     }
 
     std::lock_guard lock {VD_DATA.mutex};
+    // Streaming the configured display instead would show the client a desktop it didn't ask for.
     auto *const backend {display_backend_unlocked()};
     if (!backend) {
-      BOOST_LOG(warning) << "Virtual displays aren't supported on this platform; streaming the configured display.";
-      return std::nullopt;
+      BOOST_LOG(error) << "Virtual displays aren't supported on this platform";
+      return "Can't start the stream: virtual displays aren't supported on this host. Turn off Virtual Display in Sunshine's settings to stream a physical display.";
     }
     if (const auto capabilities {backend->capabilities()}; !capabilities.available()) {
-      BOOST_LOG(warning) << "Virtual displays aren't available (" << capabilities.detail << "); streaming the configured display.";
-      return std::nullopt;
+      BOOST_LOG(error) << "Virtual displays aren't available: " << capabilities.detail;
+      return "Can't start the stream: virtual displays aren't available on this host (" + capabilities.detail + "). Turn off Virtual Display in Sunshine's settings to stream a physical display.";
     }
 
     const vdd::DisplayMode mode {

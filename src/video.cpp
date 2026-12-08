@@ -1728,6 +1728,12 @@ namespace video {
     }
   }
 
+  void include_virtual_display(std::vector<std::string> &display_names, const std::optional<std::string> &virtual_display) {
+    if (virtual_display && std::ranges::find(display_names, *virtual_display) == display_names.end()) {
+      display_names.emplace_back(*virtual_display);
+    }
+  }
+
   /**
    * @brief Update the list of display names before or during a stream.
    * @details This will attempt to keep `current_display_index` pointing at the same display.
@@ -1757,6 +1763,7 @@ namespace video {
     } else if (display_names.empty()) {
       display_names.emplace_back(output_name);
     }
+    include_virtual_display(display_names, display_device::virtual_display_name());
 
     // We now have a new display name list, so reset the index back to 0
     current_display_index = 0;
@@ -1819,6 +1826,12 @@ namespace video {
     }
     capture_ctxs.emplace_back(std::move(*initial_capture_ctx));
     const auto &encoder = *capture_ctxs.front().encoder_p;
+
+    if (display_device::virtual_display_lost()) {
+      // Another display would show the client a screen it didn't ask for.
+      BOOST_LOG(error) << "The virtual display went away; not starting capture"sv;
+      return;
+    }
 
     // Get all the monitor names now, rather than at boot, to
     // get the most up-to-date list available monitors

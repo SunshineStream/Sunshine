@@ -205,21 +205,31 @@ TEST_F(VirtualDisplayTest, RemovalPendingIsPassedThrough) {
   EXPECT_FALSE(display_device::virtual_display_removal_pending());
 }
 
-TEST_F(VirtualDisplayTest, UnavailableBackendStreamsConfiguredDisplay) {
+TEST_F(VirtualDisplayTest, UnavailableBackendIsReportedToClient) {
   auto capabilities {vdd::FakeDisplayBackend::macos_like()};
   capabilities.availability = vdd::BackendStatus::Unsupported;
   capabilities.detail = "too old";
   display_device::test_install_display_backend(vdd::FakeDisplayBackend::create(capabilities));
-  EXPECT_FALSE(display_device::prepare_virtual_display(video_config, session).has_value());
+  const auto error {display_device::prepare_virtual_display(video_config, session)};
+  ASSERT_TRUE(error.has_value()) << "not the configured display instead";
+  EXPECT_NE(error->find("aren't available on this host (too old)"), std::string::npos) << *error;
   EXPECT_FALSE(display_device::virtual_display_name().has_value());
 }
 
-TEST_F(VirtualDisplayTest, UnsupportedPlatformStreamsConfiguredDisplay) {
+TEST_F(VirtualDisplayTest, UnsupportedPlatformIsReportedToClient) {
   display_device::test_install_display_backend(nullptr);
-  EXPECT_FALSE(display_device::prepare_virtual_display(video_config, session).has_value());
+  const auto error {display_device::prepare_virtual_display(video_config, session)};
+  ASSERT_TRUE(error.has_value()) << "not the configured display instead";
+  EXPECT_NE(error->find("aren't supported on this host"), std::string::npos) << *error;
   EXPECT_FALSE(display_device::virtual_display_name().has_value());
   EXPECT_FALSE(display_device::virtual_display_removal_pending());
   EXPECT_EQ(display_device::map_output_name("7"), "7");
+}
+
+TEST_F(VirtualDisplayTest, UnsupportedPlatformWithoutVirtualDisplayStreamsConfiguredDisplay) {
+  display_device::test_install_display_backend(nullptr);
+  video_config.virtual_display = false;
+  EXPECT_FALSE(display_device::prepare_virtual_display(video_config, session).has_value());
 }
 
 namespace {
