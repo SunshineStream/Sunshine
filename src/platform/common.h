@@ -6,6 +6,7 @@
 
 // standard includes
 #include <bitset>
+#include <cstddef>
 #include <filesystem>
 #include <functional>
 #include <mutex>
@@ -468,14 +469,17 @@ namespace platf {
   };
 
   /**
-   * @brief Decode a controller arrival while preserving the legacy family for fallback.
+   * @brief Decode the model and legacy fallback family from the packed arrival byte.
    * @param type Arrival type byte, with a model in the high nibble when negotiated.
    * @param capabilities Reported controller capabilities in host byte order.
    * @param buttons Supported buttons in host byte order.
    * @return Controller metadata with family and model separated.
    */
   constexpr gamepad_arrival_t decode_gamepad_arrival(std::uint8_t type, std::uint16_t capabilities, std::uint32_t buttons) {
-    return {static_cast<std::uint8_t>(type & 0x0F), capabilities, buttons, static_cast<gamepad_model_t>(type >> 4)};
+    const std::byte encoded_type {type};
+    const auto family = std::to_integer<std::uint8_t>(encoded_type & std::byte {0x0F});
+    const auto model = static_cast<gamepad_model_t>(std::to_integer<std::uint8_t>(encoded_type >> 4));
+    return {family, capabilities, buttons, model};
   }
 
   /**
