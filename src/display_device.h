@@ -101,6 +101,9 @@ namespace display_device {
    * revert_configuration() removes it. When the configuration asks for a virtual display and the platform has no
    * backend, or the backend isn't available, this fails rather than let the stream show a physical display.
    *
+   * Waits for the display for at most 15 seconds. After that it fails, and a display that comes up later is
+   * released; until then, later calls fail with a message to try again.
+   *
    * Sunshine holds one DisplayLease. A launch or resume at the mode already up keeps the display; at another mode,
    * the lease's change_mode replaces it. A failed mode change can leave the lease without a display; the next launch or resume creates it again.
    *
@@ -268,6 +271,17 @@ namespace display_device {
    *        nullptr acts as a platform without a backend.
    */
   void test_install_display_backend(std::shared_ptr<virtual_display::driver::DisplayBackend> backend);
+
+  /**
+   * @brief Change how long a launch or resume waits for the virtual display. test_install_display_backend() resets it.
+   * @param timeout The deadline.
+   */
+  void test_set_virtual_display_setup_timeout(std::chrono::milliseconds timeout);
+
+  /**
+   * @brief Wait until no acquire or change_mode is running for a launch or resume that gave up on it.
+   */
+  void test_wait_for_virtual_display_setup();
 
   /**
    * @brief Create in-memory persistence that records whether settings are still stored.

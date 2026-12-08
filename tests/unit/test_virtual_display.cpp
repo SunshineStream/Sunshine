@@ -7,8 +7,11 @@
 #include "../tests_common.h"
 
 // standard includes
+#include <chrono>
+#include <condition_variable>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 
@@ -323,4 +326,179 @@ TEST_F(VirtualDisplayTest, FailedReplacementThatLostTheDisplayReleasesTheLease) 
   ASSERT_TRUE(prepared.error.has_value());
   EXPECT_TRUE(prepared.changed_virtual_display) << "the old display is gone";
   EXPECT_FALSE(display_device::virtual_display_lost()) << "the lease was released, not left holding nothing";
+}
+
+namespace {
+  using namespace std::chrono_literals;
+
+  /**
+   * @brief Holds calls that create or change a display until the test lets them through.
+   */
+  class gate_t {
+  public:
+    /**
+     * @brief Wait while the gate is closed.
+     */
+    void pass() {
+      std::unique_lock lock {mutex_};
+      cv_.wait(lock, [this]() {
+        return open_;
+      });
+    }
+
+    /**
+     * @brief Close or open the gate.
+     * @param open Whether calls go through.
+     */
+    void set_open(const bool open) {
+      {
+        std::lock_guard lock {mutex_};
+        open_ = open;
+      }
+      cv_.notify_all();
+    }
+
+  private:
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    bool open_ {true};
+  };
+
+  /**
+   * @brief A lease whose change_mode waits at a gate.
+   */
+  class gated_lease_t: public vdd::DisplayLease {
+  public:
+    gated_lease_t(std::unique_ptr<vdd::DisplayLease> inner, std::shared_ptr<gate_t> gate):
+        inner_ {std::move(inner)},
+        gate_ {std::move(gate)} {
+    }
+
+    [[nodiscard]] vdd::TemporaryDisplay display() const override {
+      return inner_->display();
+    }
+
+    [[nodiscard]] vdd::OperationResult change_mode(const vdd::DisplayMode &mode) override {
+      gate_->pass();
+      return inner_->change_mode(mode);
+    }
+
+    void release() override {
+      inner_->release();
+    }
+
+  private:
+    std::unique_ptr<vdd::DisplayLease> inner_;
+    std::shared_ptr<gate_t> gate_;
+  };
+
+  /**
+   * @brief A backend whose acquire and change_mode wait at a gate, like a display that's slow to come up.
+   */
+  class gated_backend_t: public vdd::DisplayBackend {
+  public:
+    gated_backend_t(std::shared_ptr<vdd::DisplayBackend> inner, std::shared_ptr<gate_t> gate):
+        inner_ {std::move(inner)},
+        gate_ {std::move(gate)} {
+    }
+
+    [[nodiscard]] vdd::BackendCapabilities capabilities() const override {
+      return inner_->capabilities();
+    }
+
+    [[nodiscard]] vdd::AcquireResult acquire(const vdd::TemporaryDisplayRequest &request) override {
+      gate_->pass();
+      auto result {inner_->acquire(request)};
+      if (result.lease) {
+        result.lease = std::make_unique<gated_lease_t>(std::move(result.lease), gate_);
+      }
+      return result;
+    }
+
+    [[nodiscard]] bool is_removal_pending() const override {
+      return inner_->is_removal_pending();
+    }
+
+  private:
+    std::shared_ptr<vdd::DisplayBackend> inner_;
+    std::shared_ptr<gate_t> gate_;
+  };
+
+  /**
+   * @brief Virtual display tests with a display that can be made slow to come up.
+   */
+  class SlowVirtualDisplayTest: public VirtualDisplayTest {
+  protected:
+    void SetUp() override {
+      VirtualDisplayTest::SetUp();
+      display_device::test_install_display_backend(std::make_shared<gated_backend_t>(backend, gate));
+      display_device::test_set_virtual_display_setup_timeout(50ms);
+    }
+
+    void TearDown() override {
+      gate->set_open(true);
+      display_device::test_wait_for_virtual_display_setup();
+      VirtualDisplayTest::TearDown();
+    }
+
+    std::shared_ptr<gate_t> gate {std::make_shared<gate_t>()};
+  };
+}  // namespace
+
+TEST_F(SlowVirtualDisplayTest, SlowDisplayTimesOutAndIsReleasedWhenItComesUp) {
+  gate->set_open(false);
+  const auto error {display_device::prepare_virtual_display(video_config, session)};
+  ASSERT_TRUE(error.has_value());
+  EXPECT_NE(error->find("took too long"), std::string::npos) << *error;
+
+  const auto retry {display_device::prepare_virtual_display(video_config, session)};
+  ASSERT_TRUE(retry.has_value());
+  EXPECT_NE(retry->find("still being set up"), std::string::npos) << *retry;
+
+  gate->set_open(true);
+  display_device::test_wait_for_virtual_display_setup();
+  EXPECT_EQ(host()->live_display_count(), 0u) << "released when it came up, since nobody was waiting";
+  EXPECT_FALSE(display_device::virtual_display_name().has_value());
+
+  EXPECT_FALSE(display_device::prepare_virtual_display(video_config, session).has_value()) << "the next attempt";
+  EXPECT_EQ(host()->live_display_count(), 1u);
+}
+
+TEST_F(SlowVirtualDisplayTest, SlowReplacementTimesOutAndIsReleasedWhenItComesUp) {
+  ASSERT_FALSE(display_device::prepare_virtual_display(video_config, session).has_value());
+  gate->set_open(false);
+  session.width = 1280;
+  session.height = 720;
+  const auto error {display_device::prepare_virtual_display(video_config, session)};
+  ASSERT_TRUE(error.has_value());
+  EXPECT_NE(error->find("took too long"), std::string::npos) << *error;
+
+  gate->set_open(true);
+  display_device::test_wait_for_virtual_display_setup();
+  EXPECT_EQ(host()->live_display_count(), 0u) << "the replacement isn't left up at a mode nobody streams";
+  EXPECT_FALSE(display_device::virtual_display_name().has_value());
+  EXPECT_FALSE(display_device::virtual_display_lost()) << "the lease was released, not left holding nothing";
+}
+
+TEST_F(SlowVirtualDisplayTest, SlowRefusalLeavesTheDisplayInPlace) {
+  ASSERT_FALSE(display_device::prepare_virtual_display(video_config, session).has_value());
+  const auto name {display_device::virtual_display_name()};
+  gate->set_open(false);
+  host()->set_unavailable(vdd::UnavailableReason::SessionLocked);
+  session.width = 1280;
+  session.height = 720;
+  ASSERT_TRUE(display_device::prepare_virtual_display(video_config, session).has_value());
+
+  gate->set_open(true);
+  display_device::test_wait_for_virtual_display_setup();
+  EXPECT_EQ(display_device::virtual_display_name(), name) << "the refused change left the display as it was";
+  EXPECT_EQ(host()->live_display_count(), 1u);
+}
+
+TEST_F(SlowVirtualDisplayTest, DisplayInTimeIsKept) {
+  const auto prepared {display_device::prepare_stream_display(video_config, session, [] {
+    return 0;
+  })};
+  EXPECT_FALSE(prepared.error.has_value());
+  EXPECT_TRUE(display_device::virtual_display_name().has_value());
 }

@@ -8,11 +8,16 @@
 // standard includes
 #include <algorithm>
 #include <cctype>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <mutex>
 #include <optional>
 #include <regex>
+#include <string>
 #include <string_view>
+#include <thread>
+#include <tuple>
 #include <vector>
 
 // lib includes
@@ -134,6 +139,24 @@ namespace display_device {
     constexpr std::uint64_t VIRTUAL_DISPLAY_ID {0x53554E31};
 
     /**
+     * @brief How long a launch or resume waits for the virtual display to come up before it gives up. Creating it
+     *        normally takes a few seconds.
+     */
+    constexpr std::chrono::milliseconds VIRTUAL_DISPLAY_SETUP_TIMEOUT {15'000};
+
+    /**
+     * @brief An acquire or change_mode running on its own thread, so a launch or resume can stop waiting for it.
+     */
+    struct virtual_display_setup_t {
+      bool done {false};  ///< The call returned.
+      bool abandoned {false};  ///< The launch or resume stopped waiting, so what the call made is given back.
+      vdd::BackendStatus status {vdd::BackendStatus::Failed};  ///< What the call returned.
+      vdd::UnavailableReason reason {vdd::UnavailableReason::None};  ///< Why, for TemporarilyUnavailable.
+      std::string detail {};  ///< Why it failed, for the log.
+      std::shared_ptr<vdd::DisplayLease> acquired {};  ///< The lease an acquire returned, for the waiting caller.
+    };
+
+    /**
      * @brief A global for the virtual display. Separate from DD_DATA, since a display can take seconds to create and
      *        the capture path checks for it.
      */
@@ -141,7 +164,10 @@ namespace display_device {
       std::mutex mutex {};
       std::shared_ptr<vdd::DisplayBackend> backend {};  ///< The platform's backend; nullptr where there is none.
       bool made {false};  ///< Whether getting the backend was tried.
-      std::unique_ptr<vdd::DisplayLease> lease {};  ///< Sunshine's display, while it holds one.
+      std::shared_ptr<vdd::DisplayLease> lease {};  ///< Sunshine's display, while it holds one. Shared with a setup in progress.
+      std::shared_ptr<virtual_display_setup_t> setup {};  ///< The acquire or change_mode in progress, if any.
+      std::condition_variable setup_done {};  ///< Notified when a setup returns.
+      std::chrono::milliseconds setup_timeout {VIRTUAL_DISPLAY_SETUP_TIMEOUT};  ///< How long a launch or resume waits for the display.
     } VD_DATA;
 
     /**
@@ -1119,7 +1145,7 @@ namespace display_device {
       return std::nullopt;
     }
 
-    std::lock_guard lock {VD_DATA.mutex};
+    std::unique_lock lock {VD_DATA.mutex};
     // Streaming the configured display instead would show the client a desktop it didn't ask for.
     auto *const backend {display_backend_unlocked()};
     if (!backend) {
@@ -1131,30 +1157,83 @@ namespace display_device {
       return "Can't start the stream: virtual displays aren't available on this host (" + capabilities.detail + "). Turn off Virtual Display in Sunshine's settings to stream a physical display.";
     }
 
+    if (VD_DATA.setup) {
+      // An earlier launch or resume stopped waiting for its display, which is still on its way.
+      BOOST_LOG(warning) << "The previous virtual display setup is still running";
+      return "Can't start the stream: the virtual display is still being set up. Try again in a few seconds.";
+    }
+
     const vdd::DisplayMode mode {
       static_cast<std::uint32_t>(std::max(session.width, 0)),
       static_cast<std::uint32_t>(std::max(session.height, 0)),
       static_cast<std::uint32_t>(std::max(session.fps, 0)) * 1000,
     };
-    vdd::BackendStatus status {};
-    vdd::UnavailableReason reason {};
-    std::string detail;
-    if (VD_DATA.lease) {
-      // The same mode keeps the display; another replaces it. A display a failed change lost is created again.
-      const auto result {VD_DATA.lease->change_mode(mode)};
-      std::tie(status, reason, detail) = std::tie(result.status, result.reason, result.detail);
-    } else {
-      auto result {backend->acquire({.display_id = VIRTUAL_DISPLAY_ID, .mode = mode, .display_name = "Sunshine", .physical_size = {}, .hdr_max_luminance_nits = 0})};
-      std::tie(status, reason, detail) = std::tie(result.status, result.reason, result.detail);
-      VD_DATA.lease = std::move(result.lease);
+
+    // The call runs on its own thread, so this one can stop waiting at the deadline. Neither is the main thread,
+    // whose event loop the macOS backend needs while it creates the display.
+    auto setup {std::make_shared<virtual_display_setup_t>()};
+    VD_DATA.setup = setup;
+    std::thread([setup, backend = VD_DATA.backend, lease = VD_DATA.lease, mode]() mutable {
+      vdd::OperationResult result;
+      std::shared_ptr<vdd::DisplayLease> acquired;
+      if (lease) {
+        // The same mode keeps the display; another replaces it. A display a failed change lost is created again.
+        result = lease->change_mode(mode);
+      } else {
+        auto acquire_result {backend->acquire({.display_id = VIRTUAL_DISPLAY_ID, .mode = mode, .display_name = "Sunshine", .physical_size = {}, .hdr_max_luminance_nits = 0})};
+        result = {.status = acquire_result.status, .reason = acquire_result.reason, .detail = std::move(acquire_result.detail)};
+        acquired = std::move(acquire_result.lease);
+      }
+      // Gone after the call: it replaced the display, or a failed change lost it.
+      const bool changed {result.ok() || (lease && lease->display().target.name.empty())};
+
+      std::shared_ptr<vdd::DisplayLease> late;
+      {
+        std::lock_guard lock {VD_DATA.mutex};
+        setup->done = true;
+        if (!setup->abandoned) {
+          std::tie(setup->status, setup->reason, setup->detail) = std::tie(result.status, result.reason, result.detail);
+          setup->acquired = std::move(acquired);
+          VD_DATA.setup.reset();
+          VD_DATA.setup_done.notify_all();
+          return;
+        }
+        // Nobody is waiting for it any more, so give back what it made instead of leaving it up.
+        late = std::move(acquired);
+        if (lease && changed && VD_DATA.lease == lease) {
+          late = std::exchange(VD_DATA.lease, nullptr);
+        }
+      }
+
+      // Dropping the last references outside the lock releases a display that came up late. Until then, later
+      // launches and resumes are told to try again, since the display still holds its id.
+      if (late) {
+        BOOST_LOG(info) << "Releasing a virtual display that came up after its launch or resume gave up";
+      }
+      late.reset();
+      lease.reset();
+      std::lock_guard lock {VD_DATA.mutex};
+      VD_DATA.setup.reset();
+      VD_DATA.setup_done.notify_all();
+    }).detach();
+
+    if (!VD_DATA.setup_done.wait_for(lock, VD_DATA.setup_timeout, [&setup]() {
+          return setup->done;
+        })) {
+      setup->abandoned = true;
+      BOOST_LOG(error) << "The virtual display didn't come up at " << vdd::describe(mode) << " within " << VD_DATA.setup_timeout.count() << " ms";
+      return "Can't start the stream: the virtual display took too long to come up. Try again.";
     }
 
-    if (status == vdd::BackendStatus::Success) {
+    if (setup->acquired) {
+      VD_DATA.lease = std::move(setup->acquired);
+    }
+    if (setup->status == vdd::BackendStatus::Success) {
       log_virtual_display(*VD_DATA.lease);
       return std::nullopt;
     }
-    BOOST_LOG(warning) << "Virtual display not ready at " << vdd::describe(mode) << ": " << detail;
-    return virtual_display_message(status, reason, session);
+    BOOST_LOG(warning) << "Virtual display not ready at " << vdd::describe(mode) << ": " << setup->detail;
+    return virtual_display_message(setup->status, setup->reason, session);
   }
 
   namespace {
@@ -1355,6 +1434,19 @@ namespace display_device {
     VD_DATA.lease.reset();
     VD_DATA.backend = std::move(backend);
     VD_DATA.made = true;
+    VD_DATA.setup_timeout = VIRTUAL_DISPLAY_SETUP_TIMEOUT;
+  }
+
+  void test_set_virtual_display_setup_timeout(const std::chrono::milliseconds timeout) {
+    std::lock_guard lock {VD_DATA.mutex};
+    VD_DATA.setup_timeout = timeout;
+  }
+
+  void test_wait_for_virtual_display_setup() {
+    std::unique_lock lock {VD_DATA.mutex};
+    VD_DATA.setup_done.wait(lock, []() {
+      return !VD_DATA.setup;
+    });
   }
 
   void test_install_settings_manager(std::unique_ptr<SettingsManagerInterface> manager, const std::shared_ptr<SettingsPersistenceInterface> &persistence) {
