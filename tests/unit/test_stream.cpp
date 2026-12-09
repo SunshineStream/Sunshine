@@ -30,6 +30,7 @@ namespace stream {
   std::optional<std::pair<std::uint16_t, std::string_view>> parse_control_packet(const ENetPacket &packet);
   bool test_receive_ping_endpoints(bool session_id_pings);
   std::optional<std::pair<std::uint32_t, std::uint32_t>> test_accepted_peer_timeout();
+  int test_recv_ping(bool send_ping, std::chrono::milliseconds timeout, std::optional<std::chrono::milliseconds> stop_after, std::chrono::milliseconds &elapsed);
 
   namespace fec {
     /**
@@ -111,6 +112,29 @@ TEST(StreamControlTests, ConfiguresPeerTimeoutOnConnect) {
     EXPECT_EQ(timeout->first, minimum);
     EXPECT_EQ(timeout->second, maximum);
   }
+}
+
+TEST(StreamPingTests, InitialPingWaitEndsWhenTheSessionStops) {
+  using namespace std::chrono_literals;
+  std::chrono::milliseconds elapsed {};
+  EXPECT_EQ(stream::test_recv_ping(false, 5s, 50ms, elapsed), -1);
+  // session::join() treats 10 seconds as a hang, so the wait must end well before the timeout.
+  EXPECT_LT(elapsed, 1s);
+}
+
+TEST(StreamPingTests, InitialPingIsReceived) {
+  using namespace std::chrono_literals;
+  std::chrono::milliseconds elapsed {};
+  EXPECT_EQ(stream::test_recv_ping(true, 5s, std::nullopt, elapsed), 0);
+  EXPECT_LT(elapsed, 1s);
+}
+
+TEST(StreamPingTests, InitialPingTimesOut) {
+  using namespace std::chrono_literals;
+  std::chrono::milliseconds elapsed {};
+  EXPECT_EQ(stream::test_recv_ping(false, 300ms, std::nullopt, elapsed), -1);
+  EXPECT_GE(elapsed, 300ms);
+  EXPECT_LT(elapsed, 2s);
 }
 
 TEST(ConcatAndInsertTests, ConcatNoInsertionTest) {
