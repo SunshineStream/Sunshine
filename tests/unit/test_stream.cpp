@@ -8,6 +8,7 @@
 
 // standard includes
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -26,6 +27,7 @@ namespace stream {
   std::vector<uint8_t> concat_and_insert(uint64_t insert_size, uint64_t slice_size, const std::string_view &data1, const std::string_view &data2);
   std::optional<std::pair<std::uint16_t, std::string_view>> parse_control_packet(const ENetPacket &packet);
   bool test_receive_ping_endpoints(bool session_id_pings);
+  int test_recv_ping(bool send_ping, std::chrono::milliseconds timeout, std::optional<std::chrono::milliseconds> stop_after, std::chrono::milliseconds &elapsed);
 
   namespace fec {
     /**
@@ -75,6 +77,29 @@ TEST(StreamPingTests, KeepsSessionIdAudioAndVideoSenderEndpointsSeparate) {
   for (int attempt = 0; attempt < 20; ++attempt) {
     ASSERT_TRUE(stream::test_receive_ping_endpoints(true)) << "Attempt " << attempt;
   }
+}
+
+TEST(StreamPingTests, InitialPingWaitEndsWhenTheSessionStops) {
+  using namespace std::chrono_literals;
+  std::chrono::milliseconds elapsed {};
+  EXPECT_EQ(stream::test_recv_ping(false, 5s, 50ms, elapsed), -1);
+  // session::join() treats 10 seconds as a hang, so the wait must end well before the timeout.
+  EXPECT_LT(elapsed, 1s);
+}
+
+TEST(StreamPingTests, InitialPingIsReceived) {
+  using namespace std::chrono_literals;
+  std::chrono::milliseconds elapsed {};
+  EXPECT_EQ(stream::test_recv_ping(true, 5s, std::nullopt, elapsed), 0);
+  EXPECT_LT(elapsed, 1s);
+}
+
+TEST(StreamPingTests, InitialPingTimesOut) {
+  using namespace std::chrono_literals;
+  std::chrono::milliseconds elapsed {};
+  EXPECT_EQ(stream::test_recv_ping(false, 300ms, std::nullopt, elapsed), -1);
+  EXPECT_GE(elapsed, 300ms);
+  EXPECT_LT(elapsed, 2s);
 }
 
 TEST(ConcatAndInsertTests, ConcatNoInsertionTest) {
