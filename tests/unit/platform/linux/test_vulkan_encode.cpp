@@ -361,13 +361,17 @@ TEST(VulkanEncodeDeviceTest, ClearsMinimumBitrateOnlyForVbr) {
  * driver function and crashed Sunshine during encoder probing.
  */
 TEST(VulkanEncodeDeviceTest, SkipsQualityQueryWithoutVideoEncodeSupport) {
+  constexpr std::array<const char *, 1> unrelated_extensions {VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME};
   for (const auto &codec : quality_codecs) {
-    quality_context_t context {codec, 2};
-    context.vulkan.enabled_dev_extensions = nullptr;
-    context.vulkan.nb_enabled_dev_extensions = 0;
-    EXPECT_EQ(context.initialize(), std::nullopt);
-    EXPECT_EQ(context.driver.capability_calls, 0);
-    EXPECT_TRUE(context.driver.queried_levels.empty());
+    for (bool has_extensions : {false, true}) {
+      SCOPED_TRACE(has_extensions);
+      quality_context_t context {codec, 2};
+      context.vulkan.enabled_dev_extensions = has_extensions ? unrelated_extensions.data() : nullptr;
+      context.vulkan.nb_enabled_dev_extensions = has_extensions ? static_cast<int>(unrelated_extensions.size()) : 0;
+      EXPECT_EQ(context.initialize(), std::nullopt);
+      EXPECT_EQ(context.driver.capability_calls, 0);
+      EXPECT_TRUE(context.driver.queried_levels.empty());
+    }
   }
 }
 #endif  // SUNSHINE_BUILD_VULKAN
