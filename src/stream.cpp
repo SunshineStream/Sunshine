@@ -2353,6 +2353,10 @@ namespace stream {
       session.control.expected_peer_address = addr_string;
       BOOST_LOG(debug) << "Expecting incoming session connections from "sv << addr_string;
 
+      // Set the deadline before the control thread can see the session: an unset deadline is already past, and the
+      // control thread would stop the session as timed out.
+      session.pingTimeout = std::chrono::steady_clock::now() + config::stream.ping_timeout;
+
       // Insert this session into the session list
       {
         auto lg = session.broadcast_ref->control_server._sessions.lock();
@@ -2365,8 +2369,6 @@ namespace stream {
 
       session.audio.peer.address(addr);
       session.audio.peer.port(0);
-
-      session.pingTimeout = std::chrono::steady_clock::now() + config::stream.ping_timeout;
 
       session.audioThread = std::jthread {audioThread, &session};
       session.videoThread = std::jthread {videoThread, &session};
