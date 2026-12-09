@@ -91,7 +91,7 @@ namespace {
      * @param cursor Unused cursor state.
      * @return Successful capture shutdown.
      */
-    platf::capture_e capture(const push_captured_image_cb_t &push, const pull_free_image_cb_t &pull, bool *cursor) override {
+    platf::capture_e capture(const push_captured_image_cb_t &push, const pull_free_image_cb_t &pull, const std::atomic<bool> *cursor) override {
       return platf::capture_e::ok;
     }
 
