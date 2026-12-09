@@ -19,8 +19,8 @@ namespace platf::kms {
   struct plane_state_t {
     std::uint32_t fb_id;  ///< Framebuffer scanned out by the captured plane.
     std::uint32_t cursor_fb_id;  ///< Framebuffer scanned out by the cursor plane, or 0.
-    std::uint64_t cursor_x;  ///< CRTC_X property of the cursor plane.
-    std::uint64_t cursor_y;  ///< CRTC_Y property of the cursor plane.
+    std::uint64_t cursor_x {};  ///< CRTC_X property of the cursor plane.
+    std::uint64_t cursor_y {};  ///< CRTC_Y property of the cursor plane.
 
     /**
      * @brief Compare two plane states.
