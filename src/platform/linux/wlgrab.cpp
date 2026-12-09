@@ -494,9 +494,20 @@ namespace wl {
         }
       } while (dmabuf.status == dmabuf_t::WAITING);
 
-      if (dmabuf.status == dmabuf_t::REINIT) {
+      // Geometry and frame time belong to the screencopy answer, not to the
+      // copy. A new size or rotation is seen even if the copy then times out,
+      // and the time is taken before the wait, so a slow copy cannot make a
+      // fresh compositor timestamp look stale. Only a frame that is used is
+      // charged to the damage budget.
+      const auto *current_frame = dmabuf.current_frame;
+      if (
+        dmabuf.status == dmabuf_t::REINIT ||
+        capture_needs_reinit(current_frame->sd.width, current_frame->sd.height, width, height, monitor->viewport.transform, transform)
+      ) {
         return platf::capture_e::reinit;
       }
+
+      const auto frame_time = damage_frame_time(current_frame->frame_timestamp, std::chrono::steady_clock::now(), delay);
 
 #if defined(__linux__)
       if (!dmabuf.finish_acquire(to)) {
@@ -504,14 +515,7 @@ namespace wl {
       }
 #endif
 
-      auto current_frame = dmabuf.current_frame;
-
-      auto frame_time = damage_frame_time(current_frame->frame_timestamp, std::chrono::steady_clock::now(), delay);
       next_request = next_damage_request(next_request, frame_time, delay);
-
-      if (capture_needs_reinit(current_frame->sd.width, current_frame->sd.height, width, height, monitor->viewport.transform, transform)) {
-        return platf::capture_e::reinit;
-      }
 
       return platf::capture_e::ok;
     }

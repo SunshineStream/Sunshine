@@ -21,9 +21,10 @@
   #include <string>
   #include <string_view>
   #include <system_error>
+  #include <thread>
   #include <vector>
 
-  // system includes
+  // lib includes
   #include <drm_fourcc.h>
   #include <fcntl.h>
   #include <unistd.h>
@@ -165,6 +166,42 @@ TEST(WaylandFenceTest, SignalledFenceAfterDeadlineIsDropped) {
   ASSERT_GE(fd, 0);
 
   EXPECT_EQ(wl::wait_acquire(fd, std::chrono::steady_clock::now()), wl::fence_wait_e::timeout);
+}
+
+TEST(WaylandFenceTest, PollReadinessDeliveredAfterDeadlineIsDropped) {
+  using namespace std::chrono_literals;
+  static thread_local bool polled;
+  polled = false;
+  // Report the plane readable only once the whole timeout has passed.
+  auto poll_after_deadline = [](pollfd *fd, nfds_t, const timespec *timeout, const sigset_t *) {
+    polled = true;
+    std::this_thread::sleep_for(std::chrono::seconds(timeout->tv_sec) + std::chrono::nanoseconds(timeout->tv_nsec));
+    fd->revents = POLLIN;
+    return 1;
+  };
+
+  EXPECT_EQ(wl::wait_acquire(0, std::chrono::steady_clock::now() + 100ms, poll_after_deadline), wl::fence_wait_e::timeout);
+  EXPECT_TRUE(polled);
+}
+
+TEST(WaylandFenceTest, ShmFrameSkipsFenceWait) {
+  using enum wl::screencopy_request_e;
+  wl::dmabuf_t capture;
+  auto &frame = *capture.current_frame;
+  frame.is_shm = true;
+  frame.frame_timestamp = std::chrono::steady_clock::now();
+  frame.shm_data = {1, 2, 3, 4};
+
+  auto unexpected_poll = [](pollfd *, nfds_t, const timespec *, const sigset_t *) {
+    ADD_FAILURE() << "SHM capture called ppoll";
+    return -1;
+  };
+
+  // No DMA-BUF planes, and a deadline that has already passed.
+  EXPECT_TRUE(capture.finish_acquire(*frame.frame_timestamp, unexpected_poll));
+  EXPECT_TRUE(frame.frame_timestamp.has_value());
+  EXPECT_EQ(frame.shm_data, (std::vector<std::uint8_t> {1, 2, 3, 4}));
+  EXPECT_EQ(capture.next_request(false, false, true), copy_with_damage);
 }
 
 TEST(WaylandFenceTest, DroppedFirstFrameRequestsFullCopy) {
