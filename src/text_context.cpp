@@ -154,23 +154,24 @@ namespace text_context {
         match = id;
       }
     }
-    if (match.has_value() && ambiguous) {
-      sessions.at(*match).pending.reset();
+    if (!match.has_value()) {
       return;
     }
-    if (match.has_value()) {
-      if (owner.has_value() && owner != match) {
-        release_owner();
-      }
-      auto &session = sessions.at(*match);
-      owner = match;
-      active_bounds = editor->bounds;
-      active_identity = editor->identity;
-      active_gesture = std::move(session.pending);
+    auto &session = sessions.at(*match);
+    if (ambiguous) {
       session.pending.reset();
-      ++session.activation;
-      publish(session, *active_gesture, &*editor);
+      return;
     }
+    if (owner.has_value() && owner != match) {
+      release_owner();
+    }
+    owner = match;
+    active_bounds = editor->bounds;
+    active_identity = editor->identity;
+    active_gesture = std::move(session.pending);
+    session.pending.reset();
+    ++session.activation;
+    publish(session, *active_gesture, &*editor);
   }
 
   void router_t::release_owner() {
