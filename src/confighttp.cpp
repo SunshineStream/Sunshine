@@ -1921,8 +1921,10 @@ namespace confighttp {
    *   ]
    * }
    * @endcode
-   * The fingerprint matches the one `/api/clients/list` reports once the request is paired, so a request
-   * can be attributed to a device that is already paired elsewhere.
+   * The fingerprint covers the certificate supplied with the pending request. It is empty when Sunshine
+   * cannot compute the digest. A match identifies the supplied certificate. The client proves possession
+   * of its private key later in the handshake, after PIN submission. On successful pairing, the same
+   * certificate fingerprint appears in `/api/clients/list`.
    *
    * @api_examples{/api/pin|:| GET|:| null}
    */
