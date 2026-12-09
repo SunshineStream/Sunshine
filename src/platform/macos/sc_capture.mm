@@ -39,6 +39,25 @@ static SCShareableContent *copyShareableContent(void) {
   return shareableContent;
 }
 
+BOOL SCIsPrivacyIndicatorWindow(NSString *title, NSString *bundle_identifier) {
+  return [title isEqualToString:@"StatusIndicator"] && bundle_identifier.length == 0;
+}
+
+/**
+ * @brief Collect the privacy indicator windows to exclude from capture.
+ * @param content Shareable content to search, or nil.
+ * @return Autoreleased array of windows; empty when there are none.
+ */
+static NSArray<SCWindow *> *privacyIndicatorWindows(SCShareableContent *content) {
+  NSMutableArray<SCWindow *> *windows = [NSMutableArray array];
+  for (SCWindow *window in content.windows) {
+    if (SCIsPrivacyIndicatorWindow(window.title, window.owningApplication.bundleIdentifier)) {
+      [windows addObject:window];
+    }
+  }
+  return windows;
+}
+
 static BOOL isUsableImageSampleBuffer(CMSampleBufferRef sampleBuffer) {
   return sampleBuffer && CMSampleBufferIsValid(sampleBuffer) && CMSampleBufferGetImageBuffer(sampleBuffer);
 }
@@ -147,7 +166,7 @@ API_AVAILABLE(macos(14.0))
     BOOST_LOG(warning) << "SCCapture display "sv << displayID << " not found in SCShareableContent, refreshing (attempt "sv << attempt << "/3)"sv;
     [NSThread sleepForTimeInterval:1.0];
 
-    SCShareableContent *content = copyShareableContent();
+    SCShareableContent *content = [self copyCurrentShareableContent];
     if (!content) {
       continue;
     }
@@ -203,11 +222,58 @@ API_AVAILABLE(macos(14.0))
   }
 }
 
-/**
- * @brief Create and start a capture stream for the current filter and configuration.
- *
- * @return Started stream (retained), or nil on failure.
- */
+- (SCShareableContent *)copyCurrentShareableContent {
+  return copyShareableContent();
+}
+
+- (SCContentFilter *)newContentFilterWithDisplay:(SCDisplay *)display excludingWindows:(NSArray<SCWindow *> *)excludedWindows {
+  return [[SCContentFilter alloc] initWithDisplay:display excludingWindows:excludedWindows];
+}
+
+- (void)afterDelay:(NSTimeInterval)delay perform:(dispatch_block_t)block {
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (delay * NSEC_PER_SEC)), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), block);
+}
+
+- (void)excludePrivacyIndicatorFromStream:(SCStream *)stream {
+  SCStream *current = nil;
+  CGDirectDisplayID displayID = 0;
+  @synchronized(self) {
+    if (self.stopping || self.stream != stream) {
+      return;
+    }
+    current = [self.stream retain];
+    displayID = self.displayID;
+  }
+
+  SCShareableContent *content = [self copyCurrentShareableContent];
+  SCDisplay *display = nil;
+  for (SCDisplay *candidate in content.displays) {
+    if (candidate.displayID == displayID) {
+      display = candidate;
+      break;
+    }
+  }
+  NSArray<SCWindow *> *excluded = privacyIndicatorWindows(content);
+  if (display && excluded.count > 0) {
+    SCContentFilter *filter = [self newContentFilterWithDisplay:display excludingWindows:excluded];
+    // The lookup can block long enough for the capture to stop or move to a new stream; recheck under
+    // the lock stopCapture takes so the update never reaches a stream that is being torn down.
+    @synchronized(self) {
+      if (!self.stopping && self.stream == current) {
+        [current updateContentFilter:filter
+                   completionHandler:^(NSError *update_error) {
+                     if (update_error) {
+                       BOOST_LOG(warning) << "SCCapture could not exclude the privacy indicator: "sv << error_description(update_error);
+                     }
+                   }];
+      }
+    }
+    [filter release];
+  }
+  [content release];
+  [current release];
+}
+
 - (SCStream *)startConfiguredStream {
   SCStream *stream = [[SCStream alloc] initWithFilter:self.contentFilter configuration:self.streamConfiguration delegate:self];
   NSError *output_error = nil;
@@ -255,7 +321,10 @@ API_AVAILABLE(macos(14.0))
       return nil;
     }
 
-    SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[]];
+    // Fresh content, so indicator windows created since the last lookup are excluded too.
+    SCShareableContent *content = [self copyCurrentShareableContent];
+    SCContentFilter *filter = [self newContentFilterWithDisplay:display excludingWindows:privacyIndicatorWindows(content)];
+    [content release];
     self.contentFilter = filter;
     [filter release];
 
@@ -308,6 +377,13 @@ API_AVAILABLE(macos(14.0))
   [stream release];
 
   BOOST_LOG(info) << "SCCapture stream configured: "sv << self.frameWidth << 'x' << self.frameHeight << " @ "sv << self.frameRate << " fps"sv;
+
+  // Starting the capture is what makes macOS show the privacy indicator, so its windows may only
+  // exist now. Look again shortly after and drop them from the filter.
+  [self afterDelay:2.0
+           perform:^{
+             [self excludePrivacyIndicatorFromStream:stream];
+           }];
 
   return capture_signal;
 }

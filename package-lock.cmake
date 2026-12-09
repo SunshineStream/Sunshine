@@ -29,14 +29,12 @@ CPMDeclarePackage(Boost
 
 # Build-deps supplies the FFmpeg binaries and the NV codec and Vulkan header pins.
 # renovate: datasource=github-releases depName=LizardByte/build-deps
-set(BUILD_DEPS_TAG v2026.1017.131201)
+set(BUILD_DEPS_TAG v2026.1207.15500)
 CPMDeclarePackage(build_deps
         NAME build_deps
         GIT_REPOSITORY https://github.com/LizardByte/build-deps.git
         GIT_TAG ${BUILD_DEPS_TAG}
         GIT_SHALLOW TRUE
-        # The pinned release still carries Vulkan Headers as a submodule.
-        GIT_CONFIG "submodule.active=third-party/FFmpeg/Vulkan-Headers"
         DOWNLOAD_ONLY YES
 )
 
@@ -65,7 +63,7 @@ CPMDeclarePackage(libdisplaydevice
 # libvirtualhid
 # renovate: datasource=git-refs depName=LizardByte/libvirtualhid
 # ref=master
-set(LIBVIRTUALHID_COMMIT dd8153df338c6fb399ea4a048fa97b4c536f12a0)
+set(LIBVIRTUALHID_COMMIT bef56cead609cb5d181c85cf20f4f521f70061f2)
 CPMDeclarePackage(libvirtualhid
         NAME libvirtualhid
         GIT_REPOSITORY https://github.com/LizardByte/libvirtualhid.git
@@ -78,7 +76,7 @@ CPMDeclarePackage(libvirtualhid
 # moonlight-common-c
 # renovate: datasource=git-refs depName=moonlight-stream/moonlight-common-c
 # ref=master
-set(MOONLIGHT_COMMON_C_COMMIT 94c65fd364d17b223f00a8763c9a5d94a66cb8dd)
+set(MOONLIGHT_COMMON_C_COMMIT b4ee1cea3d19e13c0b37c26585e6b1ee174effcb)
 CPMDeclarePackage(moonlight-common-c
         NAME moonlight-common-c
         GIT_REPOSITORY https://github.com/moonlight-stream/moonlight-common-c.git

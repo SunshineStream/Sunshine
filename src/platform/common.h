@@ -696,6 +696,13 @@ namespace platf {
   };
 
   /**
+   * @brief Receives one encoded frame from a native VideoToolbox encoder.
+   *
+   * Called on a VideoToolbox thread, once for each frame that encodes successfully, in submission order.
+   */
+  using vt_frame_sink_t = std::function<void(vt_encoded_frame &&frame)>;
+
+  /**
    * @brief Native VideoToolbox-backed encode device state.
    */
   struct vt_encode_device_t: encode_device_t {
@@ -709,13 +716,19 @@ namespace platf {
     virtual bool init_encoder(const video::config_t &client_config, const video::sunshine_colorspace_t &colorspace) = 0;
 
     /**
-     * @brief Encode the frame most recently supplied via convert().
+     * @brief Submit the frame most recently supplied via convert() for encoding.
+     *
+     * Returns once the frame is submitted, blocking only while the encoder already holds as many
+     * frames as it keeps in flight, or until the first frame of a session is encoded. The encoded
+     * frame is handed to the sink later. After a failure no further frames reach any sink, so the
+     * caller must tear down and recreate the device.
      *
      * @param frame_index Frame index to associate with the encoded output.
      * @param force_idr Whether the frame must be encoded as an IDR frame.
-     * @return Encoded frame, or one with empty data on failure.
+     * @param sink Receives the encoded frame.
+     * @return False when this or an earlier frame failed to encode.
      */
-    virtual vt_encoded_frame encode_frame(uint64_t frame_index, bool force_idr) = 0;
+    virtual bool encode_frame(uint64_t frame_index, bool force_idr, vt_frame_sink_t sink) = 0;
   };
 
   /**

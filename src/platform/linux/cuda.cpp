@@ -1297,12 +1297,14 @@ namespace cuda {
       };
 
       // Perform the color conversion and scaling in GL, then copy the planes to the target CUDA frame
-      return gl_cuda_handoff(shared.is_active(), plane_count, make_gl_cuda_handoff_ops(copy, [this] {
+      return gl_cuda_handoff(shared.is_active(), plane_count, make_gl_cuda_handoff_ops(copy, [this, &descriptor] {
                                if (is_yuv444) {
                                  sws.convert_yuv444(textures.yuv444->buf);
                                } else {
                                  sws.convert_nv12(textures.nv12->buf);
                                }
+                               // Nothing reads the captured buffer after the conversion
+                               egl::finish_reads(display.get(), descriptor);
                              }));
     }
 
@@ -1776,12 +1778,15 @@ namespace cuda {
         return platf::capture_e::ok;
       }
 
-      // Reinitialize the capture session.
       /**
-       * @brief Reinitialize NvFBC capture after a recoverable failure.
+       * @brief Create the NvFBC session for the current cursor visibility.
        *
-       * @param cursor Cursor image or visibility state to composite.
-       * @return Reinit status.
+       * With the cursor hidden, keep push mode and direct capture enabled so NvFBC
+       * can attach to a fullscreen application after startup. The driver supplies
+       * desktop frames on damage events while direct capture is inactive.
+       *
+       * @param cursor Whether to composite the mouse cursor into captured frames.
+       * @return Capture status for session creation.
        */
       platf::capture_e reinit(bool cursor) {
         if (handle.stop()) {
@@ -1801,51 +1806,6 @@ namespace cuda {
 
         if (handle.capture(capture_params)) {
           return platf::capture_e::capture_error;
-        }
-
-        // If trying to capture directly, test if it actually does.
-        if (capture_params.bAllowDirectCapture) {
-          CUdeviceptr device_ptr;
-          NVFBC_FRAME_GRAB_INFO grab_info;
-
-          NVFBC_TOCUDA_GRAB_FRAME_PARAMS grab {
-            NVFBC_TOCUDA_GRAB_FRAME_PARAMS_VER,
-            NVFBC_TOCUDA_GRAB_FLAGS_NOWAIT,
-            &device_ptr,
-            &grab_info,
-            0,
-          };
-
-          // Direct Capture may fail the first few times, even if it's possible
-          for (int x = 0; x < 3; ++x) {
-            if (auto status = func.nvFBCToCudaGrabFrame(handle.handle, &grab)) {
-              if (status == NVFBC_ERR_MUST_RECREATE) {
-                return platf::capture_e::reinit;
-              }
-
-              BOOST_LOG(error) << "Couldn't capture nvFramebuffer: "sv << handle.last_error();
-
-              return platf::capture_e::capture_error;
-            }
-
-            if (grab_info.bDirectCapture) {
-              break;
-            }
-
-            BOOST_LOG(debug) << "Direct capture failed attempt ["sv << x << ']';
-          }
-
-          if (!grab_info.bDirectCapture) {
-            BOOST_LOG(debug) << "Direct capture failed, trying the extra copy method"sv;
-            // Direct capture failed
-            capture_params.bPushModel = nv_bool(false);
-            capture_params.bWithCursor = nv_bool(false);
-            capture_params.bAllowDirectCapture = nv_bool(false);
-
-            if (handle.stop() || handle.capture(capture_params)) {
-              return platf::capture_e::capture_error;
-            }
-          }
         }
 
         return platf::capture_e::ok;
@@ -1951,6 +1911,34 @@ namespace cuda {
       NVFBC_CREATE_CAPTURE_SESSION_PARAMS capture_params;  ///< NvFBC capture-session parameters used for frame grabs.
     };
   }  // namespace nvfbc
+
+#ifdef SUNSHINE_TESTS
+  namespace test {
+    /**
+     * @brief Run NvFBC display session reinitialization against an injected function table.
+     *
+     * @param funcs NvFBC API function table to use for the call.
+     * @param cursor Whether to composite the mouse cursor into captured frames.
+     * @return Capture status returned by `display_t::reinit()`.
+     */
+    platf::capture_e reinit_nvfbc_display(const NVFBC_API_FUNCTION_LIST &funcs, bool cursor) {
+      const auto saved_func = nvfbc::func;
+      auto restore_func = util::fail_guard([&saved_func] {
+        nvfbc::func = saved_func;
+      });
+      nvfbc::func = funcs;
+
+      nvfbc::display_t display;
+      display.handle.handle = 1;
+      display.capture_params = NVFBC_CREATE_CAPTURE_SESSION_PARAMS {.dwVersion = NVFBC_CREATE_CAPTURE_SESSION_PARAMS_VER};
+      auto stop_session = util::fail_guard([&display] {
+        display.handle.stop();
+      });
+
+      return display.reinit(cursor);
+    }
+  }  // namespace test
+#endif
 }  // namespace cuda
 
 namespace platf {

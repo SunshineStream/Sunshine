@@ -2,9 +2,10 @@
  * @file src/platform/macos/vt_encoder.mm
  * @brief Definitions for the native VideoToolbox encoder on macOS.
  *
- * Encodes captured CVPixelBuffers directly through a VTCompressionSession. The session is driven strictly one frame in flight: each
- * submission blocks until the output callback delivers the encoded frame, so packets
- * come back in submission order with exactly one packet per frame index.
+ * Encodes captured CVPixelBuffers directly through a VTCompressionSession. Submission returns once the frame
+ * is queued, with a small number of frames in flight, and the output callback hands each encoded frame to the
+ * sink submitted with it. Frame reordering is off, so frames come back in submission order with exactly one
+ * output per frame index.
  */
 // standard includes
 #include <algorithm>
@@ -12,6 +13,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -30,12 +32,28 @@ namespace {
   using namespace std::literals;
 
   /**
-   * @brief Blocking one-frame-in-flight wrapper around a VTCompressionSession.
+   * @brief Captured frame kept alive while VideoToolbox encodes it.
+   *
+   * Capture recycles the surfaces it hands out once they are released. Members are destroyed in
+   * reverse order, so the pixel buffer unlocks before the sample buffer that owns it is released.
+   */
+  struct retained_frame_t {
+    std::shared_ptr<platf::av_sample_buf_t> sample_buffer;  ///< Sample buffer that owns the pixel buffer.
+    std::shared_ptr<platf::av_pixel_buf_t> pixel_buffer;  ///< Pixel buffer being encoded.
+  };
+
+  /**
+   * @brief Wrapper around a VTCompressionSession that keeps a bounded number of frames in flight.
    */
   class vt_compression_session_t {
   public:
     ~vt_compression_session_t() {
       if (session) {
+        if (tracker) {
+          // Frames still in flight are dropped rather than sent: the stream may already be gone, and a
+          // replacement session starts on an IDR frame.
+          tracker->discard();
+        }
         VTCompressionSessionCompleteFrames(session, kCMTimeInvalid);
         // Guarantees no output callbacks after return
         VTCompressionSessionInvalidate(session);
@@ -54,7 +72,6 @@ namespace {
     bool init(CMVideoCodecType codec, const video::config_t &config, const video::sunshine_colorspace_t &colorspace) {
       width = config.width;
       height = config.height;
-      framerate = config.framerate;
 
 #if defined(__arm64__) || defined(__aarch64__)
       constexpr bool arm64 = true;
@@ -75,9 +92,12 @@ namespace {
       set_property(kVTCompressionPropertyKey_RealTime, config::video.vt.vt_realtime ? kCFBooleanTrue : kCFBooleanFalse, "RealTime"sv);
       set_property(kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse, "AllowFrameReordering"sv);
       if (codec == kCMVideoCodecType_H264) {
-        // Low-latency H.264 sessions mark pictures as long-term references by default; some
-        // client hardware decoders mishandle that and freeze, so keep to short-term references.
-        set_property(kVTCompressionPropertyKey_EnableLTR, kCFBooleanFalse, "EnableLTR"sv);
+        if (low_latency) {
+          // Low-latency H.264 sessions mark pictures as long-term references by default; some
+          // client hardware decoders mishandle that and freeze, so keep to short-term references.
+          // The standard encoder does not use long-term references and rejects the property.
+          set_property(kVTCompressionPropertyKey_EnableLTR, kCFBooleanFalse, "EnableLTR"sv);
+        }
         if (const auto entropy_mode = platf::vt::h264_entropy_mode(config::video.vt.vt_coder)) {
           set_property(kVTCompressionPropertyKey_H264EntropyMode, entropy_mode, "H264EntropyMode"sv);
         }
@@ -96,21 +116,24 @@ namespace {
 
       // Honor the host-side bitrate ceiling, matching the avcodec path
       const int bitrate_kbps = config::video.max_bitrate > 0 ? std::min(config.bitrate, config::video.max_bitrate) : config.bitrate;
+      const auto rate = platf::vt::rate_control(codec, arm64, low_latency, config.width, config.height, config.framerate, bitrate_kbps);
+      timescale = rate.timescale;
+      tracker = std::make_unique<platf::vt::frame_tracker_t>(rate.max_frames_in_flight);
+      if (timescale != config.framerate) {
+        BOOST_LOG(info) << "VideoToolbox session timeline runs at "sv << timescale << " fps for a "sv << config.framerate << " fps stream"sv;
+      }
+      set_int64_property(kVTCompressionPropertyKey_AverageBitRate, rate.average_bit_rate, "AverageBitRate"sv);
       // No DataRateLimits under low-latency rate control: with a hard byte window it drops frames
       // that would exceed it (e.g. full-screen changes at 4K120). Without it, AverageBitRate still
       // steers the rate and oversized frames cost quality on later frames instead of a drop.
-      set_int_property(kVTCompressionPropertyKey_AverageBitRate, bitrate_kbps * 1000, "AverageBitRate"sv);
-      if (!low_latency) {
-        // Standard rate control treats AverageBitRate as a long-term target, so bound each second
-        // to the bitrate, matching what the avcodec path requested for these sessions.
-        set_data_rate_limit(bitrate_kbps * 1000 / 8);
+      if (rate.data_rate_limit > 0) {
+        set_data_rate_limit(rate.data_rate_limit);
       }
-      const int expected_rate = platf::vt::expected_frame_rate(codec, config.width, config.height, config.framerate);
-      if (expected_rate != config.framerate) {
-        BOOST_LOG(info) << "VideoToolbox H.264 expected frame rate capped at "sv << expected_rate << " (level 5.2 limit for "sv
+      if (rate.expected_frame_rate != timescale) {
+        BOOST_LOG(info) << "VideoToolbox H.264 expected frame rate capped at "sv << rate.expected_frame_rate << " (level 5.2 limit for "sv
                         << config.width << 'x' << config.height << ")"sv;
       }
-      set_int_property(kVTCompressionPropertyKey_ExpectedFrameRate, expected_rate, "ExpectedFrameRate"sv);
+      set_int_property(kVTCompressionPropertyKey_ExpectedFrameRate, rate.expected_frame_rate, "ExpectedFrameRate"sv);
       set_int_property(kVTCompressionPropertyKey_MaxKeyFrameInterval, std::numeric_limits<int>::max(), "MaxKeyFrameInterval"sv);
       apply_colorspace(colorspace);
 
@@ -122,118 +145,111 @@ namespace {
     }
 
     /**
-     * @brief Encode one frame, blocking until the encoded output is available.
+     * @brief Submit one frame for encoding.
      *
-     * @param pixel_buffer Captured pixel buffer to encode.
+     * Blocks while the session already holds as many frames as it keeps in flight, and until the
+     * first frame of the session is encoded, so a new session reports failure before it is used.
+     * The encoded frame reaches the sink from the output callback.
+     *
+     * @param sample_buffer Sample buffer that owns the pixel buffer; kept alive until the frame is encoded.
+     * @param pixel_buffer Captured pixel buffer to encode; kept alive until the frame is encoded.
      * @param frame_index Monotonic frame index assigned by the video pipeline.
      * @param force_idr Whether the frame must be encoded as an IDR frame.
-     * @return Encoded frame, or one with empty data on failure.
+     * @param sink Receives the encoded frame.
+     * @return False when this or an earlier frame failed to encode.
      */
-    platf::vt_encoded_frame encode(CVPixelBufferRef pixel_buffer, uint64_t frame_index, bool force_idr) {
-      if (!session) {
-        return {};
+    bool encode(std::shared_ptr<platf::av_sample_buf_t> sample_buffer, std::shared_ptr<platf::av_pixel_buf_t> pixel_buffer, uint64_t frame_index, bool force_idr, platf::vt_frame_sink_t sink) {
+      if (!session || !tracker) {
+        return false;
       }
 
-      if (CVPixelBufferGetWidth(pixel_buffer) != (size_t) width || CVPixelBufferGetHeight(pixel_buffer) != (size_t) height) {
-        BOOST_LOG(error) << "VideoToolbox captured frame is "sv << CVPixelBufferGetWidth(pixel_buffer) << 'x' << CVPixelBufferGetHeight(pixel_buffer)
+      CVPixelBufferRef image = pixel_buffer->buf;
+      if (CVPixelBufferGetWidth(image) != (size_t) width || CVPixelBufferGetHeight(image) != (size_t) height) {
+        BOOST_LOG(error) << "VideoToolbox captured frame is "sv << CVPixelBufferGetWidth(image) << 'x' << CVPixelBufferGetHeight(image)
                          << " but the session expects "sv << width << 'x' << height;
-        return {};
+        return false;
       }
 
-      {
-        std::lock_guard lg {mutex};
-        if (need_idr) {
-          force_idr = true;
-        }
-        ready = false;
-        failed = false;
-        annexb.clear();
+      auto retained = std::make_shared<retained_frame_t>(retained_frame_t {std::move(sample_buffer), std::move(pixel_buffer)});
+      const auto *frame = tracker->add({frame_index, force_idr, std::move(sink), std::move(retained)}, 1s);
+      if (!frame) {
+        return false;
       }
 
       CFDictionaryRef frame_options = nullptr;
-      if (force_idr) {
+      if (frame->force_idr) {
         CFMutableDictionaryRef options = CFDictionaryCreateMutable(kCFAllocatorDefault, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
         CFDictionarySetValue(options, kVTEncodeFrameOptionKey_ForceKeyFrame, kCFBooleanTrue);
         frame_options = options;
       }
-      const auto encode_status = VTCompressionSessionEncodeFrame(session, pixel_buffer, CMTimeMake(frame_index, framerate), kCMTimeInvalid, frame_options, nullptr, nullptr);
+      // The output callback may run, and free the pending frame, before this call returns.
+      VTEncodeInfoFlags info_flags = 0;
+      const auto encode_status = VTCompressionSessionEncodeFrame(session, image, CMTimeMake(frame_index, timescale), kCMTimeInvalid, frame_options, const_cast<platf::vt::frame_tracker_t::pending_frame_t *>(frame), &info_flags);
       if (frame_options) {
         CFRelease(frame_options);
       }
+
       if (encode_status != noErr) {
         BOOST_LOG(error) << "VTCompressionSessionEncodeFrame failed: "sv << encode_status;
-        return {};
+      } else if (info_flags & kVTEncodeInfo_FrameDropped) {
+        BOOST_LOG(error) << "VideoToolbox dropped a frame during submission"sv;
       }
-
-      std::unique_lock lock {mutex};
-      if (!cv.wait_for(lock, 1s, [this] {
-            return ready;
-          })) {
-        BOOST_LOG(error) << "VideoToolbox encode timed out"sv;
-        return {};
-      }
-      if (failed) {
-        return {};
-      }
-      if (force_idr && !idr_out) {
-        BOOST_LOG(error) << "VideoToolbox did not honor the IDR request"sv;
-      }
-      if (idr_out) {
-        need_idr = false;
-      }
-
-      frame_size_logger.collect_and_log(annexb.size() / 1000.);
-
-      platf::vt_encoded_frame result;
-      result.data = std::move(annexb);
-      result.frame_index = frame_index;
-      result.idr = idr_out;
-      return result;
+      return tracker->submitted(frame, encode_status == noErr && !(info_flags & kVTEncodeInfo_FrameDropped), 1s);
     }
 
   private:
-    static void output_callback(void *refcon, void *, OSStatus status, VTEncodeInfoFlags flags, CMSampleBufferRef sample_buffer) {
+    static void output_callback(void *refcon, void *source_frame_refcon, OSStatus status, VTEncodeInfoFlags flags, CMSampleBufferRef sample_buffer) {
       auto self = static_cast<vt_compression_session_t *>(refcon);
-      std::lock_guard lg {self->mutex};
-      self->ready = true;
-      self->failed = true;
-      do {
-        if (status != noErr) {
-          BOOST_LOG(error) << "VideoToolbox encode failed: "sv << status;
-          break;
-        }
-        if ((flags & kVTEncodeInfo_FrameDropped) || !sample_buffer) {
-          // A dropped frame would leave a gap in the frame index sequence, which the
-          // client treats as fatal, so the session is torn down and recreated instead.
-          BOOST_LOG(error) << "VideoToolbox dropped a frame"sv;
-          break;
-        }
+      self->tracker->complete(source_frame_refcon, [self, status, flags, sample_buffer]() -> std::optional<platf::vt::frame_tracker_t::output_t> {
+        return self->read_output(status, flags, sample_buffer);
+      });
+    }
 
-        bool sync = true;
-        CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sample_buffer, false);
-        if (attachments && CFArrayGetCount(attachments) > 0) {
-          auto dict = (CFDictionaryRef) CFArrayGetValueAtIndex(attachments, 0);
-          auto not_sync = (CFBooleanRef) CFDictionaryGetValue(dict, kCMSampleAttachmentKey_NotSync);
-          sync = !not_sync || !CFBooleanGetValue(not_sync);
-        }
+    /**
+     * @brief Read one callback's encoded output.
+     *
+     * Runs under the tracker's lock, so callbacks are serialized here.
+     *
+     * @param status Encode status reported to the callback.
+     * @param flags Encode info flags reported to the callback.
+     * @param sample_buffer Encoded sample, or null when the frame was dropped.
+     * @return The output, or nothing when the frame failed or was dropped.
+     */
+    std::optional<platf::vt::frame_tracker_t::output_t> read_output(OSStatus status, VTEncodeInfoFlags flags, CMSampleBufferRef sample_buffer) {
+      if (status != noErr) {
+        BOOST_LOG(error) << "VideoToolbox encode failed: "sv << status;
+        return std::nullopt;
+      }
+      if ((flags & kVTEncodeInfo_FrameDropped) || !sample_buffer) {
+        // A dropped frame would leave a gap in the frame index sequence, which the
+        // client treats as fatal, so the session is torn down and recreated instead.
+        BOOST_LOG(error) << "VideoToolbox dropped a frame"sv;
+        return std::nullopt;
+      }
 
-        // New parameter sets on a non-IDR frame would never reach the client, which only
-        // receives them prepended to IDR frames.
-        CMFormatDescriptionRef format = CMSampleBufferGetFormatDescription(sample_buffer);
-        if (!sync && self->last_format && format != self->last_format) {
-          BOOST_LOG(warning) << "VideoToolbox format description changed without a keyframe, forcing IDR"sv;
-          self->need_idr = true;
-        }
-        self->last_format = format;
+      platf::vt::frame_tracker_t::output_t output;
+      output.idr = true;
+      CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sample_buffer, false);
+      if (attachments && CFArrayGetCount(attachments) > 0) {
+        auto dict = (CFDictionaryRef) CFArrayGetValueAtIndex(attachments, 0);
+        auto not_sync = (CFBooleanRef) CFDictionaryGetValue(dict, kCMSampleAttachmentKey_NotSync);
+        output.idr = !not_sync || !CFBooleanGetValue(not_sync);
+      }
 
-        if (!platf::vt::append_annexb(sample_buffer, sync, self->annexb)) {
-          self->annexb.clear();
-          break;
-        }
-        self->idr_out = sync;
-        self->failed = false;
-      } while (false);
-      self->cv.notify_one();
+      // New parameter sets on a non-IDR frame would never reach the client, which only
+      // receives them prepended to IDR frames.
+      CMFormatDescriptionRef format = CMSampleBufferGetFormatDescription(sample_buffer);
+      if (!output.idr && last_format && format != last_format) {
+        BOOST_LOG(warning) << "VideoToolbox format description changed without a keyframe, forcing IDR"sv;
+        output.request_idr = true;
+      }
+      last_format = format;
+
+      if (!platf::vt::append_annexb(sample_buffer, output.idr, output.data)) {
+        return std::nullopt;
+      }
+      frame_size_logger.collect_and_log(output.data.size() / 1000.);
+      return output;
     }
 
     /**
@@ -296,6 +312,13 @@ namespace {
       return ok;
     }
 
+    bool set_int64_property(CFStringRef key, std::int64_t value, std::string_view name) {
+      CFNumberRef number = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &value);
+      const auto ok = set_property(key, number, name);
+      CFRelease(number);
+      return ok;
+    }
+
     void apply_colorspace(const video::sunshine_colorspace_t &colorspace) {
       CFStringRef primaries;
       CFStringRef transfer;
@@ -330,15 +353,9 @@ namespace {
     VTCompressionSessionRef session = nullptr;
     int width = 0;
     int height = 0;
-    int framerate = 60;
+    int timescale = 60;  ///< Session frames per second; frame indices are stamped on this timeline.
 
-    std::mutex mutex;
-    std::condition_variable cv;
-    bool ready = false;
-    bool failed = false;
-    bool idr_out = false;
-    bool need_idr = false;
-    std::vector<uint8_t> annexb;
+    std::unique_ptr<platf::vt::frame_tracker_t> tracker;  ///< Frames in flight; created once the rate settings are known.
     logging::min_max_avg_periodic_logger<double> frame_size_logger = {debug, "VideoToolbox: encoded frame sizes in kB", ""};  ///< Periodic encoded frame size statistics.
     // Pointer identity only, never dereferenced; used to notice mid-stream parameter set changes
     CMFormatDescriptionRef last_format = nullptr;
@@ -391,8 +408,9 @@ namespace {
         return -1;
       }
 
-      // Keep the frame's backing sample buffer retained while VideoToolbox reads it;
-      // the img_t pool recycles the image (and releases its buffers) at any time.
+      // Hold the latest frame, which may be submitted more than once while the screen is still;
+      // each submission also keeps it alive until VideoToolbox is done with it, since the img_t
+      // pool recycles the image (and releases its buffers) at any time.
       // Release order matters: the old pixel buffer must unlock (av_pixel_buf_t dtor)
       // before the old sample buffer that owns it is released.
       pixel_buffer = av_img->pixel_buffer;
@@ -400,11 +418,11 @@ namespace {
       return 0;
     }
 
-    platf::vt_encoded_frame encode_frame(uint64_t frame_index, bool force_idr) override {
+    bool encode_frame(uint64_t frame_index, bool force_idr, platf::vt_frame_sink_t sink) override {
       if (!session || !pixel_buffer) {
-        return {};
+        return false;
       }
-      return session->encode(pixel_buffer->buf, frame_index, force_idr);
+      return session->encode(sample_buffer, pixel_buffer, frame_index, force_idr, std::move(sink));
     }
 
   private:
@@ -523,7 +541,29 @@ namespace platf::vt {
   }
 
   bool try_low_latency(CMVideoCodecType codec, bool arm64) {
-    return codec == kCMVideoCodecType_H264 || arm64;
+    return codec == kCMVideoCodecType_H264 && !arm64;
+  }
+
+  rate_control_t rate_control(CMVideoCodecType codec, bool arm64, bool low_latency, int width, int height, int framerate, int bitrate_kbps) {
+    const std::int64_t bits_per_second = static_cast<std::int64_t>(bitrate_kbps) * 1000;
+    // The standard encoder overlaps consecutive frames: at 3840x2160 on an M3 Pro, two in flight
+    // sustain about 95 fps where one at a time sustains about 73, and while the rest of the system is
+    // busy compositing and capturing, one at a time falls short of 60. A deeper queue only adds latency.
+    constexpr int standard_frames_in_flight = 2;
+    if (low_latency) {
+      // The low-latency encoder works on one frame at a time, so a second frame would only wait.
+      return {framerate, expected_frame_rate(codec, width, height, framerate), bits_per_second, 0, 1};
+    }
+    if (!arm64) {
+      // Standard rate control treats AverageBitRate as a long-term target, so bound each second
+      // to the bitrate, matching what the avcodec path requested for these sessions.
+      return {framerate, expected_frame_rate(codec, width, height, framerate), bits_per_second, bits_per_second / 8, standard_frames_in_flight};
+    }
+
+    constexpr int session_rate_multiplier = 2;
+    const int session_rate = framerate * session_rate_multiplier;
+    const std::int64_t session_bits_per_second = bits_per_second * session_rate_multiplier;
+    return {session_rate, expected_frame_rate(codec, width, height, session_rate), session_bits_per_second, session_bits_per_second * 3 / 2 / 8, standard_frames_in_flight};
   }
 
   CFStringRef h264_entropy_mode(int coder) {
@@ -560,5 +600,103 @@ namespace platf::vt {
       return nullptr;
     }
     return device;
+  }
+
+  frame_tracker_t::frame_tracker_t(std::size_t max_frames_in_flight):
+      max_frames_in_flight {std::max<std::size_t>(max_frames_in_flight, 1)} {
+  }
+
+  const frame_tracker_t::pending_frame_t *frame_tracker_t::add(pending_frame_t frame, std::chrono::milliseconds timeout) {
+    std::unique_lock lock {mutex};
+    if (!cv.wait_for(lock, timeout, [this] {
+          return failed || pending.size() < max_frames_in_flight;
+        })) {
+      BOOST_LOG(error) << "VideoToolbox encode timed out"sv;
+      failed = true;
+      cv.notify_all();
+      return nullptr;
+    }
+    if (failed) {
+      return nullptr;
+    }
+    if (need_idr) {
+      frame.force_idr = true;
+    }
+    pending.push_back(std::make_unique<pending_frame_t>(std::move(frame)));
+    return pending.back().get();
+  }
+
+  bool frame_tracker_t::submitted(const pending_frame_t *frame, bool accepted, std::chrono::milliseconds first_frame_timeout) {
+    std::unique_lock lock {mutex};
+    if (!accepted) {
+      // A frame VideoToolbox never encodes leaves a gap, so nothing after it may reach the client.
+      failed = true;
+      bool was_oldest;
+      take(frame, was_oldest);
+      cv.notify_all();
+      return false;
+    }
+    if (!delivered_any && !cv.wait_for(lock, first_frame_timeout, [this] {
+          return failed || delivered_any;
+        })) {
+      BOOST_LOG(error) << "VideoToolbox encode timed out"sv;
+      failed = true;
+      cv.notify_all();
+    }
+    return !failed;
+  }
+
+  void frame_tracker_t::complete(const void *source_frame_refcon, const read_output_fn_t &read_output) {
+    std::lock_guard lg {mutex};
+    bool was_oldest;
+    auto frame = take(source_frame_refcon, was_oldest);
+    cv.notify_all();
+    if (!frame || failed || discarding) {
+      // Dropped at teardown, or after an earlier failure: a later frame would leave a gap the
+      // client could not recover from without the IDR frame a replacement session starts with.
+      return;
+    }
+    if (!was_oldest) {
+      // An earlier frame is still pending and may yet fail, so this one can't be sent ahead of it.
+      BOOST_LOG(error) << "VideoToolbox returned frame "sv << frame->frame_index << " ahead of frame "sv << pending.front()->frame_index;
+      failed = true;
+      return;
+    }
+
+    auto output = read_output();
+    if (!output) {
+      failed = true;
+      return;
+    }
+    if (frame->force_idr && !output->idr) {
+      BOOST_LOG(error) << "VideoToolbox did not honor the IDR request"sv;
+    }
+    if (output->idr) {
+      need_idr = false;
+    }
+    if (output->request_idr) {
+      need_idr = true;
+    }
+    delivered_any = true;
+    frame->sink(vt_encoded_frame {std::move(output->data), frame->frame_index, output->idr});
+  }
+
+  void frame_tracker_t::discard() {
+    std::lock_guard lg {mutex};
+    discarding = true;
+    cv.notify_all();
+  }
+
+  std::unique_ptr<frame_tracker_t::pending_frame_t> frame_tracker_t::take(const void *source_frame_refcon, bool &was_oldest) {
+    const auto it = std::find_if(pending.begin(), pending.end(), [source_frame_refcon](const auto &frame) {
+      return frame.get() == source_frame_refcon;
+    });
+    was_oldest = it == pending.begin();
+    if (it == pending.end()) {
+      return nullptr;
+    }
+    auto frame = std::move(*it);
+    pending.erase(it);
+    return frame;
   }
 }  // namespace platf::vt
