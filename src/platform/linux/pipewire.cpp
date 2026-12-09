@@ -3,16 +3,28 @@
  * @brief Shared classes for pipewire-based capture methods.
  */
 // standard includes
+#include <charconv>
 #include <fstream>
+#include <functional>
+#include <utility>
 
 // lib includes
+#include <fcntl.h>
 #include <gio/gio.h>
 #include <gio/gunixfdlist.h>
 #include <libdrm/drm_fourcc.h>
 #include <pipewire/pipewire.h>
+#include <poll.h>
+#include <spa/buffer/meta.h>
 #include <spa/param/video/format-utils.h>
 #include <spa/param/video/type-info.h>
 #include <spa/pod/builder.h>
+#include <sys/ioctl.h>
+#include <xf86drm.h>
+#if __has_include(<linux/sync_file.h>)
+  // Not available on FreeBSD
+  #include <linux/sync_file.h>
+#endif
 
 // local includes
 #include "cuda.h"
@@ -27,6 +39,29 @@
 
 #if !PW_CHECK_VERSION(1, 6, 0)
 constexpr int SPA_VIDEO_TRANSFER_SMPTE2084 = 14;  ///< Protocol or platform constant for spa video transfer smpte2084.
+#endif
+
+#if !PW_CHECK_VERSION(1, 2, 0)
+// Explicit sync was added in PipeWire 1.2. These are its definitions for builds against older headers, which
+// can then still use it with a newer library at runtime.
+constexpr uint32_t SPA_DATA_SyncObj = 5;  ///< Data type of a block holding a DRM syncobj.
+constexpr uint32_t SPA_META_SyncTimeline = 9;  ///< Metadata type of struct spa_meta_sync_timeline.
+constexpr uint32_t SPA_PARAM_BUFFERS_metaType = 7;  ///< Key of the metadata types a buffer layout requires.
+
+/**
+ * @brief Timeline points of a buffer that uses explicit sync.
+ */
+struct spa_meta_sync_timeline {
+  uint32_t flags;  ///< SPA_META_SYNC_TIMELINE_* flags.
+  uint32_t padding;  ///< Unused.
+  uint64_t acquire_point;  ///< Point that signals once the buffer may be read.
+  uint64_t release_point;  ///< Point to signal once the buffer is no longer read.
+};
+#endif
+
+#ifndef SPA_META_SYNC_TIMELINE_UNSCHEDULED_RELEASE
+// The flag was added after the timeline itself, in PipeWire 1.4.x
+constexpr uint32_t SPA_META_SYNC_TIMELINE_UNSCHEDULED_RELEASE = 1U << 0;  ///< Flag cleared by a consumer that signals the release point.
 #endif
 
 #if PW_CHECK_VERSION(0, 3, 75)
@@ -51,6 +86,10 @@ namespace {
   constexpr int MAX_PARAMS = 200;
   constexpr int MAX_DMABUF_FORMATS = 200;
   constexpr int MAX_DMABUF_MODIFIERS = 200;
+
+  // Explicit sync limits; both only guard against a producer or GPU that stopped responding
+  constexpr auto ACQUIRE_TIMEOUT = std::chrono::milliseconds(100);
+  constexpr int FENCE_WAIT_TIMEOUT_MS = 100;
 }  // namespace
 
 using namespace std::literals;
@@ -90,10 +129,40 @@ namespace pipewire {
     std::string err_msg;  ///< Last PipeWire error message reported by the stream.
   };
 
+  class buffer_hold_t;
+
+  /**
+   * @brief DRM timeline syncobj operations used for explicit sync.
+   *
+   * They are collected here so that tests can replace them. make_syncobj_ops() provides the real ones.
+   */
+  struct syncobj_ops_t {
+    std::function<uint32_t(int syncobj_fd)> import_handle;  ///< Import a syncobj fd and return its handle, or 0 on failure.
+    std::function<void(uint32_t handle)> destroy_handle;  ///< Destroy a handle returned by `import_handle`.
+    std::function<bool(uint32_t handle, uint64_t point, std::chrono::nanoseconds timeout)> wait;  ///< Wait for a timeline point; false on timeout or failure.
+    std::function<bool(uint32_t handle, uint64_t point)> signal;  ///< Signal a timeline point; false on failure.
+    std::function<bool(uint32_t handle, uint64_t point, int fence_fd)> attach_fence;  ///< Make a timeline point signal with a sync_file fence; false on failure.
+    std::function<int(int fence_fd, int other_fence_fd)> merge_fences;  ///< Merge two sync_file fences into a new one, or return -1.
+    std::function<bool(int fence_fd)> wait_fence;  ///< Wait for a sync_file fence; false when it has not signalled in time.
+  };
+
+  /**
+   * @brief Explicit sync state of a PipeWire stream.
+   */
+  struct stream_sync_t {
+    bool requested = false;  ///< Whether the frame consumers report their reads, so that explicit sync may be negotiated.
+    int drm_fd = -1;  ///< DRM device used for the syncobjs, or -1 when none is open.
+    std::optional<syncobj_ops_t> ops;  ///< Syncobj operations, once explicit sync is possible.
+    uint64_t buffer_generation = 0;  ///< Incremented when PipeWire removes buffers, which invalidates outstanding holds.
+    bool import_warned = false;  ///< Whether a failed syncobj import has been logged for this stream.
+  };
+
   /**
    * @brief PipeWire stream handle, format, and shared state pointer.
    */
   struct stream_data_t {
+    struct pw_thread_loop *loop = nullptr;  ///< Thread loop running the stream; its lock guards the return of buffers.
+    decltype(&pw_stream_queue_buffer) queue_buffer = pw_stream_queue_buffer;  ///< Returns a buffer to its producer.
     struct pw_stream *stream = nullptr;  ///< PipeWire stream handle used for screencast frames.
     struct spa_hook stream_listener;  ///< Hook registering callbacks on the PipeWire stream.
     struct spa_video_info format {};  ///< Negotiated PipeWire video format.
@@ -112,10 +181,338 @@ namespace pipewire {
     // Points to the buffer currently being written by on_process
     std::vector<uint8_t> *back_buffer;  ///< Staging buffer currently writable by PipeWire callbacks.
 
+    stream_sync_t sync;  ///< Explicit sync state.
+    // Last, because returning the buffer uses the members above
+    std::shared_ptr<buffer_hold_t> current_hold;  ///< Hold on `current_buffer`, when the buffer uses explicit sync.
+
     stream_data_t():
         front_buffer(&buffer_a),
         back_buffer(&buffer_b) {}
   };
+
+  /**
+   * @brief Explicit-sync data attached to a PipeWire buffer (SPA_META_SyncTimeline).
+   */
+  struct sync_timeline_t {
+    struct spa_meta_sync_timeline *meta = nullptr;  ///< Timeline metadata, or nullptr when the buffer has no explicit sync.
+    int acquire_fd = -1;  ///< Syncobj fd whose acquire point signals that the producer finished writing.
+    int release_fd = -1;  ///< Syncobj fd whose release point is signalled once the buffer may be reused.
+  };
+
+  /**
+   * @brief Locate the explicit-sync timeline of a PipeWire buffer.
+   *
+   * The producer appends two SPA_DATA_SyncObj data blocks (acquire, then release) after the
+   * DMA-BUF planes, next to the SPA_META_SyncTimeline metadata.
+   *
+   * @param buf PipeWire buffer to inspect.
+   * @return Timeline data; `meta` is nullptr when the buffer does not use explicit sync.
+   */
+  static sync_timeline_t find_sync_timeline(struct spa_buffer *buf) {
+    sync_timeline_t timeline;
+    timeline.meta = static_cast<struct spa_meta_sync_timeline *>(
+      spa_buffer_find_meta_data(buf, SPA_META_SyncTimeline, sizeof(*timeline.meta))
+    );
+    if (!timeline.meta) {
+      return timeline;
+    }
+
+    int found = 0;
+    for (uint32_t i = 0; i < buf->n_datas; i++) {
+      if (buf->datas[i].type == SPA_DATA_SyncObj) {
+        (found == 0 ? timeline.acquire_fd : timeline.release_fd) = static_cast<int>(buf->datas[i].fd);
+        found++;
+      }
+    }
+    if (found < 2) {
+      timeline.meta = nullptr;
+    }
+    return timeline;
+  }
+
+  /**
+   * @brief Check whether a PipeWire library version knows explicit sync.
+   *
+   * @param version Library version, as returned by pw_get_library_version().
+   * @return True for PipeWire 1.2 and newer.
+   */
+  static bool supports_sync_timeline(std::string_view version) {
+    int major = 0;
+    int minor = 0;
+    const char *end = version.data() + version.size();
+    const auto [major_end, major_error] = std::from_chars(version.data(), end, major);
+    if (major_error != std::errc {} || major_end == end || *major_end != '.') {
+      return false;
+    }
+    if (std::from_chars(major_end + 1, end, minor).ec != std::errc {}) {
+      return false;
+    }
+    return major > 1 || (major == 1 && minor >= 2);
+  }
+
+  /**
+   * @brief Build the syncobj operations of a DRM device.
+   *
+   * @param drm_fd DRM device supporting timeline syncobjs. It has to outlive the returned operations.
+   * @return The operations.
+   */
+  static syncobj_ops_t make_syncobj_ops(int drm_fd) {
+    return {
+      .import_handle = [drm_fd](int syncobj_fd) {
+        uint32_t handle = 0;
+        return drmSyncobjFDToHandle(drm_fd, syncobj_fd, &handle) == 0 ? handle : 0U;
+      },
+      .destroy_handle = [drm_fd](uint32_t handle) {
+        drmSyncobjDestroy(drm_fd, handle);
+      },
+      .wait = [drm_fd](uint32_t handle, uint64_t point, std::chrono::nanoseconds timeout) {
+        // The deadline is absolute on CLOCK_MONOTONIC, the clock behind steady_clock
+        const auto deadline = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch() + timeout);
+        return drmSyncobjTimelineWait(drm_fd, &handle, &point, 1, deadline.count(), DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT, nullptr) == 0;
+      },
+      .signal = [drm_fd](uint32_t handle, uint64_t point) {
+        return drmSyncobjTimelineSignal(drm_fd, &handle, &point, 1) == 0;
+      },
+      .attach_fence = [drm_fd](uint32_t handle, uint64_t point, int fence_fd) {
+        uint32_t fence_handle = 0;
+        if (drmSyncobjCreate(drm_fd, 0, &fence_handle) != 0) {
+          return false;
+        }
+        const bool attached = drmSyncobjImportSyncFile(drm_fd, fence_handle, fence_fd) == 0 &&
+                              drmSyncobjTransfer(drm_fd, handle, point, fence_handle, 0, 0) == 0;
+        drmSyncobjDestroy(drm_fd, fence_handle);
+        return attached;
+      },
+      .merge_fences = []([[maybe_unused]] int fence_fd, [[maybe_unused]] int other_fence_fd) {
+#ifdef SYNC_IOC_MERGE
+        struct sync_merge_data merge {};
+        "sunshine"sv.copy(merge.name, sizeof(merge.name) - 1);
+        merge.fd2 = other_fence_fd;
+        return ioctl(fence_fd, SYNC_IOC_MERGE, &merge) == 0 ? merge.fence : -1;
+#else
+        // Without sync_file merging the caller waits for the fence instead
+        return -1;
+#endif
+      },
+      .wait_fence = [](int fence_fd) {
+        struct pollfd pfd {fence_fd, POLLIN, 0};
+        return poll(&pfd, 1, FENCE_WAIT_TIMEOUT_MS) > 0 && (pfd.revents & POLLIN) != 0;
+      },
+    };
+  }
+
+  /**
+   * @brief Open a DRM render node that supports timeline syncobjs.
+   *
+   * Syncobjs are not tied to the device that created them, so any such node can import them.
+   *
+   * @return File descriptor owned by the caller, or -1 when no suitable device was found.
+   */
+  static int open_syncobj_device() {
+    std::vector candidates {platf::resolve_render_device()};
+    for (int minor = 128; minor < 136; minor++) {
+      candidates.emplace_back(std::format("/dev/dri/renderD{}", minor));
+    }
+    for (const auto &path : candidates) {
+      const int fd = open(path.c_str(), O_RDWR | O_CLOEXEC);
+      if (fd < 0) {
+        continue;
+      }
+      if (uint64_t cap = 0; drmGetCap(fd, DRM_CAP_SYNCOBJ_TIMELINE, &cap) == 0 && cap) {
+        BOOST_LOG(info) << "[pipewire] Offering explicit sync, with syncobjs through "sv << path;
+        return fd;
+      }
+      close(fd);
+    }
+    BOOST_LOG(info) << "[pipewire] No DRM device with timeline syncobjs, explicit sync is not offered"sv;
+    return -1;
+  }
+
+  /**
+   * @brief Ownership of one dequeued PipeWire buffer that uses explicit sync.
+   *
+   * With explicit sync the consumer may only read a buffer after its acquire point has
+   * signalled, and the producer may only reuse it after its release point has signalled. The
+   * hold therefore lives for as long as anything may still read the DMA-BUF: destroying it
+   * marks the release point and hands the buffer back to PipeWire.
+   *
+   * Consumers report their pending GPU reads through egl::read_sync_t. Those fences are
+   * attached to the release point, so that the producer waits for them on its side and
+   * nothing has to block on the CPU.
+   */
+  class buffer_hold_t: public egl::read_sync_t {
+  public:
+    /**
+     * @brief Take ownership of a dequeued buffer.
+     *
+     * Has to be called from the PipeWire thread, or with the thread loop locked.
+     *
+     * @param d Stream data of the stream the buffer belongs to. It has to outlive the hold.
+     * @param buffer Dequeued PipeWire buffer.
+     * @param timeline Explicit-sync timeline of `buffer`, as returned by find_sync_timeline().
+     */
+    buffer_hold_t(stream_data_t &d, struct pw_buffer *buffer, const sync_timeline_t &timeline):
+        d {d},
+        buffer {buffer},
+        generation {d.sync.buffer_generation},
+        acquire_point {timeline.meta->acquire_point},
+        release_point {timeline.meta->release_point},
+        acquire_handle {d.sync.ops->import_handle(timeline.acquire_fd)},
+        release_handle {d.sync.ops->import_handle(timeline.release_fd)} {
+      if (release_handle) {
+        // Promise the producer that the release point is signalled by us
+        timeline.meta->flags &= ~SPA_META_SYNC_TIMELINE_UNSCHEDULED_RELEASE;
+      }
+      if (!(acquire_handle && release_handle) && !std::exchange(d.sync.import_warned, true)) {
+        BOOST_LOG(warning) << "[pipewire] Could not import the syncobjs of a buffer, its frame is not used"sv;
+      }
+    }
+
+    buffer_hold_t(const buffer_hold_t &) = delete;
+    buffer_hold_t &operator=(const buffer_hold_t &) = delete;
+
+    /**
+     * @brief Mark the release point and return the buffer to its producer.
+     *
+     * May run on any thread. The thread loop lock, which is recursive, is taken to return the buffer.
+     */
+    ~buffer_hold_t() override {
+      const bool released = release();
+      if (acquire_handle) {
+        d.sync.ops->destroy_handle(acquire_handle);
+      }
+
+      pw_thread_loop_lock(d.loop);
+      // The buffer no longer exists once PipeWire has removed its buffers
+      if (d.stream && generation == d.sync.buffer_generation) {
+        if (released) {
+          d.queue_buffer(d.stream, buffer);
+        } else {
+          // Without a scheduled release point the producer does not get the buffer back
+          try {
+            fail_stream();
+          } catch (const std::exception &e) {
+            BOOST_LOG(error) << "[pipewire] Standard exception caught in ~buffer_hold_t: "sv << e.what();
+          } catch (...) {
+            BOOST_LOG(error) << "[pipewire] Unknown exception caught in ~buffer_hold_t"sv;
+          }
+        }
+      }
+      pw_thread_loop_unlock(d.loop);
+    }
+
+    /**
+     * @brief Wait until the producer has finished rendering into the buffer.
+     *
+     * Drivers without implicit sync hand out buffers whose rendering may still be in flight.
+     * Reading one early yields what the buffer held before, which is an older frame.
+     *
+     * @param timeout Maximum time to wait.
+     * @return True when the buffer may be read. False on timeout, and for a buffer whose syncobjs could
+     *         not be imported: it can then neither be waited for nor handed back properly.
+     */
+    bool wait_acquire(std::chrono::nanoseconds timeout) const {
+      return acquire_handle && release_handle && d.sync.ops->wait(acquire_handle, acquire_point, timeout);
+    }
+
+    /**
+     * @brief Report a pending GPU read of the buffer.
+     *
+     * @param fence_fd sync_file descriptor that signals when the read has completed. Ownership is transferred.
+     * @return True when the release of the buffer waits for the fence. False when the fence could not
+     *         be recorded, in which case the caller has to finish the read before it returns.
+     */
+    bool add_read_fence(int fence_fd) override {
+      std::scoped_lock lock(fence_mutex);
+      if (release_handle && read_fence < 0) {
+        read_fence = fence_fd;
+        return true;
+      }
+
+      // Another consumer reads the buffer as well: the release has to wait for both. Without a
+      // release point nothing can wait for the fence later.
+      const int merged = release_handle ? d.sync.ops->merge_fences(read_fence, fence_fd) : -1;
+      close(fence_fd);
+      if (merged < 0) {
+        return false;
+      }
+      close(read_fence);
+      read_fence = merged;
+      return true;
+    }
+
+  private:
+    /**
+     * @brief Make the release point signal once every reported read has completed.
+     *
+     * Without pending reads the point is signalled right away. Otherwise the read fence is
+     * attached to it, which leaves the waiting to the producer. A fence that cannot be attached
+     * is waited for here instead.
+     *
+     * @return False when the release point could not be scheduled. The producer only reuses a
+     *         buffer whose release point signals, so the buffer must not be returned to it then.
+     */
+    bool release() {
+      std::scoped_lock lock(fence_mutex);
+
+      // A fence is only recorded for a buffer with a release handle
+      const bool has_fence = read_fence >= 0;
+      const bool attached = has_fence && d.sync.ops->attach_fence(release_handle, release_point, read_fence);
+      const bool finished = !has_fence || attached || d.sync.ops->wait_fence(read_fence);
+      const bool released = attached || (release_handle && finished && d.sync.ops->signal(release_handle, release_point));
+
+      if (release_handle) {
+        d.sync.ops->destroy_handle(release_handle);
+      }
+      if (has_fence) {
+        close(read_fence);
+      }
+      return released;
+    }
+
+    /**
+     * @brief Have the capture loop rebuild the stream.
+     *
+     * Used when the buffer cannot be returned, because its release point could not be scheduled.
+     * Has to be called with the thread loop locked.
+     */
+    void fail_stream() const {
+      BOOST_LOG(error) << "[pipewire] The release point of a captured buffer could not be scheduled, restarting the stream"sv;
+      if (!d.shared) {
+        return;
+      }
+      {
+        std::scoped_lock lock(d.frame_mutex);
+        d.shared->stream_dead.store(true);
+      }
+      d.frame_cv.notify_all();
+    }
+
+    stream_data_t &d;  ///< Stream data of the stream the buffer belongs to.
+    struct pw_buffer *buffer;  ///< Held PipeWire buffer.
+    uint64_t generation;  ///< Value of stream_sync_t::buffer_generation when the buffer was dequeued.
+    uint64_t acquire_point;  ///< Timeline point that signals once the producer has finished writing.
+    uint64_t release_point;  ///< Timeline point that is signalled once the buffer may be reused.
+    uint32_t acquire_handle;  ///< Syncobj handle of the acquire timeline, or 0 when unavailable.
+    uint32_t release_handle;  ///< Syncobj handle of the release timeline, or 0 when unavailable.
+    std::mutex fence_mutex;  ///< Guards `read_fence`, which consumers update from their own threads.
+    int read_fence = -1;  ///< Merged sync_file fence of the reads reported so far, or -1 without any.
+  };
+
+  /**
+   * @brief Return a dequeued buffer that will not be used to its producer.
+   *
+   * @param d Stream data of the stream the buffer belongs to.
+   * @param b PipeWire buffer to return.
+   */
+  static void return_unused_buffer(stream_data_t &d, struct pw_buffer *b) {
+    if (const auto timeline = find_sync_timeline(b->buffer); timeline.meta && d.sync.ops) {
+      // Signals the release point and returns the buffer when it goes out of scope
+      const buffer_hold_t unused {d, b, timeline};
+      return;
+    }
+    d.queue_buffer(d.stream, b);
+  }
 
   /**
    * @brief DMA-BUF format and modifier list advertised by PipeWire.
@@ -142,6 +539,7 @@ namespace pipewire {
     }
 
     bool data_owned = false;  ///< Whether img->data is owned by this image and must be freed.
+    std::shared_ptr<buffer_hold_t> hold;  ///< Hold of the frame's buffer, until snapshot() ties it to the consumers of the image.
   };
 
   /**
@@ -151,6 +549,7 @@ namespace pipewire {
   public:
     pipewire_t():
         loop(pw_thread_loop_new("Pipewire thread", nullptr)) {
+      stream_data.loop = loop;
       BOOST_LOG(debug) << "[pipewire] Start PW thread loop"sv;
       pw_thread_loop_start(loop);
     }
@@ -166,6 +565,9 @@ namespace pipewire {
         stream_data.frame_ready = false;
         stream_data.current_buffer = nullptr;
       }
+      // Return the held buffers while their stream still exists
+      stream_data.current_hold.reset();
+      deferred_hold.reset();
 
       // Release pipewire stream
       if (stream_data.stream) {
@@ -174,6 +576,12 @@ namespace pipewire {
         BOOST_LOG(debug) << "[pipewire] Destroy stream"sv;
         pw_stream_destroy(stream_data.stream);
         stream_data.stream = nullptr;
+      }
+      // Release the explicit sync device. No hold is left: images carrying one keep the display alive.
+      stream_data.sync.ops.reset();
+      if (stream_data.sync.drm_fd >= 0) {
+        close(stream_data.sync.drm_fd);
+        stream_data.sync.drm_fd = -1;
       }
       // Release pipewire core
       if (core) {
@@ -352,6 +760,9 @@ namespace pipewire {
         bool use_dmabuf = n_dmabuf_infos > 0 && (mem_type == platf::mem_type_e::vaapi ||
                                                  mem_type == platf::mem_type_e::vulkan ||
                                                  (mem_type == platf::mem_type_e::cuda && display_is_nvidia));
+        // Explicit sync needs a consumer that reports when its reads of the DMA-BUF complete, which the
+        // GL to CUDA converter does through egl::finish_reads(), and a PipeWire library that knows it.
+        stream_data.sync.requested = use_dmabuf && mem_type == platf::mem_type_e::cuda && supports_sync_timeline(pw_get_library_version());
         if (use_dmabuf) {
           for (int i = 0; i < n_dmabuf_infos; i++) {
             auto format_param = build_format_parameter(&pod_builder, width, height, target_framerate, dmabuf_infos[i].format, dmabuf_infos[i].modifiers, dmabuf_infos[i].n_modifiers);
@@ -652,10 +1063,16 @@ namespace pipewire {
       img_descriptor->sd.height = d.format.info.raw.size.height;
       img_descriptor->sd.modifier = d.format.info.raw.modifier;
       img_descriptor->sd.fourcc = d.drm_format;
-      for (int i = 0; i < MIN(buf->n_datas, 4); i++) {
-        img_descriptor->sd.fds[i] = dup(buf->datas[i].fd);
-        img_descriptor->sd.pitches[i] = buf->datas[i].chunk->stride;
-        img_descriptor->sd.offsets[i] = buf->datas[i].chunk->offset;
+      // With explicit sync the planes are followed by the timeline syncobjs, which are not part of the image
+      int plane = 0;
+      for (uint32_t i = 0; i < buf->n_datas && plane < 4; i++) {
+        if (buf->datas[i].type != SPA_DATA_DmaBuf) {
+          continue;
+        }
+        img_descriptor->sd.fds[plane] = dup(buf->datas[i].fd);
+        img_descriptor->sd.pitches[plane] = buf->datas[i].chunk->stride;
+        img_descriptor->sd.offsets[plane] = buf->datas[i].chunk->offset;
+        plane++;
       }
     }
 
@@ -691,11 +1108,12 @@ namespace pipewire {
     /**
      * @brief Copy a frame only if its storage matches the encoder's selected path.
      * @param img Destination image, reset by the caller before copying.
-     * @param d Frame state, protected by the PipeWire loop and frame locks in production.
+     * @param d Frame state, protected by the PipeWire loop and frame locks in production. The hold of a
+     *          frame using explicit sync moves to `img`, which then owns the frame's buffer.
      * @param buffer_type Buffer type selected before encoder creation.
      * @return Reinit on a storage change, otherwise the frame's capture status.
      */
-    static platf::capture_e copy_frame(platf::img_t *img, const stream_data_t &d, uint32_t buffer_type) {
+    static platf::capture_e copy_frame(platf::img_t *img, stream_data_t &d, uint32_t buffer_type) {
       struct spa_buffer *buf = d.current_buffer->buffer;
       if (buf->n_datas == 0 || buf->datas[0].chunk->size == 0) {
         return platf::capture_e::timeout;
@@ -712,6 +1130,12 @@ namespace pipewire {
         fill_img_metadata(img_descriptor, buf);
         if (buf->datas[0].type == SPA_DATA_DmaBuf) {
           fill_img_dmabuf(img_descriptor, buf, d);
+          if (d.current_hold) {
+            // From here on the buffer is returned by whoever drops the last reference to the hold
+            img_descriptor->read_sync = d.current_hold;
+            img_descriptor->hold = std::move(d.current_hold);
+            d.current_buffer = nullptr;
+          }
         } else {
           img->data = d.front_buffer->data();
           img_descriptor->data_owned = false;
@@ -723,6 +1147,16 @@ namespace pipewire {
       }
 
       return platf::capture_e::ok;
+    }
+
+    /**
+     * @brief Keep the buffer of a frame until the buffer of a later frame is deferred the same way.
+     *
+     * @param hold Hold of the buffer, as handed out with the frame.
+     */
+    void defer_release(std::shared_ptr<buffer_hold_t> hold) {
+      // Replacing the previously deferred hold returns its buffer
+      deferred_hold = std::move(hold);
     }
 
     /**
@@ -756,6 +1190,7 @@ namespace pipewire {
     struct pw_core *core = nullptr;  ///< PipeWire core, if connected.
     struct spa_hook core_listener;
     struct stream_data_t stream_data;
+    std::shared_ptr<buffer_hold_t> deferred_hold;  ///< Hold kept by defer_release(), declared after the stream data it returns its buffer to.
     uint32_t node;
     uint64_t object_serial;
     bool negotiate_maxframerate_ = true;
@@ -842,6 +1277,7 @@ namespace pipewire {
       }
 
       auto *d = static_cast<stream_data_t *>(user_data);
+      std::shared_ptr<buffer_hold_t> stale_hold;  // Returned to the producer on leaving this function
 
       switch (state) {
         case PW_STREAM_STATE_STREAMING:
@@ -855,6 +1291,7 @@ namespace pipewire {
               std::scoped_lock lock(d->frame_mutex);
               d->frame_ready = false;
               d->current_buffer = nullptr;
+              stale_hold = std::move(d->current_hold);
               d->shared->stream_dead.store(true);
               d->shared->current_state = state;
               d->shared->previous_state = old;
@@ -890,7 +1327,7 @@ namespace pipewire {
       // 1. Drain the queue: Always grab the most recent buffer
       while (struct pw_buffer *aux = pw_stream_dequeue_buffer(d->stream)) {
         if (b) {
-          pw_stream_queue_buffer(d->stream, b);  // Return the older, unused buffer
+          return_unused_buffer(*d, b);  // Return the older, unused buffer
         }
         b = aux;
       }
@@ -901,12 +1338,7 @@ namespace pipewire {
 
       // 2. Fast Path: DMA-BUF
       if (b->buffer->datas[0].type == SPA_DATA_DmaBuf) {
-        std::scoped_lock lock(d->frame_mutex);
-        if (d->current_buffer) {
-          pw_stream_queue_buffer(d->stream, d->current_buffer);
-        }
-        d->current_buffer = b;
-        d->frame_ready = true;
+        set_current_dmabuf(*d, b);
       }
       // 3. Optimized Path: Software/MemPtr
       else if (b->buffer->datas[0].data != nullptr) {
@@ -941,7 +1373,97 @@ namespace pipewire {
       apply_format(*d, id, param, pw_stream_update_params);
     }
 
+    static void on_remove_buffer(void *user_data, [[maybe_unused]] struct pw_buffer *buffer) {  // NOSONAR(cpp:S5008): PipeWire event callbacks require a void pointer for user data.
+      invalidate_buffers(*static_cast<struct stream_data_t *>(user_data));
+    }
+
   public:
+    /**
+     * @brief Make a dequeued DMA-BUF buffer the frame offered to the capture thread.
+     *
+     * A buffer using explicit sync is owned by a hold, which returns it once nothing reads it
+     * any more. Any other buffer is returned when the next frame replaces it.
+     *
+     * @param d Stream data of the stream the buffer belongs to.
+     * @param b Dequeued PipeWire buffer.
+     */
+    static void set_current_dmabuf(stream_data_t &d, struct pw_buffer *b) {
+      std::shared_ptr<buffer_hold_t> hold;
+      if (const auto timeline = find_sync_timeline(b->buffer); timeline.meta && d.sync.ops) {
+        hold = std::make_shared<buffer_hold_t>(d, b, timeline);
+      }
+
+      std::shared_ptr<buffer_hold_t> previous_hold;
+      {
+        std::scoped_lock lock(d.frame_mutex);
+        if (d.current_buffer && !d.current_hold) {
+          d.queue_buffer(d.stream, d.current_buffer);
+        }
+        previous_hold = std::exchange(d.current_hold, std::move(hold));
+        d.current_buffer = b;
+        d.frame_ready = true;
+      }
+      // A previous frame that nobody picked up is returned here, outside the frame lock
+    }
+
+    /**
+     * @brief Forget the buffers of a stream after PipeWire has removed them.
+     *
+     * Holds handed out earlier refer to buffers that no longer exist and must not return them.
+     *
+     * @param d Stream data of the stream whose buffers were removed.
+     */
+    static void invalidate_buffers(stream_data_t &d) {
+      std::shared_ptr<buffer_hold_t> stale_hold;
+      {
+        std::scoped_lock lock(d.frame_mutex);
+        d.sync.buffer_generation++;
+        if (d.current_hold) {
+          // The pending frame goes with its buffer
+          d.frame_ready = false;
+          d.current_buffer = nullptr;
+          stale_hold = std::move(d.current_hold);
+        }
+      }
+      // The pending frame's release point is still signalled here, but its buffer is not queued again
+    }
+
+    /**
+     * @brief Offer the buffer layout with an explicit sync timeline in the answer to a format.
+     *
+     * The layout is offered for the DMA-BUFs of a stream whose consumers report their reads, as
+     * long as a DRM device for the syncobjs is available.
+     *
+     * @param d Stream data of the stream.
+     * @param buffer_type Buffer type negotiated for the stream.
+     * @param buffer_types Mask of the buffer types the layout may use.
+     * @param pod_builder Builder that owns the storage of the params.
+     * @param params Receives the params of the layout.
+     * @return Number of params written, which is 0 when explicit sync is not offered.
+     */
+    static int add_sync_timeline_params(stream_data_t &d, uint32_t buffer_type, uint32_t buffer_types, struct spa_pod_builder &pod_builder, const struct spa_pod **params) {
+      if (!d.sync.requested || buffer_type != SPA_DATA_DmaBuf) {
+        return 0;
+      }
+      if (!d.sync.ops) {
+        d.sync.drm_fd = open_syncobj_device();
+        if (d.sync.drm_fd < 0) {
+          return 0;
+        }
+        d.sync.ops = make_syncobj_ops(d.sync.drm_fd);
+      }
+
+      struct spa_pod_frame buffer_frame;
+      spa_pod_builder_push_object(&pod_builder, &buffer_frame, SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers);
+      spa_pod_builder_add(&pod_builder, SPA_PARAM_BUFFERS_dataType, SPA_POD_Int(buffer_types), 0);
+      // Mandatory, so that this layout is only chosen together with the metadata
+      spa_pod_builder_prop(&pod_builder, SPA_PARAM_BUFFERS_metaType, SPA_POD_PROP_FLAG_MANDATORY);
+      spa_pod_builder_int(&pod_builder, 1 << SPA_META_SyncTimeline);
+      params[0] = static_cast<const struct spa_pod *>(spa_pod_builder_pop(&pod_builder, &buffer_frame));
+      params[1] = static_cast<const struct spa_pod *>(spa_pod_builder_add_object(&pod_builder, SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta, SPA_PARAM_META_type, SPA_POD_Id(SPA_META_SyncTimeline), SPA_PARAM_META_size, SPA_POD_Int(sizeof(struct spa_meta_sync_timeline))));
+      return 2;
+    }
+
     /**
      * @brief Apply a negotiated format and publish its storage after acknowledging the parameters.
      * @param data PipeWire stream and callback state.
@@ -952,6 +1474,7 @@ namespace pipewire {
     static void apply_format(stream_data_t &data, uint32_t id, const spa_pod *param, decltype(&pw_stream_update_params) update_params) {
       auto *d = &data;
       d->current_buffer = nullptr;
+      d->current_hold.reset();
 
       if (id != SPA_PARAM_Format) {
         return;
@@ -1024,9 +1547,13 @@ namespace pipewire {
 
       // Ack the buffer type and metadata
       std::array<uint8_t, SPA_POD_BUFFER_SIZE> buffer;
-      std::array<const struct spa_pod *, 3> params;
+      std::array<const struct spa_pod *, 5> params;
       int n_params = 0;
       struct spa_pod_builder pod_builder = SPA_POD_BUILDER_INIT(buffer.data(), buffer.size());
+
+      // Explicit sync is the preferred layout for DMA-BUFs. A producer without it ignores the
+      // request and falls back to the plain layout below.
+      n_params += add_sync_timeline_params(*d, buffer_type, buffer_types, pod_builder, params.data());
       auto buffer_param = static_cast<const struct spa_pod *>(spa_pod_builder_add_object(&pod_builder, SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers, SPA_PARAM_BUFFERS_dataType, SPA_POD_Int(buffer_types)));
       params[n_params] = buffer_param;
       n_params++;
@@ -1050,6 +1577,7 @@ namespace pipewire {
       .version = PW_VERSION_STREAM_EVENTS,
       .state_changed = on_stream_state_changed,
       .param_changed = on_param_changed,
+      .remove_buffer = on_remove_buffer,
       .process = on_process,
     };
   };
@@ -1057,7 +1585,7 @@ namespace pipewire {
   /**
    * @brief Display capture backend that consumes frames from a PipeWire stream.
    */
-  class pipewire_display_t: public platf::display_t {
+  class pipewire_display_t: public platf::display_t, public std::enable_shared_from_this<pipewire_display_t> {  // NOSONAR(cpp:S3656): the capture backends deriving from this class use its protected members
   public:
     /**
      * @brief Initialize pipewire and check hwdevice type.
@@ -1213,17 +1741,30 @@ namespace pipewire {
           return platf::capture_e::interrupted;
         }
 
-        auto *img_egl = static_cast<egl::img_descriptor_t *>(img_out.get());
+        auto *img_egl = static_cast<img_descriptor_t *>(img_out.get());
         img_egl->reset();
         const auto status = fill_capture_frame(img_egl, capture_buffer_type());
+        // Only set for a frame using explicit sync. It returns the frame's buffer when it is dropped.
+        auto hold = std::exchange(img_egl->hold, nullptr);
         if (status == platf::capture_e::reinit || status == platf::capture_e::capture_error) {
           return status;
         }
 
         // Check if we got valid data (either DMA-BUF fd or memory pointer), then filter duplicates
         if (status == platf::capture_e::ok && (img_egl->sd.fds[0] >= 0 || img_egl->data != nullptr) && !is_buffer_redundant(img_egl)) {
+          // Explicit sync: the DMA-BUF must not be read before the producer has finished rendering into it
+          if (hold && !wait_for_producer(*hold)) {
+            img_egl->reset();
+            retries++;
+            continue;
+          }
+
           // Update frame metadata
           update_metadata(img_egl, retries);
+
+          if (hold) {
+            img_out = hold_image(weak_from_this().lock(), std::move(img_out), std::move(hold));
+          }
           return platf::capture_e::ok;
         }
 
@@ -1425,6 +1966,61 @@ namespace pipewire {
     }
 
   private:
+    /**
+     * @brief Wait until the producer has finished rendering the frame behind a hold.
+     *
+     * A frame that does not become ready within the timeout must not be read. Only the first
+     * frame of a run of such frames is logged.
+     *
+     * @param hold Hold of the frame's buffer.
+     * @return True when the frame may be read.
+     */
+    bool wait_for_producer(const buffer_hold_t &hold) {
+      const bool ready = hold.wait_acquire(ACQUIRE_TIMEOUT);
+      if (!ready && !acquire_failed) {
+        BOOST_LOG(warning) << "[pipewire] A frame did not become ready to be read in time, dropping it"sv;
+      }
+      acquire_failed = !ready;
+      return ready;
+    }
+
+    /**
+     * @brief Everything an image using explicit sync keeps alive while its consumers work on it.
+     *
+     * Members are destroyed in reverse order: the buffer is returned first, then the pooled image
+     * is released, and the display, which owns the stream the buffer is returned to, goes last.
+     */
+    struct held_image_t {
+      std::shared_ptr<platf::display_t> display;  ///< Keeps the PipeWire stream alive until the buffer has been returned.
+      std::shared_ptr<platf::img_t> image;  ///< Pooled image, in use until every consumer has dropped it.
+      std::shared_ptr<buffer_hold_t> hold;  ///< Hold of the frame's buffer.
+    };
+
+    /**
+     * @brief Tie the buffer of a captured frame to the lifetime of the image handed to its consumers.
+     *
+     * The returned pointer aliases `image`. Dropping its last copy, which happens once every
+     * encoder is done with the frame, marks the buffer's release point and returns the buffer.
+     *
+     * @param display Shared pointer to this display, or nullptr when it is not owned by one.
+     * @param image Pooled image filled with the frame.
+     * @param hold Hold of the frame's buffer.
+     * @return Image to pass on to the consumers.
+     */
+    std::shared_ptr<platf::img_t> hold_image(std::shared_ptr<platf::display_t> display, std::shared_ptr<platf::img_t> image, std::shared_ptr<buffer_hold_t> hold) {
+      if (!display) {
+        // Nothing would keep the stream alive for the consumers: keep the buffer until the next frame is handed out
+        pipewire.defer_release(std::move(hold));
+        return image;
+      }
+
+      auto *raw = image.get();
+      auto owner = std::make_shared<held_image_t>(std::move(display), std::move(image), std::move(hold));
+      return {std::move(owner), raw};
+    }
+
+    bool acquire_failed = false;  ///< Whether the last frame using explicit sync was dropped because it did not become ready.
+
     bool is_buffer_redundant(const egl::img_descriptor_t *img) {
       // Check for corrupted frame
       if (img->pw_flags.has_value() && (img->pw_flags.value() & SPA_CHUNK_FLAG_CORRUPTED)) {
