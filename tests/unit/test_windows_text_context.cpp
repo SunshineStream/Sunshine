@@ -8,11 +8,10 @@
 #ifdef _WIN32
   // standard includes
   #include <atomic>
-  #include <cstdlib>
   #include <thread>
 
-  // platform includes
-  #include <windows.h>
+  // lib includes
+  #include <Windows.h>
 
   // local includes
   #include "src/platform/windows/text_context.h"
@@ -25,17 +24,22 @@ namespace {
       TranslateMessage(&msg);
       DispatchMessageW(&msg);
     }
-    Sleep(5);
+    Sleep(1);
   }
 
   TEST(WindowsRemoteTextContext, ReportsWritableEditAndClearsOnReadOnlyFocus) {
-    if (!std::getenv("SUNSHINE_TEST_INTERACTIVE_FOCUS")) {
+    if (GetEnvironmentVariableW(L"SUNSHINE_TEST_INTERACTIVE_FOCUS", nullptr, 0) == 0) {
       GTEST_SKIP() << "Set SUNSHINE_TEST_INTERACTIVE_FOCUS=1 on an interactive Windows desktop.";
     }
+    // UI Automation hit testing consumes physical pixels on mixed-DPI desktops.
+    const auto dpi = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    auto restore_dpi = util::fail_guard([dpi] {
+      SetThreadDpiAwarenessContext(dpi);
+    });
     const auto previous = GetForegroundWindow();
-    const auto window = CreateWindowW(L"STATIC", L"Sunshine focus test", WS_OVERLAPPEDWINDOW, 100, 100, 400, 180, nullptr, nullptr, nullptr, nullptr);
+    const auto window = CreateWindowExW(WS_EX_TOPMOST, L"STATIC", L"Sunshine focus test", WS_OVERLAPPEDWINDOW, 100, 100, 400, 180, nullptr, nullptr, nullptr, nullptr);
     ASSERT_NE(window, nullptr);
-    auto cleanup = util::fail_guard([&] {
+    auto cleanup = util::fail_guard([window, previous] {
       DestroyWindow(window);
       if (previous) {
         SetForegroundWindow(previous);
@@ -60,9 +64,9 @@ namespace {
     constexpr text_context::session_id id = 1;
     text_context::windows::start(id);
     // Provider cleanup can involve this window thread. Keep pumping until teardown finishes.
-    auto stop = util::fail_guard([&] {
+    auto stop = util::fail_guard([] {
       std::atomic_bool stopped {};
-      std::jthread teardown([&] {
+      std::jthread teardown([&stopped] {
         text_context::windows::stop(id);
         stopped = true;
       });
@@ -70,16 +74,17 @@ namespace {
         pump_messages();
       }
     });
-    auto click = [&](HWND target) {
+    auto click = [](HWND target) {
       SetFocus(target);
       RECT rect {};
       GetWindowRect(target, &rect);
       const text_context::rect_t capture {rect.left, rect.top, rect.right, rect.bottom};
+      ASSERT_EQ(WindowFromPhysicalPoint({rect.left + 4, rect.top + 4}), target);
       for (auto action : {text_context::action_e::down, text_context::action_e::up}) {
         text_context::windows::pointer(id, text_context::mouse_pointer, action, rect.left + 4, rect.top + 4, capture);
       }
     };
-    auto next = [&]() -> std::optional<text_context::packet_t> {
+    auto next = []() -> std::optional<text_context::packet_t> {
       const auto until = text_context::clock_t::now() + std::chrono::seconds(4);
       do {
         pump_messages();

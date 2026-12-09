@@ -5,20 +5,26 @@
 // test includes
 #include "../tests_common.h"
 
+// standard includes
+#include <functional>
+
 // local includes
+#include "src/mouse_button.h"
 #include "src/text_context.h"
 
 namespace {
   using namespace text_context;
   using namespace std::chrono_literals;
+  using enum action_e;
   constexpr rect_t capture {-2560, -200, 0, 1240};
-  constexpr editor_t editor {{-2510, -150, -2300, -80}, rect_t {-2490, -140, -2489, -120}, true};
+  const editor_t editor {{-2510, -150, -2300, -80}, rect_t {-2490, -140, -2489, -120}, true, {42, 1}};
+  const auto edit_target = std::make_shared<const target_t>(target_t {editor.identity});
   constexpr auto started = text_context::clock_t::time_point {};
 
   /** @brief Complete one click near the top left of the negative-origin monitor. */
   void click(router_t &router, session_id id, std::uint64_t pointer = mouse_pointer) {
-    router.pointer(id, pointer, action_e::down, -2500, -130, capture, started);
-    router.pointer(id, pointer, action_e::up, -2500, -130, capture, started);
+    router.pointer(id, pointer, down, -2500, -130, capture, started, edit_target);
+    router.pointer(id, pointer, up, -2500, -130, capture, started);
   }
 
   TEST(RemoteTextContext, EncodesPhysicalCaptureCoordinatesAndPasswordMetadata) {
@@ -112,11 +118,11 @@ namespace {
   TEST(RemoteTextContext, RejectsDragsCancelledGesturesAndExpiredSnapshots) {
     router_t router;
     router.subscribe(1);
-    for (auto action : {action_e::move, action_e::cancel, action_e::cancel_touches}) {
-      router.pointer(1, 7, action_e::down, -2500, -130, capture, started);
+    for (auto action : {move, cancel, cancel_touches}) {
+      router.pointer(1, 7, down, -2500, -130, capture, started, edit_target);
       router.observe(router.generation(), editor, started);
       router.pointer(1, 7, action, -2400, -130, capture, started);
-      router.pointer(1, 7, action_e::up, -2500, -130, capture, started);
+      router.pointer(1, 7, up, -2500, -130, capture, started);
       router.observe(router.generation(), editor, started);
       EXPECT_TRUE(router.drain(1).empty());
     }
@@ -152,9 +158,9 @@ namespace {
   TEST(RemoteTextContext, MultiFingerGestureDoesNotRequestAKeyboard) {
     router_t router;
     router.subscribe(1);
-    for (const auto action : {action_e::down, action_e::up}) {
+    for (const auto action : {down, up}) {
       for (const auto pointer : {0, 1}) {
-        router.pointer(1, pointer, action, -2500 + pointer, -130, capture, started);
+        router.pointer(1, pointer, action, -2500 + pointer, -130, capture, started, edit_target);
       }
     }
     router.observe(router.generation(), editor, started);
@@ -192,10 +198,102 @@ namespace {
     router.subscribe(1);
     click(router, 1);
     router.observe(router.generation(), std::nullopt, started);
-    const editor_t miss {{10, 20, 300, 100}, {}, false};
+    const editor_t miss {{10, 20, 300, 100}, {}, false, {42, 2}};
     router.observe(router.generation(), miss, started);
     EXPECT_TRUE(router.drain(1).empty());
     router.observe(router.generation(), editor, started + 100ms);
     ASSERT_EQ(router.drain(1).size(), 1u);
+  }
+
+  TEST(RemoteTextContext, DelayedFocusCannotClaimAnotherElementAtTheClickPoint) {
+    router_t router;
+    router.subscribe(1);
+    click(router, 1);
+    router.observe(router.generation(), std::nullopt, started);
+    auto other = editor;
+    other.identity = {42, 2};
+    router.observe(router.generation(), other, started + 200ms);
+    EXPECT_TRUE(router.drain(1).empty());
+
+    // A press on a non-editor has no target at all.
+    router.pointer(1, mouse_pointer, down, -2500, -130, capture, started + 300ms);
+    router.pointer(1, mouse_pointer, up, -2500, -130, capture, started + 310ms);
+    router.observe(router.generation(), editor, started + 400ms);
+    EXPECT_TRUE(router.drain(1).empty());
+  }
+
+  TEST(RemoteTextContext, ProviderHitMustFinishWhileThePointerIsHeld) {
+    router_t router;
+    router.subscribe(1);
+    std::weak_ptr<target_t> late;
+    {
+      auto hit = std::make_shared<target_t>();
+      late = hit;
+      router.pointer(1, mouse_pointer, down, -2500, -130, capture, started, std::move(hit));
+    }
+    ASSERT_FALSE(late.expired());
+    router.pointer(1, mouse_pointer, up, -2500, -130, capture, started + 10ms);
+    EXPECT_TRUE(late.expired());
+    router.observe(router.generation(), editor, started + 20ms);
+    EXPECT_TRUE(router.drain(1).empty());
+
+    auto hit = std::make_shared<target_t>();
+    router.pointer(1, mouse_pointer, down, -2500, -130, capture, started + 30ms, hit);
+    hit->identity = editor.identity;
+    router.pointer(1, mouse_pointer, up, -2500, -130, capture, started + 40ms);
+    router.observe(router.generation(), editor, started + 50ms);
+    EXPECT_EQ(router.drain(1).size(), 1u);
+  }
+
+  TEST(RemoteTextContext, DifferentEditorAtIdenticalBoundsReleasesOnlyTheActiveOwner) {
+    router_t router;
+    router.subscribe(1);
+    router.subscribe(2);
+    click(router, 1);
+    router.observe(router.generation(), editor, started);
+    const auto opened = router.drain(1);
+    ASSERT_EQ(opened.size(), 1u);
+    auto other = editor;
+    other.identity = {42, 2};
+    router.observe(router.generation(), other, started + 50ms);
+    const auto closed = router.drain(1);
+    ASSERT_EQ(closed.size(), 1u);
+    EXPECT_EQ(closed.front()[2], 0x90);
+    EXPECT_EQ(closed.front()[8], opened.front()[8]);
+    EXPECT_TRUE(router.drain(2).empty());
+  }
+
+  TEST(RemoteTextContext, AbsoluteLeftReleaseWaitsForDispatchAndCanBeCancelledByRightDown) {
+    router_t router;
+    router.subscribe(1);
+    std::function<void()> delayed;
+    bool left_released = false;
+    const auto emit = [&left_released](int button, bool released) {
+      if (button == BUTTON_LEFT) {
+        left_released = released;
+      }
+    };
+    const auto defer = [&delayed](auto callback) {
+      delayed = std::move(callback);
+    };
+    const auto track = [&router, &left_released](action_e action) {
+      if (action == up) {
+        EXPECT_TRUE(left_released);
+      }
+      router.pointer(1, mouse_pointer, action, -2500, -130, capture, started, edit_target);
+      router.observe(router.generation(), editor, started);
+    };
+    for (bool interrupt : {true, false}) {
+      input::dispatch_mouse_button(BUTTON_LEFT, false, true, false, emit, defer, track);
+      input::dispatch_mouse_button(BUTTON_LEFT, true, true, false, emit, defer, track);
+      ASSERT_TRUE(delayed);
+      EXPECT_TRUE(router.drain(1).empty());
+      if (interrupt) {
+        input::dispatch_mouse_button(BUTTON_RIGHT, false, false, true, emit, defer, track);
+      }
+      delayed();
+      EXPECT_EQ(router.drain(1).size(), interrupt ? 0u : 1u);
+      delayed = {};
+    }
   }
 }  // namespace

@@ -34,12 +34,36 @@ namespace text_context {
       owner.reset();
       active_gesture.reset();
       active_bounds.reset();
+      active_identity.clear();
     }
     sessions.erase(id);
     ++epoch;
   }
 
-  bool router_t::pointer(session_id id, std::uint64_t pointer_id, action_e action, int x, int y, rect_t capture, clock_t::time_point now) {
+  void router_t::begin_press(session_t &session, gesture_t gesture) {
+    auto &pressed = session.pressed;
+    std::erase_if(pressed, [now = gesture.time](const auto &entry) {
+      return now - entry.second.time > press_lifetime;
+    });
+    if (!gesture.capture.contains(gesture.x, gesture.y) || pressed.contains(gesture.pointer)) {
+      return;
+    }
+    if (gesture.pointer != mouse_pointer) {
+      for (auto &[key, contact] : pressed) {
+        if (key != mouse_pointer) {
+          contact.cancelled = true;
+          gesture.cancelled = true;
+        }
+      }
+      if (pressed.size() - pressed.count(mouse_pointer) >= 16) {
+        return;
+      }
+    }
+    const auto key = gesture.pointer;
+    pressed.try_emplace(key, std::move(gesture));
+  }
+
+  bool router_t::pointer(session_id id, std::uint64_t pointer_id, action_e action, int x, int y, rect_t capture, clock_t::time_point now, std::shared_ptr<const target_t> target) {
     const auto it = sessions.find(id);
     if (it == sessions.end()) {
       return false;
@@ -47,10 +71,10 @@ namespace text_context {
     auto &session = it->second;
     auto &pressed = session.pressed;
     if (action == action_e::cancel || action == action_e::cancel_touches) {
-      const auto cancelled = [&](std::uint64_t key) {
+      const auto cancelled = [action, pointer_id](std::uint64_t key) {
         return action == action_e::cancel ? key == pointer_id : key != mouse_pointer;
       };
-      std::erase_if(pressed, [&](const auto &entry) {
+      std::erase_if(pressed, [&cancelled](const auto &entry) {
         return cancelled(entry.first);
       });
       if (session.pending && cancelled(session.pending->pointer)) {
@@ -60,25 +84,11 @@ namespace text_context {
       return false;
     }
     if (action == action_e::down) {
-      std::erase_if(pressed, [&](const auto &entry) {
-        return now - entry.second.time > press_lifetime;
-      });
-      if (!capture.contains(x, y) || pressed.contains(pointer_id)) {
-        return false;
+      if (session.pending && session.pending->pointer == pointer_id) {
+        session.pending.reset();
+        ++epoch;
       }
-      bool multiple_touches = false;
-      if (pointer_id != mouse_pointer) {
-        for (auto &[key, gesture] : pressed) {
-          if (key != mouse_pointer) {
-            multiple_touches = true;
-            gesture.cancelled = true;
-          }
-        }
-        if (pressed.size() - pressed.count(mouse_pointer) >= 16) {
-          return false;
-        }
-      }
-      pressed.emplace(pointer_id, gesture_t {pointer_id, x, y, capture, now, multiple_touches});
+      begin_press(session, {pointer_id, x, y, capture, now, std::move(target)});
       return false;
     }
     const auto down = pressed.find(pointer_id);
@@ -86,17 +96,19 @@ namespace text_context {
       return false;
     }
     const auto dx = static_cast<double>(x) - down->second.x;
-    const auto dy = static_cast<double>(y) - down->second.y;
-    if (dx * dx + dy * dy > 24 * 24 || capture != down->second.capture || !capture.contains(x, y) || now - down->second.time > press_lifetime) {
+    if (const auto dy = static_cast<double>(y) - down->second.y; dx * dx + dy * dy > 24 * 24 || capture != down->second.capture || !capture.contains(x, y) || now - down->second.time > press_lifetime) {
       down->second.cancelled = true;
     }
     if (action == action_e::up) {
-      const bool cancelled = down->second.cancelled;
+      auto gesture = std::move(down->second);
       pressed.erase(down);
-      if (cancelled) {
+      if (gesture.cancelled || !gesture.target || (gesture.target->identity.empty() && !gesture.target->native_edit)) {
         return false;
       }
-      session.pending = gesture_t {pointer_id, x, y, capture, now};
+      gesture.x = x;
+      gesture.y = y;
+      gesture.time = now;
+      session.pending = std::move(gesture);
       ++epoch;
       return true;
     }
@@ -104,7 +116,7 @@ namespace text_context {
   }
 
   bool router_t::interested(clock_t::time_point now) const {
-    return owner || std::any_of(sessions.begin(), sessions.end(), [&](const auto &entry) {
+    return owner.has_value() || std::any_of(sessions.begin(), sessions.end(), [now](const auto &entry) {
              const auto &pending = entry.second.pending;
              return pending && now - pending->time <= match_window;
            });
@@ -114,38 +126,47 @@ namespace text_context {
     if (generation != epoch) {
       return;
     }
-    if (owner && (!editor || editor->bounds != active_bounds)) {
+    if (owner.has_value() && (!editor || editor->identity != active_identity || editor->bounds != active_bounds)) {
       release_owner();
     }
     if (!editor) {
       return;
     }
     std::optional<session_id> match;
+    bool ambiguous = false;
     for (auto &[id, session] : sessions) {
-      if (session.pending && now - session.pending->time > match_window) {
-        session.pending.reset();
+      auto &pending = session.pending;
+      if (pending && now - pending->time > match_window) {
+        pending.reset();
       }
-      if (session.pending && editor->bounds.contains(session.pending->x, session.pending->y)) {
-        if (match) {
-          // Discard ambiguous candidates so disconnecting one client cannot credit the other later.
-          for (auto &[unused, candidate] : sessions) {
-            if (candidate.pending && editor->bounds.contains(candidate.pending->x, candidate.pending->y)) {
-              candidate.pending.reset();
-            }
-          }
-          return;
-        }
+      if (!pending || !editor->bounds.contains(pending->x, pending->y)) {
+        continue;
+      }
+      const auto &target = *pending->target;
+      const bool same_editor = target.native_edit ? target.native_edit == editor->native_handle : target.identity == editor->identity;
+      if (!same_editor) {
+        continue;
+      }
+      if (match.has_value()) {
+        ambiguous = true;
+        pending.reset();
+      } else {
         match = id;
       }
     }
-    if (match) {
-      if (owner && owner != match) {
+    if (match.has_value() && ambiguous) {
+      sessions.at(*match).pending.reset();
+      return;
+    }
+    if (match.has_value()) {
+      if (owner.has_value() && owner != match) {
         release_owner();
       }
       auto &session = sessions.at(*match);
       owner = match;
       active_bounds = editor->bounds;
-      active_gesture = session.pending;
+      active_identity = editor->identity;
+      active_gesture = std::move(session.pending);
       session.pending.reset();
       ++session.activation;
       publish(session, *active_gesture, &*editor);
@@ -157,6 +178,7 @@ namespace text_context {
     owner.reset();
     active_gesture.reset();
     active_bounds.reset();
+    active_identity.clear();
   }
 
   void router_t::publish(session_t &session, const gesture_t &gesture, const editor_t *editor) {

@@ -236,8 +236,10 @@ namespace input {
 
     int env_logical_width;  ///< Width of the full capture environment after display scaling.
     int env_logical_height;  ///< Height of the full capture environment after display scaling.
-    int capture_left {}, capture_top {};  ///< Windows global physical display origin.
-    int capture_width {}, capture_height {};  ///< Physical pixel extent of the captured display.
+    int capture_left {};  ///< Left display edge in desktop pixels.
+    int capture_top {};  ///< Top display edge in desktop pixels.
+    int capture_width {};  ///< Captured display width in pixels.
+    int capture_height {};  ///< Captured display height in pixels.
 
     /**
      * @brief Check whether the touch-port bounds are initialized.

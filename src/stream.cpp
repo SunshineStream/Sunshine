@@ -1188,7 +1188,11 @@ namespace stream {
     return 0;
   }
 
-  /** @brief Flush this peer's reliable focus updates on the control thread. */
+  /**
+   * @brief Flush this peer's reliable focus updates on the control thread.
+   *
+   * @param session Connection whose queued updates should be sent.
+   */
   void send_text_context([[maybe_unused]] session_t *session) {
 #ifdef _WIN32
     if (session->focus_session) {
