@@ -72,6 +72,7 @@ namespace platf::kms {
       const auto requested = std::chrono::steady_clock::now();
       const auto deadline = requested + timeout;
 
+      bool recovering = requested_;
       while (true) {
         if (!requested_ && !request()) {
           return std::nullopt;
@@ -79,7 +80,6 @@ namespace platf::kms {
 
         const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
         if (pollfd pfd {fd_, POLLIN, 0}; remaining <= std::chrono::milliseconds::zero() || poll(&pfd, 1, static_cast<int>(remaining.count())) <= 0) {
-          requested_ = false;
           errno = ETIMEDOUT;
           return std::nullopt;
         }
@@ -94,9 +94,10 @@ namespace platf::kms {
         }
 
         requested_ = false;
-        if (event_->time + timeout >= requested) {
+        if (!recovering || event_->time >= requested) {
           return event_;
         }
+        recovering = false;
       }
     }
 
