@@ -47,7 +47,8 @@ namespace text_context::windows {
       }
     };
 
-    struct focus_handler_t: winrt::implements<focus_handler_t, IUIAutomationFocusChangedEventHandler, winrt::non_agile> {
+    struct focus_handler_t: winrt::implements<focus_handler_t, IUIAutomationFocusChangedEventHandler, winrt::non_agile> {  // NOSONAR(cpp:S110): C++/WinRT supplies the IUnknown implementation and manages outstanding UIA callback references.
+
       explicit focus_handler_t(std::shared_ptr<signal_t> notifications):
           signal(std::move(notifications)) {}
 
@@ -79,7 +80,7 @@ namespace text_context::windows {
       if (FAILED(element->GetRuntimeId(&raw)) || !raw) {
         return {};
       }
-      std::unique_ptr<SAFEARRAY, decltype(&SafeArrayDestroy)> id(raw, SafeArrayDestroy);
+      std::unique_ptr<SAFEARRAY, decltype(&SafeArrayDestroy)> id(raw, &SafeArrayDestroy);
       LONG first {};
       LONG last {};
       if (SafeArrayGetDim(raw) != 1 || FAILED(SafeArrayGetLBound(raw, 1, &first)) || FAILED(SafeArrayGetUBound(raw, 1, &last))) {
@@ -295,7 +296,7 @@ namespace text_context::windows {
         }
       }
     }
-    if (state.router.pointer(id, key, action, x, y, capture, clock_t::now(), std::move(target)) && state.signal) {
+    if (state.router.pointer(id, key, action, {x, y}, capture, clock_t::now(), std::move(target)) && state.signal) {
       state.signal->wake();
     }
   }

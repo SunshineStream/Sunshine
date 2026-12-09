@@ -63,7 +63,8 @@ namespace text_context {
     pressed.try_emplace(key, std::move(gesture));
   }
 
-  bool router_t::pointer(session_id id, std::uint64_t pointer_id, action_e action, int x, int y, rect_t capture, clock_t::time_point now, std::shared_ptr<const target_t> target) {
+  bool router_t::pointer(session_id id, std::uint64_t pointer_id, action_e action, point_t position, rect_t capture, clock_t::time_point now, std::shared_ptr<const target_t> target) {
+    const auto [x, y] = position;
     const auto it = sessions.find(id);
     if (it == sessions.end()) {
       return false;
@@ -143,8 +144,7 @@ namespace text_context {
         continue;
       }
       const auto &target = *pending->target;
-      const bool same_editor = target.native_edit ? target.native_edit == editor->native_handle : target.identity == editor->identity;
-      if (!same_editor) {
+      if (const bool same_editor = target.native_edit ? target.native_edit == editor->native_handle : target.identity == editor->identity; !same_editor) {
         continue;
       }
       if (match.has_value()) {

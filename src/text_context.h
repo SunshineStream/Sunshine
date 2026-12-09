@@ -24,6 +24,12 @@ namespace text_context {
   constexpr std::uint16_t message_type = 0x550c;  ///< Reliable host-to-client control message.
   constexpr std::uint64_t mouse_pointer = 1ULL << 32;  ///< Distinct from every 32-bit touch ID.
 
+  /** @brief A pointer position in physical desktop pixels. */
+  struct point_t {
+    int x;  ///< Horizontal desktop coordinate.
+    int y;  ///< Vertical desktop coordinate.
+  };
+
   /** @brief Physical pixel bounds, with exclusive right and bottom edges. */
   struct rect_t {
     int left;  ///< Inclusive left edge.
@@ -88,14 +94,13 @@ namespace text_context {
      * @param id Connection that negotiated text context.
      * @param pointer_id Touch contact or mouse pointer identifier.
      * @param action Input transition.
-     * @param x Horizontal position in physical desktop pixels.
-     * @param y Vertical position in physical desktop pixels.
+     * @param position Physical desktop position of this input transition.
      * @param capture Physical desktop bounds of the captured display.
      * @param now Monotonic time of the event.
      * @param target Handle or runtime ID captured during this press. An unresolved target expires on release.
      * @return Whether the caller should request a focused editor snapshot.
      */
-    bool pointer(session_id id, std::uint64_t pointer_id, action_e action, int x, int y, rect_t capture, clock_t::time_point now, std::shared_ptr<const target_t> target = {});
+    bool pointer(session_id id, std::uint64_t pointer_id, action_e action, point_t position, rect_t capture, clock_t::time_point now, std::shared_ptr<const target_t> target = {});
 
     /**
      * @brief Fence each provider query against concurrent gestures and disconnects.
