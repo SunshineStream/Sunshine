@@ -1118,6 +1118,9 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
             @endcode
             You need to use the `device_id` value.
             }
+            @note{On Linux builds with KWin ScreenCast support, with `capture = kwin`, an application can capture
+            a different output by setting the optional `display-output` property in `apps.json`. See the `file_apps`
+            setting below for details.}
         </td>
     </tr>
     <tr>
@@ -1994,6 +1997,40 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
             @endcode</td>
     </tr>
 </table>
+
+#### Application display output
+
+Each application entry in `apps.json` may include an optional `display-output` string. The property is honored only
+by Linux builds compiled with KWin ScreenCast support (`SUNSHINE_BUILD_KWIN`). Other builds and platforms ignore the
+saved value at launch and keep their upstream output selection; the value remains in `apps.json` so a portable
+application file can move between hosts.
+
+On those KWin builds, with `capture = kwin`, that exact KWin output name is captured while the application is active
+and overrides `output_name`. The property is independent of the entry's `output` field, which still redirects the
+application's console output.
+
+The value is matched exactly and must not be confused with a display number or the global `output_name`. If the
+selected output is missing when the stream opens or resumes, Sunshine refuses the stream instead of capturing
+another display. In a Linux build with KWin support that runs a different capture backend, an entry with
+`display-output` is also rejected rather than redirected to another output. The application editor lists the
+effective KWin outputs only while KWin ScreenCast is the active capture backend; the listing does not create a
+KWin screencast permission file.
+
+Sunshine reads the application's selected output when a new launch starts. Saving a different output applies to the
+next launch that reads the updated entry: it does not switch or stop the current stream, and resuming the current
+application still uses its original selection. Quit the application session and launch it again to use the new output.
+
+```json
+{
+  "apps": [
+    {
+      "name": "Ultrawide",
+      "cmd": "game --ultrawide",
+      "display-output": "DP-1"
+    }
+  ]
+}
+```
 
 ### credentials_file
 

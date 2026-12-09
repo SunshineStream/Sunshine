@@ -389,7 +389,7 @@ namespace nvhttp {
 
 #ifdef SUNSHINE_TESTS
   /**
-   * @brief Test-only accessors for paired-client authorization state.
+   * @brief Test-only accessors for GameStream HTTP handlers and paired-client authorization state.
    */
   namespace test_support {
     /**
@@ -415,6 +415,28 @@ namespace nvhttp {
     void pair_http(
       std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTP>::Response> response,
       std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTP>::Request> request
+    );
+
+    /**
+     * @brief Dispatch a GameStream launch request through the production handler.
+     *
+     * @param response HTTP response object to populate.
+     * @param request HTTP request data from the test client.
+     */
+    void launch_https(
+      std::shared_ptr<typename SimpleWeb::ServerBase<SunshineHTTPS>::Response> response,
+      std::shared_ptr<typename SimpleWeb::ServerBase<SunshineHTTPS>::Request> request
+    );
+
+    /**
+     * @brief Dispatch a GameStream resume request through the production handler.
+     *
+     * @param response HTTP response object to populate.
+     * @param request HTTP request data from the test client.
+     */
+    void resume_https(
+      std::shared_ptr<typename SimpleWeb::ServerBase<SunshineHTTPS>::Response> response,
+      std::shared_ptr<typename SimpleWeb::ServerBase<SunshineHTTPS>::Request> request
     );
 
     /**

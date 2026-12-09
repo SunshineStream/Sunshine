@@ -42,6 +42,19 @@ using asio::ip::udp;
 using namespace std::literals;
 
 namespace rtsp_stream {
+#ifdef SUNSHINE_TESTS
+  namespace testing {
+    /**
+     * @brief Observe the exact stream configuration an accepted ANNOUNCE hands to the allocator.
+     *
+     * The handler still builds the real configuration and runs the real stream allocation, but
+     * returns success before starting capture, which requires a live graphics backend. Tests use
+     * this to assert the configuration produced by the RTSP request itself.
+     */
+    std::function<void(const stream::config_t &)> announce_config_observer;
+  }  // namespace testing
+#endif
+
   std::string describe_video_codecs(uint32_t codec_modes) {
     std::string result;
     if (codec_modes & SCM_MASK_HEVC) {
@@ -556,6 +569,14 @@ namespace rtsp_stream {
     }
 
     /**
+     * @brief Report whether a launch session is waiting for its RTSP client.
+     * @return True when the single pending launch slot is occupied.
+     */
+    bool launch_pending() {
+      return (bool) launch_event.view(0s);
+    }
+
+    /**
      * @brief Launch a new streaming session.
      * @note If the client does not begin streaming within the ping_timeout,
      *       the session will be discarded.
@@ -713,6 +734,14 @@ namespace rtsp_stream {
    */
   void launch_session_raise(std::shared_ptr<launch_session_t> launch_session) {
     server.session_raise(std::move(launch_session));
+  }
+
+  /**
+   * @brief Report whether a launch session is waiting for its RTSP client.
+   * @return True when the single pending launch slot is occupied.
+   */
+  bool launch_pending() {
+    return server.launch_pending();
   }
 
   void launch_session_clear(uint32_t launch_session_id) {
@@ -1171,6 +1200,9 @@ namespace rtsp_stream {
       config.monitor.chromaSamplingType = (int) util::from_view(args.at("x-ss-video[0].chromaSamplingType"sv));
       config.monitor.enableIntraRefresh = (int) util::from_view(args.at("x-ss-video[0].intraRefresh"sv));
 
+      // Server-side selection only; never negotiated over RTSP.
+      config.monitor.display_output = session.display_output;
+
       configuredBitrateKbps = util::from_view(args.at("x-ml-video.configuredBitrateKbps"sv));
     } catch (std::out_of_range &) {
       respond(sock, session, &option, 400, "BAD REQUEST", req->sequenceNumber, {});
@@ -1286,6 +1318,17 @@ namespace rtsp_stream {
     }
 
     auto stream_session = stream::session::alloc(config, session);
+
+#ifdef SUNSHINE_TESTS
+    if (rtsp_stream::testing::announce_config_observer) {
+      // Capture startup needs a live graphics backend, so the test observes the configuration the
+      // real allocator consumed and stops at the same successful response the handler would send.
+      rtsp_stream::testing::announce_config_observer(config);
+      respond(sock, session, &option, 200, "OK", req->sequenceNumber, {});
+      return;
+    }
+#endif
+
     rtsp_server->insert(stream_session);
 
     if (stream::session::start(*stream_session, sock.remote_endpoint().address().to_string())) {

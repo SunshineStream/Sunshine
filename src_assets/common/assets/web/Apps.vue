@@ -126,6 +126,26 @@
               <input type="text" class="form-control" id="appName" aria-describedby="appNameHelp" v-model="editForm.name" />
               <div id="appNameHelp" class="form-text">{{ $t('apps.app_name_desc') }}</div>
             </div>
+            <!-- display output (KWin) -->
+            <div class="mb-3" v-if="displayOutputsSupported || selectedDisplayOutput">
+              <label for="appDisplayOutput" class="form-label">{{ $t('apps.display_output_name') }}</label>
+              <select class="form-select" id="appDisplayOutput" aria-describedby="appDisplayOutputHelp"
+                v-model="selectedDisplayOutput">
+                <option v-for="option in displayOutputOptions" :key="option.value" :value="option.value">
+                  {{ option.label }}
+                </option>
+              </select>
+              <div id="appDisplayOutputHelp" class="form-text">
+                {{ $t('apps.display_output_desc') }}
+                <span v-if="displayOutputsError" class="d-block text-warning">{{ displayOutputsError }}</span>
+                <span v-else-if="!displayOutputsSupported" class="d-block text-warning">
+                  {{ $t('apps.display_output_unsupported') }}
+                </span>
+                <span v-else-if="!displayOutputsLoading && displayOutputs.length === 0" class="d-block text-warning">
+                  {{ $t('apps.display_output_empty') }}
+                </span>
+              </div>
+            </div>
             <!-- output -->
             <div class="mb-3">
               <label for="appOutput" class="form-label">{{ $t('apps.output_name') }}</label>
@@ -685,6 +705,11 @@
         apps: [],
         editForm: null,
         editFormError: "",
+        displayOutputs: [],
+        displayOutputsSupported: false,
+        displayOutputsError: "",
+        displayOutputsLoading: false,
+        globalDisplayOutput: "",
         detachedCmd: "",
         coverSearching: false,
         coverFinderBusy: false,
@@ -762,6 +787,59 @@
           ? `${total}`
           : `${shown} / ${total}`;
       },
+      /**
+       * @brief Two-way view of the edited application's display output.
+       *
+       * Applications saved before this field existed have no value; they keep
+       * using the global output until the user selects another one.
+       *
+       * @return {string} Selected output name, or the empty string for global.
+       */
+      selectedDisplayOutput: {
+        get() {
+          return typeof this.editForm?.["display-output"] === "string"
+            ? this.editForm["display-output"]
+            : "";
+        },
+        set(value) {
+          this.editForm["display-output"] = value;
+        },
+      },
+      /**
+       * @brief Build the display output choices for the application editor.
+       *
+       * The empty value selects the global output. A saved destination is kept
+       * even when KWin no longer reports it, so editing another field cannot
+       * silently redirect the application to a different output.
+       *
+       * @return {object[]} Select options with value and translated label.
+       */
+      displayOutputOptions() {
+        const options = [{
+          value: "",
+          label: this.globalDisplayOutput
+            ? this.$t("apps.display_output_global", { output: this.globalDisplayOutput })
+            : this.$t("apps.display_output_global_auto"),
+        }];
+        const seen = new Set([""]);
+        for (const name of this.displayOutputs) {
+          if (typeof name !== "string" || !name || seen.has(name)) {
+            continue;
+          }
+          seen.add(name);
+          options.push({ value: name, label: name });
+        }
+        const saved = typeof this.editForm?.["display-output"] === "string"
+          ? this.editForm["display-output"]
+          : "";
+        if (saved && !seen.has(saved)) {
+          options.push({
+            value: saved,
+            label: this.$t("apps.display_output_missing", { output: saved }),
+          });
+        }
+        return options;
+      },
       editModalTitle() {
         if (!this.editForm) {
           return "";
@@ -777,6 +855,7 @@
     },
     created() {
       this.loadApps();
+      this.loadDisplayOutputs();
 
       fetch("./api/config")
         .then(r => r.json())
@@ -833,6 +912,11 @@
         for (const [key, value] of Object.entries(defaults)) {
           this.editForm[key] ??= value;
         }
+        if (this.editForm["display-output"] != null) {
+          this.editForm["display-output"] = typeof this.editForm["display-output"] === "string"
+            ? this.editForm["display-output"].trim()
+            : "";
+        }
         this.editFormError = "";
         this.openEditModal();
       },
@@ -852,6 +936,44 @@
           .then((r) => {
             this.apps = r.apps;
           });
+      },
+      /**
+       * @brief Load the effective KWin capability, its real outputs, and the global output.
+       *
+       * The endpoint reports `supported` only when KWin ScreenCast is the active
+       * capture backend. Malformed entries are discarded. A failed probe keeps
+       * the previously loaded list and capability so an open editor never loses
+       * its saved destination.
+       *
+       * @return {Promise<void>} Completion of the probe and loading-state update.
+       */
+      async loadDisplayOutputs() {
+        this.displayOutputsLoading = true;
+        this.displayOutputsError = "";
+        try {
+          const response = await fetch("./api/display-outputs");
+          if (!response.ok) {
+            throw new Error("display outputs request failed");
+          }
+          const data = await response.json();
+          const outputs = [];
+          const seen = new Set();
+          for (const name of Array.isArray(data.outputs) ? data.outputs : []) {
+            if (typeof name === "string" && name && !seen.has(name)) {
+              seen.add(name);
+              outputs.push(name);
+            }
+          }
+          this.displayOutputsSupported = data.supported === true;
+          this.displayOutputs = this.displayOutputsSupported ? outputs : [];
+          if (typeof data.global === "string") {
+            this.globalDisplayOutput = data.global.trim();
+          }
+        } catch {
+          this.displayOutputsError = this.$t("apps.display_output_load_failed");
+        } finally {
+          this.displayOutputsLoading = false;
+        }
       },
       confirmDelete() {
         apiFetch("./api/apps/" + this.deleteTarget.index, {
@@ -1038,6 +1160,13 @@
           const modalBody = this.$refs.editModal.querySelector('.modal-body');
           if (modalBody) modalBody.scrollTop = 0;
           return;
+        }
+
+        const displayOutput = (this.editForm["display-output"] ?? "").trim();
+        if (displayOutput) {
+          this.editForm["display-output"] = displayOutput;
+        } else {
+          delete this.editForm["display-output"];
         }
 
         apiFetch("./api/apps", {

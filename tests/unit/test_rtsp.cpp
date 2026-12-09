@@ -13,6 +13,9 @@
 // standard includes
 #include <array>
 #include <format>
+#include <functional>
+#include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -27,7 +30,19 @@ extern "C" {
 #include <src/audio.h>
 #include <src/config.h>
 #include <src/rtsp.h>
+#include <src/stream.h>
 #include <src/video.h>
+
+#ifdef SUNSHINE_TESTS
+namespace rtsp_stream {
+  namespace testing {
+    /**
+     * @brief Observer for the stream configuration an accepted ANNOUNCE hands to allocation.
+     */
+    extern std::function<void(const stream::config_t &)> announce_config_observer;
+  }  // namespace testing
+}  // namespace rtsp_stream
+#endif
 
 /**
  * @brief The Moonlight compatibility header can be included first before using the C RTSP parser.
@@ -149,6 +164,30 @@ TEST(RtspResponseTest, CommonDispatcherPreservesResponsesWithoutServerContext) {
       EXPECT_TRUE(response.ends_with("\r\n\r\n"));
     }
   }
+}
+
+/**
+ * @brief The read-only preflight sees exactly the single raised RTSP opening.
+ *
+ * GameStream launch admission relies on this probe before preparing display or process state.
+ * Clearing with the matching id must release the slot without consuming another session.
+ */
+TEST(RtspLaunchSlotTest, ReportsPendingOnlyWhileRaised) {
+  EXPECT_FALSE(rtsp_stream::launch_pending());
+
+  auto session = std::make_shared<rtsp_stream::launch_session_t>();
+  session->id = 0x5eed;
+  session->unique_id = "pending-preflight-test";
+  auto clear = util::fail_guard([id = session->id]() {
+    rtsp_stream::launch_session_clear(id);
+  });
+
+  rtsp_stream::launch_session_raise(session);
+  EXPECT_TRUE(rtsp_stream::launch_pending());
+
+  rtsp_stream::launch_session_clear(session->id);
+  clear.disable();
+  EXPECT_FALSE(rtsp_stream::launch_pending());
 }
 
 /**
@@ -282,4 +321,115 @@ TEST(RtspAnnounceTest, ValidatesH263PlusDimensionsAfterApplyingResolutionCap) {
     ASSERT_EQ(read_error, boost::asio::error::eof);
     EXPECT_TRUE(response.starts_with(std::format("RTSP/1.0 {} ", test_case.status))) << response;
   }
+}
+
+namespace {
+  /**
+   * @brief Build a valid H.264 ANNOUNCE request that reaches stream allocation.
+   *
+   * @param width Requested viewport width.
+   * @param height Requested viewport height.
+   * @return Serialized RTSP ANNOUNCE request.
+   */
+  std::string announce_request(int width, int height) {
+    const auto sdp = std::format(
+      "a=x-nv-audio.surround.numChannels:2\r\n"
+      "a=x-nv-audio.surround.channelMask:3\r\n"
+      "a=x-nv-audio.surround.AudioQuality:0\r\n"
+      "a=x-nv-video[0].packetSize:1024\r\n"
+      "a=x-nv-video[0].clientViewportWd:{}\r\n"
+      "a=x-nv-video[0].clientViewportHt:{}\r\n"
+      "a=x-nv-video[0].maxFPS:60\r\n"
+      "a=x-nv-vqos[0].bw.maximumBitrateKbps:3000\r\n"
+      "a=x-nv-video[0].videoEncoderSlicesPerFrame:1\r\n"
+      "a=x-nv-video[0].maxNumReferenceFrames:1\r\n"
+      "a=x-nv-vqos[0].bitStreamFormat:0\r\n",
+      width,
+      height
+    );
+    return std::format("ANNOUNCE rtsp://localhost RTSP/1.0\r\nCSeq: 42\r\nContent-Length: {}\r\n\r\n{}", sdp.size(), sdp);
+  }
+
+  /**
+   * @brief Dispatch one parsed ANNOUNCE through the production handler and read its response.
+   *
+   * @param session Launch session carrying the selected output.
+   * @param request Parsed ANNOUNCE request.
+   * @return Serialized RTSP response, read until the server closes its send side.
+   */
+  std::string send_announce(rtsp_stream::launch_session_t &session, rtsp_stream::msg_t request) {
+    using boost::asio::ip::tcp;
+    boost::asio::io_context io;
+    tcp::acceptor acceptor {io, {boost::asio::ip::address_v4::loopback(), 0}};
+    tcp::socket client {io};
+    client.connect(acceptor.local_endpoint());
+    auto server_socket = acceptor.accept();
+
+    rtsp_stream::cmd_announce(nullptr, server_socket, session, std::move(request));
+    server_socket.shutdown(tcp::socket::shutdown_send);
+
+    std::string response;
+    boost::system::error_code read_error;
+    boost::asio::read(client, boost::asio::dynamic_buffer(response), read_error);
+    EXPECT_EQ(read_error, boost::asio::error::eof);
+    return response;
+  }
+}  // namespace
+
+/**
+ * @brief A fixed selection reaches the real stream allocator with exactly the session's output.
+ */
+TEST(RtspAnnounceTest, ForwardsFixedDisplayOutputExactlyToStreamConfiguration) {
+  std::optional<stream::config_t> observed;
+  rtsp_stream::testing::announce_config_observer = [&observed](const stream::config_t &config) {
+    observed = config;
+  };
+  auto restore_observer = util::fail_guard([] {
+    rtsp_stream::testing::announce_config_observer = {};
+  });
+
+  rtsp_stream::launch_session_t session {};
+  session.gcm_key.resize(16);
+  session.iv.resize(16);
+  session.display_output = "Virtual-RTSP-Exact-7f3a";
+
+  auto text = announce_request(1920, 1080);
+  rtsp_stream::msg_t request {new RTSP_MESSAGE {}};
+  ASSERT_EQ(parseRtspMessage(request.get(), text.data(), text.size()), RTSP_ERROR_SUCCESS);
+  const auto response = send_announce(session, std::move(request));
+
+  EXPECT_TRUE(response.starts_with("RTSP/1.0 200 OK\r\n")) << response;
+  ASSERT_TRUE(observed.has_value()) << "The ANNOUNCE must reach the real stream allocator";
+  EXPECT_EQ(observed->monitor.display_output, std::optional<std::string> {"Virtual-RTSP-Exact-7f3a"});
+  EXPECT_EQ(observed->monitor.width, 1920);
+  EXPECT_EQ(observed->monitor.height, 1080);
+}
+
+/**
+ * @brief Global selection leaves the stream configuration unset instead of inventing an output.
+ */
+TEST(RtspAnnounceTest, LeavesDisplayOutputUnsetForGlobalSelection) {
+  std::optional<stream::config_t> observed;
+  rtsp_stream::testing::announce_config_observer = [&observed](const stream::config_t &config) {
+    observed = config;
+  };
+  auto restore_observer = util::fail_guard([] {
+    rtsp_stream::testing::announce_config_observer = {};
+  });
+
+  rtsp_stream::launch_session_t session {};
+  session.gcm_key.resize(16);
+  session.iv.resize(16);
+  session.display_output = std::nullopt;
+
+  auto text = announce_request(1920, 1080);
+  rtsp_stream::msg_t request {new RTSP_MESSAGE {}};
+  ASSERT_EQ(parseRtspMessage(request.get(), text.data(), text.size()), RTSP_ERROR_SUCCESS);
+  const auto response = send_announce(session, std::move(request));
+
+  EXPECT_TRUE(response.starts_with("RTSP/1.0 200 OK\r\n")) << response;
+  ASSERT_TRUE(observed.has_value()) << "The ANNOUNCE must reach the real stream allocator";
+  EXPECT_FALSE(observed->monitor.display_output.has_value()) << "Global selection must stay unset";
+  EXPECT_EQ(observed->monitor.width, 1920);
+  EXPECT_EQ(observed->monitor.height, 1080);
 }

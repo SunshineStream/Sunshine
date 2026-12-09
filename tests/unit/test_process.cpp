@@ -11,6 +11,7 @@
 #include <format>
 #include <fstream>
 #include <optional>
+#include <string>
 #include <system_error>
 #include <thread>
 
@@ -167,7 +168,7 @@ TEST(ProcessTest, PrepLaunchErrorsAbortDesktopLaunch) {
     process.terminate();
   });
 
-  EXPECT_EQ(process.execute(42, std::make_shared<rtsp_stream::launch_session_t>()), -1);
+  EXPECT_EQ(process.execute(42, process.prepare_launch(42), std::make_shared<rtsp_stream::launch_session_t>()), -1);
   EXPECT_EQ(process.running(), 0);
 }
 
@@ -574,10 +575,12 @@ protected:
     saved_global_proc = std::move(proc::proc);
 
     boost::process::v1::environment env = boost::this_process::environment();
+    env["SUNSHINE_TEST_CATALOG"] = "before";
     std::vector<proc::ctx_t> apps_initial;
     proc::ctx_t ctx;
     ctx.name = "Desktop";
     ctx.id = "42";
+    ctx.display_output = "Virtual-TCV";
     apps_initial.push_back(std::move(ctx));
 
     proc::proc_t target(std::move(env), std::move(apps_initial));
@@ -592,7 +595,7 @@ protected:
     launch_session->host_audio = false;
     launch_session->enable_sops = false;
     launch_session->surround_info = 2;
-    int rc = proc::proc.execute(42, launch_session);
+    int rc = proc::proc.execute(42, proc::proc.prepare_launch(42), launch_session);
     ASSERT_EQ(rc, 0);
   }
 
@@ -605,18 +608,117 @@ protected:
   /**
    * @brief Build a simulated source environment and app list for the update.
    *
+   * @param display_output Optional fixed display output for the new application.
    * @return A constructed proc_t containing the new applications and environment.
    */
-  proc::proc_t buildNewSource() const {
+  proc::proc_t buildNewSource(std::optional<std::string> display_output = std::nullopt) const {
     boost::process::v1::environment env2 = boost::this_process::environment();
     std::vector<proc::ctx_t> apps_new;
     proc::ctx_t ctx_new;
     ctx_new.name = "NewApp";
     ctx_new.id = "99";
+    ctx_new.display_output = std::move(display_output);
     apps_new.push_back(std::move(ctx_new));
     return proc::proc_t(std::move(env2), std::move(apps_new));
   }
 };
+
+/**
+ * @brief Test fixture for capturing a launch snapshot while the catalog can change.
+ */
+class ProcessLaunchSnapshotTest: public BaseTest {  // NOSONAR(cpp:S3656): protected members are intentional for test fixture subclassing
+protected:
+  void SetUp() override {
+    BaseTest::SetUp();
+
+    saved_global_proc = std::move(proc::proc);
+
+    boost::process::v1::environment env = boost::this_process::environment();
+    env["SUNSHINE_TEST_CATALOG"] = "before";
+    std::vector<proc::ctx_t> apps;
+    proc::ctx_t app;
+    app.name = "Snapshot";
+    app.id = "42";
+    app.display_output = "Virtual-TCV";
+    apps.push_back(std::move(app));
+    proc::proc = proc::proc_t(std::move(env), std::move(apps));
+  }
+
+  void TearDown() override {
+    proc::proc.terminate();
+    proc::proc = std::move(saved_global_proc);
+    BaseTest::TearDown();
+  }
+
+  /**
+   * @brief Build a launch session for executing the fixture application.
+   *
+   * @return Launch session accepted by proc_t::execute().
+   */
+  static std::shared_ptr<rtsp_stream::launch_session_t> buildLaunchSession() {
+    auto launch_session = std::make_shared<rtsp_stream::launch_session_t>();
+    launch_session->width = 1920;
+    launch_session->height = 1080;
+    launch_session->fps = 60;
+    launch_session->gcmap = 0;
+    launch_session->enable_hdr = false;
+    launch_session->host_audio = false;
+    launch_session->enable_sops = false;
+    launch_session->surround_info = 2;
+    return launch_session;
+  }
+
+  /**
+   * @brief Replace the cached catalog with a changed entry and environment.
+   *
+   * @param display_output Replacement display output.
+   * @param marker Replacement catalog environment marker.
+   */
+  static void replaceCatalog(std::string display_output, std::string marker) {
+    boost::process::v1::environment env = boost::this_process::environment();
+    env["SUNSHINE_TEST_CATALOG"] = std::move(marker);
+    std::vector<proc::ctx_t> apps;
+    proc::ctx_t app;
+    app.name = "Replacement";
+    app.id = "42";
+    app.display_output = std::move(display_output);
+    apps.push_back(std::move(app));
+    proc::proc.update_apps_and_env(proc::proc_t(std::move(env), std::move(apps)));
+  }
+
+  proc::proc_t saved_global_proc;
+};
+
+TEST_F(ProcessLaunchSnapshotTest, PreflightAndExecuteUseOneCatalogVersion) {
+  auto launch = proc::proc.prepare_launch(42);
+  ASSERT_TRUE(launch);
+  ASSERT_EQ(launch->app.display_output, std::optional<std::string> {"Virtual-TCV"});
+  const auto env_marker = launch->env.find("SUNSHINE_TEST_CATALOG");
+  ASSERT_NE(env_marker, launch->env.end());
+  ASSERT_EQ(env_marker->to_string(), "before");
+
+  replaceCatalog("Virtual-Other", "after");
+
+  auto launch_session = buildLaunchSession();
+  ASSERT_EQ(proc::proc.execute(42, std::move(launch), launch_session), 0);
+
+  EXPECT_EQ(proc::proc.active_display_output(), std::optional<std::string> {"Virtual-TCV"})
+    << "The opening must use the entry version it inspected for admission";
+  const auto &active_env = proc::proc.get_env();
+  const auto active_marker = active_env.find("SUNSHINE_TEST_CATALOG");
+  ASSERT_NE(active_marker, active_env.end());
+  EXPECT_EQ(active_marker->to_string(), "before")
+    << "The active environment must belong to the same catalog version as the entry";
+
+  // The saved change applies to the next opening, not to the one already in flight.
+  proc::proc.terminate();
+  auto next_launch = proc::proc.prepare_launch(42);
+  ASSERT_TRUE(next_launch);
+  EXPECT_EQ(next_launch->app.display_output, std::optional<std::string> {"Virtual-Other"});
+  const auto next_marker = next_launch->env.find("SUNSHINE_TEST_CATALOG");
+  ASSERT_NE(next_marker, next_launch->env.end());
+  EXPECT_EQ(next_marker->to_string(), "after");
+}
 
 TEST_F(ProcessRefreshTest, UpdateAppsAndEnv_UpdatesAppsList) {
   // Build an initial proc_t with one app
@@ -654,12 +756,80 @@ TEST_F(ProcessRefreshTest, UpdateAppsAndEnv_UpdatesAppsList) {
   EXPECT_EQ(target.get_apps()[1].name, "AppC");
 }
 
+TEST_F(ProcessLaunchSnapshotTest, ExecuteWithoutCapturedEntryReportsMissingApp) {
+  auto launch_session = buildLaunchSession();
+
+  EXPECT_EQ(proc::proc.execute(999, std::nullopt, launch_session), 404);
+  EXPECT_EQ(proc::proc.running(), 0);
+  EXPECT_FALSE(proc::proc.active_display_output().has_value());
+}
+
 TEST_F(ProcessUpdateTest, UpdateAppsAndEnv_PreservesRunningState) {
   proc::proc.update_apps_and_env(buildNewSource());
 
   ASSERT_EQ(proc::proc.get_apps().size(), 1u);
   EXPECT_EQ(proc::proc.get_apps()[0].name, "NewApp");
   EXPECT_EQ(proc::proc.running(), 42) << "update_apps_and_env must not reset _app_id or placebo";
+}
+
+TEST_F(ProcessRefreshTest, Parse_DisplayOutputIsIndependentOfProcessOutput) {
+  const fs::path apps_file = test_dir / "display_output.json";
+  {
+    std::ofstream file(apps_file);
+    file << R"({"env": {}, "apps": [
+      {"name": "Tablet", "output": "tablet.log", "display-output": "Virtual-TCV"},
+      {"name": "Desktop"},
+      {"name": "Empty", "display-output": ""},
+      {"name": "Null", "display-output": null}
+    ]})";
+  }
+
+  auto parsed = proc::parse(apps_file.string());
+  ASSERT_TRUE(parsed);
+  const auto &apps = parsed->get_apps();
+  ASSERT_EQ(apps.size(), 4u);
+  EXPECT_EQ(apps[0].output, "tablet.log") << "display-output must not replace the process log path";
+#if defined(__linux__) && defined(SUNSHINE_BUILD_KWIN)
+  EXPECT_EQ(apps[0].display_output, std::optional<std::string> {"Virtual-TCV"})
+    << "A Linux build with KWin ScreenCast support must parse display-output";
+#else
+  EXPECT_FALSE(apps[0].display_output.has_value())
+    << "Builds without KWin ScreenCast support must ignore display-output and keep their output flow";
+#endif
+  EXPECT_FALSE(apps[1].display_output.has_value());
+  EXPECT_FALSE(apps[2].display_output.has_value());
+  EXPECT_FALSE(apps[3].display_output.has_value());
+  EXPECT_FALSE(parsed->active_display_output().has_value()) << "A parsed but not executed catalog has no active snapshot";
+
+  // Preflight reads the cached catalog without changing the active snapshot.
+  auto tablet = parsed->prepare_launch(std::stoi(apps[0].id));
+  ASSERT_TRUE(tablet);
+#if defined(__linux__) && defined(SUNSHINE_BUILD_KWIN)
+  EXPECT_EQ(tablet->app.display_output, std::optional<std::string> {"Virtual-TCV"});
+#else
+  EXPECT_FALSE(tablet->app.display_output.has_value())
+    << "An ignored display-output must not reach the launch snapshot";
+#endif
+  EXPECT_EQ(tablet->app.output, "tablet.log") << "The launch snapshot keeps the process log path";
+  auto desktop = parsed->prepare_launch(std::stoi(apps[1].id));
+  ASSERT_TRUE(desktop);
+  EXPECT_FALSE(desktop->app.display_output.has_value());
+  EXPECT_FALSE(parsed->prepare_launch(-1).has_value()) << "Unknown entries have no preflight destination";
+  EXPECT_FALSE(parsed->active_display_output().has_value()) << "A catalog lookup must not execute the entry";
+}
+
+TEST_F(ProcessUpdateTest, UpdateAppsAndEnv_ActiveDisplayOutputSurvivesCatalogReplacement) {
+  proc::proc.update_apps_and_env(buildNewSource(std::string {"Virtual-Ultrawide"}));
+
+  ASSERT_EQ(proc::proc.get_apps().size(), 1u);
+  EXPECT_EQ(proc::proc.get_apps()[0].display_output, std::optional<std::string> {"Virtual-Ultrawide"});
+  EXPECT_EQ(proc::proc.active_display_output(), std::optional<std::string> {"Virtual-TCV"});
+
+  // Preflight follows the current cached catalog, while resume keeps the executed snapshot.
+  auto next_launch = proc::proc.prepare_launch(99);
+  ASSERT_TRUE(next_launch);
+  EXPECT_EQ(next_launch->app.display_output, std::optional<std::string> {"Virtual-Ultrawide"});
+  EXPECT_FALSE(proc::proc.prepare_launch(42).has_value()) << "The replacement removed the executed entry from the catalog";
 }
 
 TEST_F(ProcessUpdateTest, UpdateAppsAndEnv_PreservesSessionEnvironment) {
@@ -672,6 +842,29 @@ TEST_F(ProcessUpdateTest, UpdateAppsAndEnv_PreservesSessionEnvironment) {
   if (active_env.count("SUNSHINE_APP_NAME") > 0) {
     EXPECT_EQ(active_env.at("SUNSHINE_APP_NAME").to_string(), "Desktop");
   }
+}
+
+TEST_F(ProcessUpdateTest, UpdateAppsAndEnv_LeavesActiveEnvironmentUntouched) {
+  boost::process::v1::environment refreshed_env = boost::this_process::environment();
+  refreshed_env["SUNSHINE_TEST_CATALOG"] = "after";
+  std::vector<proc::ctx_t> refreshed_apps;
+  proc::ctx_t refreshed;
+  refreshed.name = "NewApp";
+  refreshed.id = "99";
+  refreshed_apps.push_back(std::move(refreshed));
+  proc::proc.update_apps_and_env(proc::proc_t(std::move(refreshed_env), std::move(refreshed_apps)));
+
+  const auto &active_env = proc::proc.get_env();
+  const auto active_marker = active_env.find("SUNSHINE_TEST_CATALOG");
+  ASSERT_NE(active_marker, active_env.end())
+    << "A catalog refresh replaced the environment used by the running launch";
+  EXPECT_EQ(active_marker->to_string(), "before");
+
+  auto next_launch = proc::proc.prepare_launch(99);
+  ASSERT_TRUE(next_launch);
+  const auto next_marker = next_launch->env.find("SUNSHINE_TEST_CATALOG");
+  ASSERT_NE(next_marker, next_launch->env.end());
+  EXPECT_EQ(next_marker->to_string(), "after") << "The saved change must apply to the next opening";
 }
 
 TEST_F(ProcessRefreshTest, Refresh_ParsesFileOnFirstCall) {
@@ -713,8 +906,11 @@ TEST_F(ProcessRefreshTest, Refresh_SkipsUnchangedFile) {
   proc::refresh(apps_file.string());
   ASSERT_EQ(proc::proc.get_apps().size(), 1u);
 
-  // Mutate apps in-memory to detect whether the second refresh re-parses
-  proc::proc.get_apps()[0].name = "Mutated";
+  // Replace the cached apps in memory to detect whether the second refresh re-parses
+  auto mutated_apps = proc::proc.get_apps();
+  ASSERT_EQ(mutated_apps.size(), 1u);
+  mutated_apps[0].name = "Mutated";
+  proc::proc.update_apps_and_env(proc::proc_t(boost::this_process::environment(), std::move(mutated_apps)));
 
   // Second refresh with unchanged file — should be skipped
   proc::refresh(apps_file.string());
@@ -798,7 +994,7 @@ TEST_F(ProcessRefreshTest, Refresh_PreservesRunningAppDuringReparse) {
   launch_session->host_audio = false;
   launch_session->enable_sops = false;
   launch_session->surround_info = 2;
-  int rc = proc::proc.execute(desktop_id, launch_session);
+  int rc = proc::proc.execute(desktop_id, proc::proc.prepare_launch(desktop_id), launch_session);
   ASSERT_EQ(rc, 0);
   ASSERT_EQ(proc::proc.running(), desktop_id);
 

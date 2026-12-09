@@ -56,6 +56,9 @@
 #include "network.h"
 #include "nvhttp.h"
 #include "platform/common.h"
+#if defined(__linux__) && defined(SUNSHINE_BUILD_KWIN)
+  #include "platform/linux/misc.h"
+#endif
 #include "platform/permissions.h"
 #include "process.h"
 #include "rtsp.h"
@@ -1135,6 +1138,47 @@ namespace confighttp {
   }
 
   /**
+   * @brief List the outputs accepted by the per-application display-output selector.
+   *
+   * `supported` reports whether KWin ScreenCast is the capture backend in use.
+   * Only then are its outputs enumerated, and the enumeration is read-only: it
+   * never prepares KWin screencast permissions, so opening the application editor
+   * cannot create a permission file or wait for KDE to notice one. The configured
+   * global output is always returned so the editor can label the inherit-global
+   * choice. Builds without KWin support report an unsupported capability.
+   *
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * @api_examples{/api/display-outputs|:| GET|:| null}
+   */
+  void getDisplayOutputs(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+
+    nlohmann::json output_tree;
+    output_tree["status"] = true;
+    output_tree["supported"] = false;
+    output_tree["outputs"] = nlohmann::json::array();
+    output_tree["global"] = config::video.output_name;
+#if defined(__linux__) && defined(SUNSHINE_BUILD_KWIN)
+    const bool supported = platf::kwin_capture_active();
+    output_tree["supported"] = supported;
+    if (supported) {
+      try {
+        output_tree["outputs"] = platf::kwin_output_names();
+      } catch (const std::exception &e) {
+        BOOST_LOG(warning) << "GetDisplayOutputs: "sv << e.what();
+      }
+    }
+#endif
+    send_response(response, output_tree);
+  }
+
+  /**
    * @brief Remove object members whose values are JSON null.
    *
    * @param object JSON object to mutate.
@@ -1208,7 +1252,8 @@ namespace confighttp {
    * Required `name`/`index` handling stays with the caller. Explicit `false` and `0` values are kept.
    * Null `do`, `undo`, and `elevated` members are removed from preparation-command objects.
    * Missing, non-string, empty, or whitespace-only image-path values are omitted from the saved
-   * application. Nonempty string values are trimmed before saving.
+   * application. Nonempty string values are trimmed before saving. Null `display-output` values are
+   * omitted; non-null values are kept exactly as provided, without trimming or variable expansion.
    *
    * @param input_tree Application JSON from the save request, mutated in place.
    */
@@ -1223,6 +1268,7 @@ namespace confighttp {
                                      "exit-timeout",
                                      "cmd",
                                      "output",
+                                     "display-output",
                                      "working-dir",
                                      "image-path",
                                    });
@@ -1240,6 +1286,7 @@ namespace confighttp {
    * {
    *   "name": "Application Name",
    *   "output": "Log Output Path",
+   *   "display-output": "KWin output name, e.g. DP-1",
    *   "cmd": "Command to run the application",
    *   "index": -1,
    *   "exclude-global-prep-cmd": false,
@@ -2583,6 +2630,7 @@ namespace confighttp {
     server.resource["^/api/apps$"]["POST"] = saveApp;
     server.resource["^/api/apps/([0-9]+)$"]["DELETE"] = deleteApp;
     server.resource["^/api/apps/close$"]["POST"] = closeApp;
+    server.resource["^/api/display-outputs$"]["GET"] = getDisplayOutputs;
     server.resource["^/api/clients/list$"]["GET"] = getClients;
     server.resource["^/api/clients/unpair$"]["POST"] = unpair;
     server.resource["^/api/clients/unpair-all$"]["POST"] = unpairAll;

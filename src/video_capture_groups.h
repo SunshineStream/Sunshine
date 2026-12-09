@@ -1,6 +1,6 @@
 /**
  * @file src/video_capture_groups.h
- * @brief Share capture workers only between streams using the same encoder backend.
+ * @brief Share capture workers only between streams using the same encoder backend and output.
  */
 #pragma once
 
@@ -8,10 +8,12 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <utility>
 
 // local includes
@@ -19,6 +21,30 @@
 
 namespace video {
   struct encoder_t;
+
+  /**
+   * @brief Identity of one capture worker.
+   * @details The explicit output is part of the identity so a group stopped for one KWin output
+   *          can never be reused by a later stream fixed to another output. Streams without a
+   *          selector keep the historical encoder-only identity and sharing.
+   */
+  struct capture_group_key_t {
+    const encoder_t *encoder = nullptr;  ///< Encoder backend starting the capture worker.
+    std::optional<std::string> display_output;  ///< Exact KWin output fixed for this group, or nullopt for legacy sharing.
+
+    /**
+     * @brief Order capture groups by encoder and explicit output.
+     *
+     * @param other Group identity to compare against.
+     * @return True when this identity sorts before `other`.
+     */
+    bool operator<(const capture_group_key_t &other) const {
+      if (encoder != other.encoder) {
+        return std::less<const encoder_t *> {}(encoder, other.encoder);
+      }
+      return display_output < other.display_output;
+    }
+  };
 
   /**
    * @brief Broadcast the latest monitor request to every active capture group.
@@ -88,7 +114,9 @@ namespace video {
   };
 
   /**
-   * @brief Maintain independent capture worker lifetimes for encoder backends.
+   * @brief Maintain independent capture worker lifetimes for encoder/output pairs.
+   * @details This isolates capture state; how many streams may run at once remains the
+   *          host's existing single-stream policy.
    *
    * @tparam T Capture worker context managed by safe::shared_t.
    */
@@ -110,17 +138,18 @@ namespace video {
     }
 
     /**
-     * @brief Acquire the capture worker belonging to a stream's encoder backend.
+     * @brief Acquire the capture worker belonging to a stream's encoder and fixed output.
      *
      * @param encoder Stable encoder identity; null does not acquire a group.
+     * @param display_output Exact KWin output that the stream must capture; nullopt keeps legacy sharing.
      * @return Shared worker handle, or an empty handle when startup fails.
      */
-    ptr_t ref(const encoder_t *encoder) {
+    ptr_t ref(const encoder_t *encoder, std::optional<std::string> display_output = std::nullopt) {
       if (!encoder) {
         return {};
       }
       std::lock_guard lock {mutex_};
-      auto &group = groups_[encoder];
+      auto &group = groups_[capture_group_key_t {encoder, std::move(display_output)}];
       if (!group) {
         group = std::make_unique<group_t>(construct_, destruct_);
       }
@@ -131,6 +160,6 @@ namespace video {
     typename group_t::construct_f construct_;  ///< Worker startup callback.
     typename group_t::destruct_f destruct_;  ///< Worker shutdown callback.
     std::mutex mutex_;  ///< Protects stable group allocation.
-    std::map<const encoder_t *, std::unique_ptr<group_t>> groups_;  ///< One group per encoder backend.
+    std::map<capture_group_key_t, std::unique_ptr<group_t>> groups_;  ///< One group per encoder/output pair.
   };
 }  // namespace video

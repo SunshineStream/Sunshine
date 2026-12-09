@@ -1,6 +1,6 @@
 /**
  * @file tests/unit/test_video_capture_groups.cpp
- * @brief Regressions for capture groups with mixed encoder backends.
+ * @brief Regressions for capture groups with mixed encoder backends and fixed outputs.
  */
 // test includes
 #include "../tests_common.h"
@@ -9,6 +9,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 
 // local includes
@@ -79,6 +80,74 @@ TEST_P(CaptureGroupOrderTest, SeparatesBackendsAndRetainsOtherClientsAfterOneLea
 }
 
 INSTANTIATE_TEST_SUITE_P(SessionArrivalOrder, CaptureGroupOrderTest, testing::Bool());
+
+/**
+ * @brief Explicit outputs partition capture groups without changing legacy sharing for streams without a selector.
+ */
+TEST(VideoCaptureGroupOutputTest, PartitionsExplicitOutputsWithoutChangingLegacySharing) {
+  int starts = 0;
+  int stops = 0;
+  video::capture_group_pool_t<capture_context_t> groups {
+    [&starts](auto &) {
+      ++starts;
+      return 0;
+    },
+    [&stops](auto &) {
+      ++stops;
+    },
+  };
+  video::encoder_t encoder {};
+  video::encoder_t other_encoder {};
+
+  auto legacy = groups.ref(&encoder);
+  auto legacy_again = groups.ref(&encoder);
+  ASSERT_TRUE(legacy);
+  ASSERT_TRUE(legacy_again);
+  EXPECT_EQ(legacy.get(), legacy_again.get());
+  EXPECT_EQ(starts, 1);
+
+  auto ultrawide = groups.ref(&encoder, std::string("Virtual-Ultrawide"));
+  auto ultrawide_again = groups.ref(&encoder, std::string("Virtual-Ultrawide"));
+  auto tcv = groups.ref(&encoder, std::string("Virtual-TCV"));
+  auto other_ultrawide = groups.ref(&other_encoder, std::string("Virtual-Ultrawide"));
+  ASSERT_TRUE(ultrawide);
+  ASSERT_TRUE(ultrawide_again);
+  ASSERT_TRUE(tcv);
+  ASSERT_TRUE(other_ultrawide);
+  EXPECT_EQ(ultrawide.get(), ultrawide_again.get());
+  EXPECT_NE(ultrawide.get(), legacy.get());
+  EXPECT_NE(tcv.get(), ultrawide.get());
+  EXPECT_NE(tcv.get(), legacy.get());
+  EXPECT_NE(other_ultrawide.get(), ultrawide.get());
+  EXPECT_EQ(starts, 4);
+  EXPECT_FALSE(groups.ref(nullptr));
+  EXPECT_FALSE(groups.ref(nullptr, std::string("Virtual-Ultrawide")));
+
+  // A group released for one output must not hand its capture state to a stream fixed to another.
+  ultrawide->backend = 7;
+  tcv->backend = 8;
+  legacy->backend = 9;
+  ultrawide_again = {};
+  EXPECT_EQ(stops, 0);
+  ultrawide = {};
+  EXPECT_EQ(stops, 1);
+  EXPECT_EQ(tcv->backend, 8);
+  EXPECT_EQ(legacy->backend, 9);
+  tcv = {};
+  EXPECT_EQ(stops, 2);
+  legacy_again = {};
+  EXPECT_EQ(stops, 2);
+  legacy = {};
+  EXPECT_EQ(stops, 3);
+  other_ultrawide = {};
+  EXPECT_EQ(stops, 4);
+
+  auto restarted = groups.ref(&encoder, std::string("Virtual-Ultrawide"));
+  ASSERT_TRUE(restarted);
+  EXPECT_EQ(starts, 5);
+  EXPECT_EQ(restarted->backend, 0);
+  EXPECT_TRUE(restarted->pending_frames.empty());
+}
 
 /**
  * @brief A monitor request reaches every active group after its raw event has been consumed.

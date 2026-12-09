@@ -212,48 +212,45 @@ namespace proc {
     return true;
   }
 
-  int proc_t::execute(int app_id, std::shared_ptr<rtsp_stream::launch_session_t> launch_session) {
+  int proc_t::execute(int app_id, std::optional<launch_snapshot_t> launch, std::shared_ptr<rtsp_stream::launch_session_t> launch_session) {
     // Ensure starting from a clean slate
     terminate();
 
-    auto iter = std::find_if(_apps.begin(), _apps.end(), [&app_id](const auto app) {
-      return app.id == std::to_string(app_id);
-    });
-
-    if (iter == _apps.end()) {
+    if (!launch) {
       BOOST_LOG(error) << "Couldn't find app with ID ["sv << app_id << ']';
       return 404;
     }
 
     _app_id = app_id;
-    _app = *iter;
+    _app = std::move(launch->app);
+    _app_env = std::move(launch->env);
     _app_prep_begin = std::begin(_app.prep_cmds);
     _app_prep_it = _app_prep_begin;
 
     // Add Stream-specific environment variables
-    _env["SUNSHINE_APP_ID"] = std::to_string(_app_id);
-    _env["SUNSHINE_APP_NAME"] = _app.name;
-    _env["SUNSHINE_CLIENT_NAME"] = launch_session->client_name;
-    _env["SUNSHINE_CLIENT_WIDTH"] = std::to_string(launch_session->width);
-    _env["SUNSHINE_CLIENT_HEIGHT"] = std::to_string(launch_session->height);
-    _env["SUNSHINE_CLIENT_FPS"] = std::to_string(launch_session->fps);
-    _env["SUNSHINE_CLIENT_HDR"] = launch_session->enable_hdr ? "true" : "false";
-    _env["SUNSHINE_CLIENT_GCMAP"] = std::to_string(launch_session->gcmap);
-    _env["SUNSHINE_CLIENT_HOST_AUDIO"] = launch_session->host_audio ? "true" : "false";
-    _env["SUNSHINE_CLIENT_ENABLE_SOPS"] = launch_session->enable_sops ? "true" : "false";
+    _app_env["SUNSHINE_APP_ID"] = std::to_string(_app_id);
+    _app_env["SUNSHINE_APP_NAME"] = _app.name;
+    _app_env["SUNSHINE_CLIENT_NAME"] = launch_session->client_name;
+    _app_env["SUNSHINE_CLIENT_WIDTH"] = std::to_string(launch_session->width);
+    _app_env["SUNSHINE_CLIENT_HEIGHT"] = std::to_string(launch_session->height);
+    _app_env["SUNSHINE_CLIENT_FPS"] = std::to_string(launch_session->fps);
+    _app_env["SUNSHINE_CLIENT_HDR"] = launch_session->enable_hdr ? "true" : "false";
+    _app_env["SUNSHINE_CLIENT_GCMAP"] = std::to_string(launch_session->gcmap);
+    _app_env["SUNSHINE_CLIENT_HOST_AUDIO"] = launch_session->host_audio ? "true" : "false";
+    _app_env["SUNSHINE_CLIENT_ENABLE_SOPS"] = launch_session->enable_sops ? "true" : "false";
     int channelCount = launch_session->surround_info & 65535;
     switch (channelCount) {
       case 2:
-        _env["SUNSHINE_CLIENT_AUDIO_CONFIGURATION"] = "2.0";
+        _app_env["SUNSHINE_CLIENT_AUDIO_CONFIGURATION"] = "2.0";
         break;
       case 6:
-        _env["SUNSHINE_CLIENT_AUDIO_CONFIGURATION"] = "5.1";
+        _app_env["SUNSHINE_CLIENT_AUDIO_CONFIGURATION"] = "5.1";
         break;
       case 8:
-        _env["SUNSHINE_CLIENT_AUDIO_CONFIGURATION"] = "7.1";
+        _app_env["SUNSHINE_CLIENT_AUDIO_CONFIGURATION"] = "7.1";
         break;
     }
-    _env["SUNSHINE_CLIENT_AUDIO_SURROUND_PARAMS"] = launch_session->surround_params;
+    _app_env["SUNSHINE_CLIENT_AUDIO_SURROUND_PARAMS"] = launch_session->surround_params;
 
     if (!_app.output.empty() && _app.output != "null"sv) {
 #ifdef _WIN32
@@ -286,10 +283,10 @@ namespace proc {
 
       const auto command = prepare_command(cmd.do_cmd);
       boost::filesystem::path working_dir = _app.working_dir.empty() ?
-                                              find_working_directory(command, _env) :
+                                              find_working_directory(command, _app_env) :
                                               boost::filesystem::path(_app.working_dir);
       BOOST_LOG(info) << "Executing Do Cmd: ["sv << command << ']';
-      auto child = platf::run_command(cmd.elevated, true, command, working_dir, _env, _pipe.get(), ec, nullptr);
+      auto child = platf::run_command(cmd.elevated, true, command, working_dir, _app_env, _pipe.get(), ec, nullptr);
 
       if (!wait_for_prep_command(child, command, ec, _app.cmd.empty())) {
         return -1;
@@ -299,10 +296,10 @@ namespace proc {
     for (auto &cmd : _app.detached) {
       const auto command = prepare_command(cmd);
       boost::filesystem::path working_dir = _app.working_dir.empty() ?
-                                              find_working_directory(command, _env) :
+                                              find_working_directory(command, _app_env) :
                                               boost::filesystem::path(_app.working_dir);
       BOOST_LOG(info) << "Spawning ["sv << command << "] in ["sv << working_dir << ']';
-      auto child = platf::run_command(_app.elevated, true, command, working_dir, _env, _pipe.get(), ec, nullptr);
+      auto child = platf::run_command(_app.elevated, true, command, working_dir, _app_env, _pipe.get(), ec, nullptr);
       if (ec) {
         BOOST_LOG(warning) << "Couldn't spawn ["sv << command << "]: System: "sv << ec.message();
       } else {
@@ -316,10 +313,10 @@ namespace proc {
     } else {
       const auto command = prepare_command(_app.cmd);
       boost::filesystem::path working_dir = _app.working_dir.empty() ?
-                                              find_working_directory(command, _env) :
+                                              find_working_directory(command, _app_env) :
                                               boost::filesystem::path(_app.working_dir);
       BOOST_LOG(info) << "Executing: ["sv << command << "] in ["sv << working_dir << ']';
-      _process = platf::run_command(_app.elevated, true, command, working_dir, _env, _pipe.get(), ec, &_process_group);
+      _process = platf::run_command(_app.elevated, true, command, working_dir, _app_env, _pipe.get(), ec, &_process_group);
       if (ec) {
         BOOST_LOG(warning) << "Couldn't run ["sv << command << "]: System: "sv << ec.message();
         return -1;
@@ -385,10 +382,10 @@ namespace proc {
 
       const auto command = prepare_command(cmd.undo_cmd);
       boost::filesystem::path working_dir = _app.working_dir.empty() ?
-                                              find_working_directory(command, _env) :
+                                              find_working_directory(command, _app_env) :
                                               boost::filesystem::path(_app.working_dir);
       BOOST_LOG(info) << "Executing Undo Cmd: ["sv << command << ']';
-      auto child = platf::run_command(cmd.elevated, true, command, working_dir, _env, _pipe.get(), ec, nullptr);
+      auto child = platf::run_command(cmd.elevated, true, command, working_dir, _app_env, _pipe.get(), ec, nullptr);
 
       if (ec) {
         BOOST_LOG(warning) << "System: "sv << ec.message();
@@ -419,11 +416,8 @@ namespace proc {
     _app_id = -1;
   }
 
-  const std::vector<ctx_t> &proc_t::get_apps() const {
-    return _apps;
-  }
-
-  std::vector<ctx_t> &proc_t::get_apps() {
+  std::vector<ctx_t> proc_t::get_apps() const {
+    std::lock_guard lock {*_catalog_mutex};
     return _apps;
   }
 
@@ -431,29 +425,43 @@ namespace proc {
   // Returns image from assets directory if found there.
   // Returns default image if image configuration is not set.
   // Returns http content-type header compatible image type.
-  std::string proc_t::get_app_image(int app_id) {
-    auto iter = std::find_if(_apps.begin(), _apps.end(), [&app_id](const auto app) {
-      return app.id == std::to_string(app_id);
-    });
-    auto app_image_path = iter == _apps.end() ? std::string() : iter->image_path;
+  std::string proc_t::get_app_image(int app_id) const {
+    std::string app_image_path;
+    {
+      std::lock_guard lock {*_catalog_mutex};
+      auto iter = std::find_if(_apps.cbegin(), _apps.cend(), [&app_id](const auto &app) {
+        return app.id == std::to_string(app_id);
+      });
+      if (iter != _apps.cend()) {
+        app_image_path = iter->image_path;
+      }
+    }
 
-    return validate_app_image_path(app_image_path);
+    return validate_app_image_path(std::move(app_image_path));
   }
 
   std::string proc_t::get_last_run_app_name() {
     return _app.name;
   }
 
-  void proc_t::update_apps_and_env(proc_t &&other) {
-    if (_app_id > 0 || placebo) {
-      // Preserve session-specific environment variables for the running app
-      for (const auto &var : _env) {
-        std::string name = var.get_name();
-        if (name.find("SUNSHINE_APP_") == 0 || name.find("SUNSHINE_CLIENT_") == 0) {
-          other._env[name] = var.to_string();
-        }
-      }
+  std::optional<launch_snapshot_t> proc_t::prepare_launch(int app_id) const {
+    std::lock_guard lock {*_catalog_mutex};
+    const auto id = std::to_string(app_id);
+    const auto app = std::find_if(_apps.cbegin(), _apps.cend(), [&id](const auto &entry) {
+      return entry.id == id;
+    });
+    if (app == _apps.cend()) {
+      return std::nullopt;
     }
+    return launch_snapshot_t {*app, _env};
+  }
+
+  std::optional<std::string> proc_t::active_display_output() const {
+    return _app_id > 0 ? _app.display_output : std::nullopt;
+  }
+
+  void proc_t::update_apps_and_env(proc_t &&other) {
+    std::lock_guard lock {*_catalog_mutex};
     _env = std::move(other._env);
     _apps = std::move(other._apps);
   }
@@ -810,6 +818,14 @@ namespace proc {
           ctx.output = parse_env_val(this_env, *output);
         }
 
+#if defined(__linux__) && defined(SUNSHINE_BUILD_KWIN)
+        // An optional exact KWin output keeps the process log path ("output") untouched.
+        // Builds without KWin ScreenCast ignore the saved field and keep their upstream flow.
+        if (const auto display_output = app_node.get_optional<std::string>("display-output"s); display_output && !display_output->empty() && *display_output != "null"sv) {
+          ctx.display_output = *display_output;
+        }
+#endif
+
         if (cmd) {
           ctx.cmd = parse_env_val(this_env, *cmd);
         }
@@ -873,12 +889,16 @@ namespace proc {
    * (e.g. MSYS2 UCRT64 GCC 16.2), file_time_type::clock::now() compares
    * less-or-equal to file_time_type{}, which would cause the initial parse to be skipped.
    *
-   * When an app is currently running, only the cached app configuration list and environment
-   * are updated — active process state (_app_id, _process, _process_group, etc.) is preserved
-   * so that the in-flight streaming session can still be terminated properly.
+   * When an app is currently running, only the cached catalog used by the next launch is
+   * updated. The active entry, its environment, and process state (_app, _app_env, _app_id,
+   * _process, _process_group, etc.) are preserved so the in-flight session can still be
+   * terminated properly.
    */
   void refresh(const std::string &file_name) {
+    static std::mutex refresh_mutex;  ///< Serializes refreshes and protects the timestamp below.
     static std::optional<std::filesystem::file_time_type> last_apps_file_update;  ///< Timestamp of the last successful apps.json parse, or nullopt if never parsed.
+
+    std::lock_guard lock {refresh_mutex};
 
     std::error_code ec;
     auto current_time = std::filesystem::last_write_time(file_name, ec);
