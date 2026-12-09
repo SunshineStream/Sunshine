@@ -21,6 +21,7 @@
   #include "src/platform/common.h"
   #include "src/platform/linux/misc.h"
   #include "src/utility.h"
+  #include "src/video.h"
 
 namespace {
   /**
@@ -220,6 +221,19 @@ TEST_F(CaptureSources, OnlyKmsOrAutomaticIsCheckedAgain) {
   EXPECT_FALSE(platf::choose_kms_capture_if_none());
   EXPECT_FALSE(platf::kms_capture_chosen_for_testing());
   EXPECT_EQ(checks, 0);
+}
+
+// The encoder probe at launch opens the display directly, without listing displays first: display() checks KMS too.
+TEST_F(CaptureSources, DisplayRetriesKmsInAutomaticMode) {
+  config::video.capture.clear();
+  int checks = 0;
+  platf::set_kms_verifier_for_testing([&checks] {
+    ++checks;
+    return false;
+  });
+
+  EXPECT_EQ(platf::display(platf::mem_type_e::unknown, {}, video::config_t {}), nullptr);
+  EXPECT_EQ(checks, 1);
 }
   #endif
 

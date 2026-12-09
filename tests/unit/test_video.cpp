@@ -17,6 +17,7 @@
 
 // lib includes
 #include <display_device/types.h>
+#include <lizardbyte/common/env.h>
 
 // ffmpeg includes
 extern "C" {
@@ -143,8 +144,11 @@ struct EncoderTest: PlatformTestSuite, testing::WithParamInterface<video::encode
     auto &encoder = *GetParam();
 #ifdef __linux__
     // Platform initialization no longer requires a lit display on Linux (KMS is checked again before each probe), so
-    // without any display to capture (a headless runner) no encoder can be validated: skip instead of failing.
-    if (platf::display_names(platf::mem_type_e::unknown).empty()) {
+    // on a headless runner no encoder can be validated: skip instead of failing. With a display provisioned in the
+    // environment, as in CI, go on to the probe so that a display that can't be captured still fails the test.
+    std::string session;
+    const bool display_provisioned = lizardbyte::common::get_env("DISPLAY", session) || lizardbyte::common::get_env("WAYLAND_DISPLAY", session);
+    if (!display_provisioned && platf::display_names(encoder.platform_formats->dev_type).empty()) {
       GTEST_SKIP() << "No display to capture";
     }
 #endif

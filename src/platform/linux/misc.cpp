@@ -1454,8 +1454,8 @@ namespace platf {
   }
 
   std::shared_ptr<display_t> display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config) {
-    if (!choose_kms_capture_if_none()) {
-      // Nothing to capture yet: return before the privilege drop below, which KMS still needs once a display is lit.
+    if (!choose_kms_capture_if_none() && kms_retry_allowed()) {
+      // Nothing to capture yet: keep the privileges dropped below, which KMS needs once a display is lit.
       return nullptr;
     }
 
