@@ -1240,25 +1240,36 @@ namespace platf {
        * @param crtc The CRTC scanning out the captured plane.
        */
       void init_vblank_pacing(const drmModeCrtc &crtc) {
-        vblank_pacer.reset();
+        vblank_mode.reset();
         vblank_waiter.reset();
+        if (!config::video.kms_vblank_capture) {
+          return;
+        }
+
+        vblank_mode.emplace(delay);
+        vblank_waiter.emplace(card.fd.el, crtc.crtc_id, card.get_crtc_index_by_id(crtc.crtc_id));
+        update_vblank_mode(crtc);
+      }
+
+      /**
+       * @brief Switch between vblank and timer pacing when the refresh rate of the CRTC mode changed.
+       *
+       * @param crtc The CRTC scanning out the captured plane.
+       */
+      void update_vblank_mode(const drmModeCrtc &crtc) {
+        const auto refresh_interval = crtc.mode_valid ? kms::mode_refresh_interval(crtc.mode.clock, crtc.mode.htotal, crtc.mode.vtotal) : std::chrono::nanoseconds::zero();
+        if (!vblank_mode->update(refresh_interval)) {
+          return;
+        }
+
         vblank_sequence.reset();
         vblank_warm = false;
-        if (!config::video.kms_vblank_capture || !crtc.mode_valid) {
-          return;
-        }
-
-        const auto refresh_interval = kms::mode_refresh_interval(crtc.mode.clock, crtc.mode.htotal, crtc.mode.vtotal);
-        if (!kms::vblank_pacer_t::usable(delay, refresh_interval)) {
+        if (vblank_mode->pacer()) {
+          BOOST_LOG(info) << "Pacing KMS capture on vblank ("sv
+                          << std::chrono::duration<double, std::milli>(refresh_interval).count() << "ms refresh)"sv;
+        } else {
           BOOST_LOG(info) << "Display refreshes slower than the stream, pacing KMS capture on a timer"sv;
-          return;
         }
-
-        vblank_pacer.emplace(delay, refresh_interval);
-        vblank_waiter.emplace(card.fd.el, crtc.crtc_id, card.get_crtc_index_by_id(crtc.crtc_id));
-        vblank_timeout = std::max(2 * refresh_interval, std::chrono::nanoseconds {10ms});
-        BOOST_LOG(info) << "Pacing KMS capture on vblank ("sv
-                        << std::chrono::duration<double, std::milli>(refresh_interval).count() << "ms refresh)"sv;
       }
 
       /**
@@ -1270,7 +1281,7 @@ namespace platf {
        * @return The vblank, or nothing when no event could be queued or the wait timed out.
        */
       std::optional<kms::vblank_t> wait_for_vblank() {
-        const auto timeout = vblank_warm ? vblank_timeout : std::chrono::nanoseconds {100ms};
+        const auto timeout = vblank_warm ? vblank_mode->timeout() : std::chrono::nanoseconds {100ms};
         auto vblank = vblank_waiter->wait(timeout);
         if (vblank && vblank_waiter->take_decided()) {
           if (vblank_waiter->events() == kms::vblank_event_e::sequence) {
@@ -1343,6 +1354,7 @@ namespace platf {
        * @param next_frame Next capture time for timer pacing, updated for the following frame.
        */
       void pace_capture(std::chrono::steady_clock::time_point &next_frame) {
+        auto *const vblank_pacer = vblank_mode ? vblank_mode->pacer() : nullptr;
         while (vblank_pacer && vblank_fallback.use_vblank(std::chrono::steady_clock::now())) {
           const auto vblank = wait_for_vblank();
           if (!vblank) {
@@ -1666,6 +1678,12 @@ namespace platf {
        * @return Capture status after refreshing framebuffer and cursor state.
        */
       inline capture_e refresh(file_t *file, egl::surface_descriptor_t *sd, std::optional<std::chrono::steady_clock::time_point> &frame_timestamp) {
+        if (vblank_mode) {
+          if (const auto crtc = card.crtc(crtc_id)) {
+            update_vblank_mode(*crtc);
+          }
+        }
+
         // Check for a change in HDR metadata
         if (connector_id.has_value()) {
           auto connector_props = card.connector_props(*connector_id);
@@ -1755,9 +1773,8 @@ namespace platf {
 
       kms::empty_plane_timer_t empty_plane_timer {250ms};  ///< Reinitializes capture once the captured plane stays empty.
 
-      std::optional<kms::vblank_pacer_t> vblank_pacer;  ///< Paces capture on vblanks, or nothing for timer pacing.
+      std::optional<kms::vblank_mode_t> vblank_mode;  ///< Refresh rate of the captured CRTC and its vblank pacer, while vblank pacing is enabled.
       std::optional<std::chrono::steady_clock::time_point> vblank_timestamp;  ///< Vblank that showed the frame about to be captured.
-      std::chrono::nanoseconds vblank_timeout {};  ///< Longest wait for a vblank before falling back to the timer.
       bool vblank_warm = false;  ///< Whether a vblank wait succeeded since pacing started or resumed.
       kms::vblank_stats_t vblank_stats;  ///< Capture counts for the periodic debug line.
       logging::min_max_avg_periodic_logger<double> flip_to_capture_logger {debug, "KMS capture time minus vblank timestamp", "ms"};  ///< Signed delay between a frame's vblank timestamp and its capture.
