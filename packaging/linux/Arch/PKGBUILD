@@ -1,3 +1,6 @@
+# Maintainer: SunshineStream
+# Sunshine issues: https://github.com/SunshineStream/Sunshine/issues
+# Pacman repository issues: https://github.com/LizardByte/pacman-repo/issues
 # Edit on github: https://github.com/SunshineStream/Sunshine/blob/master/packaging/linux/Arch/PKGBUILD
 # Reference: https://wiki.archlinux.org/title/PKGBUILD
 
@@ -95,8 +98,9 @@ if [[ "${_use_cuda::1}" == "d" ]] && pacman -Qi cuda &> /dev/null; then
 fi
 
 if [[ "${_use_cuda::1}" == "t" ]]; then
-  optdepends+=(
+  optdepends=(
     'cuda: Nvidia GPU encoding support'
+    "${optdepends[@]}"
   )
 fi
 
@@ -104,19 +108,6 @@ if [[ "${_support_headless_testing::1}" == "t" ]]; then
   optdepends+=(
     'xorg-server-xvfb: Virtual X server for headless testing'
   )
-fi
-
-# Ensure makedepends, checkdepends, optdepends are sorted
-if [ -n "${makedepends+x}" ]; then
-  mapfile -t tmp_array < <(printf '%s\n' "${makedepends[@]}" | sort)
-  makedepends=("${tmp_array[@]}")
-  unset tmp_array
-fi
-
-if [ -n "${optdepends+x}" ]; then
-  mapfile -t tmp_array < <(printf '%s\n' "${optdepends[@]}" | sort)
-  optdepends=("${tmp_array[@]}")
-  unset tmp_array
 fi
 
 prepare() {

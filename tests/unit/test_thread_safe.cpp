@@ -95,6 +95,32 @@ TEST(ThreadSafeQueue, DropsQueuedItemsByDefaultAtCapacity) {
   EXPECT_EQ(*value, 3);
 }
 
+TEST(ThreadSafeQueue, CountsItemsLostAtCapacity) {
+  safe::queue_t<int> dropping {2};
+  ASSERT_TRUE(dropping.raise(1));
+  ASSERT_TRUE(dropping.raise(2));
+  EXPECT_EQ(dropping.take_dropped(), 0U);
+  ASSERT_TRUE(dropping.raise(3));  // clears 1 and 2
+  EXPECT_EQ(dropping.take_dropped(), 2U);
+  EXPECT_EQ(dropping.take_dropped(), 0U);
+
+  safe::queue_t<int> rejecting {1, safe::queue_t<int>::overflow_policy_e::reject};
+  ASSERT_TRUE(rejecting.raise(1));
+  EXPECT_FALSE(rejecting.raise(2));
+  EXPECT_FALSE(rejecting.raise(3));
+  EXPECT_EQ(rejecting.take_dropped(), 2U);
+}
+
+TEST(ThreadSafeQueue, UsesTheRequestedMailQueueBound) {
+  const auto mailbox = std::make_shared<safe::mail_raw_t>();
+  const auto queue = mailbox->queue<int>("queue", 2);
+  ASSERT_TRUE(queue->raise(1));
+  ASSERT_TRUE(queue->raise(2));
+  EXPECT_EQ(queue->take_dropped(), 0U);
+  ASSERT_TRUE(queue->raise(3));
+  EXPECT_EQ(queue->take_dropped(), 2U);
+}
+
 TEST(ThreadSafeQueue, RejectsItemsAfterStop) {
   safe::queue_t<int> queue;
 

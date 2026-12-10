@@ -75,7 +75,7 @@ jobs:
 
       - name: Setup Dependencies Windows
         # if a dependency needs to be pinned, see https://github.com/LizardByte/build-deps/pull/186
-        uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e  # v2.33.0
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c  # v2.34.0
         with:
           msystem: ${{ matrix.msystem }}
           update: true
@@ -155,7 +155,7 @@ jobs:
           dotnet-version: '11.x'
 
       - name: Setup NodeJS
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: 'lts/*'
 
@@ -180,7 +180,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Setup uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           enable-cache: true
 
@@ -271,7 +271,26 @@ jobs:
             exit 1
           fi
 
+      - name: Strip Windows executables before signing
+        if: inputs.publish_release == 'true' && inputs.azure_signing_account != '' && matrix.name != 'Windows-ARM64'
+        shell: msys2 {0}
+        working-directory: build
+        run: |
+          set -euo pipefail
+          binaries=(
+            sunshine.exe
+            tools/audio-info.exe
+            tools/dxgi-info.exe
+            tools/sunshinesvc.exe
+          )
+
+          # Keep the original binaries for the separate debug archive.
+          mkdir -p unstripped
+          cp -p --parents "${binaries[@]}" unstripped
+          strip "${binaries[@]}"
+
       - name: Sign Windows executables
+        id: sign-executables
         # ARM64 is not currently supported, see https://github.com/Azure/artifact-signing-action/issues/92
         if: inputs.publish_release == 'true' && inputs.azure_signing_account != '' && matrix.name != 'Windows-ARM64'
         uses: azure/trusted-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82  # v2.0.0
@@ -293,13 +312,27 @@ jobs:
 
       - name: Package Windows
         shell: msys2 {0}
+        env:
+          SIGNED_EXECUTABLES: ${{ steps.sign-executables.outcome == 'success' }}
         run: |
+          set -euo pipefail
           mkdir -p artifacts
           cd build
 
-          # package
-          cpack -G WIX
-          cpack -G ZIP
+          cpack_args=()
+          if [[ "$SIGNED_EXECUTABLES" == true ]]; then
+            # These binaries have already been stripped and signed. Do not modify them during staging.
+            cpack_args+=(-D CPACK_STRIP_FILES=OFF)
+          fi
+
+          cpack -G WIX "${cpack_args[@]}"
+          cpack -G ZIP "${cpack_args[@]}"
+
+          if [[ "$SIGNED_EXECUTABLES" == true ]]; then
+            # Restore the original binaries for tests and the debug archive.
+            cp -p -R unstripped/. .
+            rm -r unstripped
+          fi
 
           # move
           mv ./cpack_artifacts/Sunshine.msi ../artifacts/Sunshine-${{ matrix.name }}-installer.msi

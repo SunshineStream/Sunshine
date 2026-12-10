@@ -203,8 +203,8 @@ namespace platf {
         release_frame_signal();
       }
 
-      bool start() override {
-        if (![capture captureVideo]) {
+      bool start(bool cursor_visible) override {
+        if (![capture captureVideoWithCursor:cursor_visible]) {
           BOOST_LOG(error) << "SCCapture failed to start the capture stream"sv;
           return false;
         }
@@ -217,6 +217,10 @@ namespace platf {
         }
         dispatch_retain(frame_signal);
         return true;
+      }
+
+      void update_cursor_visibility(bool cursor_visible) override {
+        [capture updateCursorVisibility:cursor_visible];
       }
 
       void wait_frame(std::chrono::nanoseconds timeout) override {
@@ -264,8 +268,8 @@ namespace platf {
       [av_capture release];
     }
 
-    capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
-      auto signal = [av_capture capture:^(CMSampleBufferRef sampleBuffer) {
+    capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, const std::atomic<bool> *cursor) override {
+      FrameCallbackBlock frame_callback = ^(CMSampleBufferRef sampleBuffer) {
         const auto frame_timestamp = frame_timestamp_from_pts(sampleBuffer);
         auto new_sample_buffer = std::make_shared<av_sample_buf_t>(sampleBuffer);
         auto new_pixel_buffer = std::make_shared<av_pixel_buf_t>(new_sample_buffer->buf);
@@ -303,12 +307,12 @@ namespace platf {
         }
 
         return true;
-      }];
-
-      // FIXME: We should time out if an image isn't returned for a while
-      dispatch_semaphore_wait(signal, DISPATCH_TIME_FOREVER);
-
-      return capture_e::ok;
+      };
+      const bool completed = [av_capture capture:frame_callback
+                                cursorVisibility:^BOOL {
+                                  return cursor->load();
+                                }];
+      return completed ? capture_e::ok : capture_e::capture_error;
     }
 
     /**
@@ -416,16 +420,16 @@ namespace platf {
       [sc_capture release];
     }
 
-    capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
+    capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, const std::atomic<bool> *cursor) override {
       sc_frame_source_t source {sc_capture};
       auto &policy = sckit::backend_policy();
 
-      const auto status = sckit::run_capture_loop(source, policy, push_captured_image_cb, pull_free_image_cb, process_frame, SCKIT_FRAME_POLL_INTERVAL);
+      const auto status = sckit::run_capture_loop(source, policy, push_captured_image_cb, pull_free_image_cb, process_frame, SCKIT_FRAME_POLL_INTERVAL, *cursor);
       if (status == capture_e::reinit) {
         if (policy.stream_start_failed()) {
           BOOST_LOG(warning) << "SCCapture stream could not be started; reinitializing capture on AVFoundation"sv;
         } else {
-          BOOST_LOG(warning) << "SCCapture stream stopped unexpectedly; reinitializing capture"sv;
+          BOOST_LOG(warning) << "SCCapture stream failed; reinitializing capture"sv;
         }
       }
       return status;
@@ -539,10 +543,11 @@ namespace platf {
     // Prefer ScreenCaptureKit: it composites the cursor into frames server-side, which avoids
     // an AVCaptureScreenInput bug where a hidden cursor never reappears in the captured frames.
     if (@available(macOS 14.0, *)) {
-      auto &policy = sckit::backend_policy();
-      if (policy.stream_start_failed()) {
-        BOOST_LOG(info) << "ScreenCaptureKit disabled after a stream start failure; using AVFoundation"sv;
-      } else if (policy.prefer_sckit([SCCapture isAvailable])) {
+      // A stream start failure steers only this rebuild to AVFoundation; the next display tries
+      // ScreenCaptureKit again.
+      if (sckit::backend_policy().take_stream_start_failure()) {
+        BOOST_LOG(info) << "SCCapture stream failed to start; using AVFoundation for this display"sv;
+      } else if ([SCCapture isAvailable]) {
         auto display = std::make_shared<sc_display_t>();
         display->display_id = display_id;
         display->display_power_guard = std::move(display_power_guard);

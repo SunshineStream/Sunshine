@@ -4,12 +4,20 @@
  */
 // test includes
 #include "../tests_common.h"
+#include "../tests_log_checker.h"
+
+// standard includes
+#include <format>
+#include <memory>
+#include <thread>
 
 // lib includes
 #include <curl/curl.h>
+#include <Simple-Web-Server/server_http.hpp>
 
 // local includes
 #include <src/httpcommon.h>
+#include <src/utility.h>
 
 struct UrlEscapeTest: BaseTest, testing::WithParamInterface<std::tuple<std::string, std::string>> {};
 
@@ -71,3 +79,32 @@ INSTANTIATE_TEST_SUITE_P(
     std::make_tuple(URL_2, "hello-redirect.txt")
   )
 );
+
+TEST(DownloadFileErrorTest, FailsOnHttpErrorStatus) {
+  SimpleWeb::Server<SimpleWeb::HTTP> server;
+  server.io_service = std::make_shared<SimpleWeb::io_context>();
+  server.config.address = "127.0.0.1";
+  server.config.port = 0;
+  server.resource["^/missing$"]["GET"] = [](const auto &response, const auto &) {
+    response->write(SimpleWeb::StatusCode::client_error_not_found, "Could not find image");
+  };
+
+  unsigned short port = 0;
+  server.start([&port](unsigned short assigned_port) {
+    port = assigned_port;
+  });
+  server.io_service->poll();
+  ASSERT_NE(port, 0);
+  std::jthread server_thread([&server] {
+    server.io_service->run();
+  });
+  auto stop_server = util::fail_guard([&server] {
+    server.io_service->stop();
+  });
+
+  const auto url = std::format("http://127.0.0.1:{}/missing", port);  // NOSONAR(cpp:S5332): Loopback HTTP/1.1 fixture.
+  const auto path = platf::appdata().string() + "/tests/missing.txt";
+  EXPECT_FALSE(http::download_file(url, path, CURL_SSLVERSION_TLSv1_0));
+  const auto expected = std::format("Couldn't download [{}, code:{}]", url, static_cast<int>(CURLE_HTTP_RETURNED_ERROR));
+  EXPECT_TRUE(log_checker::line_contains("test_sunshine.log", expected));
+}
