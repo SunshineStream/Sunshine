@@ -5,6 +5,7 @@
 #pragma once
 
 // standard includes
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -361,6 +362,75 @@ namespace platf::kms {
     std::optional<plane_state_t> last_state_;  ///< Plane state seen at the previous vblank.
     std::optional<std::chrono::steady_clock::time_point> last_capture_;  ///< Vblank of the last capture.
     bool dirty_ = false;  ///< A new frame was committed since the last capture.
+  };
+
+  /**
+   * @brief Follows the refresh rate of the captured CRTC mode, with a vblank pacer while the mode can serve the stream.
+   *
+   * A mode change that keeps the resolution does not reinitialize capture, and vblank waits keep succeeding at the
+   * new rate. The pacer is rebuilt for each new refresh rate, so a 120 fps stream goes to the timer when the display
+   * drops to 60 Hz and back to vblanks when it returns to 120 Hz.
+   */
+  class vblank_mode_t {
+  public:
+    /**
+     * @brief Construct a mode tracker without a mode.
+     *
+     * @param frame_interval Interval between frames requested by the client.
+     */
+    explicit vblank_mode_t(std::chrono::nanoseconds frame_interval):
+        frame_interval_ {frame_interval} {
+    }
+
+    /**
+     * @brief Apply the refresh interval of the current CRTC mode.
+     *
+     * @param refresh_interval Refresh interval of the mode, or zero without a valid mode.
+     * @return True when the refresh interval changed and the pacer was rebuilt.
+     */
+    bool update(std::chrono::nanoseconds refresh_interval) {
+      if (refresh_interval_ == refresh_interval) {
+        return false;
+      }
+      refresh_interval_ = refresh_interval;
+      pacer_.reset();
+      if (vblank_pacer_t::usable(frame_interval_, refresh_interval)) {
+        pacer_.emplace(frame_interval_, refresh_interval);
+      }
+      return true;
+    }
+
+    /**
+     * @brief The pacer for the current mode.
+     *
+     * @return The pacer, or nullptr when the mode refreshes slower than the stream.
+     */
+    vblank_pacer_t *pacer() {
+      return pacer_ ? &*pacer_ : nullptr;
+    }
+
+    /**
+     * @brief Refresh interval of the current mode.
+     *
+     * @return The refresh interval, or zero before the first mode.
+     */
+    std::chrono::nanoseconds refresh_interval() const {
+      return refresh_interval_.value_or(std::chrono::nanoseconds::zero());
+    }
+
+    /**
+     * @brief Longest wait for a vblank of the current mode before falling back to the timer.
+     *
+     * @return Two refreshes, and at least 10ms.
+     */
+    std::chrono::nanoseconds timeout() const {
+      return std::max(2 * refresh_interval(), std::chrono::nanoseconds {std::chrono::milliseconds {10}});
+    }
+
+  private:
+    std::chrono::nanoseconds frame_interval_;  ///< Interval between frames requested by the client.
+    std::optional<std::chrono::nanoseconds> refresh_interval_;  ///< Refresh interval of the current mode.
+    std::optional<vblank_pacer_t> pacer_;  ///< Pacer for the current mode, while it can serve the stream.
   };
 
   /**

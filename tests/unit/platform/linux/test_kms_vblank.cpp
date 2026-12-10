@@ -30,6 +30,8 @@ namespace {
   constexpr auto fps_119_88 = 8'341'666ns;  ///< Frame interval of a 119.88 fps stream.
   constexpr auto hz_119_88 = 8'341'675ns;  ///< Refresh interval of a 1920x1080 119.88 Hz mode.
   constexpr auto hz_240 = 4'166'666ns;  ///< Refresh interval of a 240 Hz mode.
+  constexpr auto hz_120 = 8'333'333ns;  ///< Refresh interval of a 120 Hz mode.
+  constexpr auto hz_60 = 16'666'666ns;  ///< Refresh interval of a 60 Hz mode.
 
   /**
    * @brief Whether a pacer decision captures a frame.
@@ -244,6 +246,51 @@ TEST(KmsVblankTest, TellsNewFramesFromRepeats) {
   EXPECT_EQ(pacer.on_vblank({1, 0}, start + hz_119_88), repeat);
   EXPECT_EQ(pacer.on_vblank({2, 0}, start + hz_119_88 * 2), new_frame);
   EXPECT_EQ(pacer.on_vblank({2, 0}, start + hz_119_88 * 3), repeat);
+}
+
+TEST(KmsVblankModeTest, StartsWithoutMode) {
+  platf::kms::vblank_mode_t mode {fps_120};
+  EXPECT_EQ(mode.pacer(), nullptr);
+  EXPECT_EQ(mode.refresh_interval(), 0ns);
+  EXPECT_TRUE(mode.update(0ns));
+  EXPECT_EQ(mode.pacer(), nullptr);
+  EXPECT_FALSE(mode.update(0ns));
+}
+
+TEST(KmsVblankModeTest, UsesTimerAfterDropTo60HzAtSameResolution) {
+  platf::kms::vblank_mode_t mode {fps_120};
+  ASSERT_TRUE(mode.update(hz_120));
+  ASSERT_NE(mode.pacer(), nullptr);
+  EXPECT_EQ(run(*mode.pacer(), hz_120, 120, 1).size(), 120);
+
+  EXPECT_TRUE(mode.update(hz_60));
+  EXPECT_EQ(mode.pacer(), nullptr);
+  EXPECT_EQ(mode.refresh_interval(), hz_60);
+}
+
+TEST(KmsVblankModeTest, ReturnsToVblanksAfterRefreshRateRecovers) {
+  platf::kms::vblank_mode_t mode {fps_120};
+  mode.update(hz_120);
+  mode.update(hz_60);
+  ASSERT_TRUE(mode.update(hz_120));
+  ASSERT_NE(mode.pacer(), nullptr);
+  EXPECT_EQ(run(*mode.pacer(), hz_120, 120, 1).size(), 120);
+}
+
+TEST(KmsVblankModeTest, KeepsPacerWhileModeIsUnchanged) {
+  platf::kms::vblank_mode_t mode {fps_120};
+  mode.update(hz_240);
+  const auto *pacer = mode.pacer();
+  EXPECT_FALSE(mode.update(hz_240));
+  EXPECT_EQ(mode.pacer(), pacer);
+}
+
+TEST(KmsVblankModeTest, TimeoutFollowsRefreshRate) {
+  platf::kms::vblank_mode_t mode {fps_120};
+  mode.update(hz_60);
+  EXPECT_EQ(mode.timeout(), 2 * hz_60);
+  mode.update(hz_240);
+  EXPECT_EQ(mode.timeout(), 10ms);
 }
 
 TEST(KmsVblankFallbackTest, SingleFailureKeepsVblank) {
