@@ -23,6 +23,7 @@
 #include <xf86drmMode.h>
 
 // local includes
+#include "capture_loop.h"
 #include "cuda.h"
 #include "graphics.h"
 #include "kms_display.h"
@@ -1671,40 +1672,10 @@ namespace platf {
        * @param cursor Whether the cursor should be included in the captured image.
        * @return Final capture status reported to the streaming pipeline.
        */
-      capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
-        using enum platf::capture_e;
-
-        auto next_frame = std::chrono::steady_clock::now();
-
-        sleep_overshoot_logger.reset();
-
-        while (true) {
-          platf::handle_pacing(next_frame, delay, sleep_overshoot_logger);
-
-          std::shared_ptr<platf::img_t> img_out;
-          auto status = snapshot(pull_free_image_cb, img_out, 1000ms, *cursor);
-          switch (status) {
-            case reinit:
-            case capture_error:
-            case interrupted:
-              return status;
-            case timeout:
-              if (!push_captured_image_cb(std::move(img_out), false)) {
-                return ok;
-              }
-              break;
-            case ok:
-              if (!push_captured_image_cb(std::move(img_out), true)) {
-                return ok;
-              }
-              break;
-            default:
-              BOOST_LOG(error) << "Unrecognized capture status ["sv << std::to_underlying(status) << ']';
-              return status;
-          }
-        }
-
-        return ok;
+      capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, const std::atomic<bool> *cursor) override {
+        return run_paced_capture_loop(push_captured_image_cb, *cursor, delay, sleep_overshoot_logger, [this, &pull_free_image_cb](std::shared_ptr<img_t> &image, bool cursor_visible) {
+          return snapshot(pull_free_image_cb, image, 1000ms, cursor_visible);
+        });
       }
 
       /**
@@ -1947,40 +1918,10 @@ namespace platf {
        * @param cursor Whether the cursor should be included in the captured image.
        * @return Final capture status reported to the streaming pipeline.
        */
-      capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
-        using enum platf::capture_e;
-
-        auto next_frame = std::chrono::steady_clock::now();
-
-        sleep_overshoot_logger.reset();
-
-        while (true) {
-          platf::handle_pacing(next_frame, delay, sleep_overshoot_logger);
-
-          std::shared_ptr<platf::img_t> img_out;
-          auto status = snapshot(pull_free_image_cb, img_out, 1000ms, *cursor);
-          switch (status) {
-            case reinit:
-            case capture_error:
-            case interrupted:
-              return status;
-            case timeout:
-              if (!push_captured_image_cb(std::move(img_out), false)) {
-                return ok;
-              }
-              break;
-            case ok:
-              if (!push_captured_image_cb(std::move(img_out), true)) {
-                return ok;
-              }
-              break;
-            default:
-              BOOST_LOG(error) << "Unrecognized capture status ["sv << std::to_underlying(status) << ']';
-              return status;
-          }
-        }
-
-        return ok;
+      capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, const std::atomic<bool> *cursor) override {
+        return run_paced_capture_loop(push_captured_image_cb, *cursor, delay, sleep_overshoot_logger, [this, &pull_free_image_cb](std::shared_ptr<img_t> &image, bool cursor_visible) {
+          return snapshot(pull_free_image_cb, image, 1000ms, cursor_visible);
+        });
       }
 
       /**

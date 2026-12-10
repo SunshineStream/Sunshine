@@ -5,6 +5,7 @@
 #pragma once
 
 // standard includes
+#include <atomic>
 #include <bitset>
 #include <filesystem>
 #include <functional>
@@ -696,6 +697,13 @@ namespace platf {
   };
 
   /**
+   * @brief Receives one encoded frame from a native VideoToolbox encoder.
+   *
+   * Called on a VideoToolbox thread, once for each frame that encodes successfully, in submission order.
+   */
+  using vt_frame_sink_t = std::function<void(vt_encoded_frame &&frame)>;
+
+  /**
    * @brief Native VideoToolbox-backed encode device state.
    */
   struct vt_encode_device_t: encode_device_t {
@@ -718,13 +726,19 @@ namespace platf {
     virtual bool init_encoder(const video::config_t &client_config, const video::sunshine_colorspace_t &colorspace) = 0;
 
     /**
-     * @brief Encode the frame most recently supplied via convert().
+     * @brief Submit the frame most recently supplied via convert() for encoding.
+     *
+     * Returns once the frame is submitted, blocking only while the encoder already holds as many
+     * frames as it keeps in flight, or until the first frame of a session is encoded. The encoded
+     * frame is handed to the sink later. After a failure no further frames reach any sink, so the
+     * caller must tear down and recreate the device.
      *
      * @param frame_index Frame index to associate with the encoded output.
      * @param force_idr Whether the frame must be encoded as an IDR frame.
-     * @return Encoded frame, or one with empty data on failure.
+     * @param sink Receives the encoded frame.
+     * @return False when this or an earlier frame failed to encode.
      */
-    virtual vt_encoded_frame encode_frame(uint64_t frame_index, bool force_idr) = 0;
+    virtual bool encode_frame(uint64_t frame_index, bool force_idr, vt_frame_sink_t sink) = 0;
   };
 
   /**
@@ -770,12 +784,12 @@ namespace platf {
      * @param pull_free_image_cb Capture backends call this callback to get empty image from the pool.
      * If backend uses multiple threads, calls to this callback must be synchronized.
      * Calls to this callback and push_captured_image_cb must be synchronized as well.
-     * @param cursor A pointer to the flag that indicates whether the cursor should be captured as well.
+     * @param cursor A pointer to the shared atomic flag that indicates whether the cursor should be captured as well.
      * @retval capture_e::ok When stopping
      * @retval capture_e::capture_error On error
      * @retval capture_e::reinit When need of reinitialization
      */
-    virtual capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) = 0;
+    virtual capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, const std::atomic<bool> *cursor) = 0;
 
     /**
      * @brief Allocate an image buffer compatible with this display backend.

@@ -184,7 +184,8 @@ namespace input {
   };
 
   static std::unordered_map<key_press_id_t, key_press_state_t> key_press {};
-  static std::array<std::uint8_t, 5> mouse_press {};
+  // Indexed by the Moonlight button ID (BUTTON_LEFT = 1 through BUTTON_X2 = 5); slot 0 is unused.
+  static std::array<std::uint8_t, BUTTON_X2 + 1> mouse_press {};
 
   static platf::input_t platf_input;
 #ifdef SUNSHINE_TESTS
@@ -468,8 +469,14 @@ namespace input {
 
     switch (keyCode) {
       case 0x4E /* VKEY_N */:
-        display_cursor = !display_cursor;
-        return 1;
+        {
+          // Toggle atomically so concurrent shortcut presses each take effect.
+          bool visible = display_cursor.load();
+          while (!display_cursor.compare_exchange_weak(visible, !visible)) {
+            // A failed comparison refreshes visible for the next attempt.
+          }
+          return 1;
+        }
     }
 
     return 0;
@@ -2621,6 +2628,19 @@ namespace input {
 
     void release_held_keys() {
       reset_keyboard_keys();
+    }
+
+    void send_mouse_button_packet(std::shared_ptr<input_t> &input, std::uint8_t button, bool release) {
+      NV_MOUSE_BUTTON_PACKET packet {};
+      packet.header.size = util::endian::big<std::uint32_t>(sizeof(packet) - sizeof(packet.header.size));
+      packet.header.magic = util::endian::little<std::uint32_t>(release ? MOUSE_BUTTON_UP_EVENT_MAGIC_GEN5 : MOUSE_BUTTON_DOWN_EVENT_MAGIC_GEN5);
+      packet.button = button;
+
+      ::input::passthrough(input, &packet);
+    }
+
+    void release_held_mouse_buttons() {
+      reset_mouse_buttons();
     }
 
     bool is_valid_input_packet(std::span<const std::uint8_t> packet) {

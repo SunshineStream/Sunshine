@@ -598,6 +598,41 @@ TEST_F(InputGamepadSessionTest, RefreshesSharedVirtualInputAfterLicenseStateChan
   EXPECT_EQ(runtime().active_device_count(), active_devices);
 }
 
+/**
+ * @brief Verify the disconnect reset releases every held mouse button, including X2.
+ */
+TEST_F(InputGamepadSessionTest, ReleasesEveryHeldMouseButtonOnDisconnect) {
+  auto stream_input = input::alloc(std::make_shared<safe::mail_raw_t>(), "held-mouse-buttons");
+  ASSERT_NE(stream_input, nullptr);
+  ASSERT_NE(context().mouse, nullptr);
+
+  const std::array<std::pair<std::uint8_t, lvh::MouseButton>, 5> buttons {{
+    {BUTTON_LEFT, lvh::MouseButton::left},
+    {BUTTON_MIDDLE, lvh::MouseButton::middle},
+    {BUTTON_RIGHT, lvh::MouseButton::right},
+    {BUTTON_X1, lvh::MouseButton::side},
+    {BUTTON_X2, lvh::MouseButton::extra},
+  }};
+
+  for (const auto &[button, expected] : buttons) {
+    SCOPED_TRACE(button);
+    input::testing::send_mouse_button_packet(stream_input, button, false);
+    auto event = context().mouse->last_submitted_event();
+    ASSERT_EQ(event.kind, lvh::MouseEventKind::button);
+    EXPECT_EQ(event.button, expected);
+    EXPECT_TRUE(event.pressed);
+
+    // A disconnect must release the button even though the client never sent the release.
+    const auto submitted_before_release = context().mouse->submit_count();
+    input::testing::release_held_mouse_buttons();
+    EXPECT_EQ(context().mouse->submit_count(), submitted_before_release + 1);
+    event = context().mouse->last_submitted_event();
+    ASSERT_EQ(event.kind, lvh::MouseEventKind::button);
+    EXPECT_EQ(event.button, expected);
+    EXPECT_FALSE(event.pressed);
+  }
+}
+
 TEST_F(InputGamepadSessionTest, RetargetsRelativeMouseFromLatestStreamGeometry) {
   auto session_mail = std::make_shared<safe::mail_raw_t>();
   auto stream_input = input::alloc(session_mail, "relative-mouse-client");
@@ -660,7 +695,7 @@ namespace {
      *
      * @return Always `capture_e::ok`.
      */
-    platf::capture_e capture(const push_captured_image_cb_t &, const pull_free_image_cb_t &, bool *) override {
+    platf::capture_e capture(const push_captured_image_cb_t &, const pull_free_image_cb_t &, const std::atomic<bool> *) override {
       return platf::capture_e::ok;
     }
 
