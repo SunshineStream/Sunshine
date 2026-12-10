@@ -417,9 +417,10 @@ namespace stream {
      * @brief Service the control socket once and dispatch the resulting ENet event to its session.
      *
      * Every event refreshes the session's inbound inactivity deadline (`pingTimeout`). A connect event also
-     * configures the peer's ENet retry timeout, which is separate from that deadline: the minimum is
-     * `ping_timeout`, so a short outage does not drop the client, and the maximum keeps ENet's default
-     * unless `ping_timeout` exceeds it.
+     * configures the peer's ENet retry timeout, which is separate from that deadline. ENet's defaults are floors:
+     * the minimum is the larger of ENet's default minimum (5 s) and `ping_timeout`, so a short outage does not drop
+     * the client, and the maximum is the larger of ENet's default maximum (30 s) and `ping_timeout`. A
+     * `ping_timeout` below the defaults therefore never ends an active session earlier than ENet would.
      *
      * @param timeout Maximum time to wait for the operation.
      */
@@ -792,10 +793,15 @@ namespace stream {
           {
             BOOST_LOG(info) << "CLIENT CONNECTED"sv;
             // Without this the peer keeps ENet's default timeout (5 s minimum), so a short network outage
-            // drops the client even though the session itself tolerates ping_timeout. Keep the default ACK
-            // timeout ceiling unless the configured minimum exceeds it.
+            // drops the client even though the session itself tolerates ping_timeout. Extend ENet's retry
+            // window when the session's inactivity timeout needs more time; never shorten ENet's defaults.
             const auto ping_timeout = static_cast<enet_uint32>(config::stream.ping_timeout.count());
-            enet_peer_timeout(event.peer, 0, ping_timeout, std::max<enet_uint32>(ENET_PEER_TIMEOUT_MAXIMUM, ping_timeout));
+            enet_peer_timeout(
+              event.peer,
+              0,
+              std::max<enet_uint32>(ENET_PEER_TIMEOUT_MINIMUM, ping_timeout),
+              std::max<enet_uint32>(ENET_PEER_TIMEOUT_MAXIMUM, ping_timeout)
+            );
           }
           break;
         case ENET_EVENT_TYPE_DISCONNECT:

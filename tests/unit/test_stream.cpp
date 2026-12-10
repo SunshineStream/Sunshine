@@ -82,8 +82,8 @@ TEST(StreamPingTests, KeepsSessionIdAudioAndVideoSenderEndpointsSeparate) {
 }
 
 /**
- * @brief The accepted control peer gets ping_timeout as its ENet retry minimum and keeps ENet's default maximum
- * unless ping_timeout exceeds it.
+ * @brief The accepted control peer's ENet retry window is extended to ping_timeout but never shortened below
+ * ENet's default minimum and maximum.
  */
 TEST(StreamControlTests, ConfiguresPeerTimeoutOnConnect) {
   using namespace std::chrono_literals;
@@ -99,6 +99,7 @@ TEST(StreamControlTests, ConfiguresPeerTimeoutOnConnect) {
   };
 
   for (const auto &[ping_timeout, minimum, maximum] : {
+         expected_t {1000ms, 5000, 30000},
          expected_t {10000ms, 10000, 30000},
          expected_t {45000ms, 45000, 45000},
        }) {
