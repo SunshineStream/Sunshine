@@ -34,14 +34,14 @@ extern "C" {
 #include <src/video.h>
 
 #ifdef SUNSHINE_TESTS
-namespace rtsp_stream {
-  namespace testing {
-    /**
-     * @brief Observer for the stream configuration an accepted ANNOUNCE hands to allocation.
-     */
-    extern std::function<void(const stream::config_t &)> announce_config_observer;
-  }  // namespace testing
-}  // namespace rtsp_stream
+namespace rtsp_stream::testing {
+  /**
+   * @brief Install or clear the ANNOUNCE configuration observer.
+   *
+   * @param observer Observer to invoke for each accepted ANNOUNCE, or an empty function to clear it.
+   */
+  void set_announce_config_observer(std::function<void(const stream::config_t &)> observer);
+}  // namespace rtsp_stream::testing
 #endif
 
 /**
@@ -381,11 +381,11 @@ namespace {
  */
 TEST(RtspAnnounceTest, ForwardsFixedDisplayOutputExactlyToStreamConfiguration) {
   std::optional<stream::config_t> observed;
-  rtsp_stream::testing::announce_config_observer = [&observed](const stream::config_t &config) {
+  rtsp_stream::testing::set_announce_config_observer([&observed](const stream::config_t &config) {
     observed = config;
-  };
+  });
   auto restore_observer = util::fail_guard([] {
-    rtsp_stream::testing::announce_config_observer = {};
+    rtsp_stream::testing::set_announce_config_observer({});
   });
 
   rtsp_stream::launch_session_t session {};
@@ -410,11 +410,11 @@ TEST(RtspAnnounceTest, ForwardsFixedDisplayOutputExactlyToStreamConfiguration) {
  */
 TEST(RtspAnnounceTest, LeavesDisplayOutputUnsetForGlobalSelection) {
   std::optional<stream::config_t> observed;
-  rtsp_stream::testing::announce_config_observer = [&observed](const stream::config_t &config) {
+  rtsp_stream::testing::set_announce_config_observer([&observed](const stream::config_t &config) {
     observed = config;
-  };
+  });
   auto restore_observer = util::fail_guard([] {
-    rtsp_stream::testing::announce_config_observer = {};
+    rtsp_stream::testing::set_announce_config_observer({});
   });
 
   rtsp_stream::launch_session_t session {};

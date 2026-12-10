@@ -6,6 +6,7 @@
 
 // standard includes
 #include <algorithm>
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -35,14 +36,21 @@ namespace video {
     /**
      * @brief Order capture groups by encoder and explicit output.
      *
+     * Encoder pointers are ordered with std::less to preserve the strict total order that
+     * std::map requires even for pointers to unrelated objects.
+     *
      * @param other Group identity to compare against.
-     * @return True when this identity sorts before `other`.
+     * @return Three-way ordering of encoder identity and explicit output.
      */
-    bool operator<(const capture_group_key_t &other) const {
-      if (encoder != other.encoder) {
-        return std::less<const encoder_t *> {}(encoder, other.encoder);
+    std::strong_ordering operator<=>(const capture_group_key_t &other) const {
+      const std::less<const encoder_t *> less;
+      if (less(encoder, other.encoder)) {
+        return std::strong_ordering::less;
       }
-      return display_output < other.display_output;
+      if (less(other.encoder, encoder)) {
+        return std::strong_ordering::greater;
+      }
+      return display_output <=> other.display_output;
     }
   };
 

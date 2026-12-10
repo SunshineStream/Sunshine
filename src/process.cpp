@@ -48,6 +48,24 @@ namespace proc {
   using namespace std::literals;
   namespace pt = boost::property_tree;
 
+  namespace {
+    /**
+     * @brief Serialize access to the cached application catalog.
+     *
+     * proc_t instances are the single global manager and short-lived parse results, so one
+     * process-wide mutex keeps catalog reads and replacement consistent without putting a
+     * non-movable std::mutex inside the movable proc_t. The locked methods never call one
+     * another, and refresh() takes its own mutex before this one, so there is no recursive
+     * acquisition path.
+     *
+     * @return Process-wide catalog mutex.
+     */
+    std::mutex &catalog_mutex() {
+      static std::mutex mutex;
+      return mutex;
+    }
+  }  // namespace
+
   proc_t proc;  ///< Global process registry used to track and terminate child processes.
 
   /**
@@ -223,7 +241,7 @@ namespace proc {
 
     _app_id = app_id;
     _app = std::move(launch->app);
-    _app_env = std::move(launch->env);
+    _app_env = std::move(*launch->env);
     _app_prep_begin = std::begin(_app.prep_cmds);
     _app_prep_it = _app_prep_begin;
 
@@ -417,7 +435,7 @@ namespace proc {
   }
 
   std::vector<ctx_t> proc_t::get_apps() const {
-    std::lock_guard lock {*_catalog_mutex};
+    std::lock_guard lock {catalog_mutex()};
     return _apps;
   }
 
@@ -428,7 +446,7 @@ namespace proc {
   std::string proc_t::get_app_image(int app_id) const {
     std::string app_image_path;
     {
-      std::lock_guard lock {*_catalog_mutex};
+      std::lock_guard lock {catalog_mutex()};
       auto iter = std::find_if(_apps.cbegin(), _apps.cend(), [&app_id](const auto &app) {
         return app.id == std::to_string(app_id);
       });
@@ -445,7 +463,7 @@ namespace proc {
   }
 
   std::optional<launch_snapshot_t> proc_t::prepare_launch(int app_id) const {
-    std::lock_guard lock {*_catalog_mutex};
+    std::lock_guard lock {catalog_mutex()};
     const auto id = std::to_string(app_id);
     const auto app = std::find_if(_apps.cbegin(), _apps.cend(), [&id](const auto &entry) {
       return entry.id == id;
@@ -453,7 +471,7 @@ namespace proc {
     if (app == _apps.cend()) {
       return std::nullopt;
     }
-    return launch_snapshot_t {*app, _env};
+    return launch_snapshot_t {*app, std::make_unique<boost::process::v1::environment>(_env)};
   }
 
   std::optional<std::string> proc_t::active_display_output() const {
@@ -461,7 +479,7 @@ namespace proc {
   }
 
   void proc_t::update_apps_and_env(proc_t &&other) {
-    std::lock_guard lock {*_catalog_mutex};
+    std::lock_guard lock {catalog_mutex()};
     _env = std::move(other._env);
     _apps = std::move(other._apps);
   }

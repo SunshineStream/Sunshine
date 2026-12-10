@@ -49,31 +49,33 @@ namespace kwin {
     const std::optional<std::string> &required_output,
     const std::string_view legacy_output_name
   ) {
+    using enum output_selection_status_e;
+
     if (output_names.empty()) {
-      return {output_selection_status_e::no_outputs, 0, false};
+      return {no_outputs, 0, false};
     }
 
     if (required_output.has_value()) {
       if (required_output->empty()) {
-        return {output_selection_status_e::required_output_missing, 0, false};
+        return {required_output_missing, 0, false};
       }
       for (std::size_t index = 0; index < output_names.size(); ++index) {
         if (output_names[index] == *required_output) {
-          return {output_selection_status_e::selected, index, false};
+          return {selected, index, false};
         }
       }
-      return {output_selection_status_e::required_output_missing, 0, false};
+      return {required_output_missing, 0, false};
     }
 
     if (!legacy_output_name.empty()) {
       for (std::size_t index = 0; index < output_names.size(); ++index) {
         if (output_names[index] == legacy_output_name) {
-          return {output_selection_status_e::selected, index, false};
+          return {selected, index, false};
         }
       }
     }
 
     // Preserve the historical fallback to the first output in the caller's order.
-    return {output_selection_status_e::selected, 0, true};
+    return {selected, 0, true};
   }
 }  // namespace kwin

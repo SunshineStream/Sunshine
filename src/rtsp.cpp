@@ -14,6 +14,7 @@ extern "C" {
 #include <array>
 #include <cctype>
 #include <format>
+#include <functional>
 #include <set>
 #include <unordered_map>
 #include <utility>
@@ -44,14 +45,41 @@ using namespace std::literals;
 namespace rtsp_stream {
 #ifdef SUNSHINE_TESTS
   namespace testing {
+    namespace {
+      /**
+       * @brief Observer installed by tests for accepted ANNOUNCE configurations.
+       *
+       * @return Mutable observer storage for the current test process.
+       */
+      std::function<void(const stream::config_t &)> &announce_config_observer_state() {
+        static std::function<void(const stream::config_t &)> observer;
+        return observer;
+      }
+    }  // namespace
+
     /**
-     * @brief Observe the exact stream configuration an accepted ANNOUNCE hands to the allocator.
+     * @brief Install or clear the ANNOUNCE configuration observer.
      *
-     * The handler still builds the real configuration and runs the real stream allocation, but
-     * returns success before starting capture, which requires a live graphics backend. Tests use
-     * this to assert the configuration produced by the RTSP request itself.
+     * @param observer Observer to invoke for each accepted ANNOUNCE, or an empty function to clear it.
      */
-    std::function<void(const stream::config_t &)> announce_config_observer;
+    void set_announce_config_observer(std::function<void(const stream::config_t &)> observer) {
+      announce_config_observer_state() = std::move(observer);
+    }
+
+    /**
+     * @brief Deliver an accepted ANNOUNCE configuration to the installed observer.
+     *
+     * @param config Configuration already consumed by the real stream allocator.
+     * @return True when an observer is installed and the handler must stop before capture.
+     */
+    bool notify_announce_config(const stream::config_t &config) {
+      const auto &observer = announce_config_observer_state();
+      if (!observer) {
+        return false;
+      }
+      observer(config);
+      return true;
+    }
   }  // namespace testing
 #endif
 
@@ -1320,10 +1348,9 @@ namespace rtsp_stream {
     auto stream_session = stream::session::alloc(config, session);
 
 #ifdef SUNSHINE_TESTS
-    if (rtsp_stream::testing::announce_config_observer) {
+    if (rtsp_stream::testing::notify_announce_config(config)) {
       // Capture startup needs a live graphics backend, so the test observes the configuration the
       // real allocator consumed and stops at the same successful response the handler would send.
-      rtsp_stream::testing::announce_config_observer(config);
       respond(sock, session, &option, 200, "OK", req->sequenceNumber, {});
       return;
     }

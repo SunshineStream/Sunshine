@@ -1934,6 +1934,22 @@ namespace video {
       return false;
     };
 
+    auto raise_captured_image = [&capture_ctxs](const std::shared_ptr<platf::img_t> &img, bool frame_captured) {
+      KITTY_WHILE_LOOP(auto capture_ctx = std::begin(capture_ctxs), capture_ctx != std::end(capture_ctxs), {
+        if (!capture_ctx->images->running()) {
+          capture_ctx = capture_ctxs.erase(capture_ctx);
+
+          continue;
+        }
+
+        if (frame_captured) {
+          capture_ctx->images->raise(img);
+        }
+
+        ++capture_ctx;
+      })
+    };
+
     // Capture takes place on this thread
     platf::set_thread_name("video::capture");
     platf::adjust_thread_priority(platf::thread_priority_e::critical);
@@ -1941,20 +1957,8 @@ namespace video {
     while (capture_ctx_queue->running()) {
       bool artificial_reinit = false;
 
-      auto push_captured_image_callback = [&capture_ctxs, &capture_ctx_queue, &switch_display_event, &applied_display_generation, &artificial_reinit, follows_display_switches](std::shared_ptr<platf::img_t> &&img, bool frame_captured) {
-        KITTY_WHILE_LOOP(auto capture_ctx = std::begin(capture_ctxs), capture_ctx != std::end(capture_ctxs), {
-          if (!capture_ctx->images->running()) {
-            capture_ctx = capture_ctxs.erase(capture_ctx);
-
-            continue;
-          }
-
-          if (frame_captured) {
-            capture_ctx->images->raise(img);
-          }
-
-          ++capture_ctx;
-        })
+      auto push_captured_image_callback = [&capture_ctxs, &capture_ctx_queue, &switch_display_event, &applied_display_generation, &artificial_reinit, follows_display_switches, &raise_captured_image](const std::shared_ptr<platf::img_t> &img, bool frame_captured) {
+        raise_captured_image(img, frame_captured);
 
         if (!capture_ctx_queue->running()) {
           return false;
@@ -1965,8 +1969,7 @@ namespace video {
         }
 
         // A fixed output still consumes the broadcast but must not reinitialize for it.
-        const auto switch_request = capture_display_switches().poll(switch_display_event);
-        if (follows_display_switches && switch_request.generation != applied_display_generation) {
+        if (const auto switch_request = capture_display_switches().poll(switch_display_event); follows_display_switches && switch_request.generation != applied_display_generation) {
           artificial_reinit = true;
           return false;
         }

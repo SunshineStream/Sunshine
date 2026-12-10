@@ -89,10 +89,12 @@ namespace proc {
    *
    * Both values are copied from the same cached catalog version. The opening uses this
    * snapshot for admission and execution even if the catalog is refreshed in between.
+   * The environment is owned behind a pointer so moving the snapshot stays noexcept even
+   * though Boost.Process does not guarantee a non-throwing environment move.
    */
   struct launch_snapshot_t {
     ctx_t app;  ///< Application entry copied from the catalog.
-    boost::process::v1::environment env;  ///< Environment captured with the same catalog version.
+    std::unique_ptr<boost::process::v1::environment> env;  ///< Environment captured with the same catalog version.
   };
 
   /**
@@ -206,7 +208,6 @@ namespace proc {
   private:
     int _app_id;
 
-    std::shared_ptr<std::mutex> _catalog_mutex {std::make_shared<std::mutex>()};  ///< Serializes catalog reads and replacement.
     boost::process::v1::environment _env;  ///< Cached environment used for the next launch.
     std::vector<ctx_t> _apps;  ///< Cached catalog entries.
     ctx_t _app;  ///< Entry snapshot of the active or most recent launch.

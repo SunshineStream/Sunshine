@@ -433,6 +433,48 @@ protected:
   }
 
   /**
+   * @brief Save one app case through the API and return the persisted applications.
+   *
+   * @param fields Fields posted for the application.
+   * @param index Existing entry index to update, or -1 to append.
+   * @param initial_app Entry written before the request when index is 0.
+   * @param name Name posted for the saved application.
+   * @param headers Authenticated JSON headers for the request.
+   * @return Applications array read back from apps.json.
+   */
+  nlohmann::json saveAppCase(
+    const nlohmann::json &fields,
+    int index,
+    const nlohmann::json &initial_app,
+    const std::string &name,
+    const SimpleWeb::CaseInsensitiveMultimap &headers
+  ) {
+    nlohmann::json initial {
+      {"env", nlohmann::json::object()},
+      {"apps", nlohmann::json::array()}
+    };
+    if (index == 0) {
+      initial["apps"].push_back(initial_app);
+    }
+    {
+      std::ofstream file(config::stream.file_apps);
+      file << initial.dump();
+    }
+
+    nlohmann::json input = fields;
+    input["name"] = name;
+    input["index"] = index;
+    const auto response = client->request("POST", "/api/apps", input.dump(), headers);
+    EXPECT_EQ(response->status_code, "200 OK");
+    EXPECT_TRUE(nlohmann::json::parse(response->content.string()).at("status").get<bool>());
+
+    std::ifstream file(config::stream.file_apps);
+    const auto saved = nlohmann::json::parse(file);
+    EXPECT_EQ(saved.at("env"), initial.at("env"));
+    return saved.at("apps");
+  }
+
+  /**
    * @brief Redirect apps.json to a temporary directory and restore process state on destruction.
    */
   class ScopedSaveAppAppsFile {
@@ -446,8 +488,8 @@ protected:
         test_dir(std::filesystem::path(SUNSHINE_TEST_BIN_DIR) / subdir) {
       std::filesystem::create_directories(test_dir);
       config::stream.file_apps = (test_dir / "apps.json").string();
-      // saveApp() refreshes the global process manager. previous_proc moved its catalog
-      // synchronization state away, so leave a fresh instance for the request.
+      // saveApp() refreshes the global process manager. Leave a fresh instance for the
+      // request after taking ownership of the previous one.
       proc::proc = proc::proc_t {};
     }
 
@@ -2154,30 +2196,13 @@ TEST_F(ConfigHttpTest, SaveAppNormalizesOptionalImagePath) {
   for (const auto &[fields, expected_path] : cases) {
     for (const int index : {-1, 0}) {
       SCOPED_TRACE(fields.dump() + " index=" + std::to_string(index));
-      json initial {{"env", json::object()}, {"apps", json::array()}};
-      if (index == 0) {
-        initial["apps"].push_back({{"name", "Before"}, {"image-path", "old.png"}});
-      }
-      {
-        std::ofstream file(config::stream.file_apps);
-        file << initial.dump();
-      }
-
-      json input = fields;
-      input["name"] = "Image test";
-      input["index"] = index;
-      const auto response = client->request("POST", "/api/apps", input.dump(), headers);
-      ASSERT_EQ(response->status_code, "200 OK");
-      EXPECT_TRUE(json::parse(response->content.string()).at("status").get<bool>());
-
-      std::ifstream file(config::stream.file_apps);
-      const auto saved = json::parse(file);
+      const json initial_app = index == 0 ? json {{"name", "Before"}, {"image-path", "old.png"}} : json::object();
+      const auto apps = saveAppCase(fields, index, initial_app, "Image test", headers);
       json expected {{"name", "Image test"}};
       if (!expected_path.empty()) {
         expected["image-path"] = expected_path;
       }
-      EXPECT_EQ(saved.at("apps"), json::array({expected}));
-      EXPECT_EQ(saved.at("env"), initial.at("env"));
+      EXPECT_EQ(apps, json::array({expected}));
     }
   }
 }
@@ -2280,30 +2305,13 @@ TEST_F(ConfigHttpTest, SaveAppOmitsNullDisplayOutputAndPreservesExactName) {
   for (const auto &[fields, expected_display] : cases) {
     for (const int index : {-1, 0}) {
       SCOPED_TRACE(fields.dump() + " index=" + std::to_string(index));
-      json initial {{"env", json::object()}, {"apps", json::array()}};
-      if (index == 0) {
-        initial["apps"].push_back({{"name", "Before"}, {"display-output", "HDMI-A-1"}});
-      }
-      {
-        std::ofstream file(config::stream.file_apps);
-        file << initial.dump();
-      }
-
-      json input = fields;
-      input["name"] = "Display output test";
-      input["index"] = index;
-      const auto response = client->request("POST", "/api/apps", input.dump(), headers);
-      ASSERT_EQ(response->status_code, "200 OK");
-      EXPECT_TRUE(json::parse(response->content.string()).at("status").get<bool>());
-
-      std::ifstream file(config::stream.file_apps);
-      const auto saved = json::parse(file);
+      const json initial_app = index == 0 ? json {{"name", "Before"}, {"display-output", "HDMI-A-1"}} : json::object();
+      const auto apps = saveAppCase(fields, index, initial_app, "Display output test", headers);
       json expected {{"name", "Display output test"}};
       if (!expected_display.empty()) {
         expected["display-output"] = expected_display.at("display-output");
       }
-      EXPECT_EQ(saved.at("apps"), json::array({expected}));
-      EXPECT_EQ(saved.at("env"), initial.at("env"));
+      EXPECT_EQ(apps, json::array({expected}));
     }
   }
 }

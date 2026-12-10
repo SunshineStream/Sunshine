@@ -676,7 +676,7 @@ protected:
    */
   static void replaceCatalog(std::string display_output, std::string marker) {
     boost::process::v1::environment env = boost::this_process::environment();
-    env["SUNSHINE_TEST_CATALOG"] = std::move(marker);
+    env["SUNSHINE_TEST_CATALOG"] = marker;
     std::vector<proc::ctx_t> apps;
     proc::ctx_t app;
     app.name = "Replacement";
@@ -693,8 +693,8 @@ TEST_F(ProcessLaunchSnapshotTest, PreflightAndExecuteUseOneCatalogVersion) {
   auto launch = proc::proc.prepare_launch(42);
   ASSERT_TRUE(launch);
   ASSERT_EQ(launch->app.display_output, std::optional<std::string> {"Virtual-TCV"});
-  const auto env_marker = launch->env.find("SUNSHINE_TEST_CATALOG");
-  ASSERT_NE(env_marker, launch->env.end());
+  const auto env_marker = launch->env->find("SUNSHINE_TEST_CATALOG");
+  ASSERT_NE(env_marker, launch->env->end());
   ASSERT_EQ(env_marker->to_string(), "before");
 
   replaceCatalog("Virtual-Other", "after");
@@ -715,8 +715,8 @@ TEST_F(ProcessLaunchSnapshotTest, PreflightAndExecuteUseOneCatalogVersion) {
   auto next_launch = proc::proc.prepare_launch(42);
   ASSERT_TRUE(next_launch);
   EXPECT_EQ(next_launch->app.display_output, std::optional<std::string> {"Virtual-Other"});
-  const auto next_marker = next_launch->env.find("SUNSHINE_TEST_CATALOG");
-  ASSERT_NE(next_marker, next_launch->env.end());
+  const auto next_marker = next_launch->env->find("SUNSHINE_TEST_CATALOG");
+  ASSERT_NE(next_marker, next_launch->env->end());
   EXPECT_EQ(next_marker->to_string(), "after");
 }
 
@@ -862,8 +862,8 @@ TEST_F(ProcessUpdateTest, UpdateAppsAndEnv_LeavesActiveEnvironmentUntouched) {
 
   auto next_launch = proc::proc.prepare_launch(99);
   ASSERT_TRUE(next_launch);
-  const auto next_marker = next_launch->env.find("SUNSHINE_TEST_CATALOG");
-  ASSERT_NE(next_marker, next_launch->env.end());
+  const auto next_marker = next_launch->env->find("SUNSHINE_TEST_CATALOG");
+  ASSERT_NE(next_marker, next_launch->env->end());
   EXPECT_EQ(next_marker->to_string(), "after") << "The saved change must apply to the next opening";
 }
 
