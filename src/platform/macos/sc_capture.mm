@@ -63,7 +63,9 @@ static BOOL isUsableImageSampleBuffer(CMSampleBufferRef sampleBuffer) {
 }
 
 API_AVAILABLE(macos(14.0))
-@implementation SCCapture
+@implementation SCCapture {
+  BOOL _updatingCursor;  ///< Whether a cursor configuration update is in flight.
+}
 
 + (BOOL)isAvailable {
   if (@available(macOS 14.0, *)) {
@@ -302,7 +304,7 @@ API_AVAILABLE(macos(14.0))
   return stream;
 }
 
-- (dispatch_semaphore_t)captureVideo {
+- (dispatch_semaphore_t)captureVideoWithCursor:(BOOL)visible {
   dispatch_semaphore_t capture_signal = nil;
 
   @synchronized(self) {
@@ -311,6 +313,7 @@ API_AVAILABLE(macos(14.0))
 
     self.stopping = NO;
     self.streamFailed = NO;
+    _updatingCursor = NO;
     self.captureSignal = dispatch_semaphore_create(0);
     self.frameSignal = dispatch_semaphore_create(0);
 
@@ -332,7 +335,7 @@ API_AVAILABLE(macos(14.0))
     config.width = self.frameWidth;
     config.height = self.frameHeight;
     config.pixelFormat = self.pixelFormat;
-    config.showsCursor = YES;
+    config.showsCursor = visible;
     config.captureResolution = SCCaptureResolutionBest;
     config.preservesAspectRatio = YES;
     // Slightly below the target interval: an interval of exactly 1/fps beats against
@@ -386,6 +389,42 @@ API_AVAILABLE(macos(14.0))
            }];
 
   return capture_signal;
+}
+
+- (void)updateCursorVisibility:(BOOL)visible {
+  SCStream *stream = self.stream;
+  @synchronized(self) {
+    // Coalesce requests: SCStream rejects overlapping configuration updates, and the capture
+    // loop re-reads the flag after every completion, so only the in-flight value matters.
+    if (!stream || self.streamFailed || _updatingCursor || self.streamConfiguration.showsCursor == visible) {
+      return;
+    }
+
+    self.streamConfiguration.showsCursor = visible;
+    _updatingCursor = YES;
+  }
+
+  // Keep capturing while the update is in flight: updateConfiguration: is asynchronous and
+  // blocking here would stall frame delivery.
+  [stream updateConfiguration:self.streamConfiguration
+            completionHandler:^(NSError *update_error) {
+              @synchronized(self) {
+                if (self.stream != stream) {
+                  // The stream was stopped or replaced while the update was in flight, so this
+                  // outcome no longer describes the active capture.
+                  return;
+                }
+
+                _updatingCursor = NO;
+                if (update_error) {
+                  BOOST_LOG(error) << "SCCapture failed to update cursor visibility: "sv << error_description(update_error);
+                  self.streamFailed = YES;
+                  if (self.frameSignal) {
+                    dispatch_semaphore_signal(self.frameSignal);
+                  }
+                }
+              }
+            }];
 }
 
 - (CMSampleBufferRef)copyLatestSampleBuffer {

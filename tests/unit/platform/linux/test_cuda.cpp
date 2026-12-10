@@ -32,6 +32,7 @@
   #include <glad/gl.h>
   #ifdef SUNSHINE_BUILD_CUDA
     #include <ffnvcodec/dynlink_loader.h>
+    #include <NvFBC.h>
 
 extern "C" {
     #include <libavutil/frame.h>
@@ -43,6 +44,7 @@ extern "C" {
   #include "src/platform/linux/cuda.h"
   #include "src/utility.h"
   #ifdef SUNSHINE_BUILD_CUDA
+    #include "src/platform/common.h"
     #include "src/platform/linux/cuda_gl_textures.h"
     #include "src/platform/linux/graphics.h"
   #endif
@@ -2482,6 +2484,92 @@ TEST(CudaInitTest, CallersStartingTogetherLoadTheTableOnce) {
   EXPECT_EQ(results, (std::array<int, callers> {}));
   EXPECT_EQ(init_driver().table_loads.load(), 1);
   EXPECT_EQ(init_driver().cu_inits.load(), callers);
+}
+
+namespace {
+  /**
+   * @brief Fake NvFBC driver that records capture session parameters and grab attempts.
+   */
+  struct fake_nvfbc_driver_t {
+    NVFBC_BOOL direct_capture = NVFBC_FALSE;  ///< `bDirectCapture` value returned by grabs.
+    std::vector<NVFBC_CREATE_CAPTURE_SESSION_PARAMS> sessions;  ///< Parameters passed to `nvFBCCreateCaptureSession`.
+    std::size_t grab_calls = 0;  ///< Number of `nvFBCToCudaGrabFrame` invocations.
+
+    /**
+     * @brief Pointer to the driver instance active during a test call.
+     *
+     * @return Reference to the active driver pointer.
+     */
+    static fake_nvfbc_driver_t *&active_driver() {
+      static fake_nvfbc_driver_t *driver = nullptr;
+      return driver;
+    }
+
+    /**
+     * @brief Build an NvFBC function table backed by the active fake driver.
+     *
+     * @return Populated fake NvFBC function table.
+     */
+    static NVFBC_API_FUNCTION_LIST function_table() {
+      NVFBC_API_FUNCTION_LIST table {.dwVersion = NVFBC_VERSION};
+      table.nvFBCGetLastErrorStr = [](const NVFBC_SESSION_HANDLE) -> const char * {
+        return "fake nvfbc error";
+      };
+      table.nvFBCCreateCaptureSession = [](const NVFBC_SESSION_HANDLE, NVFBC_CREATE_CAPTURE_SESSION_PARAMS *params) {
+        if (auto *driver = active_driver(); driver && params) {
+          driver->sessions.push_back(*params);
+        }
+        return NVFBC_SUCCESS;
+      };
+      table.nvFBCDestroyCaptureSession = [](const NVFBC_SESSION_HANDLE, NVFBC_DESTROY_CAPTURE_SESSION_PARAMS *) {
+        return NVFBC_SUCCESS;
+      };
+      table.nvFBCToCudaSetUp = [](const NVFBC_SESSION_HANDLE, NVFBC_TOCUDA_SETUP_PARAMS *) {
+        return NVFBC_SUCCESS;
+      };
+      table.nvFBCToCudaGrabFrame = [](const NVFBC_SESSION_HANDLE, NVFBC_TOCUDA_GRAB_FRAME_PARAMS *params) {
+        if (auto *driver = active_driver()) {
+          ++driver->grab_calls;
+          if (params) {
+            if (params->pFrameGrabInfo) {
+              params->pFrameGrabInfo->bDirectCapture = driver->direct_capture;
+            }
+            if (params->pCUDADeviceBuffer) {
+              *static_cast<CUdeviceptr *>(params->pCUDADeviceBuffer) = 0;
+            }
+          }
+        }
+        return NVFBC_SUCCESS;
+      };
+      return table;
+    }
+
+    /**
+     * @brief Run `display_t::reinit()` against this fake driver.
+     *
+     * @param cursor Whether to composite the mouse cursor into captured frames.
+     * @return Capture status returned by `display_t::reinit()`.
+     */
+    platf::capture_e reinit(bool cursor) {
+      active_driver() = this;
+      auto clear_driver = util::fail_guard([] {
+        active_driver() = nullptr;
+      });
+      return cuda::test::reinit_nvfbc_display(function_table(), cursor);
+    }
+  };
+}  // namespace
+
+TEST(NvFbcCaptureSessionTest, KeepsDirectCaptureEnabledWhenStartingOnDesktop) {
+  fake_nvfbc_driver_t driver;
+  driver.direct_capture = NVFBC_FALSE;
+
+  ASSERT_EQ(driver.reinit(false), platf::capture_e::ok);
+  ASSERT_EQ(driver.sessions.size(), 1U);
+  EXPECT_EQ(driver.sessions.front().bAllowDirectCapture, NVFBC_TRUE);
+  EXPECT_EQ(driver.sessions.front().bPushModel, NVFBC_TRUE);
+  EXPECT_EQ(driver.sessions.front().bWithCursor, NVFBC_FALSE);
+  EXPECT_EQ(driver.grab_calls, 0U);
 }
   #endif  // SUNSHINE_BUILD_CUDA
 

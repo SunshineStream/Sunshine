@@ -26,7 +26,7 @@ namespace {
    * @brief Minimal display used to observe the geometry helpers.
    */
   struct test_display_t: platf::display_t {
-    platf::capture_e capture(const push_captured_image_cb_t &, const pull_free_image_cb_t &, bool *) override {
+    platf::capture_e capture(const push_captured_image_cb_t &, const pull_free_image_cb_t &, const std::atomic<bool> *) override {
       return platf::capture_e::ok;
     }
 

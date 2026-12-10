@@ -94,9 +94,12 @@ API_AVAILABLE(macos(14.0))
  */
 @property (nonatomic, assign) BOOL stopping;
 /**
- * @brief Whether the stream stopped on its own since capture started.
+ * @brief Whether the stream needs to be rebuilt after a stop or configuration failure.
+ *
+ * Written from the ScreenCaptureKit delegate and update completion queues but read from the
+ * capture loop, so it must be atomic.
  */
-@property (nonatomic, assign) BOOL streamFailed;
+@property (atomic, assign) BOOL streamFailed;
 /**
  * @brief Latest captured sample buffer, replaced as newer frames arrive.
  */
@@ -145,9 +148,16 @@ API_AVAILABLE(macos(14.0))
  * When a 10-bit capture format is rejected by the runtime, capture falls back to
  * 8-bit and the encoder continues the negotiated session with 8-bit-sourced frames.
  *
+ * @param visible Whether to capture the cursor initially.
  * @return Semaphore signalled when capture stops, or nil on failure.
  */
-- (dispatch_semaphore_t)captureVideo;
+- (dispatch_semaphore_t)captureVideoWithCursor:(BOOL)visible;
+/**
+ * @brief Update cursor visibility on the running stream when the configuration changes.
+ *
+ * @param visible Whether to capture the cursor.
+ */
+- (void)updateCursorVisibility:(BOOL)visible;
 /**
  * @brief Take ownership of the most recent captured frame.
  *
