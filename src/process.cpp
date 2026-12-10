@@ -213,6 +213,8 @@ namespace proc {
       case 8:
         env["SUNSHINE_CLIENT_AUDIO_CONFIGURATION"] = "7.1";
         break;
+      default:
+        break;
     }
     env["SUNSHINE_CLIENT_AUDIO_SURROUND_PARAMS"] = launch_session.surround_params;
   }
