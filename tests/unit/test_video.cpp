@@ -220,11 +220,13 @@ TEST(NvencAvcodecOptionsTest, MapsClientSlicesToAv1Tiles) {
   ASSERT_TRUE(std::holds_alternative<tile_callback_t>(tile_columns->value));
 
   // slices per frame -> {tile rows, tile columns}; "-1" keeps the encoder's automatic layout
-  const std::array<std::tuple<int, std::string, std::string>, 5> cases {{
+  const std::array<std::tuple<int, std::string, std::string>, 7> cases {{
     {0, "-1", "-1"},
     {1, "-1", "-1"},
     {2, "2", "1"},
+    {3, "2", "1"},
     {4, "2", "2"},
+    {5, "4", "2"},
     {8, "4", "2"},
   }};
   for (const auto &[slices, rows, columns] : cases) {
