@@ -11,11 +11,16 @@
   // standard includes
   #include <array>
   #include <chrono>
+  #include <cstddef>
   #include <cstdint>
+  #include <cstring>
   #include <vector>
 
   // local includes
   #include "src/platform/linux/kms_vblank.h"
+  #ifdef SUNSHINE_BUILD_DRM
+    #include "src/platform/linux/kms_vblank_wait.h"
+  #endif
 
 using namespace std::literals;
 
@@ -278,5 +283,82 @@ TEST(KmsVblankStatsTest, DueOncePerInterval) {
   EXPECT_EQ(stats.new_frames, 0);
   EXPECT_FALSE(stats.due(start + 39s, 20s));
 }
+
+  #ifdef SUNSHINE_BUILD_DRM
+namespace {
+  /**
+   * @brief Append a DRM event to a buffer as the kernel writes it.
+   *
+   * @tparam Event Type of the DRM event.
+   * @param buffer The buffer to append to.
+   * @param event The event, with its header filled in.
+   */
+  template<typename Event>
+  void append_event(std::vector<std::byte> &buffer, const Event &event) {
+    const auto offset = buffer.size();
+    buffer.resize(offset + sizeof(event));
+    std::memcpy(buffer.data() + offset, &event, sizeof(event));
+  }
+
+  /**
+   * @brief Build a CRTC sequence event.
+   *
+   * @param sequence Vblank counter.
+   * @param ns Timestamp in nanoseconds.
+   * @return The event.
+   */
+  drm_event_crtc_sequence sequence_event(std::uint64_t sequence, std::int64_t ns) {
+    drm_event_crtc_sequence event {};
+    event.base = {DRM_EVENT_CRTC_SEQUENCE, sizeof(event)};
+    event.sequence = sequence;
+    event.time_ns = ns;
+    return event;
+  }
+}  // namespace
+
+TEST(KmsVblankParseTest, ReadsSequenceEvent) {
+  std::vector<std::byte> buffer;
+  append_event(buffer, sequence_event(42, 1'000'000'123));
+  const auto vblank = platf::kms::parse_vblank_events(buffer);
+  ASSERT_TRUE(vblank);
+  EXPECT_EQ(vblank->sequence, 42);
+  EXPECT_EQ(vblank->time.time_since_epoch(), 1'000'000'123ns);
+}
+
+TEST(KmsVblankParseTest, ReadsVblankEvent) {
+  drm_event_vblank event {};
+  event.base = {DRM_EVENT_VBLANK, sizeof(event)};
+  event.sequence = 7;
+  event.tv_sec = 12;
+  event.tv_usec = 345'678;
+  std::vector<std::byte> buffer;
+  append_event(buffer, event);
+  const auto vblank = platf::kms::parse_vblank_events(buffer);
+  ASSERT_TRUE(vblank);
+  EXPECT_EQ(vblank->sequence, 7);
+  EXPECT_EQ(vblank->time.time_since_epoch(), 12s + 345'678us);
+}
+
+TEST(KmsVblankParseTest, KeepsLatestVblankAndSkipsOtherEvents) {
+  drm_event_vblank flip {};
+  flip.base = {DRM_EVENT_FLIP_COMPLETE, sizeof(flip)};
+  flip.sequence = 99;
+  std::vector<std::byte> buffer;
+  append_event(buffer, sequence_event(1, 1'000));
+  append_event(buffer, sequence_event(2, 2'000));
+  append_event(buffer, flip);
+  const auto vblank = platf::kms::parse_vblank_events(buffer);
+  ASSERT_TRUE(vblank);
+  EXPECT_EQ(vblank->sequence, 2);
+}
+
+TEST(KmsVblankParseTest, IgnoresTruncatedEvents) {
+  std::vector<std::byte> buffer;
+  append_event(buffer, sequence_event(1, 1'000));
+  buffer.resize(buffer.size() - 1);
+  EXPECT_FALSE(platf::kms::parse_vblank_events(buffer));
+  EXPECT_FALSE(platf::kms::parse_vblank_events({}));
+}
+  #endif
 
 #endif

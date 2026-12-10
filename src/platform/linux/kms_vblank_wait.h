@@ -5,14 +5,19 @@
 #pragma once
 
 // standard includes
+#include <array>
 #include <cerrno>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <optional>
+#include <span>
 #include <utility>
 
 // platform includes
 #include <poll.h>
+#include <unistd.h>
 #include <xf86drm.h>
 
 // local includes
@@ -26,6 +31,38 @@ namespace platf::kms {
     std::uint64_t sequence;  ///< Vblank counter of the CRTC.
     std::chrono::steady_clock::time_point time;  ///< Timestamp of the vblank.
   };
+
+  /**
+   * @brief Find the latest vblank in DRM events read from a card fd.
+   *
+   * Both CRTC sequence and drmWaitVBlank() events are accepted. Other events, and a truncated event at the end,
+   * are skipped.
+   *
+   * @param events Bytes read from the card fd.
+   * @return The latest vblank, or nothing when the events hold none.
+   */
+  inline std::optional<vblank_t> parse_vblank_events(std::span<const std::byte> events) {
+    std::optional<vblank_t> vblank;
+    while (events.size() >= sizeof(drm_event)) {
+      drm_event header {};
+      std::memcpy(&header, events.data(), sizeof(header));
+      if (header.length < sizeof(header) || header.length > events.size()) {
+        break;
+      }
+
+      if (header.type == DRM_EVENT_CRTC_SEQUENCE && header.length >= sizeof(drm_event_crtc_sequence)) {
+        drm_event_crtc_sequence event {};
+        std::memcpy(&event, events.data(), sizeof(event));
+        vblank = vblank_t {event.sequence, sequence_time(static_cast<std::uint64_t>(event.time_ns))};
+      } else if (header.type == DRM_EVENT_VBLANK && header.length >= sizeof(drm_event_vblank)) {
+        drm_event_vblank event {};
+        std::memcpy(&event, events.data(), sizeof(event));
+        vblank = vblank_t {event.sequence, vblank_time(event.tv_sec, event.tv_usec)};
+      }
+      events = events.subspan(header.length);
+    }
+    return vblank;
+  }
 
   /**
    * @brief Waits for the vblanks of one CRTC as events on a DRM card fd, which does not need to be the DRM master.
@@ -51,18 +88,6 @@ namespace platf::kms {
     }
 
     /**
-     * @brief Not copyable: queued events point to this waiter.
-     */
-    vblank_waiter_t(const vblank_waiter_t &) = delete;
-
-    /**
-     * @brief Not copyable: queued events point to this waiter.
-     *
-     * @return Nothing, deleted.
-     */
-    vblank_waiter_t &operator=(const vblank_waiter_t &) = delete;
-
-    /**
      * @brief Wait for the next vblank.
      *
      * @param timeout Longest time to wait.
@@ -84,18 +109,16 @@ namespace platf::kms {
           return std::nullopt;
         }
 
-        drmEventContext context {};
-        context.version = 4;
-        context.vblank_handler = on_vblank;
-        context.sequence_handler = on_sequence;
-        event_.reset();
-        if (drmHandleEvent(fd_, &context) || !event_) {
+        std::array<std::byte, 1024> events {};
+        const auto length = read(fd_, events.data(), events.size());
+        const auto event = length > 0 ? parse_vblank_events({events.data(), static_cast<std::size_t>(length)}) : std::nullopt;
+        if (!event) {
           continue;
         }
 
         requested_ = false;
-        if (!recovering || event_->time >= requested) {
-          return event_;
+        if (!recovering || event->time >= requested) {
+          return event;
         }
         recovering = false;
       }
@@ -136,7 +159,7 @@ namespace platf::kms {
      */
     bool request() {
       if (select_.try_sequence()) {
-        if (std::uint64_t queued_sequence = 0; !drmCrtcQueueSequence(fd_, crtc_id_, DRM_CRTC_SEQUENCE_RELATIVE, 1, &queued_sequence, reinterpret_cast<std::uintptr_t>(this))) {
+        if (std::uint64_t queued_sequence = 0; !drmCrtcQueueSequence(fd_, crtc_id_, DRM_CRTC_SEQUENCE_RELATIVE, 1, &queued_sequence, crtc_id_)) {
           return queued(vblank_event_e::sequence);
         }
         sequence_error_ = errno;
@@ -146,7 +169,7 @@ namespace platf::kms {
         drmVBlank vblank {};
         vblank.request.type = static_cast<drmVBlankSeqType>(DRM_VBLANK_RELATIVE | DRM_VBLANK_EVENT | ((crtc_index_ << DRM_VBLANK_HIGH_CRTC_SHIFT) & DRM_VBLANK_HIGH_CRTC_MASK));
         vblank.request.sequence = 1;
-        vblank.request.signal = reinterpret_cast<std::uintptr_t>(this);
+        vblank.request.signal = crtc_id_;
         if (!drmWaitVBlank(fd_, &vblank)) {
           return queued(vblank_event_e::vblank);
         }
@@ -171,29 +194,6 @@ namespace platf::kms {
       return true;
     }
 
-    /**
-     * @brief Receive a drmWaitVBlank() event.
-     *
-     * @param sequence Vblank counter of the CRTC.
-     * @param tv_sec Seconds of the vblank timestamp.
-     * @param tv_usec Microseconds of the vblank timestamp.
-     * @param user_data The waiter that queued the event.
-     */
-    static void on_vblank(int /* fd */, unsigned int sequence, unsigned int tv_sec, unsigned int tv_usec, void *user_data) {
-      static_cast<vblank_waiter_t *>(user_data)->event_ = vblank_t {sequence, vblank_time(tv_sec, tv_usec)};
-    }
-
-    /**
-     * @brief Receive a CRTC sequence event.
-     *
-     * @param sequence Vblank counter of the CRTC.
-     * @param ns Nanoseconds of the vblank timestamp.
-     * @param user_data The waiter that queued the event.
-     */
-    static void on_sequence(int /* fd */, std::uint64_t sequence, std::uint64_t ns, std::uint64_t user_data) {
-      reinterpret_cast<vblank_waiter_t *>(static_cast<std::uintptr_t>(user_data))->event_ = vblank_t {sequence, sequence_time(ns)};
-    }
-
     int fd_;  ///< DRM card fd.
     std::uint32_t crtc_id_;  ///< ID of the CRTC.
     int crtc_index_;  ///< Index of the CRTC in the card resources.
@@ -201,6 +201,5 @@ namespace platf::kms {
     int sequence_error_ = 0;  ///< Why sequence events could not be queued.
     bool decided_ = false;  ///< The interface was decided and not reported yet.
     bool requested_ = false;  ///< Whether an event is queued.
-    std::optional<vblank_t> event_;  ///< Vblank delivered by the last event.
   };
 }  // namespace platf::kms
