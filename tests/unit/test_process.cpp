@@ -674,7 +674,7 @@ protected:
    * @param display_output Replacement display output.
    * @param marker Replacement catalog environment marker.
    */
-  static void replaceCatalog(std::string display_output, std::string marker) {
+  static void replaceCatalog(std::string display_output, const std::string &marker) {
     boost::process::v1::environment env = boost::this_process::environment();
     env["SUNSHINE_TEST_CATALOG"] = marker;
     std::vector<proc::ctx_t> apps;

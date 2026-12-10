@@ -197,6 +197,28 @@ namespace proc {
   }
 
   /**
+   * @brief Add the client audio layout to a launch environment.
+   *
+   * @param env Launch environment to update.
+   * @param launch_session Session whose surround configuration describes the client audio.
+   */
+  void apply_client_audio_environment(boost::process::v1::environment &env, const rtsp_stream::launch_session_t &launch_session) {
+    const int channelCount = launch_session.surround_info & 65535;
+    switch (channelCount) {
+      case 2:
+        env["SUNSHINE_CLIENT_AUDIO_CONFIGURATION"] = "2.0";
+        break;
+      case 6:
+        env["SUNSHINE_CLIENT_AUDIO_CONFIGURATION"] = "5.1";
+        break;
+      case 8:
+        env["SUNSHINE_CLIENT_AUDIO_CONFIGURATION"] = "7.1";
+        break;
+    }
+    env["SUNSHINE_CLIENT_AUDIO_SURROUND_PARAMS"] = launch_session.surround_params;
+  }
+
+  /**
    * @brief Check a prep-command launch and wait for successful completion.
    *
    * @param child Process returned by the prep-command launch, or an empty child on failure.
@@ -256,19 +278,7 @@ namespace proc {
     _app_env["SUNSHINE_CLIENT_GCMAP"] = std::to_string(launch_session->gcmap);
     _app_env["SUNSHINE_CLIENT_HOST_AUDIO"] = launch_session->host_audio ? "true" : "false";
     _app_env["SUNSHINE_CLIENT_ENABLE_SOPS"] = launch_session->enable_sops ? "true" : "false";
-    int channelCount = launch_session->surround_info & 65535;
-    switch (channelCount) {
-      case 2:
-        _app_env["SUNSHINE_CLIENT_AUDIO_CONFIGURATION"] = "2.0";
-        break;
-      case 6:
-        _app_env["SUNSHINE_CLIENT_AUDIO_CONFIGURATION"] = "5.1";
-        break;
-      case 8:
-        _app_env["SUNSHINE_CLIENT_AUDIO_CONFIGURATION"] = "7.1";
-        break;
-    }
-    _app_env["SUNSHINE_CLIENT_AUDIO_SURROUND_PARAMS"] = launch_session->surround_params;
+    apply_client_audio_environment(_app_env, *launch_session);
 
     if (!_app.output.empty() && _app.output != "null"sv) {
 #ifdef _WIN32
