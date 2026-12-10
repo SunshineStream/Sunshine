@@ -67,6 +67,10 @@ TEST(ConfigDefaultsTest, TreatsFp16SdrCapturesAsLinear) {
   EXPECT_FALSE(config::video.fp16_sdr_gamma_encoded);
 }
 
+TEST(ConfigDefaultsTest, PacesKmsCaptureOnTimer) {
+  EXPECT_EQ(config::video.kms_vblank_capture, config::video_t::kms_vblank_capture_e::disabled);
+}
+
 TEST(ConfigDefaultsTest, PreservesAmdEncoderNumericDefaults) {
   EXPECT_EQ(config::video.amd.amd_usage_h264, 1);
   EXPECT_EQ(config::video.amd.amd_usage_hevc, 1);
@@ -218,6 +222,33 @@ TEST_F(ConfigPersistenceTest, ParsesFp16SdrGammaEncodedOption) {
 
   config::apply_config_for_test("fp16_sdr_gamma_encoded = disabled\n");
   EXPECT_FALSE(config::video.fp16_sdr_gamma_encoded);
+}
+
+/**
+ * @brief Verify the KMS vblank capture option parses its modes and boolean forms.
+ */
+TEST_F(ConfigPersistenceTest, ParsesKmsVblankCaptureOption) {
+  const auto original_video = config::video;
+  const auto restore_video = util::fail_guard([original_video]() {
+    config::video = original_video;
+  });
+  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
+  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
+  config::stream.file_apps = apps_file.string();
+
+  using enum config::video_t::kms_vblank_capture_e;
+  constexpr std::array cases {
+    std::pair {"disabled"sv, disabled},
+    std::pair {"false"sv, disabled},
+    std::pair {"enabled"sv, enabled},
+    std::pair {"On"sv, enabled},
+    std::pair {"new_frames"sv, new_frames},
+    std::pair {"NEW_FRAMES"sv, new_frames},
+  };
+  for (const auto &[setting, expected] : cases) {
+    config::apply_config_for_test(std::string {"kms_vblank_capture = "} + std::string {setting} + "\n");
+    EXPECT_EQ(config::video.kms_vblank_capture, expected) << setting;
+  }
 }
 
 /**

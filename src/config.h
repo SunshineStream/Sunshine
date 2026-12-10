@@ -146,6 +146,16 @@ namespace config {
 
     std::string capture;  ///< Capture backend name selected by configuration.
     bool fp16_sdr_gamma_encoded;  ///< Treat FP16 captures of SDR displays as already sRGB gamma-encoded (Windows).
+    /**
+     * @brief How KMS capture is paced on the vblanks of the captured display (Linux).
+     */
+    enum class kms_vblank_capture_e {
+      disabled,  ///< Pace capture on a timer at the client's frame rate.
+      enabled,  ///< Capture once per frame interval on a vblank, repeating the last frame when nothing new was shown.
+      new_frames,  ///< Capture only vblanks that show a new frame, up to the client's frame rate.
+    };
+
+    kms_vblank_capture_e kms_vblank_capture;  ///< How KMS capture is paced on vblanks.
     std::string encoder;  ///< Encoder backend name selected by configuration.
     std::string adapter_name;  ///< Display adapter name selected in configuration.
     std::string output_name;  ///< Display output name selected in configuration.

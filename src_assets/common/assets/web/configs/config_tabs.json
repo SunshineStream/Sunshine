@@ -107,6 +107,7 @@
       "h263p_mode": 0,
       "capture": "",
       "fp16_sdr_gamma_encoded": "disabled",
+      "kms_vblank_capture": "disabled",
       "encoder": ""
     }
   },

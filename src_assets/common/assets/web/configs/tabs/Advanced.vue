@@ -118,6 +118,17 @@ const config = ref(props.config)
               default="false"
     ></Checkbox>
 
+    <!-- KMS VBlank Capture -->
+    <div class="mb-3" v-if="platform === 'linux'">
+      <label for="kms_vblank_capture" class="form-label">{{ $t('config.kms_vblank_capture') }}</label>
+      <select id="kms_vblank_capture" class="form-select" v-model="config.kms_vblank_capture">
+        <option value="disabled">{{ $t('_common.disabled_def') }}</option>
+        <option value="enabled">{{ $t('_common.enabled') }}</option>
+        <option value="new_frames">{{ $t('config.kms_vblank_capture_new_frames') }}</option>
+      </select>
+      <div class="form-text">{{ $t('config.kms_vblank_capture_desc') }}</div>
+    </div>
+
     <!-- Encoder -->
     <div class="mb-3">
       <label for="encoder" class="form-label">{{ $t('config.encoder') }}</label>
