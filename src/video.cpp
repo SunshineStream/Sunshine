@@ -2240,12 +2240,11 @@ namespace video {
   /**
    * @brief Create an AVCodec encode session.
    *
-   * FFmpeg's av1_nvenc ignores AVCodecContext::slices, so for NVENC AV1 the client's slice count selects the tile
-   * layout instead: counts of 0 or 1 keep the encoder's automatic layout (-1), larger counts are rounded up to a
-   * power of two and split into rows × columns biased toward rows (2 → 2×1, 4 → 2×2, 8 → 4×2), as the direct
-   * NVENC encoder does. If avcodec_open2() rejects the requested layout (for example more tile rows than the
-   * encoder supports), the session is opened once more with the format's fallback options, which reset both
-   * tile options to -1 so the driver picks the layout.
+   * FFmpeg's `av1_nvenc` ignores `AVCodecContext::slices`. Requests for zero or one slice keep the automatic layout.
+   * Larger requests select power-of-two row and column counts with a bias toward rows, matching the direct NVENC
+   * encoder. Requests for 3, 4, and 5 slices produce 2×1, 2×2, and 4×2 tiles, respectively, in rows × columns order.
+   * If codec initialization fails, the session retries once with both tile options set to -1 to restore the
+   * encoder's automatic layout.
    *
    * @param disp Display being encoded.
    * @param encoder Selected encoder.
@@ -2560,7 +2559,10 @@ namespace video {
       // Allow the encoding device a final opportunity to set/unset or override any options
       encode_device->init_codec_options(ctx.get(), &options);
 
-      if (auto status = avcodec_open2(ctx.get(), codec, &options)) {
+      // avcodec_open2() leaves rejected or unused options in the dictionary; free them before a retry or return.
+      const auto status = avcodec_open2(ctx.get(), codec, &options);
+      av_dict_free(&options);
+      if (status) {
         std::array<char, AV_ERROR_MAX_STRING_SIZE> err_str {0};
 
         if (!video_format.fallback_options.empty() && retries == 0) {
