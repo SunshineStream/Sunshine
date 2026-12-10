@@ -1240,14 +1240,14 @@ namespace platf {
        * @param crtc The CRTC scanning out the captured plane.
        */
       void init_vblank_pacing(const drmModeCrtc &crtc) {
-        vblank_mode.reset();
-        vblank_waiter.reset();
+        vblank_capture.mode.reset();
+        vblank_capture.waiter.reset();
         if (!config::video.kms_vblank_capture) {
           return;
         }
 
-        vblank_mode.emplace(delay);
-        vblank_waiter.emplace(card.fd.el, crtc.crtc_id, card.get_crtc_index_by_id(crtc.crtc_id));
+        vblank_capture.mode.emplace(delay);
+        vblank_capture.waiter.emplace(card.fd.el, crtc.crtc_id, card.get_crtc_index_by_id(crtc.crtc_id));
         update_vblank_mode(crtc);
       }
 
@@ -1258,13 +1258,13 @@ namespace platf {
        */
       void update_vblank_mode(const drmModeCrtc &crtc) {
         const auto refresh_interval = crtc.mode_valid ? kms::mode_refresh_interval(crtc.mode.clock, crtc.mode.htotal, crtc.mode.vtotal) : std::chrono::nanoseconds::zero();
-        if (!vblank_mode->update(refresh_interval)) {
+        if (!vblank_capture.mode->update(refresh_interval)) {
           return;
         }
 
-        vblank_sequence.reset();
-        vblank_warm = false;
-        if (vblank_mode->pacer()) {
+        vblank_capture.sequence.reset();
+        vblank_capture.warm = false;
+        if (vblank_capture.mode->pacer()) {
           BOOST_LOG(info) << "Pacing KMS capture on vblank ("sv
                           << std::chrono::duration<double, std::milli>(refresh_interval).count() << "ms refresh)"sv;
         } else {
@@ -1281,13 +1281,13 @@ namespace platf {
        * @return The vblank, or nothing when no event could be queued or the wait timed out.
        */
       std::optional<kms::vblank_t> wait_for_vblank() {
-        const auto timeout = vblank_warm ? vblank_mode->timeout() : std::chrono::nanoseconds {100ms};
-        auto vblank = vblank_waiter->wait(timeout);
-        if (vblank && vblank_waiter->take_decided()) {
-          if (vblank_waiter->events() == kms::vblank_event_e::sequence) {
+        const auto timeout = vblank_capture.warm ? vblank_capture.mode->timeout() : std::chrono::nanoseconds {100ms};
+        auto vblank = vblank_capture.waiter->wait(timeout);
+        if (vblank && vblank_capture.waiter->take_decided()) {
+          if (vblank_capture.waiter->events() == kms::vblank_event_e::sequence) {
             BOOST_LOG(info) << "Waiting for vblanks on CRTC ["sv << crtc_id << "] with CRTC sequence events"sv;
           } else {
-            BOOST_LOG(info) << "CRTC sequence events unavailable ("sv << strerror(vblank_waiter->sequence_error())
+            BOOST_LOG(info) << "CRTC sequence events unavailable ("sv << strerror(vblank_capture.waiter->sequence_error())
                             << "), waiting for vblanks on CRTC ["sv << crtc_id << "] with drmWaitVBlank events"sv;
           }
         }
@@ -1335,13 +1335,13 @@ namespace platf {
        * @param grabbed When the framebuffer was read.
        */
       void log_vblank_capture(std::chrono::steady_clock::time_point vblank, std::chrono::steady_clock::time_point grabbed) {
-        flip_to_capture_logger.collect_and_log(kms::capture_delay_ms(vblank, grabbed));
+        vblank_capture.delay_logger.collect_and_log(kms::capture_delay_ms(vblank, grabbed));
 
-        if (vblank_stats.due(grabbed, 20s)) {
-          BOOST_LOG(debug) << "KMS vblank capture: "sv << vblank_stats.new_frames << " new, "sv << vblank_stats.repeats << " repeated, "sv
-                           << vblank_stats.timer << " timer-paced, "sv << vblank_stats.timeouts << " wait failures, "sv
-                           << vblank_stats.missed << " missed vblanks"sv;
-          vblank_stats.reset(grabbed);
+        if (vblank_capture.stats.due(grabbed, 20s)) {
+          BOOST_LOG(debug) << "KMS vblank capture: "sv << vblank_capture.stats.new_frames << " new, "sv << vblank_capture.stats.repeats << " repeated, "sv
+                           << vblank_capture.stats.timer << " timer-paced, "sv << vblank_capture.stats.timeouts << " wait failures, "sv
+                           << vblank_capture.stats.missed << " missed vblanks"sv;
+          vblank_capture.stats.reset(grabbed);
         }
       }
 
@@ -1354,39 +1354,39 @@ namespace platf {
        * @param next_frame Next capture time for timer pacing, updated for the following frame.
        */
       void pace_capture(std::chrono::steady_clock::time_point &next_frame) {
-        auto *const vblank_pacer = vblank_mode ? vblank_mode->pacer() : nullptr;
-        while (vblank_pacer && vblank_fallback.use_vblank(std::chrono::steady_clock::now())) {
+        auto *const vblank_pacer = vblank_capture.mode ? vblank_capture.mode->pacer() : nullptr;
+        while (vblank_pacer && vblank_capture.fallback.use_vblank(std::chrono::steady_clock::now())) {
           const auto vblank = wait_for_vblank();
           if (!vblank) {
             const auto wait_error = errno;
             const auto now = std::chrono::steady_clock::now();
-            ++vblank_stats.timeouts;
-            vblank_sequence.reset();
-            if (const auto fallbacks = vblank_fallback.fail(now)) {
+            ++vblank_capture.stats.timeouts;
+            vblank_capture.sequence.reset();
+            if (const auto fallbacks = vblank_capture.fallback.fail(now)) {
               BOOST_LOG(warning) << "Couldn't wait for vblank on CRTC ["sv << crtc_id << "]: "sv << strerror(wait_error)
                                  << " ("sv << fallbacks << " time(s)), using timer pacing for 1s"sv;
             }
-            if (!vblank_fallback.use_vblank(now)) {
-              vblank_warm = false;
+            if (!vblank_capture.fallback.use_vblank(now)) {
+              vblank_capture.warm = false;
             }
             break;
           }
 
-          vblank_fallback.succeed();
-          vblank_warm = true;
-          vblank_stats.missed += vblank_sequence.next(vblank->sequence);
+          vblank_capture.fallback.succeed();
+          vblank_capture.warm = true;
+          vblank_capture.stats.missed += vblank_capture.sequence.next(vblank->sequence);
 
           const auto action = vblank_pacer->on_vblank(plane_state(), vblank->time);
           if (action != kms::vblank_capture_e::none) {
-            ++(action == kms::vblank_capture_e::new_frame ? vblank_stats.new_frames : vblank_stats.repeats);
-            vblank_timestamp = vblank->time;
+            ++(action == kms::vblank_capture_e::new_frame ? vblank_capture.stats.new_frames : vblank_capture.stats.repeats);
+            vblank_capture.timestamp = vblank->time;
             next_frame = vblank->time + delay;
             return;
           }
         }
 
         if (vblank_pacer) {
-          ++vblank_stats.timer;
+          ++vblank_capture.stats.timer;
         }
         platf::handle_pacing(next_frame, delay, sleep_overshoot_logger);
       }
@@ -1678,7 +1678,7 @@ namespace platf {
        * @return Capture status after refreshing framebuffer and cursor state.
        */
       inline capture_e refresh(file_t *file, egl::surface_descriptor_t *sd, std::optional<std::chrono::steady_clock::time_point> &frame_timestamp) {
-        if (vblank_mode) {
+        if (vblank_capture.mode) {
           if (const auto crtc = card.crtc(crtc_id)) {
             update_vblank_mode(*crtc);
           }
@@ -1695,13 +1695,13 @@ namespace platf {
 
         plane_t plane {drmModeGetPlane(card.fd.el, plane_id)};
         frame_timestamp = std::chrono::steady_clock::now();
-        if (const auto vblank = std::exchange(vblank_timestamp, std::nullopt)) {
+        if (const auto vblank = std::exchange(vblank_capture.timestamp, std::nullopt)) {
           log_vblank_capture(*vblank, *frame_timestamp);
-          if (!last_frame_timestamp || *vblank >= *last_frame_timestamp) {
+          if (!vblank_capture.last_frame_timestamp || *vblank >= *vblank_capture.last_frame_timestamp) {
             frame_timestamp = vblank;
           }
         }
-        last_frame_timestamp = frame_timestamp;
+        vblank_capture.last_frame_timestamp = frame_timestamp;
 
         // A plane that stays without a framebuffer will not get the picture back by itself:
         // the compositor has moved it to another plane, or restarted. Pick a plane again.
@@ -1773,15 +1773,22 @@ namespace platf {
 
       kms::empty_plane_timer_t empty_plane_timer {250ms};  ///< Reinitializes capture once the captured plane stays empty.
 
-      std::optional<kms::vblank_mode_t> vblank_mode;  ///< Refresh rate of the captured CRTC and its vblank pacer, while vblank pacing is enabled.
-      std::optional<std::chrono::steady_clock::time_point> vblank_timestamp;  ///< Vblank that showed the frame about to be captured.
-      bool vblank_warm = false;  ///< Whether a vblank wait succeeded since pacing started or resumed.
-      kms::vblank_stats_t vblank_stats;  ///< Capture counts for the periodic debug line.
-      logging::min_max_avg_periodic_logger<double> flip_to_capture_logger {debug, "KMS capture time minus vblank timestamp", "ms"};  ///< Signed delay between a frame's vblank timestamp and its capture.
-      std::optional<std::chrono::steady_clock::time_point> last_frame_timestamp;  ///< Timestamp of the previous captured frame.
-      kms::vblank_fallback_t vblank_fallback {1s, 60s};  ///< Timer fallback after failed vblank waits.
-      std::optional<kms::vblank_waiter_t> vblank_waiter;  ///< Waits for vblanks of the captured CRTC while vblank pacing is enabled.
-      kms::vblank_sequence_t vblank_sequence;  ///< Counts vblanks missed between two waits.
+      /**
+       * @brief State of capture paced on the vblanks of the captured CRTC.
+       */
+      struct vblank_capture_t {
+        std::optional<kms::vblank_mode_t> mode;  ///< Refresh rate of the captured CRTC and its vblank pacer, while vblank pacing is enabled.
+        std::optional<kms::vblank_waiter_t> waiter;  ///< Waits for vblanks of the captured CRTC while vblank pacing is enabled.
+        kms::vblank_fallback_t fallback {1s, 60s};  ///< Timer fallback after failed vblank waits.
+        kms::vblank_sequence_t sequence;  ///< Counts vblanks missed between two waits.
+        bool warm = false;  ///< Whether a vblank wait succeeded since pacing started or resumed.
+        std::optional<std::chrono::steady_clock::time_point> timestamp;  ///< Vblank that showed the frame about to be captured.
+        std::optional<std::chrono::steady_clock::time_point> last_frame_timestamp;  ///< Timestamp of the previous captured frame.
+        kms::vblank_stats_t stats;  ///< Capture counts for the periodic debug line.
+        logging::min_max_avg_periodic_logger<double> delay_logger {debug, "KMS capture time minus vblank timestamp", "ms"};  ///< Signed delay between a frame's vblank timestamp and its capture.
+      };
+
+      vblank_capture_t vblank_capture;  ///< Vblank pacing state.
 
       int plane_id;  ///< Plane ID.
       int crtc_id;  ///< Crtc ID.
