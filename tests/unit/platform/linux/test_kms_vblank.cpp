@@ -273,6 +273,64 @@ TEST(KmsVblankFallbackTest, RateLimitsWarnings) {
   EXPECT_EQ(fallback.fail(start + 61s), 0);
 }
 
+TEST(KmsVblankRequestTest, QueuesOneEventPerWait) {
+  platf::kms::vblank_request_t request;
+  request.begin(start);
+  ASSERT_TRUE(request.needs_request());
+  request.queued();
+  EXPECT_FALSE(request.needs_request());
+  EXPECT_TRUE(request.accept(start + 5ms));
+  request.begin(start + 6ms);
+  EXPECT_TRUE(request.needs_request());
+}
+
+TEST(KmsVblankRequestTest, DropsLateEventFromTimedOutWait) {
+  platf::kms::vblank_request_t request;
+  request.begin(start);
+  request.queued();
+
+  request.begin(start + 20ms);
+  ASSERT_FALSE(request.needs_request());
+  EXPECT_FALSE(request.accept(start + 8ms));
+  ASSERT_TRUE(request.needs_request());
+  request.queued();
+  EXPECT_TRUE(request.accept(start + 25ms));
+}
+
+TEST(KmsVblankRequestTest, AcceptsReusedEventNewerThanWait) {
+  platf::kms::vblank_request_t request;
+  request.begin(start);
+  request.queued();
+
+  request.begin(start + 20ms);
+  EXPECT_TRUE(request.accept(start + 21ms));
+}
+
+TEST(KmsVblankRequestTest, RepeatedTimeoutsKeepOneEventQueued) {
+  platf::kms::vblank_request_t request;
+  request.begin(start);
+  request.queued();
+  for (int wait = 1; wait <= 100; ++wait) {
+    request.begin(start + 20ms * wait);
+    ASSERT_FALSE(request.needs_request()) << "wait " << wait;
+  }
+
+  EXPECT_TRUE(request.accept(start + 2s + 1ms));
+  request.begin(start + 2s + 2ms);
+  EXPECT_TRUE(request.needs_request());
+}
+
+TEST(KmsVblankRequestTest, DropsOnlyOneStaleEvent) {
+  platf::kms::vblank_request_t request;
+  request.begin(start);
+  request.queued();
+
+  request.begin(start + 20ms);
+  EXPECT_FALSE(request.accept(start + 8ms));
+  request.queued();
+  EXPECT_TRUE(request.accept(start + 16ms));
+}
+
 TEST(KmsVblankStatsTest, DueOncePerInterval) {
   platf::kms::vblank_stats_t stats;
   EXPECT_FALSE(stats.due(start, 20s));

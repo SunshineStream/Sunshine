@@ -159,6 +159,62 @@ namespace platf::kms {
   };
 
   /**
+   * @brief Tracks the vblank event queued by a waiter across waits that time out.
+   *
+   * The kernel keeps a queued event after its wait timed out, so the next wait reuses it instead of queueing
+   * another one, which would fill the event queue of the fd while the CRTC delivers nothing. The reused event
+   * can show a vblank from before that wait: it is dropped once and the next vblank is waited for.
+   */
+  class vblank_request_t {
+  public:
+    /**
+     * @brief Start a wait.
+     *
+     * @param now The current time.
+     */
+    void begin(std::chrono::steady_clock::time_point now) {
+      began_ = now;
+      recovering_ = queued_;
+    }
+
+    /**
+     * @brief Whether an event has to be queued before polling.
+     *
+     * @return True when no event is queued.
+     */
+    bool needs_request() const {
+      return !queued_;
+    }
+
+    /**
+     * @brief Record an event that was queued.
+     */
+    void queued() {
+      queued_ = true;
+    }
+
+    /**
+     * @brief Record a received event and decide whether the wait returns it.
+     *
+     * @param vblank Time of the received vblank.
+     * @return True when the vblank is current, false when it predates a wait that reused an event.
+     */
+    bool accept(std::chrono::steady_clock::time_point vblank) {
+      queued_ = false;
+      if (!recovering_ || vblank >= began_) {
+        return true;
+      }
+      recovering_ = false;
+      return false;
+    }
+
+  private:
+    std::chrono::steady_clock::time_point began_;  ///< When the current wait started.
+    bool recovering_ = false;  ///< The current wait reuses an event queued by a wait that timed out.
+    bool queued_ = false;  ///< Whether an event is queued.
+  };
+
+  /**
    * @brief Counts the vblanks that passed between two received vblanks without being waited for.
    */
   class vblank_sequence_t {

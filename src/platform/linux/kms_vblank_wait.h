@@ -94,12 +94,12 @@ namespace platf::kms {
      * @return The vblank, or nothing with errno set when no event could be queued or the wait timed out.
      */
     std::optional<vblank_t> wait(std::chrono::nanoseconds timeout) {
-      const auto requested = std::chrono::steady_clock::now();
-      const auto deadline = requested + timeout;
+      const auto now = std::chrono::steady_clock::now();
+      const auto deadline = now + timeout;
 
-      bool recovering = requested_;
+      request_.begin(now);
       while (true) {
-        if (!requested_ && !request()) {
+        if (request_.needs_request() && !request()) {
           return std::nullopt;
         }
 
@@ -116,11 +116,9 @@ namespace platf::kms {
           continue;
         }
 
-        requested_ = false;
-        if (!recovering || event->time >= requested) {
+        if (request_.accept(event->time)) {
           return event;
         }
-        recovering = false;
       }
     }
 
@@ -184,7 +182,7 @@ namespace platf::kms {
      * @return Always true.
      */
     bool queued(vblank_event_e type) {
-      requested_ = true;
+      request_.queued();
       if (select_.queued(type)) {
         decided_ = true;
         if (type == vblank_event_e::sequence) {
@@ -200,6 +198,6 @@ namespace platf::kms {
     vblank_event_select_t select_;  ///< Kernel interface for vblank events.
     int sequence_error_ = 0;  ///< Why sequence events could not be queued.
     bool decided_ = false;  ///< The interface was decided and not reported yet.
-    bool requested_ = false;  ///< Whether an event is queued.
+    vblank_request_t request_;  ///< The queued event, kept across timeouts.
   };
 }  // namespace platf::kms
