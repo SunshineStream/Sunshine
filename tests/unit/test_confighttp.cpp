@@ -1462,7 +1462,7 @@ TEST_F(WebUiProductionRoutesTest, WelcomeBasePathRedirectsToPrefixedWelcomeWitho
 
 // Test: base paths equal to page routes dispatch requests under them relative to the base path
 TEST_F(WebUiProductionRoutesTest, BasePathsEqualToPageRoutesDispatchRelativeToTheBasePath) {
-  for (const std::string base_path : {"/apps", "/logout", "/pin", "/config", "/troubleshooting", "/proxy/config"}) {
+  for (const std::string base_path : {"/apps", "/pin", "/config", "/troubleshooting", "/proxy/config"}) {
     SCOPED_TRACE(base_path);
     ASSERT_NO_FATAL_FAILURE(start_production_server(base_path));
     const auto base_href = base_path + "/";
@@ -1472,7 +1472,7 @@ TEST_F(WebUiProductionRoutesTest, BasePathsEqualToPageRoutesDispatchRelativeToTh
     expect_page(base_path + "/unknown/deep/link", base_href);
     expect_redirect(base_path + "/welcome", base_href);
 
-    // The landing page requires authentication even when the base path is a public route such as "/logout"
+    // The landing page requires authentication even when the base path is a page route such as "/apps"
     EXPECT_EQ(get(base_path + "/", false)->status_code, "401 Unauthorized");
     const auto logout = get(base_path + "/logout", false);
     ASSERT_EQ(logout->status_code, "200 OK");
@@ -1491,6 +1491,20 @@ TEST_F(WebUiProductionRoutesTest, BasePathsEqualToPageRoutesDispatchRelativeToTh
     if (base_path != "/pin") {
       expect_page("/pin", "/");
     }
+  }
+}
+
+// Test: the direct Web UI's Logout action keeps reaching the public logout page for every rejected "/logout" mount
+TEST_F(WebUiProductionRoutesTest, LogoutBasePathIsRejectedSoDirectLogoutStaysPublic) {
+  for (const std::string_view configured : {"/logout"sv, "/logout/"sv}) {
+    SCOPED_TRACE(configured);
+    const auto normalized = config::normalize_web_ui_base_path(configured);
+    ASSERT_FALSE(normalized.has_value());
+
+    // An invalid value falls back to the root, as in config::parse()
+    ASSERT_NO_FATAL_FAILURE(start_production_server(""));
+    expect_page("/logout", "/");
+    EXPECT_EQ(get("/logout", false)->status_code, "200 OK");
   }
 }
 

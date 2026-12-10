@@ -444,6 +444,7 @@ TEST(ConfigWebUiBasePathTest, NormalizesAcceptedPaths) {
     std::pair {"/my-host_1.0~x/"sv, "/my-host_1.0~x"sv},
     std::pair {"/apis"sv, "/apis"sv},
     std::pair {"/x/api"sv, "/x/api"sv},
+    std::pair {"/logout/proxy"sv, "/logout/proxy"sv},
   };
   for (const auto &[value, expected] : cases) {
     const auto normalized = config::normalize_web_ui_base_path(value);
@@ -482,6 +483,8 @@ TEST(ConfigWebUiBasePathTest, RejectsUnsafePaths) {
     "/assets/"sv,
     "/images/x"sv,
     "/a:b"sv,
+    "/logout"sv,
+    "/logout/"sv,
   };
   for (const auto value : values) {
     EXPECT_FALSE(config::normalize_web_ui_base_path(value).has_value()) << value;

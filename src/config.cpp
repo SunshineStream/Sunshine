@@ -1634,6 +1634,10 @@ namespace config {
       start = end + 1;
     }
 
+    // The direct Web UI's Logout action navigates to "/logout", which a mount at that exact path would take over
+    if (normalized == "/logout"sv) {
+      return std::nullopt;
+    }
     return normalized;
   }
 

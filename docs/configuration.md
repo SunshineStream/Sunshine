@@ -1792,7 +1792,8 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
             <br><br>
             The value must be an absolute path. Each segment may contain only ASCII letters, digits, `-`, `.`,
             `_` and `~`; `.` and `..` segments are not allowed, and the first segment cannot be `api`, `assets`
-            or `images`. An invalid value is ignored with a warning in the log and the Web UI is served from the
+            or `images`. The value cannot be exactly `/logout` (or `/logout/`), because the Web UI's Logout action
+            navigates to that path; a longer prefix such as `/logout/proxy` is allowed. An invalid value is ignored with a warning in the log and the Web UI is served from the
             root.
             <br><br>
             @note{If the proxy serves the Web UI from another origin, add that origin to
