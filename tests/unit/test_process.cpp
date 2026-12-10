@@ -12,6 +12,7 @@
 #include <fstream>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 
@@ -674,9 +675,9 @@ protected:
    * @param display_output Replacement display output.
    * @param marker Replacement catalog environment marker.
    */
-  static void replaceCatalog(std::string display_output, const std::string &marker) {
+  static void replaceCatalog(std::string display_output, std::string_view marker) {
     boost::process::v1::environment env = boost::this_process::environment();
-    env["SUNSHINE_TEST_CATALOG"] = marker;
+    env["SUNSHINE_TEST_CATALOG"] = std::string {marker};
     std::vector<proc::ctx_t> apps;
     proc::ctx_t app;
     app.name = "Replacement";

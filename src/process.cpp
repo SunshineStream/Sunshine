@@ -203,8 +203,7 @@ namespace proc {
    * @param launch_session Session whose surround configuration describes the client audio.
    */
   void apply_client_audio_environment(boost::process::v1::environment &env, const rtsp_stream::launch_session_t &launch_session) {
-    const int channelCount = launch_session.surround_info & 65535;
-    switch (channelCount) {
+    switch (const int channelCount = launch_session.surround_info & 65535; channelCount) {
       case 2:
         env["SUNSHINE_CLIENT_AUDIO_CONFIGURATION"] = "2.0";
         break;
