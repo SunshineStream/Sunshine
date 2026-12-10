@@ -1729,7 +1729,7 @@ namespace cuda {
         return 0;
       }
 
-      platf::capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
+      platf::capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, const std::atomic<bool> *cursor) override {
         auto next_frame = std::chrono::steady_clock::now();
 
         {

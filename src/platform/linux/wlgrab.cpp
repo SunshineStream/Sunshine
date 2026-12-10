@@ -548,7 +548,7 @@ namespace wl {
      * @param cursor Whether the cursor is to be part of the picture, read anew for every frame.
      * @return Capture status reported to the streaming pipeline.
      */
-    platf::capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
+    platf::capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, const std::atomic<bool> *cursor) override {
       using enum platf::capture_e;
 
       auto next_frame = std::chrono::steady_clock::now();
