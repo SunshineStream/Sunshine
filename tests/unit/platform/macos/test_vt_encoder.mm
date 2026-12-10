@@ -566,6 +566,67 @@ TEST(VTEncoder, HevcIdrAppendsOnlyMissingHdrPayloadAndAvoidsDuplicates) {
   }
 }
 
+TEST(VTEncoder, HevcIdrUsesFallbackHdrSeiWhenFormatExtensionsAreAbsent) {
+  SS_HDR_METADATA metadata {};
+  metadata.displayPrimaries[0] = {35400, 14600};
+  metadata.displayPrimaries[1] = {8500, 39850};
+  metadata.displayPrimaries[2] = {6550, 2300};
+  metadata.whitePoint = {15635, 16450};
+  metadata.maxDisplayLuminance = 1000;
+  metadata.minDisplayLuminance = 50;
+  metadata.maxContentLightLevel = 1000;
+  metadata.maxFrameAverageLightLevel = 400;
+
+  platf::vt::hdr_sei_fallback_t fallback;
+  fallback.mdcv = platf::vt::encode_mastering_display_color_volume(metadata);
+  fallback.clli = platf::vt::encode_content_light_level_info(metadata);
+  ASSERT_TRUE(fallback.clli.has_value());
+
+  // Plain format description with no HDR10 extensions (matching virtualized Apple Silicon CI VMs).
+  auto format = make_hevc_format();
+  {
+    auto sample = make_sample(format.get(), avcc({hevc_idr_slice}));
+    bytes_t out;
+    ASSERT_TRUE(platf::vt::append_annexb(sample.get(), true, out, &fallback));
+    const auto nalus = split_annexb_nalus(out);
+    ASSERT_EQ(nalus.size(), 5u);
+    const auto sei_it = std::find_if(nalus.begin(), nalus.end(), [](const bytes_t &nalu) {
+      return ((nalu[0] >> 1) & 0x3f) == 39;
+    });
+    ASSERT_NE(sei_it, nalus.end());
+    EXPECT_EQ(extract_hevc_prefix_sei_payload_types(*sei_it), (std::vector<size_t> {137u, 144u}));
+  }
+
+  // When MDCV is already in the bitstream, fallback only emits the missing CLLI payload.
+  bytes_t existing_mdcv {0x4e, 0x01, 137, 24};
+  existing_mdcv.insert(existing_mdcv.end(), fallback.mdcv->begin(), fallback.mdcv->end());
+  existing_mdcv.push_back(0x80);
+  bytes_t expected_clli {0x4e, 0x01, 144, 4};
+  expected_clli.insert(expected_clli.end(), fallback.clli->begin(), fallback.clli->end());
+  expected_clli.push_back(0x80);
+  {
+    auto sample = make_sample(format.get(), avcc({existing_mdcv, hevc_idr_slice}));
+    bytes_t out;
+    ASSERT_TRUE(platf::vt::append_annexb(sample.get(), true, out, &fallback));
+    const auto nalus = split_annexb_nalus(out);
+    EXPECT_NE(std::find(nalus.begin(), nalus.end(), existing_mdcv), nalus.end());
+    EXPECT_NE(std::find(nalus.begin(), nalus.end(), expected_clli), nalus.end());
+
+    size_t mdcv_count = 0;
+    size_t clli_count = 0;
+    for (const auto &nalu : nalus) {
+      if (((nalu[0] >> 1) & 0x3f) == 39) {
+        for (const auto type : extract_hevc_prefix_sei_payload_types(nalu)) {
+          mdcv_count += type == 137 ? 1 : 0;
+          clli_count += type == 144 ? 1 : 0;
+        }
+      }
+    }
+    EXPECT_EQ(mdcv_count, 1u);
+    EXPECT_EQ(clli_count, 1u);
+  }
+}
+
 TEST(VTEncoder, HonorsTwoByteNalLengths) {
   auto format = make_h264_format({h264_sps, h264_pps}, 2);
   auto sample = make_sample(format.get(), avcc({h264_sei, h264_inter_slice}, 2));

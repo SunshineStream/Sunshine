@@ -209,35 +209,59 @@ namespace {
   }
 
   /**
-   * @brief Append an HEVC prefix SEI NAL unit carrying missing HDR10 mastering-display and content-light metadata when present on the format description.
+   * @brief Append an HEVC prefix SEI NAL unit carrying missing HDR10 mastering-display and content-light metadata when available.
+   *
+   * Prefers HDR10 extensions on `format` and falls back to `hdr_sei_fallback` when the format
+   * description does not propagate them.
    *
    * @param format Sample buffer format description to read HDR10 extensions from.
    * @param include_mdcv Whether mastering display colour volume (137) should be emitted if available.
    * @param include_clli Whether content light level info (144) should be emitted if available.
+   * @param hdr_sei_fallback Optional pre-encoded HDR10 payloads from the compression session.
    * @param out Destination Annex B byte stream.
    */
-  void append_hevc_hdr_sei(CMFormatDescriptionRef format, bool include_mdcv, bool include_clli, std::vector<std::uint8_t> &out) {
-    const auto mdcv = static_cast<CFDataRef>(CMFormatDescriptionGetExtension(format, kCMFormatDescriptionExtension_MasteringDisplayColorVolume));
-    const auto clli = static_cast<CFDataRef>(CMFormatDescriptionGetExtension(format, kCMFormatDescriptionExtension_ContentLightLevelInfo));
-    const bool has_mdcv = include_mdcv && mdcv && CFGetTypeID(mdcv) == CFDataGetTypeID() && CFDataGetLength(mdcv) == 24;
-    const bool has_clli = include_clli && clli && CFGetTypeID(clli) == CFDataGetTypeID() && CFDataGetLength(clli) == 4;
-    if (!has_mdcv && !has_clli) {
+  void append_hevc_hdr_sei(
+    CMFormatDescriptionRef format,
+    bool include_mdcv,
+    bool include_clli,
+    const platf::vt::hdr_sei_fallback_t *hdr_sei_fallback,
+    std::vector<std::uint8_t> &out
+  ) {
+    const std::uint8_t *mdcv_ptr = nullptr;
+    if (include_mdcv) {
+      const auto mdcv = static_cast<CFDataRef>(CMFormatDescriptionGetExtension(format, kCMFormatDescriptionExtension_MasteringDisplayColorVolume));
+      if (mdcv && CFGetTypeID(mdcv) == CFDataGetTypeID() && CFDataGetLength(mdcv) == 24) {
+        mdcv_ptr = CFDataGetBytePtr(mdcv);
+      } else if (hdr_sei_fallback && hdr_sei_fallback->mdcv) {
+        mdcv_ptr = hdr_sei_fallback->mdcv->data();
+      }
+    }
+
+    const std::uint8_t *clli_ptr = nullptr;
+    if (include_clli) {
+      const auto clli = static_cast<CFDataRef>(CMFormatDescriptionGetExtension(format, kCMFormatDescriptionExtension_ContentLightLevelInfo));
+      if (clli && CFGetTypeID(clli) == CFDataGetTypeID() && CFDataGetLength(clli) == 4) {
+        clli_ptr = CFDataGetBytePtr(clli);
+      } else if (hdr_sei_fallback && hdr_sei_fallback->clli) {
+        clli_ptr = hdr_sei_fallback->clli->data();
+      }
+    }
+
+    if (!mdcv_ptr && !clli_ptr) {
       return;
     }
 
     std::vector<std::uint8_t> rbsp;
     rbsp.reserve(36);
-    if (has_mdcv) {
-      const auto *bytes = CFDataGetBytePtr(mdcv);
+    if (mdcv_ptr) {
       rbsp.push_back(137);  // mastering_display_colour_volume
       rbsp.push_back(24);
-      rbsp.insert(rbsp.end(), bytes, bytes + 24);
+      rbsp.insert(rbsp.end(), mdcv_ptr, mdcv_ptr + 24);
     }
-    if (has_clli) {
-      const auto *bytes = CFDataGetBytePtr(clli);
+    if (clli_ptr) {
       rbsp.push_back(144);  // content_light_level_info
       rbsp.push_back(4);
-      rbsp.insert(rbsp.end(), bytes, bytes + 4);
+      rbsp.insert(rbsp.end(), clli_ptr, clli_ptr + 4);
     }
     rbsp.push_back(0x80);  // rbsp_trailing_bits()
 
@@ -636,7 +660,7 @@ namespace {
       }
       last_format = format;
 
-      if (!platf::vt::append_annexb(sample_buffer, output.idr, output.data)) {
+      if (!platf::vt::append_annexb(sample_buffer, output.idr, output.data, &applied_hdr_sei)) {
         return std::nullopt;
       }
       frame_size_logger.collect_and_log(output.data.size() / 1000.);
@@ -711,6 +735,7 @@ namespace {
     }
 
     void apply_colorspace(const video::sunshine_colorspace_t &colorspace, const std::optional<SS_HDR_METADATA> &hdr_metadata) {
+      applied_hdr_sei = {};
       const auto tags = colorspace_cv_tags(colorspace);
       set_property(kVTCompressionPropertyKey_ColorPrimaries, tags.primaries, "ColorPrimaries"sv);
       set_property(kVTCompressionPropertyKey_TransferFunction, tags.transfer, "TransferFunction"sv);
@@ -720,13 +745,17 @@ namespace {
         if (hdr_metadata->displayPrimaries[0].x != 0 || hdr_metadata->maxDisplayLuminance != 0) {
           const auto mdcv = platf::vt::encode_mastering_display_color_volume(*hdr_metadata);
           if (CFDataRef mdcv_data = CFDataCreate(kCFAllocatorDefault, mdcv.data(), static_cast<CFIndex>(mdcv.size()))) {
-            set_property(kVTCompressionPropertyKey_MasteringDisplayColorVolume, mdcv_data, "MasteringDisplayColorVolume"sv);
+            if (set_property(kVTCompressionPropertyKey_MasteringDisplayColorVolume, mdcv_data, "MasteringDisplayColorVolume"sv)) {
+              applied_hdr_sei.mdcv = mdcv;
+            }
             CFRelease(mdcv_data);
           }
         }
         if (const auto clli = platf::vt::encode_content_light_level_info(*hdr_metadata)) {
           if (CFDataRef clli_data = CFDataCreate(kCFAllocatorDefault, clli->data(), static_cast<CFIndex>(clli->size()))) {
-            set_property(kVTCompressionPropertyKey_ContentLightLevelInfo, clli_data, "ContentLightLevelInfo"sv);
+            if (set_property(kVTCompressionPropertyKey_ContentLightLevelInfo, clli_data, "ContentLightLevelInfo"sv)) {
+              applied_hdr_sei.clli = *clli;
+            }
             CFRelease(clli_data);
           }
         }
@@ -737,6 +766,7 @@ namespace {
     int width = 0;
     int height = 0;
     int timescale = 60;  ///< Session frames per second; frame indices are stamped on this timeline.
+    platf::vt::hdr_sei_fallback_t applied_hdr_sei {};  ///< HDR10 SEI payloads accepted by the session for IDR fallback.
 
     std::unique_ptr<platf::vt::frame_tracker_t> tracker;  ///< Frames in flight; created once the rate settings are known.
     logging::min_max_avg_periodic_logger<double> frame_size_logger = {debug, "VideoToolbox: encoded frame sizes in kB", ""};  ///< Periodic encoded frame size statistics.
@@ -874,7 +904,7 @@ namespace {
 }  // namespace
 
 namespace platf::vt {
-  bool append_annexb(CMSampleBufferRef sample_buffer, bool idr, std::vector<uint8_t> &out) {
+  bool append_annexb(CMSampleBufferRef sample_buffer, bool idr, std::vector<uint8_t> &out, const hdr_sei_fallback_t *hdr_sei_fallback) {
     constexpr uint8_t start_code[] = {0, 0, 0, 1};
     const auto start_size = out.size();
     auto restore_out = util::fail_guard([&]() {
@@ -968,7 +998,7 @@ namespace platf::vt {
         }
         scan_offset += nal_length;
       }
-      append_hevc_hdr_sei(format, !hdr_sei_presence.mdcv, !hdr_sei_presence.clli, out);
+      append_hevc_hdr_sei(format, !hdr_sei_presence.mdcv, !hdr_sei_presence.clli, hdr_sei_fallback, out);
     }
 
     size_t offset = 0;

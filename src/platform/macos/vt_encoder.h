@@ -92,6 +92,18 @@ namespace platf::vt {
   CFStringRef h264_entropy_mode(int coder);
 
   /**
+   * @brief HDR10 static SEI payloads retained from compression session setup as a fallback.
+   *
+   * Some VideoToolbox encoders accept mastering display and content light properties without
+   * copying them onto output `CMFormatDescription` extensions; these pre-encoded payloads allow
+   * `append_annexb()` to still emit spec-compliant `PREFIX_SEI_NUT` units on IDR frames.
+   */
+  struct hdr_sei_fallback_t {
+    std::optional<std::array<std::uint8_t, 24>> mdcv;  ///< 24-byte mastering display colour volume payload (SEI type 137).
+    std::optional<std::array<std::uint8_t, 4>> clli;  ///< 4-byte content light level info payload (SEI type 144).
+  };
+
+  /**
    * @brief Convert one encoded sample buffer from AVCC framing to an Annex-B elementary stream.
    *
    * On IDR frames the parameter sets held out-of-band in the format description are emitted
@@ -101,9 +113,10 @@ namespace platf::vt {
    * @param sample_buffer Encoded sample buffer delivered by the compression session.
    * @param idr Whether the sample buffer holds a sync (IDR) frame.
    * @param out Vector that receives the Annex-B bytes; left unchanged when conversion fails.
+   * @param hdr_sei_fallback Optional HDR10 SEI payloads used on HEVC IDR frames when absent from both the bitstream and `CMFormatDescription`.
    * @return True when the complete frame was converted.
    */
-  bool append_annexb(CMSampleBufferRef sample_buffer, bool idr, std::vector<uint8_t> &out);
+  bool append_annexb(CMSampleBufferRef sample_buffer, bool idr, std::vector<uint8_t> &out, const hdr_sei_fallback_t *hdr_sei_fallback = nullptr);
 
   /**
    * @brief Compute the frame rate to declare to a VideoToolbox compression session.
