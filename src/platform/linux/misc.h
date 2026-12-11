@@ -6,8 +6,10 @@
 
 // standard includes
 #include <chrono>
+#include <cstddef>
 #include <fcntl.h>
 #include <filesystem>
+#include <string>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -186,6 +188,36 @@ namespace platf {
       next_frame = now + delay;
     }
   }
+
+#if defined(__linux__) && defined(SUNSHINE_BUILD_KWIN)
+  /**
+   * @brief Enumerate KWin outputs without preparing screencast permissions.
+   *
+   * The application editor uses this read-only listing so opening it cannot
+   * create a permission file or wait for KDE to notice one.
+   *
+   * @return KWin output names, or an empty list when KWin is unavailable.
+   */
+  std::vector<std::string> kwin_output_names();
+
+  #ifdef SUNSHINE_TESTS
+  /**
+   * @brief Report how many times the KWin permission helper was entered.
+   * @return Setup call count, including calls that returned early.
+   */
+  std::size_t kwin_permission_setup_calls_for_testing();
+  #endif
+
+  /**
+   * @brief Check whether KWin ScreenCast is the capture backend in use.
+   *
+   * This is the effective backend selected during platform initialization, not
+   * merely a Linux build or an available KWin session.
+   *
+   * @return True when KWin ScreenCast capture is active.
+   */
+  bool kwin_capture_active();
+#endif
 
 #if defined(__linux__) && defined(SUNSHINE_BUILD_DRM)
   namespace kms {

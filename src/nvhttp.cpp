@@ -1359,7 +1359,7 @@ namespace nvhttp {
 
     apps.put("<xmlattr>.status_code", 200);
 
-    for (auto &proc : proc::proc.get_apps()) {
+    for (const auto &proc : proc::proc.get_apps()) {
       pt::ptree app;
 
       app.put("IsHdrSupported"s, video::active_hevc_mode >= 3 ? 1 : 0);
@@ -1423,6 +1423,21 @@ namespace nvhttp {
       return;
     }
 
+    // A fixed entry is rejected before display preparation or application execution when the
+    // single RTSP opening is already pending. This snapshot is also the entry that execute()
+    // launches, so a catalog save between admission and execution applies to the next opening.
+    std::optional<proc::launch_snapshot_t> launch_snapshot;
+    if (appid > 0) {
+      launch_snapshot = proc::proc.prepare_launch((int) appid);
+    }
+    if (launch_snapshot && launch_snapshot->app.display_output && rtsp_stream::launch_pending()) {
+      tree.put("root.<xmlattr>.status_code", 503);
+      tree.put("root.<xmlattr>.status_message", "Host is busy");
+      tree.put("root.gamesession", 0);
+
+      return;
+    }
+
     host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
     auto launch_session = make_launch_session(host_audio, args);
 
@@ -1460,7 +1475,8 @@ namespace nvhttp {
     }
 
     if (appid > 0) {
-      auto err = proc::proc.execute((int) appid, launch_session);
+      const auto display_output = launch_snapshot ? launch_snapshot->app.display_output : std::nullopt;
+      auto err = proc::proc.execute((int) appid, std::move(launch_snapshot), launch_session);
       if (err) {
         tree.put("root.<xmlattr>.status_code", err);
         tree.put("root.<xmlattr>.status_message", "Failed to start the specified application");
@@ -1468,6 +1484,9 @@ namespace nvhttp {
 
         return;
       }
+
+      // The RTSP opening uses the same entry snapshot that admission inspected.
+      launch_session->display_output = display_output;
     }
 
     tree.put("root.<xmlattr>.status_code", 200);
@@ -1482,6 +1501,7 @@ namespace nvhttp {
     );
     tree.put("root.gamesession", 1);
 
+    // A busy pending slot still silently discards duplicate unfixed sessions, as before.
     rtsp_stream::launch_session_raise(launch_session);
 
     // Stream was started successfully, we will revert the config when the app or session terminates
@@ -1532,6 +1552,18 @@ namespace nvhttp {
       return;
     }
 
+    // Resume uses the output from the executed app snapshot, not the current catalog.
+    const auto fixed_display_output = proc::proc.active_display_output();
+
+    // A fixed-output resume is rejected early while the single RTSP opening is pending.
+    if (fixed_display_output && rtsp_stream::launch_pending()) {
+      tree.put("root.resume", 0);
+      tree.put("root.<xmlattr>.status_code", 503);
+      tree.put("root.<xmlattr>.status_message", "Host is busy");
+
+      return;
+    }
+
     // Newer Moonlight clients send localAudioPlayMode on /resume too,
     // so we should use it if it's present in the args and there are
     // no active sessions we could be interfering with.
@@ -1539,8 +1571,11 @@ namespace nvhttp {
     if (no_active_sessions && args.find("localAudioPlayMode"s) != std::end(args)) {
       host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
     }
-    const auto launch_session = make_launch_session(host_audio, args);
 
+    const auto launch_session = make_launch_session(host_audio, args);
+    launch_session->display_output = fixed_display_output;
+
+    // Display rollback stays owned by the running app or session teardown, as upstream.
     if (no_active_sessions) {
       // We want to prepare display only if there are no active sessions at
       // the moment. This should be done before probing encoders as it could
@@ -1583,6 +1618,7 @@ namespace nvhttp {
     );
     tree.put("root.resume", 1);
 
+    // A busy pending slot still silently discards duplicate unfixed resumes, as before.
     rtsp_stream::launch_session_raise(launch_session);
   }
 
@@ -1912,6 +1948,16 @@ namespace nvhttp {
       std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTP>::Request> request
     ) {
       pair<SimpleWeb::HTTP>(std::move(response), std::move(request));
+    }
+
+    void launch_https(resp_https_t response, req_https_t request) {
+      bool host_audio {};
+      launch(host_audio, std::move(response), std::move(request));
+    }
+
+    void resume_https(resp_https_t response, req_https_t request) {
+      bool host_audio {};
+      resume(host_audio, std::move(response), std::move(request));
     }
 
     void reset_client_state() {

@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 // local includes
@@ -103,6 +104,7 @@ namespace rtsp_stream {
     bool enable_hdr;  ///< Whether HDR streaming is requested.
     bool enable_sops;  ///< Whether sequence output protection is requested.
     std::string client_name;  ///< Friendly client name from initial pairing.
+    std::optional<std::string> display_output;  ///< Exact KWin output selected by the active entry, not sent over RTSP.
 
     std::optional<crypto::cipher::gcm_t> rtsp_cipher;  ///< AES-GCM cipher used once encrypted RTSP is negotiated.
     std::string rtsp_url_scheme;  ///< URL scheme selected by the RTSP SETUP flow.
@@ -113,9 +115,22 @@ namespace rtsp_stream {
   /**
    * @brief Queue a launch session until the RTSP client connects.
    *
+   * If a session is already pending, the existing opening is preserved and this session is
+   * ignored.
+   *
    * @param launch_session Session state prepared by the GameStream launch handler.
    */
   void launch_session_raise(std::shared_ptr<launch_session_t> launch_session);
+
+  /**
+   * @brief Report whether a launch session is already waiting for its RTSP client.
+   *
+   * This is a read-only preflight; it does not reserve the slot. The RTSP timeout or
+   * control-stream connection can clear the slot after this check.
+   *
+   * @return True when the single pending launch slot is occupied.
+   */
+  bool launch_pending();
 
   /**
    * @brief Clear state for the specified launch session.

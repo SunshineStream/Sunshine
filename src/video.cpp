@@ -1769,6 +1769,24 @@ namespace video {
   }
 
   /**
+   * @brief Update the list of display names for one capture worker.
+   * @details A fixed output always selects that output alone and ignores monitor switches.
+   * @param dev_type The encoder device type used for display lookup.
+   * @param config Capture configuration; `display_output` pins the list when set.
+   * @param display_names The list of display names to repopulate.
+   * @param current_display_index The current display index or -1 if not yet known.
+   */
+  void refresh_displays(platf::mem_type_e dev_type, const config_t &config, std::vector<std::string> &display_names, int &current_display_index) {
+    if (!config.display_output) {
+      refresh_displays(dev_type, display_names, current_display_index);
+      return;
+    }
+
+    display_names.assign(1, *config.display_output);
+    current_display_index = 0;
+  }
+
+  /**
    * @brief Run the shared display capture thread for asynchronous encoding.
    * @details Capture callbacks share this thread's session queues and reusable image pool.
    *
@@ -1805,12 +1823,14 @@ namespace video {
     }
     capture_ctxs.emplace_back(std::move(*initial_capture_ctx));
     const auto &encoder = *capture_ctxs.front().encoder_p;
+    // A fixed output is captured by exact name; legacy groups keep following monitor switches.
+    const bool follows_display_switches = !capture_ctxs.front().config.display_output;
 
     // Get all the monitor names now, rather than at boot, to
     // get the most up-to-date list available monitors
     std::vector<std::string> display_names;
     int display_p = -1;
-    refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
+    refresh_displays(encoder.platform_formats->dev_type, capture_ctxs.front().config, display_names, display_p);
     capture_display_switches().poll(switch_display_event).apply(display_p, display_names.size(), applied_display_generation);
     auto disp = platf::display(encoder.platform_formats->dev_type, display_names[display_p], capture_ctxs.front().config);
     if (!disp) {
@@ -1915,6 +1935,22 @@ namespace video {
       return false;
     };
 
+    auto raise_captured_image = [&capture_ctxs](const std::shared_ptr<platf::img_t> &img, bool frame_captured) {
+      KITTY_WHILE_LOOP(auto capture_ctx = std::begin(capture_ctxs), capture_ctx != std::end(capture_ctxs), {
+        if (!capture_ctx->images->running()) {
+          capture_ctx = capture_ctxs.erase(capture_ctx);
+
+          continue;
+        }
+
+        if (frame_captured) {
+          capture_ctx->images->raise(img);
+        }
+
+        ++capture_ctx;
+      })
+    };
+
     // Capture takes place on this thread
     platf::set_thread_name("video::capture");
     platf::adjust_thread_priority(platf::thread_priority_e::critical);
@@ -1922,20 +1958,8 @@ namespace video {
     while (capture_ctx_queue->running()) {
       bool artificial_reinit = false;
 
-      auto push_captured_image_callback = [&capture_ctxs, &capture_ctx_queue, &switch_display_event, &applied_display_generation, &artificial_reinit](std::shared_ptr<platf::img_t> &&img, bool frame_captured) {
-        KITTY_WHILE_LOOP(auto capture_ctx = std::begin(capture_ctxs), capture_ctx != std::end(capture_ctxs), {
-          if (!capture_ctx->images->running()) {
-            capture_ctx = capture_ctxs.erase(capture_ctx);
-
-            continue;
-          }
-
-          if (frame_captured) {
-            capture_ctx->images->raise(img);
-          }
-
-          ++capture_ctx;
-        })
+      auto push_captured_image_callback = [&capture_ctxs, &capture_ctx_queue, &switch_display_event, &applied_display_generation, &artificial_reinit, follows_display_switches, &raise_captured_image](const std::shared_ptr<platf::img_t> &img, bool frame_captured) {
+        raise_captured_image(img, frame_captured);
 
         if (!capture_ctx_queue->running()) {
           return false;
@@ -1945,7 +1969,8 @@ namespace video {
           capture_ctxs.emplace_back(std::move(*capture_ctx_queue->pop()));
         }
 
-        if (capture_display_switches().poll(switch_display_event).generation != applied_display_generation) {
+        // A fixed output still consumes the broadcast but must not reinitialize for it.
+        if (const auto switch_request = capture_display_switches().poll(switch_display_event); follows_display_switches && switch_request.generation != applied_display_generation) {
           artificial_reinit = true;
           return false;
         }
@@ -1999,8 +2024,8 @@ namespace video {
               // only support a single display session per device/application.
               disp.reset();
 
-              // Refresh display names since a display removal might have caused the reinitialization
-              refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
+              // Reestablish the display names since a display removal might have caused the reinitialization
+              refresh_displays(encoder.platform_formats->dev_type, capture_ctxs.front().config, display_names, display_p);
 
               // Process any pending display switch with the new list of displays
               capture_display_switches().poll(switch_display_event).apply(display_p, display_names.size(), applied_display_generation);
@@ -3014,10 +3039,12 @@ namespace video {
     }
 
     const auto &encoder = *synced_session_ctxs.front()->encoder_p;
+    // A fixed output is captured by exact name; legacy groups keep following monitor switches.
+    const bool follows_display_switches = !synced_session_ctxs.front()->config.display_output;
 
     while (encode_session_ctx_queue.running()) {
       // Refresh display names since a display removal might have caused the reinitialization
-      refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
+      refresh_displays(encoder.platform_formats->dev_type, synced_session_ctxs.front()->config, display_names, display_p);
 
       // Process any pending display switch with the new list of displays
       capture_display_switches().poll(switch_display_event).apply(display_p, display_names.size(), applied_display_generation);
@@ -3115,7 +3142,9 @@ namespace video {
           ++pos;
         })
 
-        if (capture_display_switches().poll(switch_display_event).generation != applied_display_generation) {
+        // A fixed output still consumes the broadcast but must not reinitialize for it.
+        const auto switch_request = capture_display_switches().poll(switch_display_event);
+        if (follows_display_switches && switch_request.generation != applied_display_generation) {
           ec = platf::capture_e::reinit;
           return false;
         }
@@ -3198,7 +3227,7 @@ namespace video {
       shutdown_event->raise(true);
     });
 
-    auto ref = capture_groups<capture_thread_async_ctx_t, start_capture_async, end_capture_async>().ref(&encoder);
+    auto ref = capture_groups<capture_thread_async_ctx_t, start_capture_async, end_capture_async>().ref(&encoder, config.display_output);
     if (!ref) {
       return;
     }
@@ -3293,7 +3322,7 @@ namespace video {
       capture_async(std::move(mail), config, *encoder, channel_data);
     } else {
       safe::signal_t join_event;
-      auto ref = capture_groups<capture_thread_sync_ctx_t, start_capture_sync, end_capture_sync>().ref(encoder);
+      auto ref = capture_groups<capture_thread_sync_ctx_t, start_capture_sync, end_capture_sync>().ref(encoder, config.display_output);
       if (!ref) {
         return;
       }

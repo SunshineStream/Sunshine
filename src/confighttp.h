@@ -201,6 +201,18 @@ namespace confighttp {
    */
   void saveApp(const resp_https_t &response, const req_https_t &request);
 
+  /**
+   * @brief List the outputs accepted by the per-application display-output selector.
+   *
+   * `supported` is true only when KWin ScreenCast is the capture backend in use;
+   * only then are the read-only output names enumerated. Builds without KWin
+   * ScreenCast support report `supported` as false.
+   *
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   */
+  void getDisplayOutputs(const resp_https_t &response, const req_https_t &request);
+
 #ifdef SUNSHINE_TESTS
   /**
    * @brief Replace native permission statuses for deterministic HTTP tests.

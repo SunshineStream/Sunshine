@@ -66,6 +66,7 @@
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/platform/permissions.h"
+#include "src/video.h"
 #include "vaapi.h"
 
 #ifdef __GNUC__
@@ -1318,12 +1319,20 @@ namespace platf {
   bool verify_kwin() {
     return !kwin_display_names().empty();
   }
+
+  /**
+   * @brief Report whether KWin ScreenCast is the capture backend in use.
+   * @return True when platform initialization selected KWin capture.
+   */
+  bool kwin_capture_active() {
+    return sources[source::KWIN];
+  }
 #endif
 
   /**
    * @brief List display names accepted by the selected capture backend.
    */
-  std::vector<std::string> display_names(mem_type_e hwdevice_type) {
+  std::vector<std::string> display_names([[maybe_unused]] mem_type_e hwdevice_type) {
 #ifdef SUNSHINE_BUILD_CUDA
     // display using NvFBC only supports mem_type_e::cuda
     if (sources[source::NVFBC] && hwdevice_type == mem_type_e::cuda) {
@@ -1377,6 +1386,21 @@ namespace platf {
   }
 
   std::shared_ptr<display_t> display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config) {
+    if (config.display_output) {
+#ifdef SUNSHINE_BUILD_KWIN
+      if (sources[source::KWIN]) {
+  #ifdef SUNSHINE_BUILD_DRM
+        // Preserve the normal KWin path's privilege drop before capture starts.
+        platf::kms::drop_drm_worker_privileges();
+  #endif
+        BOOST_LOG(info) << "Screencasting with KWin ScreenCast (fixed output)"sv;
+        return kwin_display(hwdevice_type, display_name, config);
+      }
+#endif
+      BOOST_LOG(error) << "A display-output selector requires KWin ScreenCast capture"sv;
+      return nullptr;
+    }
+
     // Please ensure that KMS followed by CUDA remains at the top so that we can
     // drop DRM worker privileges once neither backend requires it.
 

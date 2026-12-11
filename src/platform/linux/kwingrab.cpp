@@ -12,14 +12,18 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <pwd.h>
 #include <ranges>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <tuple>
+#include <utility>
+#include <vector>
 
 // lib includes
 #include <lizardbyte/common/env.h>
@@ -35,6 +39,7 @@
 // local includes
 #include "cuda.h"
 #include "graphics.h"
+#include "kwingrab_output_selection.h"
 #include "pipewire.cpp"
 #include "src/platform/common.h"
 #include "src/video.h"
@@ -64,6 +69,9 @@ namespace kwin {
      * @brief Configure the KWin screencast session.
      */
     static void setup() {
+#ifdef SUNSHINE_TESTS
+      ++setup_calls;
+#endif
       if (initialized) {
         return;
       }
@@ -158,9 +166,22 @@ namespace kwin {
       return create_file;
     }
 
+#ifdef SUNSHINE_TESTS
+    /**
+     * @brief Number of calls made to setup(), including calls that returned early.
+     * @return Setup call count for regression tests.
+     */
+    static std::size_t setup_calls_for_testing() {
+      return setup_calls;
+    }
+#endif
+
   private:
     static inline bool initialized = false;
     static inline bool create_file = true;
+#ifdef SUNSHINE_TESTS
+    static inline std::size_t setup_calls = 0;  ///< Count of setup() entries, for regression tests.
+#endif
 
     static std::filesystem::path get_home_dir() {
       // Check HOME environment variable
@@ -324,27 +345,36 @@ namespace kwin {
         screencast_permission_helper_t::setup();
       }
 
-      std::string wl_name;
-      if (!lizardbyte::common::get_env("WAYLAND_DISPLAY", wl_name)) {
-        BOOST_LOG(error) << "[kwingrab] WAYLAND_DISPLAY not set"sv;
+      if (connect_and_enumerate() < 0) {
         return -1;
       }
-
-      wl_display = wl_display_connect(wl_name.c_str());
-      if (!wl_display) {
-        BOOST_LOG(error) << "[kwingrab] cannot connect to Wayland display: "sv << wl_name;
-        return -1;
-      }
-
-      wl_registry = wl_display_get_registry(wl_display);
-      wl_registry_add_listener(wl_registry, &registry_listener, this);
-      wl_display_roundtrip(wl_display);
-
-      // We need a second roundtrip after binding outputs to get wl_output events
-      wl_display_roundtrip(wl_display);
 
       if (!is_kwin_screencasting_available()) {
         BOOST_LOG(debug) << "[kwingrab] zkde_screencast_unstable_v1 not found in registry."sv;
+        return -1;
+      }
+
+      return 0;
+    }
+
+    /**
+     * @brief Connect to KWin wayland and enumerate outputs without capture-side effects.
+     *
+     * Listing outputs only needs wl_output and, when advertised, kde_output_order_v1.
+     * It must not create the screencast permission file and must not require
+     * zkde_screencast_unstable_v1, which KWin advertises only after that permission
+     * is recognized. Capture keeps using init().
+     *
+     * @return 0 on success, -1 when no KWin Wayland session could be enumerated.
+     */
+    int init_read_only() {
+      if (connect_and_enumerate() < 0) {
+        return -1;
+      }
+
+      // Either extension identifies KWin; neither is the restricted screencast interface.
+      if (!kwin_available() && !is_kwin_screencasting_available()) {
+        BOOST_LOG(debug) << "[kwingrab] no KWin output interface found in registry."sv;
         return -1;
       }
 
@@ -362,9 +392,10 @@ namespace kwin {
 
     /**
      * @brief Generate a sorted list of known output names.
+     * @param log_outputs Whether to log every output at info level.
      * @return List of strings with output names to pass to start()
      */
-    std::vector<std::string> get_output_names() {
+    std::vector<std::string> get_output_names(const bool log_outputs = true) {
       std::vector<std::shared_ptr<output_parameter_t>> sorted_outputs;
       for (const auto &output_parameter : outputs | std::views::values) {
         output_parameter->order = get_order_for_output_name(output_parameter->name);
@@ -375,7 +406,9 @@ namespace kwin {
       });
       std::vector<std::string> output_names;
       for (const auto &output_parameter : sorted_outputs) {
-        BOOST_LOG(info) << "[kwingrab] Found output: "sv << output_parameter->name << " order: "sv << output_parameter->order << " position: "sv << output_parameter->pos_x << "x"sv << output_parameter->pos_y << " resolution: "sv << output_parameter->width << "x"sv << output_parameter->height;
+        if (log_outputs) {
+          BOOST_LOG(info) << "[kwingrab] Found output: "sv << output_parameter->name << " order: "sv << output_parameter->order << " position: "sv << output_parameter->pos_x << "x"sv << output_parameter->pos_y << " resolution: "sv << output_parameter->width << "x"sv << output_parameter->height;
+        }
         output_names.emplace_back(output_parameter->name);
       }
       return output_names;
@@ -395,31 +428,39 @@ namespace kwin {
 
     /**
      * @brief Request a screencast stream.
-     * @param output_name Which wl_output to capture.
+     * @param display_name Historical display name, used only without a required output.
+     * @param required_output Exact output required by the active application, when configured.
      * @return 0 on success, -1 on failure. On success, node_id and
      *         output width/height/x/y are populated.
      */
-    int start(const std::string_view &output_name) {
-      // Try find correct output by name
-      if (outputs.empty()) {
+    int start(const std::string_view &display_name, const std::optional<std::string> &required_output) {
+      std::vector<struct wl_output *> output_handles;
+      std::vector<std::shared_ptr<output_parameter_t>> output_params;
+      std::vector<std::string_view> output_names;
+      output_handles.reserve(outputs.size());
+      output_params.reserve(outputs.size());
+      output_names.reserve(outputs.size());
+      for (auto const &[output_, params_] : outputs) {
+        output_handles.emplace_back(output_);
+        output_params.emplace_back(params_);
+        output_names.emplace_back(params_->name);
+      }
+
+      const auto selection = select_output(output_names, required_output, display_name);
+      if (selection.status == output_selection_status_e::no_outputs) {
         BOOST_LOG(error) << "[kwingrab] no wl_output found"sv;
         return -1;
       }
-      struct wl_output *output = nullptr;
-      if (!output_name.empty()) {
-        for (auto const &[output_, params_] : outputs) {
-          if (params_->name == output_name) {
-            output = output_;
-            out_params = params_;
-          }
-        }
+      if (selection.status == output_selection_status_e::required_output_missing) {
+        BOOST_LOG(error) << "[kwingrab] required output '"sv << *required_output << "' not found; refusing to fall back to another output"sv;
+        return -1;
       }
-      // Fall back to first element from the map in case of error
-      if (!output || !out_params) {
-        const auto output_ = outputs.begin();
-        output = output_->first;
-        out_params = output_->second;
+      if (selection.used_fallback && !display_name.empty()) {
+        BOOST_LOG(warning) << "[kwingrab] display_name '"sv << display_name << "' not found; falling back to first output"sv;
       }
+
+      struct wl_output *output = output_handles[selection.index];
+      out_params = output_params[selection.index];
 
       // Request a stream for the chosen output with embedded cursor
       if (kde_screencast_v1_) {
@@ -488,6 +529,33 @@ namespace kwin {
     std::string stream_error_msg;
 
     // Misc functions
+    /**
+     * @brief Connect to the Wayland display and bind KWin registry objects.
+     * @return 0 on success, -1 when the display cannot be reached.
+     */
+    int connect_and_enumerate() {
+      std::string wl_name;
+      if (!lizardbyte::common::get_env("WAYLAND_DISPLAY", wl_name)) {
+        BOOST_LOG(error) << "[kwingrab] WAYLAND_DISPLAY not set"sv;
+        return -1;
+      }
+
+      wl_display = wl_display_connect(wl_name.c_str());
+      if (!wl_display) {
+        BOOST_LOG(error) << "[kwingrab] cannot connect to Wayland display: "sv << wl_name;
+        return -1;
+      }
+
+      wl_registry = wl_display_get_registry(wl_display);
+      wl_registry_add_listener(wl_registry, &registry_listener, this);
+      wl_display_roundtrip(wl_display);
+
+      // We need a second roundtrip after binding outputs to get wl_output events
+      wl_display_roundtrip(wl_display);
+
+      return 0;
+    }
+
     int wait_for_stream() {
       // Dispatch until we get created/failed, with a 5s timeout
       auto deadline = std::chrono::steady_clock::now() + 5s;
@@ -676,12 +744,19 @@ namespace kwin {
    */
   class kwin_t: public pipewire::pipewire_display_t {
   public:
+    /**
+     * @brief Construct a KWin display backend.
+     * @param required_output Exact output required by the active application, when configured.
+     */
+    explicit kwin_t(std::optional<std::string> required_output):
+        required_display_output {std::move(required_output)} {}
+
     int configure_stream(const std::string &display_name, int &out_pipewire_fd, uint32_t &out_pipewire_node, uint64_t &out_pipewire_objectserial) override {
       screencast = std::make_unique<screencast_t>();
       if (screencast->init(true) < 0) {
         return -1;
       }
-      if (screencast->start(display_name) < 0) {
+      if (screencast->start(display_name, required_display_output) < 0) {
         return -1;
       }
       if (screencast->out_params) {
@@ -703,6 +778,7 @@ namespace kwin {
     }
 
     std::unique_ptr<screencast_t> screencast;  ///< Screencast.
+    std::optional<std::string> required_display_output;  ///< Exact output required by the active application, when configured.
   };
 }  // namespace kwin
 
@@ -722,13 +798,40 @@ namespace platf {
       return nullptr;
     }
 
-    auto display = std::make_shared<kwin::kwin_t>();
+    auto display = std::make_shared<kwin::kwin_t>(config.display_output);
     if (display->init(hwdevice_type, display_name, config)) {
       return nullptr;
     }
 
     return display;
   }
+
+  /**
+   * @brief Read-only KWin output listing used by the application editor.
+   *
+   * Unlike kwin_display_names(), this never prepares screencast permissions and
+   * does not require zkde_screencast_unstable_v1, so listing outputs has no
+   * permission-file or capture-side effects.
+   *
+   * @return KWin output names, or an empty list when KWin is unavailable.
+   */
+  std::vector<std::string> kwin_output_names() {
+    const auto screencast = std::make_unique<kwin::screencast_t>();
+    if (screencast->init_read_only() < 0) {
+      return {};
+    }
+    return screencast->get_output_names(false);
+  }
+
+#ifdef SUNSHINE_TESTS
+  /**
+   * @brief Report how many times the KWin permission helper was entered.
+   * @return Setup call count, including calls that returned early.
+   */
+  std::size_t kwin_permission_setup_calls_for_testing() {
+    return kwin::screencast_permission_helper_t::setup_calls_for_testing();
+  }
+#endif
 
   /**
    * @brief Enumerate KWin screencast display names.

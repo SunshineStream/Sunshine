@@ -14,6 +14,7 @@ extern "C" {
 #include <array>
 #include <cctype>
 #include <format>
+#include <functional>
 #include <set>
 #include <unordered_map>
 #include <utility>
@@ -42,6 +43,46 @@ using asio::ip::udp;
 using namespace std::literals;
 
 namespace rtsp_stream {
+#ifdef SUNSHINE_TESTS
+  namespace testing {
+    namespace {
+      /**
+       * @brief Observer installed by tests for accepted ANNOUNCE configurations.
+       *
+       * @return Mutable observer storage for the current test process.
+       */
+      std::function<void(const stream::config_t &)> &announce_config_observer_state() {
+        static std::function<void(const stream::config_t &)> observer;
+        return observer;
+      }
+    }  // namespace
+
+    /**
+     * @brief Install or clear the ANNOUNCE configuration observer.
+     *
+     * @param observer Observer to invoke for each accepted ANNOUNCE, or an empty function to clear it.
+     */
+    void set_announce_config_observer(std::function<void(const stream::config_t &)> observer) {
+      announce_config_observer_state() = std::move(observer);
+    }
+
+    /**
+     * @brief Deliver an accepted ANNOUNCE configuration to the installed observer.
+     *
+     * @param config Configuration already consumed by the real stream allocator.
+     * @return True when an observer is installed and the handler must stop before capture.
+     */
+    bool notify_announce_config(const stream::config_t &config) {
+      const auto &observer = announce_config_observer_state();
+      if (!observer) {
+        return false;
+      }
+      observer(config);
+      return true;
+    }
+  }  // namespace testing
+#endif
+
   std::string describe_video_codecs(uint32_t codec_modes) {
     std::string result;
     if (codec_modes & SCM_MASK_HEVC) {
@@ -556,6 +597,14 @@ namespace rtsp_stream {
     }
 
     /**
+     * @brief Report whether a launch session is waiting for its RTSP client.
+     * @return True when the single pending launch slot is occupied.
+     */
+    bool launch_pending() {
+      return (bool) launch_event.view(0s);
+    }
+
+    /**
      * @brief Launch a new streaming session.
      * @note If the client does not begin streaming within the ping_timeout,
      *       the session will be discarded.
@@ -713,6 +762,14 @@ namespace rtsp_stream {
    */
   void launch_session_raise(std::shared_ptr<launch_session_t> launch_session) {
     server.session_raise(std::move(launch_session));
+  }
+
+  /**
+   * @brief Report whether a launch session is waiting for its RTSP client.
+   * @return True when the single pending launch slot is occupied.
+   */
+  bool launch_pending() {
+    return server.launch_pending();
   }
 
   void launch_session_clear(uint32_t launch_session_id) {
@@ -1171,6 +1228,9 @@ namespace rtsp_stream {
       config.monitor.chromaSamplingType = (int) util::from_view(args.at("x-ss-video[0].chromaSamplingType"sv));
       config.monitor.enableIntraRefresh = (int) util::from_view(args.at("x-ss-video[0].intraRefresh"sv));
 
+      // Server-side selection only; never negotiated over RTSP.
+      config.monitor.display_output = session.display_output;
+
       configuredBitrateKbps = util::from_view(args.at("x-ml-video.configuredBitrateKbps"sv));
     } catch (std::out_of_range &) {
       respond(sock, session, &option, 400, "BAD REQUEST", req->sequenceNumber, {});
@@ -1286,6 +1346,16 @@ namespace rtsp_stream {
     }
 
     auto stream_session = stream::session::alloc(config, session);
+
+#ifdef SUNSHINE_TESTS
+    if (rtsp_stream::testing::notify_announce_config(config)) {
+      // Capture startup needs a live graphics backend, so the test observes the configuration the
+      // real allocator consumed and stops at the same successful response the handler would send.
+      respond(sock, session, &option, 200, "OK", req->sequenceNumber, {});
+      return;
+    }
+#endif
+
     rtsp_server->insert(stream_session);
 
     if (stream::session::start(*stream_session, sock.remote_endpoint().address().to_string())) {

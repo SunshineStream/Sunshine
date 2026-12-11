@@ -79,6 +79,9 @@ curl -u user:pass -H "X-CSRF-Token: your_token_here" \
 ## POST /api/covers/upload
 @copydoc confighttp::uploadCover()
 
+## GET /api/display-outputs
+@copydoc confighttp::getDisplayOutputs()
+
 ## GET /api/logs
 @copydoc confighttp::getLogs()
 

@@ -13,6 +13,8 @@
 #endif
 
 // standard includes
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <unordered_map>
 
@@ -73,12 +75,26 @@ namespace proc {
     std::string cmd;  ///< Command line used to launch the application.
     std::string working_dir;  ///< Working dir.
     std::string output;  ///< Captured output from the launched process.
+    std::optional<std::string> display_output;  ///< Exact KWin output requested by this entry; populated only in Linux builds with KWin ScreenCast support.
     std::string image_path;  ///< Image path.
     std::string id;  ///< Stable identifier for the configured application.
     bool elevated;  ///< Whether the process should be launched elevated.
     bool auto_detach;  ///< Whether the process should detach automatically.
     bool wait_all;  ///< Whether Sunshine waits for all child processes.
     std::chrono::seconds exit_timeout;  ///< Exit timeout.
+  };
+
+  /**
+   * @brief Application entry and environment captured for one launch opening.
+   *
+   * Both values are copied from the same cached catalog version. The opening uses this
+   * snapshot for admission and execution even if the catalog is refreshed in between.
+   * The environment is owned behind a pointer so moving the snapshot stays noexcept even
+   * though Boost.Process does not guarantee a non-throwing environment move.
+   */
+  struct launch_snapshot_t {
+    ctx_t app;  ///< Application entry copied from the catalog.
+    std::unique_ptr<boost::process::v1::environment> env;  ///< Environment captured with the same catalog version.
   };
 
   /**
@@ -104,13 +120,15 @@ namespace proc {
     }
 
     /**
-     * @brief Launch the configured application process.
+     * @brief Launch the application captured for this opening.
      *
      * @param app_id App ID.
+     * @param launch Catalog entry and environment captured by prepare_launch(), or nullopt
+     *               when the catalog no longer contains the requested entry.
      * @param launch_session Launch session.
      * @return Process exit code or launch error status.
      */
-    int execute(int app_id, std::shared_ptr<rtsp_stream::launch_session_t> launch_session);
+    int execute(int app_id, std::optional<launch_snapshot_t> launch, std::shared_ptr<rtsp_stream::launch_session_t> launch_session);
 
     /**
      * @return `_app_id` if a process is running, otherwise returns `0`
@@ -120,61 +138,80 @@ namespace proc {
     ~proc_t();
 
     /**
-     * @brief Return the configured applications.
+     * @brief Return a copy of the cached applications.
      *
-     * @return Immutable application list owned by the process manager.
-     */
-    const std::vector<ctx_t> &get_apps() const;
-    /**
-     * @brief Return the configured applications.
+     * The copy is taken from one catalog version, so callers cannot observe a refresh
+     * halfway through replacement.
      *
-     * @return Mutable application list owned by the process manager.
+     * @return Copied application list.
      */
-    std::vector<ctx_t> &get_apps();
+    std::vector<ctx_t> get_apps() const;
     /**
      * @brief Get app image.
      *
      * @param app_id App ID.
      * @return Validated image path for the requested application.
      */
-    std::string get_app_image(int app_id);
+    std::string get_app_image(int app_id) const;
     /**
      * @brief Get last run app name.
      *
      * @return Name of the most recently launched application.
      */
     std::string get_last_run_app_name();
+
+    /**
+     * @brief Capture the application and environment for one launch opening.
+     *
+     * Both values are copied together from the cached catalog. Admission and execution
+     * then use this snapshot, so a catalog refresh between those steps cannot change
+     * which entry is opened. The saved catalog applies to the next opening.
+     *
+     * @param app_id Application ID to look up.
+     * @return Copied entry and environment, or nullopt when the entry is unknown.
+     */
+    std::optional<launch_snapshot_t> prepare_launch(int app_id) const;
+
+    /**
+     * @brief Return the fixed display output of the running application snapshot.
+     *
+     * @return Exact KWin output copied by execute(), or nullopt when the entry has no selector
+     * or this build does not support one.
+     */
+    std::optional<std::string> active_display_output() const;
+
     /**
      * @brief Terminate the launched application process.
      */
     void terminate();
 
     /**
-     * @brief Update the cached app list and environment without disturbing running process state.
+     * @brief Replace the cached catalog without disturbing the active launch.
      *
-     * This replaces only the application configuration data (_apps and _env) from a newly parsed
-     * proc_t, preserving the current _app_id, _process, _process_group, and other fields that
-     * track an in-flight streaming session.
+     * The application list and environment used for the next launch are replaced.
+     * The active entry (_app), its environment (_app_env), and the process state are
+     * preserved, so prep and undo commands keep the snapshot captured by execute().
      *
-     * @param other The newly parsed proc_t whose apps and env will be moved into this instance.
+     * @param other The newly parsed proc_t whose catalog will be moved into this instance.
      */
     void update_apps_and_env(proc_t &&other);
 
 #ifdef SUNSHINE_TESTS
     /**
-     * @brief Get the current process environment (strictly for unit tests).
+     * @brief Get the environment of the active launch snapshot (strictly for unit tests).
      */
     const boost::process::v1::environment &get_env() const {
-      return _env;
+      return _app_env;
     }
 #endif
 
   private:
     int _app_id;
 
-    boost::process::v1::environment _env;
-    std::vector<ctx_t> _apps;
-    ctx_t _app;
+    boost::process::v1::environment _env;  ///< Cached environment used for the next launch.
+    std::vector<ctx_t> _apps;  ///< Cached catalog entries.
+    ctx_t _app;  ///< Entry snapshot of the active or most recent launch.
+    boost::process::v1::environment _app_env;  ///< Environment snapshot captured with _app.
     std::chrono::steady_clock::time_point _app_launch_time;
 
     // If no command associated with _app_id, yet it's still running
