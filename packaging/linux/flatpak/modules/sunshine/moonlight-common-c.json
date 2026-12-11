@@ -7,8 +7,8 @@
       "versioning": "exact",
       "ref": "master"
     },
-    "url": "https://github.com/moonlight-stream/moonlight-common-c.git",
-    "commit": "b4ee1cea3d19e13c0b37c26585e6b1ee174effcb",
+    "url": "https://github.com/Wouze/moonlight-common-c.git",
+    "commit": "33db95460c902eaaf31e3b37832521b99d14edec",
     "dest": "flatpak-cpm/moonlight-common-c"
   }
 ]

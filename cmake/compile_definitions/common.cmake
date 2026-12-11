@@ -133,6 +133,8 @@ endif()
 list(APPEND PLATFORM_TARGET_FILES ${NVENC_SOURCES})
 
 set(SUNSHINE_TARGET_FILES
+        "${moonlight-common-c_SOURCE_DIR}/src/Clipboard.c"
+        "${moonlight-common-c_SOURCE_DIR}/src/Clipboard.h"
         "${moonlight-common-c_SOURCE_DIR}/src/Input.h"
         "${moonlight-common-c_SOURCE_DIR}/src/Rtsp.h"
         "${moonlight-common-c_SOURCE_DIR}/src/RtspParser.c"

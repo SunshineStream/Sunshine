@@ -74,12 +74,12 @@ CPMDeclarePackage(libvirtualhid
 )
 
 # moonlight-common-c
-# renovate: datasource=git-refs depName=moonlight-stream/moonlight-common-c
-# ref=master
-set(MOONLIGHT_COMMON_C_COMMIT b4ee1cea3d19e13c0b37c26585e6b1ee174effcb)
+# Temporarily pinned to the clipboard protocol from moonlight-stream/moonlight-common-c#155.
+# Switch back to upstream once that pull request is merged.
+set(MOONLIGHT_COMMON_C_COMMIT 33db95460c902eaaf31e3b37832521b99d14edec)
 CPMDeclarePackage(moonlight-common-c
         NAME moonlight-common-c
-        GIT_REPOSITORY https://github.com/moonlight-stream/moonlight-common-c.git
+        GIT_REPOSITORY https://github.com/Wouze/moonlight-common-c.git
         GIT_TAG ${MOONLIGHT_COMMON_C_COMMIT}
         GIT_SUBMODULES enet nanors
         DOWNLOAD_ONLY YES
