@@ -59,7 +59,7 @@ namespace proc {
      * @brief Destroy the process subsystem deinitializer.
      */
     ~deinit_t() {
-      proc.terminate();
+      proc.shutdown();
     }
   };
 
@@ -78,6 +78,11 @@ namespace proc {
           // group::wait_for() and similar functions are broken and deprecated, so we use a simple polling loop
           while (platf::process_group_running((std::uintptr_t) group.native_handle()) && (--exit_timeout).count() >= 0) {
             std::this_thread::sleep_for(1s);
+#ifndef _WIN32
+            // Reap exited members before rechecking: kill() reports zombies as
+            // alive, so unreaped corpses would otherwise burn the whole timeout.
+            while (waitpid(-1, nullptr, WNOHANG) > 0);
+#endif
           }
 
           if (exit_timeout.count() < 0) {
@@ -213,96 +218,116 @@ namespace proc {
   }
 
   int proc_t::execute(int app_id, std::shared_ptr<rtsp_stream::launch_session_t> launch_session) {
-    // Ensure starting from a clean slate
-    terminate();
+    std::lock_guard lock {_transition_mutex};
+    if (_stopping) {
+      BOOST_LOG(error) << "Rejecting launch while the process manager is shutting down"sv;
+      return -1;
+    }
 
-    auto iter = std::find_if(_apps.begin(), _apps.end(), [&app_id](const auto app) {
-      return app.id == std::to_string(app_id);
+    // A new launch always starts from a clean slate: the previous session's
+    // teardown (including display revert) completes before anything new runs.
+    terminate_locked(false);
+
+    std::shared_ptr<const catalog_t> catalog;
+    {
+      std::lock_guard catalog_lock {_catalog_mutex};
+      catalog = _catalog;
+    }
+
+    auto iter = std::find_if(catalog->apps.begin(), catalog->apps.end(), [&app_id](const ctx_t &listed_app) {
+      return listed_app.id == std::to_string(app_id);
     });
 
-    if (iter == _apps.end()) {
+    if (iter == catalog->apps.end()) {
       BOOST_LOG(error) << "Couldn't find app with ID ["sv << app_id << ']';
       return 404;
     }
 
-    _app_id = app_id;
-    _app = *iter;
-    _app_prep_begin = std::begin(_app.prep_cmds);
-    _app_prep_it = _app_prep_begin;
-
-    // Add Stream-specific environment variables
-    _env["SUNSHINE_APP_ID"] = std::to_string(_app_id);
-    _env["SUNSHINE_APP_NAME"] = _app.name;
-    _env["SUNSHINE_CLIENT_NAME"] = launch_session->client_name;
-    _env["SUNSHINE_CLIENT_WIDTH"] = std::to_string(launch_session->width);
-    _env["SUNSHINE_CLIENT_HEIGHT"] = std::to_string(launch_session->height);
-    _env["SUNSHINE_CLIENT_FPS"] = std::to_string(launch_session->fps);
-    _env["SUNSHINE_CLIENT_HDR"] = launch_session->enable_hdr ? "true" : "false";
-    _env["SUNSHINE_CLIENT_GCMAP"] = std::to_string(launch_session->gcmap);
-    _env["SUNSHINE_CLIENT_HOST_AUDIO"] = launch_session->host_audio ? "true" : "false";
-    _env["SUNSHINE_CLIENT_ENABLE_SOPS"] = launch_session->enable_sops ? "true" : "false";
+    // Build the whole session locally. The environment starts from the
+    // catalog base (a concurrent reload only swaps the pointer for future
+    // launches), and the log pipe opens before any prep command runs, so a
+    // failed launch still leaves its undo output in `app.output`.
+    active_session_t session {};
+    session.app_id = app_id;
+    session.app = *iter;
+    session.env = catalog->base_env;
+    session.env["SUNSHINE_APP_ID"] = std::to_string(app_id);
+    session.env["SUNSHINE_APP_NAME"] = session.app.name;
+    session.env["SUNSHINE_CLIENT_NAME"] = launch_session->client_name;
+    session.env["SUNSHINE_CLIENT_WIDTH"] = std::to_string(launch_session->width);
+    session.env["SUNSHINE_CLIENT_HEIGHT"] = std::to_string(launch_session->height);
+    session.env["SUNSHINE_CLIENT_FPS"] = std::to_string(launch_session->fps);
+    session.env["SUNSHINE_CLIENT_HDR"] = launch_session->enable_hdr ? "true" : "false";
+    session.env["SUNSHINE_CLIENT_GCMAP"] = std::to_string(launch_session->gcmap);
+    session.env["SUNSHINE_CLIENT_HOST_AUDIO"] = launch_session->host_audio ? "true" : "false";
+    session.env["SUNSHINE_CLIENT_ENABLE_SOPS"] = launch_session->enable_sops ? "true" : "false";
     int channelCount = launch_session->surround_info & 65535;
     switch (channelCount) {
       case 2:
-        _env["SUNSHINE_CLIENT_AUDIO_CONFIGURATION"] = "2.0";
+        session.env["SUNSHINE_CLIENT_AUDIO_CONFIGURATION"] = "2.0";
         break;
       case 6:
-        _env["SUNSHINE_CLIENT_AUDIO_CONFIGURATION"] = "5.1";
+        session.env["SUNSHINE_CLIENT_AUDIO_CONFIGURATION"] = "5.1";
         break;
       case 8:
-        _env["SUNSHINE_CLIENT_AUDIO_CONFIGURATION"] = "7.1";
+        session.env["SUNSHINE_CLIENT_AUDIO_CONFIGURATION"] = "7.1";
         break;
     }
-    _env["SUNSHINE_CLIENT_AUDIO_SURROUND_PARAMS"] = launch_session->surround_params;
+    session.env["SUNSHINE_CLIENT_AUDIO_SURROUND_PARAMS"] = launch_session->surround_params;
 
-    if (!_app.output.empty() && _app.output != "null"sv) {
+    if (!session.app.output.empty() && session.app.output != "null"sv) {
 #ifdef _WIN32
       // fopen() interprets the filename as an ANSI string on Windows, so we must convert it
       // to UTF-16 and use the wchar_t variants for proper Unicode log file path support.
-      auto woutput = utf_utils::from_utf8(_app.output);
+      auto woutput = utf_utils::from_utf8(session.app.output);
 
       // Use _SH_DENYNO to allow us to open this log file again for writing even if it is
       // still open from a previous execution. This is required to handle the case of a
       // detached process executing again while the previous process is still running.
-      _pipe.reset(_wfsopen(woutput.c_str(), L"a", _SH_DENYNO));
+      session.pipe.reset(_wfsopen(woutput.c_str(), L"a", _SH_DENYNO));
 #else
-      _pipe.reset(fopen(_app.output.c_str(), "a"));
+      session.pipe.reset(fopen(session.app.output.c_str(), "a"));
 #endif
     }
 
-    std::error_code ec;
-    // Executed when returning from function
-    auto fg = util::fail_guard([this]() {
-      terminate();
+    publish_locked({phase_e::launching, app_id, session.app.name});
+
+    // If anything below fails, tear down exactly this session and report
+    // idle: no successor can exist while the transition mutex is held.
+    const std::string staged_name = session.app.name;
+    auto fg = util::fail_guard([this, &session, staged_name]() {
+      publish_locked({phase_e::terminating, 0, staged_name});
+      teardown_session(std::move(session), true);
+      publish_locked({phase_e::idle, 0, staged_name});
     });
 
-    for (; _app_prep_it != std::end(_app.prep_cmds); ++_app_prep_it) {
-      auto &cmd = *_app_prep_it;
+    for (; session.prep_completed < session.app.prep_cmds.size(); ++session.prep_completed) {
+      const auto &cmd = session.app.prep_cmds[session.prep_completed];
 
       // Skip empty commands
-      if (cmd.do_cmd.empty()) {
-        continue;
-      }
+      if (!cmd.do_cmd.empty()) {
+        const auto command = prepare_command(cmd.do_cmd);
+        boost::filesystem::path working_dir = session.app.working_dir.empty() ?
+                                                find_working_directory(command, session.env) :
+                                                boost::filesystem::path(session.app.working_dir);
+        BOOST_LOG(info) << "Executing Do Cmd: ["sv << command << ']';
+        std::error_code ec;
+        auto child = platf::run_command(cmd.elevated, true, command, working_dir, session.env, session.pipe.get(), ec, nullptr);
 
-      const auto command = prepare_command(cmd.do_cmd);
-      boost::filesystem::path working_dir = _app.working_dir.empty() ?
-                                              find_working_directory(command, _env) :
-                                              boost::filesystem::path(_app.working_dir);
-      BOOST_LOG(info) << "Executing Do Cmd: ["sv << command << ']';
-      auto child = platf::run_command(cmd.elevated, true, command, working_dir, _env, _pipe.get(), ec, nullptr);
-
-      if (!wait_for_prep_command(child, command, ec, _app.cmd.empty())) {
-        return -1;
+        if (!wait_for_prep_command(child, command, ec, session.app.cmd.empty())) {
+          return -1;
+        }
       }
     }
 
-    for (auto &cmd : _app.detached) {
+    for (const auto &cmd : session.app.detached) {
       const auto command = prepare_command(cmd);
-      boost::filesystem::path working_dir = _app.working_dir.empty() ?
-                                              find_working_directory(command, _env) :
-                                              boost::filesystem::path(_app.working_dir);
+      boost::filesystem::path working_dir = session.app.working_dir.empty() ?
+                                              find_working_directory(command, session.env) :
+                                              boost::filesystem::path(session.app.working_dir);
       BOOST_LOG(info) << "Spawning ["sv << command << "] in ["sv << working_dir << ']';
-      auto child = platf::run_command(_app.elevated, true, command, working_dir, _env, _pipe.get(), ec, nullptr);
+      std::error_code ec;
+      auto child = platf::run_command(session.app.elevated, true, command, working_dir, session.env, session.pipe.get(), ec, nullptr);
       if (ec) {
         BOOST_LOG(warning) << "Couldn't spawn ["sv << command << "]: System: "sv << ec.message();
       } else {
@@ -310,23 +335,32 @@ namespace proc {
       }
     }
 
-    if (_app.cmd.empty()) {
+    if (session.app.cmd.empty()) {
       BOOST_LOG(info) << "Executing [Desktop]"sv;
-      placebo = true;
+      session.placebo = true;
     } else {
-      const auto command = prepare_command(_app.cmd);
-      boost::filesystem::path working_dir = _app.working_dir.empty() ?
-                                              find_working_directory(command, _env) :
-                                              boost::filesystem::path(_app.working_dir);
+      const auto command = prepare_command(session.app.cmd);
+      boost::filesystem::path working_dir = session.app.working_dir.empty() ?
+                                              find_working_directory(command, session.env) :
+                                              boost::filesystem::path(session.app.working_dir);
       BOOST_LOG(info) << "Executing: ["sv << command << "] in ["sv << working_dir << ']';
-      _process = platf::run_command(_app.elevated, true, command, working_dir, _env, _pipe.get(), ec, &_process_group);
+      boost::process::v1::group launched_group;
+      std::error_code ec;
+      auto launched_process = platf::run_command(session.app.elevated, true, command, working_dir, session.env, session.pipe.get(), ec, &launched_group);
       if (ec) {
         BOOST_LOG(warning) << "Couldn't run ["sv << command << "]: System: "sv << ec.message();
         return -1;
       }
+      session.process = std::move(launched_process);
+      session.process_group = std::move(launched_group);
     }
 
-    _app_launch_time = std::chrono::steady_clock::now();
+    session.launch_time = std::chrono::steady_clock::now();
+    const int launched_id = session.app_id;
+    _active = std::move(session);
+    publish_locked({phase_e::running, launched_id, _active->app.name});
+    ensure_watcher_locked();
+    _watcher_cv.notify_all();
 
     fg.disable();
 
@@ -334,67 +368,66 @@ namespace proc {
   }
 
   int proc_t::running() {
-#ifndef _WIN32
-    // On POSIX OSes, we must periodically wait for our children to avoid
-    // them becoming zombies. This must be synchronized carefully with
-    // calls to bp::wait() and platf::process_group_running() which both
-    // invoke waitpid() under the hood.
-    auto reaper = util::fail_guard([]() {
-      while (waitpid(-1, nullptr, WNOHANG) > 0);
-    });
-#endif
-
-    if (placebo) {
-      return _app_id;
-    } else if (_app.wait_all && _process_group && platf::process_group_running((std::uintptr_t) _process_group.native_handle())) {
-      // The app is still running if any process in the group is still running
-      return _app_id;
-    } else if (_process.running()) {
-      // The app is still running only if the initial process launched is still running
-      return _app_id;
-    } else if (_app.auto_detach && _process.native_exit_code() == 0 && std::chrono::steady_clock::now() - _app_launch_time < 5s) {
-      BOOST_LOG(info) << "App exited gracefully within 5 seconds of launch. Treating the app as a detached command."sv;
-      BOOST_LOG(info) << "Adjust this behavior in the Applications tab or apps.json if this is not what you want."sv;
-      placebo = true;
-      return _app_id;
-    }
-
-    // Perform cleanup actions now if needed
-    if (_process) {
-      BOOST_LOG(info) << "App exited with code ["sv << _process.native_exit_code() << ']';
-      terminate();
-    }
-
-    return 0;
+    // Non-blocking by construction: status queries take only the leaf status
+    // mutex, so they can never stall behind unbounded prep/undo waits or a
+    // teardown running on the transition gate. Natural exits surface here on
+    // the next watcher poll.
+    std::lock_guard status_lock {_status_mutex};
+    return (_status.phase == phase_e::launching || _status.phase == phase_e::running) ? _status.app_id : 0;
   }
 
-  void proc_t::terminate() {
-    input::terminate_gamepads();
-    std::error_code ec;
-    placebo = false;
-    terminate_process_group(_process, _process_group, _app.exit_timeout);
-    _process = boost::process::v1::child();
-    _process_group = boost::process::v1::group();
+  void proc_t::terminate(bool force_revert_display) {
+    std::lock_guard lock {_transition_mutex};
+    terminate_locked(force_revert_display);
+  }
 
-    for (; _app_prep_it != _app_prep_begin; --_app_prep_it) {
-      auto &cmd = *(_app_prep_it - 1);
+  void proc_t::terminate_locked(bool force_revert_display) {
+    if (_active) {
+      // Publish the claiming session name before tearing down: the display
+      // revert and tray notification below read it from the snapshot.
+      const std::string name = _active->app.name;
+      publish_locked({phase_e::terminating, 0, name});
+      active_session_t session = std::move(*_active);
+      _active.reset();
+      teardown_session(std::move(session), true);
+      publish_locked({phase_e::idle, 0, name});
+    } else if (force_revert_display) {
+      // No session owns the display, but the caller (e.g. `/cancel`) needs
+      // the revert serialized against launches all the same.
+      display_device::revert_configuration();
+    }
+    _watcher_cv.notify_all();
+  }
+
+  void proc_t::teardown_session(active_session_t &&session, bool revert_display) {
+    input::terminate_gamepads();
+    terminate_process_group(session.process, session.process_group, session.app.exit_timeout);
+
+    for (std::size_t prep_index = session.prep_completed; prep_index > 0; --prep_index) {
+      const auto &cmd = session.app.prep_cmds[prep_index - 1];
 
       if (cmd.undo_cmd.empty()) {
         continue;
       }
 
       const auto command = prepare_command(cmd.undo_cmd);
-      boost::filesystem::path working_dir = _app.working_dir.empty() ?
-                                              find_working_directory(command, _env) :
-                                              boost::filesystem::path(_app.working_dir);
+      boost::filesystem::path working_dir = session.app.working_dir.empty() ?
+                                              find_working_directory(command, session.env) :
+                                              boost::filesystem::path(session.app.working_dir);
       BOOST_LOG(info) << "Executing Undo Cmd: ["sv << command << ']';
-      auto child = platf::run_command(cmd.elevated, true, command, working_dir, _env, _pipe.get(), ec, nullptr);
+      std::error_code ec;
+      auto child = platf::run_command(cmd.elevated, true, command, working_dir, session.env, session.pipe.get(), ec, nullptr);
 
       if (ec) {
         BOOST_LOG(warning) << "System: "sv << ec.message();
+        continue;
       }
 
-      child.wait();
+      child.wait(ec);
+      if (ec) {
+        BOOST_LOG(warning) << "System: "sv << ec.message();
+        continue;
+      }
       auto ret = child.exit_code();
 
       if (ret != 0) {
@@ -402,29 +435,32 @@ namespace proc {
       }
     }
 
-    _pipe.reset();
+    session.pipe.reset();
 
-    bool has_run = _app_id > 0;
-
-    // Only show the Stopped notification if we actually have an app to stop
-    // Since terminate() is always run when a new app has started
-    if (proc::proc.get_last_run_app_name().length() > 0 && has_run) {
+    // Only show the Stopped notification if we actually have an app to stop.
+    if (revert_display && !session.app.name.empty() && session.app_id > 0) {
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
-      system_tray::update_tray_stopped(proc::proc.get_last_run_app_name());
+      system_tray::update_tray_stopped(session.app.name);
 #endif
 
       display_device::revert_configuration();
     }
-
-    _app_id = -1;
   }
 
-  const std::vector<ctx_t> &proc_t::get_apps() const {
-    return _apps;
+  void proc_t::publish_locked(status_snapshot_t status) {
+    std::lock_guard status_lock {_status_mutex};
+    _status = std::move(status);
   }
 
-  std::vector<ctx_t> &proc_t::get_apps() {
-    return _apps;
+  proc_t::proc_t() = default;
+
+  std::vector<ctx_t> proc_t::get_apps() const {
+    return catalog()->apps;
+  }
+
+  std::shared_ptr<const catalog_t> proc_t::catalog() const {
+    std::lock_guard catalog_lock {_catalog_mutex};
+    return _catalog;
   }
 
   // Gets application image from application list.
@@ -432,39 +468,158 @@ namespace proc {
   // Returns default image if image configuration is not set.
   // Returns http content-type header compatible image type.
   std::string proc_t::get_app_image(int app_id) {
-    auto iter = std::find_if(_apps.begin(), _apps.end(), [&app_id](const auto app) {
-      return app.id == std::to_string(app_id);
+    const auto apps_snapshot = catalog();
+    auto iter = std::find_if(apps_snapshot->apps.begin(), apps_snapshot->apps.end(), [&app_id](const ctx_t &listed_app) {
+      return listed_app.id == std::to_string(app_id);
     });
-    auto app_image_path = iter == _apps.end() ? std::string() : iter->image_path;
+    auto app_image_path = iter == apps_snapshot->apps.end() ? std::string() : iter->image_path;
 
     return validate_app_image_path(app_image_path);
   }
 
   std::string proc_t::get_last_run_app_name() {
-    return _app.name;
+    std::lock_guard status_lock {_status_mutex};
+    return _status.last_app_name;
   }
 
-  void proc_t::update_apps_and_env(proc_t &&other) {
-    if (_app_id > 0 || placebo) {
-      // Preserve session-specific environment variables for the running app
-      for (const auto &var : _env) {
-        std::string name = var.get_name();
-        if (name.find("SUNSHINE_APP_") == 0 || name.find("SUNSHINE_CLIENT_") == 0) {
-          other._env[name] = var.to_string();
-        }
+  void proc_t::update_catalog(catalog_t catalog) {
+    auto fresh = std::make_shared<const catalog_t>(std::move(catalog));
+    std::lock_guard catalog_lock {_catalog_mutex};
+    _catalog = std::move(fresh);
+  }
+
+  void proc_t::shutdown() {
+    {
+      std::lock_guard lock {_transition_mutex};
+      _stopping = true;
+      if (_watcher.joinable()) {
+        _watcher.request_stop();
       }
     }
-    _env = std::move(other._env);
-    _apps = std::move(other._apps);
+    // Join without holding the transition mutex: the watcher may be inside a
+    // teardown that needs the gate to finish, and joining under the lock
+    // would deadlock shutdown against it.
+    _watcher_cv.notify_all();
+    if (_watcher.joinable()) {
+      _watcher.join();
+    }
+    terminate(false);
+  }
+
+  void proc_t::ensure_watcher_locked() {
+    if (!_watcher.joinable() && !_stopping) {
+      _watcher = std::jthread {[this](std::stop_token stop) {
+        watcher_main(stop);
+      }};
+    }
+  }
+
+  void proc_t::watcher_main(std::stop_token stop) {
+    platf::set_thread_name("proc::watcher");
+    std::unique_lock lock {_transition_mutex};
+    while (!stop.stop_requested()) {
+      if (_active) {
+        poll_active_locked();
+      }
+#ifndef _WIN32
+      else {
+        // No session is tracked: only orphaned detached children can linger
+        // here, so the blanket reap is safe. This keeps idle-time zombies from
+        // accumulating now that running() no longer reaps.
+        while (waitpid(-1, nullptr, WNOHANG) > 0);
+      }
+#endif
+#ifdef _WIN32
+      // No reaper work exists on Windows while idle or placebo: sleep until a
+      // session change or shutdown instead of waking pointlessly. The stop
+      // token is part of the predicate, so a request_stop racing wait entry
+      // still wakes immediately instead of hanging on a missed notify.
+      if (!_active || _active->placebo) {
+        _watcher_cv.wait(lock, [this, &stop] {
+          return stop.stop_requested() || (_active.has_value() && !_active->placebo);
+        });
+        continue;
+      }
+#endif
+      _watcher_cv.wait_for(lock, watcher_interval_locked(), [&stop] {
+        return stop.stop_requested();
+      });
+    }
+  }
+
+  void proc_t::poll_active_locked() {
+    if (!_active) {
+      return;
+    }
+
+    if (!_active->placebo) {
+      // Query the root process before any blanket reap, so a natural exit
+      // under `wait_all` is observed here instead of being stolen by
+      // `waitpid(-1)`.
+      std::error_code ec;
+      const bool root_alive = _active->process.valid() && _active->process.running(ec);
+      const bool group_alive = _active->app.wait_all && _active->process_group && platf::process_group_running((std::uintptr_t) _active->process_group.native_handle());
+#ifndef _WIN32
+      while (waitpid(-1, nullptr, WNOHANG) > 0);
+#endif
+      if (ec) {
+        // Fail closed: a failed status query must never be mistaken for an exit.
+        BOOST_LOG(warning) << "Process status query failed: "sv << ec.message();
+        return;
+      }
+      if (root_alive || group_alive) {
+        return;
+      }
+      if (_active->app.auto_detach && _active->process.native_exit_code() == 0 && std::chrono::steady_clock::now() - _active->launch_time < 5s) {
+        BOOST_LOG(info) << "App exited gracefully within 5 seconds of launch. Treating the app as a detached command."sv;
+        BOOST_LOG(info) << "Adjust this behavior in the Applications tab or apps.json if this is not what you want."sv;
+        _active->placebo = true;
+        return;
+      }
+
+      BOOST_LOG(info) << "App exited with code ["sv << _active->process.native_exit_code() << ']';
+      terminate_locked(false);
+      return;
+    }
+
+#ifndef _WIN32
+    // A placebo session tracks no root process; only detached children can
+    // linger here, so the blanket reap is safe.
+    while (waitpid(-1, nullptr, WNOHANG) > 0);
+#endif
+  }
+
+  std::chrono::milliseconds proc_t::watcher_interval_locked() const {
+#ifdef SUNSHINE_TESTS
+    if (const auto override_ms = _watcher_interval_override_ms.load(); override_ms > 0) {
+      return std::chrono::milliseconds {override_ms};
+    }
+#endif
+    if (_active && !_active->placebo) {
+      return std::chrono::milliseconds {50};
+    }
+    return std::chrono::milliseconds {250};
   }
 
   proc_t::~proc_t() {
-    // It's not safe to call terminate() here because our proc_t is a static variable
-    // that may be destroyed after the Boost loggers have been destroyed. Instead,
-    // we return a deinit_t to main() to handle termination when we're exiting.
-    // Once we reach this point here, termination must have already happened.
-    assert(!placebo);
-    assert(!_process.running());
+    {
+      // Take the transition mutex around the stop request (matching
+      // shutdown()): with a plain condition_variable, mutating the stop
+      // condition outside the lock could race the waiter's predicate check
+      // and lose the wakeup on Windows.
+      std::lock_guard lock {_transition_mutex};
+      if (_watcher.joinable()) {
+        _watcher.request_stop();
+      }
+    }
+    _watcher_cv.notify_all();
+    if (_watcher.joinable()) {
+      _watcher.join();
+    }
+    // Termination itself must have happened via shutdown()/terminate(): the
+    // global instance may be destroyed after logging is gone, and the watcher
+    // above only stops the thread without touching session state.
+    assert(!_active);
   }
 
   /**
@@ -730,7 +885,7 @@ namespace proc {
   /**
    * @brief Parse serialized text into the corresponding runtime representation.
    */
-  std::optional<proc::proc_t> parse(const std::string &file_name) {
+  std::optional<proc::catalog_t> parse_catalog(const std::string &file_name) {
     pt::ptree tree;
 
     try {
@@ -850,9 +1005,9 @@ namespace proc {
         apps.emplace_back(std::move(ctx));
       }
 
-      return proc::proc_t {
-        this_env,
-        std::move(apps)
+      return catalog_t {
+        std::move(apps),
+        this_env
       };
     } catch (std::exception &e) {
       BOOST_LOG(error) << e.what();
@@ -873,9 +1028,9 @@ namespace proc {
    * (e.g. MSYS2 UCRT64 GCC 16.2), file_time_type::clock::now() compares
    * less-or-equal to file_time_type{}, which would cause the initial parse to be skipped.
    *
-   * When an app is currently running, only the cached app configuration list and environment
-   * are updated — active process state (_app_id, _process, _process_group, etc.) is preserved
-   * so that the in-flight streaming session can still be terminated properly.
+   * When an app is currently running, only the immutable catalog snapshot is
+   * swapped — the in-flight session keeps its own environment and handles,
+   * so it can still run to completion and be terminated properly.
    */
   void refresh(const std::string &file_name) {
     static std::optional<std::filesystem::file_time_type> last_apps_file_update;  ///< Timestamp of the last successful apps.json parse, or nullopt if never parsed.
@@ -888,10 +1043,10 @@ namespace proc {
       return;
     }
 
-    auto proc_opt = proc::parse(file_name);
+    auto catalog_opt = proc::parse_catalog(file_name);
 
-    if (proc_opt) {
-      proc.update_apps_and_env(std::move(*proc_opt));
+    if (catalog_opt) {
+      proc.update_catalog(std::move(*catalog_opt));
       last_apps_file_update = current_time;
     }
   }

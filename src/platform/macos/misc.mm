@@ -626,7 +626,17 @@ namespace platf {
   }
 
   bool process_group_running(std::uintptr_t native_handle) {
-    return waitpid(-((pid_t) native_handle), nullptr, WNOHANG) >= 0;
+    const auto pgid = static_cast<pid_t>(native_handle);
+    if (pgid <= 0) {
+      return false;
+    }
+    // Signal the whole group instead of waitpid(): waitpid() only reports the
+    // caller's own children, so a reparented grandchild would read as dead
+    // right after the root is reaped. EPERM still means a member exists.
+    if (::kill(-pgid, 0) == 0) {
+      return true;
+    }
+    return errno == EPERM;
   }
 
   struct sockaddr_in to_sockaddr(boost::asio::ip::address_v4 address, uint16_t port) {
