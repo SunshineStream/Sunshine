@@ -1392,6 +1392,41 @@ namespace platf {
       }
 
       /**
+       * @brief Capture KMS frames until capture stops or the display needs reinitialization.
+       *
+       * @param push_captured_image_cb Callback receiving a captured image or a capture timeout.
+       * @param pull_free_image_cb Callback providing an available image buffer.
+       * @param cursor Whether the cursor should be included in the captured image.
+       * @return Final capture status reported to the streaming pipeline.
+       */
+      capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, const std::atomic<bool> *cursor) override {
+        sleep_overshoot_logger.reset();
+        return run_paced_capture_loop(
+          push_captured_image_cb,
+          *cursor,
+          [this](std::chrono::steady_clock::time_point &next_frame) {
+            pace_capture(next_frame);
+          },
+          [this, &pull_free_image_cb](std::shared_ptr<img_t> &image, bool cursor_visible) {
+            return snapshot(pull_free_image_cb, image, 1000ms, cursor_visible);
+          }
+        );
+      }
+
+    protected:
+      /**
+       * @brief Capture one frame using the backend's memory path.
+       *
+       * @param pull_free_image_cb Callback providing an available image buffer.
+       * @param img_out Captured image returned to the streaming pipeline.
+       * @param timeout Maximum time to wait for capture.
+       * @param cursor Whether to include the cursor in the image.
+       * @return Status of the snapshot.
+       */
+      virtual capture_e snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor) = 0;
+
+    public:
+      /**
        * @brief Report whether the active display mode is HDR.
        *
        * @return True when the active display mode is HDR.
@@ -1858,28 +1893,6 @@ namespace platf {
       }
 
       /**
-       * @brief Capture KMS frames until capture stops or the display needs reinitialization.
-       *
-       * @param push_captured_image_cb Callback receiving a captured image or a capture timeout.
-       * @param pull_free_image_cb Callback providing an available image buffer.
-       * @param cursor Whether the cursor should be included in the captured image.
-       * @return Final capture status reported to the streaming pipeline.
-       */
-      capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, const std::atomic<bool> *cursor) override {
-        sleep_overshoot_logger.reset();
-        return run_paced_capture_loop(
-          push_captured_image_cb,
-          *cursor,
-          [this](std::chrono::steady_clock::time_point &next_frame) {
-            pace_capture(next_frame);
-          },
-          [this, &pull_free_image_cb](std::shared_ptr<img_t> &image, bool cursor_visible) {
-            return snapshot(pull_free_image_cb, image, 1000ms, cursor_visible);
-          }
-        );
-      }
-
-      /**
        * @brief Create AVCodec encode device.
        *
        * @param pix_fmt Sunshine pixel format to convert or allocate for.
@@ -1963,7 +1976,7 @@ namespace platf {
        * @param cursor Cursor image or visibility state to composite.
        * @return Capture status reported to the streaming pipeline.
        */
-      capture_e snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor) {
+      capture_e snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor) override {
         std::array<file_t, 4> fb_fd;
 
         egl::surface_descriptor_t sd;
@@ -2112,38 +2125,14 @@ namespace platf {
       }
 
       /**
-       * @brief Capture KMS frames until capture stops or the display needs reinitialization.
-       *
-       * @param push_captured_image_cb Callback receiving a captured image or a capture timeout.
-       * @param pull_free_image_cb Callback providing an available image buffer.
-       * @param cursor Whether the cursor should be included in the captured image.
-       * @return Final capture status reported to the streaming pipeline.
-       */
-      capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, const std::atomic<bool> *cursor) override {
-        sleep_overshoot_logger.reset();
-        return run_paced_capture_loop(
-          push_captured_image_cb,
-          *cursor,
-          [this](std::chrono::steady_clock::time_point &next_frame) {
-            pace_capture(next_frame);
-          },
-          [this, &pull_free_image_cb](std::shared_ptr<img_t> &image, bool cursor_visible) {
-            return snapshot(pull_free_image_cb, image, 1000ms, cursor_visible);
-          }
-        );
-      }
-
-      /**
        * @brief Capture a display frame into the provided image object.
        *
-       * @tparam PullFreeImage Callback type used to retrieve a free capture image.
        * @param pull_free_image_cb Callback retrieving a free capture image.
        * @param img_out Captured KMS image descriptor returned to the streaming pipeline.
        * @param cursor Cursor image or visibility state to composite.
        * @return Capture status reported to the streaming pipeline.
        */
-      template<typename PullFreeImage>
-      capture_e snapshot(const PullFreeImage &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds /* timeout */, bool cursor) {
+      capture_e snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds /* timeout */, bool cursor) override {
         std::array<file_t, 4> fb_fd;
 
         if (!pull_free_image_cb(img_out)) {
