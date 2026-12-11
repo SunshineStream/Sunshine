@@ -594,7 +594,9 @@ namespace platf {
           });
         }
 
-        if (sink_name.empty()) {
+        if (config::audio.no_virtual_sinks) {
+          BOOST_LOG(info) << "Virtual sinks were been disabled. Continuing with virtual audio only."sv;
+        } else if (sink_name.empty()) {
           BOOST_LOG(warning) << "Couldn't find an active default sink. Continuing with virtual audio only."sv;
         }
 
