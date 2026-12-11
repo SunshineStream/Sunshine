@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <bitset>
+#include <cmath>
 #include <deque>
 #include <list>
 #include <thread>
@@ -901,12 +902,25 @@ namespace video {
         {"rc"s, NV_ENC_PARAMS_RC_CBR},
         {"multipass"s, &config::video.nv_legacy.multipass},
         {"spatial-aq"s, &config::video.nv_legacy.spatial_aq},
+        // FFmpeg's av1_nvenc ignores AVCodecContext::slices, so the client's slice count is mapped to tiles here
+        // (power-of-two counts, biased toward rows, same as the direct NVENC encoder). Software AV1 decoders
+        // such as dav1d only parallelize a low-latency stream across tiles.
+        {"tile-rows"s, std::function<const std::string(const config_t &)>([](const config_t &cfg) {
+           return cfg.slicesPerFrame > 1 ? std::to_string((int) std::pow(2, std::ceil(std::log2(cfg.slicesPerFrame) / 2))) : "-1"s;
+         })},
+        {"tile-columns"s, std::function<const std::string(const config_t &)>([](const config_t &cfg) {
+           return cfg.slicesPerFrame > 1 ? std::to_string((int) std::pow(2, std::floor(std::log2(cfg.slicesPerFrame) / 2))) : "-1"s;
+         })},
       },
       {},  // SDR-specific options
       {},  // HDR-specific options
       {},  // YUV444 SDR-specific options
       {},  // YUV444 HDR-specific options
-      {},  // Fallback options
+      {
+        // Restore the preset tile layout if the requested layout fails.
+        {"tile-rows"s, -1},
+        {"tile-columns"s, -1},
+      },
       "av1_nvenc"s,
       {},  // capabilities
     },
@@ -2226,6 +2240,12 @@ namespace video {
   /**
    * @brief Create an AVCodec encode session.
    *
+   * FFmpeg's `av1_nvenc` ignores `AVCodecContext::slices`. Requests for zero or one slice keep the automatic layout.
+   * Larger requests select power-of-two row and column counts with a bias toward rows, matching the direct NVENC
+   * encoder. Requests for 3, 4, and 5 slices produce 2×1, 2×2, and 4×2 tiles, respectively, in rows × columns order.
+   * If codec initialization fails, the session retries once with both tile options set to -1 to restore the
+   * encoder's automatic layout.
+   *
    * @param disp Display being encoded.
    * @param encoder Selected encoder.
    * @param config Video configuration.
@@ -2539,7 +2559,10 @@ namespace video {
       // Allow the encoding device a final opportunity to set/unset or override any options
       encode_device->init_codec_options(ctx.get(), &options);
 
-      if (auto status = avcodec_open2(ctx.get(), codec, &options)) {
+      // avcodec_open2() leaves rejected or unused options in the dictionary; free them before a retry or return.
+      const auto status = avcodec_open2(ctx.get(), codec, &options);
+      av_dict_free(&options);
+      if (status) {
         std::array<char, AV_ERROR_MAX_STRING_SIZE> err_str {0};
 
         if (!video_format.fallback_options.empty() && retries == 0) {
