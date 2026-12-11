@@ -2655,11 +2655,21 @@ namespace video {
   /**
    * @brief Create native VideoToolbox encode session.
    *
+   * @param disp Display being encoded.
    * @param client_config Client stream configuration negotiated for this session.
    * @param encode_device Encode device.
    * @return Constructed VideoToolbox encode session object.
    */
-  std::unique_ptr<vt_encode_session_t> make_vt_encode_session(const config_t &client_config, std::unique_ptr<platf::vt_encode_device_t> encode_device) {
+  std::unique_ptr<vt_encode_session_t> make_vt_encode_session(platf::display_t *disp, const config_t &client_config, std::unique_ptr<platf::vt_encode_device_t> encode_device) {
+    if (colorspace_is_hdr(encode_device->colorspace)) {
+      SS_HDR_METADATA hdr_metadata;
+      if (disp && disp->get_hdr_metadata(hdr_metadata)) {
+        encode_device->set_hdr_metadata(hdr_metadata);
+      } else {
+        BOOST_LOG(error) << "Couldn't get display hdr metadata when colorspace selection indicates it should have one";
+      }
+    }
+
     if (!encode_device->init_encoder(client_config, encode_device->colorspace)) {
       return nullptr;
     }
@@ -2687,7 +2697,7 @@ namespace video {
       return make_nvenc_encode_session(config, std::move(nvenc_encode_device));
     } else if (dynamic_cast<platf::vt_encode_device_t *>(encode_device.get())) {
       auto vt_encode_device = boost::dynamic_pointer_cast<platf::vt_encode_device_t>(std::move(encode_device));
-      return make_vt_encode_session(config, std::move(vt_encode_device));
+      return make_vt_encode_session(disp, config, std::move(vt_encode_device));
     }
 
     return nullptr;

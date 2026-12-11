@@ -5,6 +5,7 @@
 #pragma once
 
 // standard includes
+#include <array>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -91,6 +92,18 @@ namespace platf::vt {
   CFStringRef h264_entropy_mode(int coder);
 
   /**
+   * @brief HDR10 static SEI payloads retained from compression session setup as a fallback.
+   *
+   * Some VideoToolbox encoders accept mastering display and content light properties without
+   * copying them onto output `CMFormatDescription` extensions; these pre-encoded payloads allow
+   * `append_annexb()` to still emit spec-compliant `PREFIX_SEI_NUT` units on IDR frames.
+   */
+  struct hdr_sei_fallback_t {
+    std::optional<std::array<std::uint8_t, 24>> mdcv;  ///< 24-byte mastering display colour volume payload (SEI type 137).
+    std::optional<std::array<std::uint8_t, 4>> clli;  ///< 4-byte content light level info payload (SEI type 144).
+  };
+
+  /**
    * @brief Convert one encoded sample buffer from AVCC framing to an Annex-B elementary stream.
    *
    * On IDR frames the parameter sets held out-of-band in the format description are emitted
@@ -100,9 +113,10 @@ namespace platf::vt {
    * @param sample_buffer Encoded sample buffer delivered by the compression session.
    * @param idr Whether the sample buffer holds a sync (IDR) frame.
    * @param out Vector that receives the Annex-B bytes; left unchanged when conversion fails.
+   * @param hdr_sei_fallback Optional HDR10 SEI payloads used on HEVC IDR frames when absent from both the bitstream and `CMFormatDescription`.
    * @return True when the complete frame was converted.
    */
-  bool append_annexb(CMSampleBufferRef sample_buffer, bool idr, std::vector<uint8_t> &out);
+  bool append_annexb(CMSampleBufferRef sample_buffer, bool idr, std::vector<uint8_t> &out, const hdr_sei_fallback_t *hdr_sei_fallback = nullptr);
 
   /**
    * @brief Compute the frame rate to declare to a VideoToolbox compression session.
@@ -119,6 +133,22 @@ namespace platf::vt {
    * @return Frame rate to set as `kVTCompressionPropertyKey_ExpectedFrameRate`.
    */
   int expected_frame_rate(CMVideoCodecType codec, int width, int height, int framerate);
+
+  /**
+   * @brief Encode Mastering Display Color Volume SEI payload (ISO/IEC 23008-2 D.2.28) in GBR big-endian layout.
+   *
+   * @param metadata Static HDR metadata from the captured display (primaries in RGB order).
+   * @return 24-byte big-endian payload suitable for `kVTCompressionPropertyKey_MasteringDisplayColorVolume`.
+   */
+  std::array<std::uint8_t, 24> encode_mastering_display_color_volume(const SS_HDR_METADATA &metadata);
+
+  /**
+   * @brief Encode Content Light Level Info SEI payload in big-endian layout when non-zero.
+   *
+   * @param metadata Static HDR metadata from the captured display.
+   * @return 4-byte big-endian payload for `kVTCompressionPropertyKey_ContentLightLevelInfo`, or `std::nullopt` when both light levels are zero.
+   */
+  std::optional<std::array<std::uint8_t, 4>> encode_content_light_level_info(const SS_HDR_METADATA &metadata);
 
   /**
    * @brief Create a native VideoToolbox encode device bound to the capture display.

@@ -17,13 +17,14 @@
 
 namespace platf::sckit {
   /**
-   * @brief Process-wide policy deciding whether the next display may use ScreenCaptureKit.
+   * @brief Per-capture-thread policy deciding whether the next display may use ScreenCaptureKit.
    *
    * ScreenCaptureKit is selected when a display is created, but its stream can only be started once
-   * capture begins. A stream that fails to start is recorded here so that the display rebuilt right
-   * after it falls back to AVFoundation. That rebuild consumes the failure: start failures are often
-   * transient (the session locking, a display being added), and AVFoundation can't capture those cases
-   * either, so every later display tries ScreenCaptureKit again.
+   * capture begins. A stream that fails to start is recorded here on the calling capture thread so
+   * only that capture group's rebuild consumes it (either falling back to AVFoundation or retrying
+   * ScreenCaptureKit in SDR). Start failures are often transient (the session locking, a display
+   * being added), and AVFoundation can't capture those cases either, so subsequent displays try
+   * ScreenCaptureKit again.
    */
   class backend_policy_t {
   public:
@@ -47,14 +48,48 @@ namespace platf::sckit {
      */
     [[nodiscard]] bool take_stream_start_failure();
 
+    /**
+     * @brief Record that an HDR-configured SCStream could not be started.
+     */
+    void note_hdr_capture_failure();
+
+    /**
+     * @brief Check, without consuming it, whether an HDR capture failure is pending.
+     *
+     * @return `true` when an HDR start failure was recorded and no display has taken it yet.
+     */
+    [[nodiscard]] bool hdr_capture_failed() const;
+
+    /**
+     * @brief Consume a pending HDR capture failure.
+     *
+     * Called when a ScreenCaptureKit display is created; a `true` result forces that rebuild to
+     * initialize in SDR while remaining on ScreenCaptureKit.
+     * @return `true` when an HDR failure was pending; it is cleared either way.
+     */
+    [[nodiscard]] bool take_hdr_capture_failure();
+
+    /**
+     * @brief Consume a pending HDR capture failure only for a matching HDR VideoToolbox display request.
+     *
+     * SDR and software display initializations return `false` without clearing a pending HDR failure
+     * so they cannot steer an HDR capture group's retry back into HDR.
+     *
+     * @param hwdevice_type Hardware device type requested for the display.
+     * @param dynamic_range Requested client dynamic range (> 0 when HDR is requested).
+     * @return `true` when `hwdevice_type` is VideoToolbox HDR and an HDR failure was pending.
+     */
+    [[nodiscard]] bool take_hdr_capture_failure_for(mem_type_e hwdevice_type, int dynamic_range);
+
   private:
     std::atomic<bool> _stream_start_failed {false};  ///< Set by a stream start failure until a display takes it.
+    std::atomic<bool> _hdr_capture_failed {false};  ///< Set by an HDR stream start failure until a display takes it.
   };
 
   /**
-   * @brief Access the process-wide backend policy.
+   * @brief Access the thread-local backend policy for the current capture thread.
    *
-   * @return Shared policy instance.
+   * @return Thread-local policy instance scoped to the caller's capture group or probe thread.
    */
   backend_policy_t &backend_policy();
 
@@ -81,6 +116,16 @@ namespace platf::sckit {
      * @param cursor_visible Whether to include the cursor in captured frames.
      */
     virtual void update_cursor_visibility(bool cursor_visible) = 0;
+
+    /**
+     * @brief Report whether a failed start() was specifically due to HDR configuration.
+     *
+     * @return `true` when the next ScreenCaptureKit rebuild should retry in SDR instead of falling
+     * back to AVFoundation.
+     */
+    [[nodiscard]] virtual bool hdr_start_failed() const {
+      return false;
+    }
 
     /**
      * @brief Wait until a new frame is available or the timeout expires.

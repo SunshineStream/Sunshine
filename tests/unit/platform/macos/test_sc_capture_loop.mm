@@ -12,6 +12,7 @@
   #include <chrono>
   #include <deque>
   #include <memory>
+  #include <thread>
   #include <vector>
 
   // lib includes
@@ -22,6 +23,7 @@
   // local includes
   #import <src/platform/macos/sc_capture.h>
   #include <src/platform/macos/sc_capture_loop.h>
+  #include <src/utility.h>
 
 /**
  * @brief Stream double that completes configuration updates on demand.
@@ -100,6 +102,7 @@ namespace {
     };
 
     bool start_result = true;  ///< Result returned by start().
+    bool hdr_failed = false;  ///< Whether a failed start() came from HDR setup.
     std::deque<event_e> events;  ///< Events replayed in order.
     int start_calls = 0;  ///< Number of start() calls.
     int stop_calls = 0;  ///< Number of stop() calls.
@@ -112,6 +115,10 @@ namespace {
       initial_cursor = cursor_visible;
       ++start_calls;
       return start_result;
+    }
+
+    [[nodiscard]] bool hdr_start_failed() const override {
+      return hdr_failed;
     }
 
     void update_cursor_visibility(bool cursor_visible) override {
@@ -599,6 +606,118 @@ TEST(SCCaptureLoop, StreamStartFailureFallsBackForOneRebuildThenRetriesSckit) {
   EXPECT_EQ(pipeline.run(recovered, policy), platf::capture_e::ok);
   EXPECT_EQ(pipeline.pushed, (std::vector<bool> {true}));
   EXPECT_FALSE(policy.stream_start_failed());
+}
+
+TEST(SCCaptureLoop, HdrStartFailureReturnsReinitWithoutDowngradingToAvFoundation) {
+  fake_frame_source_t source;
+  source.start_result = false;
+  source.hdr_failed = true;
+  platf::sckit::backend_policy_t policy;
+  fake_pipeline_t pipeline;
+
+  EXPECT_EQ(pipeline.run(source, policy), platf::capture_e::reinit);
+  EXPECT_TRUE(policy.hdr_capture_failed());
+  EXPECT_FALSE(policy.stream_start_failed());
+  EXPECT_EQ(source.start_calls, 1);
+  EXPECT_EQ(source.stop_calls, 0);
+  EXPECT_TRUE(pipeline.pushed.empty());
+}
+
+TEST(SCCaptureLoop, BackendPolicyHdrCaptureFailureIsTakenOnce) {
+  platf::sckit::backend_policy_t policy;
+
+  EXPECT_FALSE(policy.hdr_capture_failed());
+  EXPECT_FALSE(policy.take_hdr_capture_failure());
+
+  policy.note_hdr_capture_failure();
+
+  EXPECT_TRUE(policy.hdr_capture_failed());
+  EXPECT_TRUE(policy.hdr_capture_failed());
+  EXPECT_TRUE(policy.take_hdr_capture_failure());
+
+  EXPECT_FALSE(policy.hdr_capture_failed());
+  EXPECT_FALSE(policy.take_hdr_capture_failure());
+}
+
+TEST(SCCaptureLoop, HdrFailureThenSdrFailureEscalatesToAvFoundation) {
+  using event_e = fake_frame_source_t::event_e;
+  platf::sckit::backend_policy_t policy;
+  fake_pipeline_t pipeline;
+  pipeline.push_limit = 1;
+
+  // First attempt fails specifically due to HDR configuration: keep ScreenCaptureKit for SDR retry.
+  fake_frame_source_t hdr_failing;
+  hdr_failing.start_result = false;
+  hdr_failing.hdr_failed = true;
+  EXPECT_EQ(pipeline.run(hdr_failing, policy), platf::capture_e::reinit);
+  EXPECT_TRUE(policy.take_hdr_capture_failure());
+  EXPECT_FALSE(policy.stream_start_failed());
+
+  // Second attempt fails in SDR on ScreenCaptureKit: escalate to AVFoundation fallback.
+  fake_frame_source_t sdr_failing;
+  sdr_failing.start_result = false;
+  EXPECT_EQ(pipeline.run(sdr_failing, policy), platf::capture_e::reinit);
+  EXPECT_TRUE(policy.take_stream_start_failure());
+  EXPECT_FALSE(policy.hdr_capture_failed());
+
+  // Subsequent rebuild tries ScreenCaptureKit again and succeeds.
+  fake_frame_source_t recovered;
+  recovered.events = {event_e::frame};
+  EXPECT_EQ(pipeline.run(recovered, policy), platf::capture_e::ok);
+  EXPECT_EQ(pipeline.pushed, (std::vector<bool> {true}));
+}
+
+TEST(SCCaptureLoop, HdrFailureSurvivesInterleavedSdrAndSoftwareRequests) {
+  platf::sckit::backend_policy_t policy;
+  fake_pipeline_t pipeline;
+
+  fake_frame_source_t hdr_failing;
+  hdr_failing.start_result = false;
+  hdr_failing.hdr_failed = true;
+  EXPECT_EQ(pipeline.run(hdr_failing, policy), platf::capture_e::reinit);
+  ASSERT_TRUE(policy.hdr_capture_failed());
+
+  // Unrelated SDR or software display creation must leave the pending HDR retry intact.
+  EXPECT_FALSE(policy.take_hdr_capture_failure_for(platf::mem_type_e::videotoolbox, 0));
+  EXPECT_TRUE(policy.hdr_capture_failed());
+
+  EXPECT_FALSE(policy.take_hdr_capture_failure_for(platf::mem_type_e::system, 1));
+  EXPECT_TRUE(policy.hdr_capture_failed());
+
+  // Only the matching HDR VideoToolbox rebuild consumes the pending retry once.
+  EXPECT_TRUE(policy.take_hdr_capture_failure_for(platf::mem_type_e::videotoolbox, 1));
+  EXPECT_FALSE(policy.hdr_capture_failed());
+  EXPECT_FALSE(policy.take_hdr_capture_failure_for(platf::mem_type_e::videotoolbox, 1));
+}
+
+TEST(SCCaptureLoop, BackendPolicyIsScopedPerCaptureThread) {
+  auto clear_thread_policy = util::fail_guard([]() {
+    (void) platf::sckit::backend_policy().take_hdr_capture_failure();
+    (void) platf::sckit::backend_policy().take_stream_start_failure();
+  });
+  (void) platf::sckit::backend_policy().take_hdr_capture_failure();
+  (void) platf::sckit::backend_policy().take_stream_start_failure();
+
+  fake_pipeline_t pipeline;
+  fake_frame_source_t hdr_failing;
+  hdr_failing.start_result = false;
+  hdr_failing.hdr_failed = true;
+  EXPECT_EQ(pipeline.run(hdr_failing, platf::sckit::backend_policy()), platf::capture_e::reinit);
+  ASSERT_TRUE(platf::sckit::backend_policy().hdr_capture_failed());
+
+  // Another capture group / encoder probe thread neither sees nor clears this thread's retry state.
+  std::thread other_group([]() {
+    EXPECT_FALSE(platf::sckit::backend_policy().hdr_capture_failed());
+    EXPECT_FALSE(platf::sckit::backend_policy().take_hdr_capture_failure_for(platf::mem_type_e::videotoolbox, 1));
+    EXPECT_FALSE(platf::sckit::backend_policy().take_stream_start_failure());
+    platf::sckit::backend_policy().note_stream_start_failure();
+  });
+  other_group.join();
+
+  EXPECT_TRUE(platf::sckit::backend_policy().hdr_capture_failed());
+  EXPECT_FALSE(platf::sckit::backend_policy().stream_start_failed());
+  EXPECT_TRUE(platf::sckit::backend_policy().take_hdr_capture_failure_for(platf::mem_type_e::videotoolbox, 1));
+  EXPECT_FALSE(platf::sckit::backend_policy().take_hdr_capture_failure_for(platf::mem_type_e::videotoolbox, 1));
 }
 
 TEST(SCCaptureLoop, StopDelegateMarksStreamFailedUnlessStopping) {

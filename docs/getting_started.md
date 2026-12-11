@@ -755,7 +755,7 @@ All shortcuts start with `Ctrl+Alt+Shift`, just like Moonlight.
 
 
 ### HDR Support
-Streaming HDR content is officially supported on Windows hosts and experimentally supported for Linux hosts.
+Streaming HDR content is officially supported on Windows hosts and experimentally supported for Linux and macOS hosts.
 
 * General HDR support information and requirements:
 
@@ -786,6 +786,12 @@ Additional information:
 
   @seealso{[Arch wiki on HDR Support for Linux](https://wiki.archlinux.org/title/HDR_monitor_support) and
   [Reddit Guide for HDR Support for AMD GPUs](https://www.reddit.com/r/linux_gaming/comments/10m2gyx/guide_alpha_test_hdr_on_linux)}
+  }
+
+  @tab{ macOS |:|
+  - Experimental HDR streaming is supported on Apple Silicon Macs running macOS 15.0 or newer with ScreenCaptureKit and VideoToolbox HEVC Main10.
+  - Enable **High Dynamic Range** in macOS System Settings -> Displays for the streamed monitor (or HDR-capable dummy plug) and enable HDR in your Moonlight client settings.
+  - Sunshine automatically falls back to SDR if ScreenCaptureKit HDR capture cannot start on the active display configuration.
   }
 }
 

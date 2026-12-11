@@ -63,6 +63,14 @@ API_AVAILABLE(macos(14.0))
  * @brief Output frame height property.
  */
 @property (nonatomic, assign) int frameHeight;
+/**
+ * @brief Whether HDR canonical dynamic range and PQ colorspace are requested on macOS 15+.
+ */
+@property (nonatomic, assign) BOOL hdrEnabled;
+/**
+ * @brief Whether an HDR-configured stream failed to start so the capture loop can reinitialize cleanly in SDR.
+ */
+@property (nonatomic, assign) BOOL hdrStartFailed;
 
 /**
  * @brief Content filter selecting the captured display.
