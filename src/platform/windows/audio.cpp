@@ -8,6 +8,7 @@
 #include <array>
 #include <format>
 #include <functional>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 
@@ -878,19 +879,17 @@ namespace platf::audio {
     std::optional<sink_t> sink_info() override {
       sink_t sink;
 
-      if (config::audio.external_audio) {
-        if (config::audio.sink.empty()) {
-          BOOST_LOG(error) << "external_audio requires an explicit audio_sink";
-          return std::nullopt;
-        }
-        sink.host = config::audio.sink;
-        return sink;
-      }
-
       // Fill host sink name with the device_id of the current default audio device.
       {
         auto device = default_device(device_enum);
         if (!device) {
+          // Keep-default with a configured sink does not need a default: capture that
+          // endpoint directly, but only when it resolves to an active device right now.
+          if (config::audio.keep_default_sink && !config::audio.sink.empty() && get_sink_device(config::audio.sink)) {
+            BOOST_LOG(warning) << "No default audio device available; capturing configured sink ["sv << config::audio.sink << ']';
+            sink.host = config::audio.sink;
+            return sink;
+          }
           return std::nullopt;
         }
 
@@ -898,6 +897,11 @@ namespace platf::audio {
         device->GetId(&id);
 
         sink.host = utf_utils::to_utf8(id.get());
+      }
+
+      // Keep-default routing never selects the virtual sink, so skip its discovery.
+      if (config::audio.keep_default_sink) {
+        return sink;
       }
 
       // Prepare to search for the device_id of the virtual audio sink device,
@@ -941,17 +945,17 @@ namespace platf::audio {
      * @return A pair of device_id and format reference if the sink name matches
      *         our naming scheme for virtual audio sinks, `std::nullopt` otherwise.
      */
-    std::optional<std::pair<std::wstring, std::reference_wrapper<const format_t>>> extract_virtual_sink_info(const std::string &sink) {
+    std::optional<std::pair<std::wstring, std::reference_wrapper<const format_t>>> extract_virtual_sink_info(std::string_view sink) const {
       // Encoding format:
       // [virtual-(format name)]device_id
-      std::string current = sink;
+      std::string_view current = sink;
       if (auto prefix = "virtual-"sv; current.find(prefix) == 0) {
         current = current.substr(prefix.size(), current.size() - prefix.size());
 
         for (const auto &format : formats) {
           auto &name = format.name;
           if (current.find(name) == 0) {
-            auto device_id = utf_utils::from_utf8(current.substr(name.size(), current.size() - name.size()));
+            auto device_id = utf_utils::from_utf8(std::string {current.substr(name.size(), current.size() - name.size())});
             return std::make_pair(device_id, std::reference_wrapper(format));
           }
         }
@@ -1002,13 +1006,9 @@ namespace platf::audio {
     std::unique_ptr<mic_t> microphone(const std::uint8_t *mapping, int channels, std::uint32_t sample_rate, std::uint32_t frame_size, bool continuous_audio, [[maybe_unused]] bool host_audio_enabled) override {
       auto mic = std::make_unique<mic_wasapi_t>();
 
-      // External routing pins capture to the configured sink; otherwise prefer the session's assigned sink.
-      const auto &requested_sink = config::audio.external_audio || assigned_sink.empty() ? config::audio.sink : assigned_sink;
-
-      if (config::audio.external_audio && requested_sink.empty()) {
-        BOOST_LOG(error) << "external_audio requires an explicit audio_sink";
-        return nullptr;
-      }
+      // Prefer the session's recorded sink; otherwise use the configured sink.
+      const std::string recorded = recorded_sink();
+      const std::string requested_sink = recorded.empty() ? config::audio.sink : recorded;
 
       // Capture the requested sink directly instead of relying on it being the default
       // render device, so that capture keeps working when the default device differs
@@ -1028,12 +1028,13 @@ namespace platf::audio {
         return nullptr;
       }
 
-      // If this is a virtual sink, set a callback that will change the sink back if it's changed
-      auto virtual_sink_info = extract_virtual_sink_info(assigned_sink);
-      if (virtual_sink_info && !config::audio.external_audio) {
-        mic->default_endpt_changed_cb = [this] {
-          BOOST_LOG(info) << "Resetting sink to ["sv << assigned_sink << "] after default changed";
-          set_sink(assigned_sink);
+      // If this is a virtual sink, set a callback that will change the sink back if it's changed.
+      // Hands-off modes never reinstall: capture follows the recorded endpoint directly.
+      if (should_install_default_callback(recorded)) {
+        const std::string sink_snapshot = recorded;
+        mic->default_endpt_changed_cb = [this, sink_snapshot] {
+          BOOST_LOG(info) << "Resetting sink to ["sv << sink_snapshot << "] after default changed";
+          set_sink(sink_snapshot);
         };
       }
 
@@ -1117,10 +1118,6 @@ namespace platf::audio {
      * @return Status from updating sink.
      */
     int set_sink(const std::string &sink) override {
-      if (config::audio.external_audio) {
-        return 0;
-      }
-
       auto device_id = set_format(sink);
       if (!device_id) {
         return -1;
@@ -1141,13 +1138,50 @@ namespace platf::audio {
         }
       }
 
-      // Remember the assigned sink name, so we have it for later if we need to set it
-      // back after another application changes it
-      if (!failure) {
-        assigned_sink = sink;
-      }
-
       return failure;
+    }
+
+    /**
+     * @brief Whether the backend can capture a sink without changing the host default.
+     *
+     * @return Always true: select_sink() with capture_only records the target for direct WASAPI capture.
+     */
+    bool supports_keep_default_sink() const override {
+      return true;
+    }
+
+    /**
+     * @brief Whether a default-endpoint change may reinstall the recorded sink.
+     *
+     * Keep-default sessions must never reassert the default: capture follows the
+     * recorded endpoint directly, so default changes are simply observed.
+     *
+     * @param sink Recorded sink name that would be reinstalled.
+     * @return True when the reassertion callback may be installed.
+     */
+    [[nodiscard]] bool should_install_default_callback(std::string_view sink) const {
+      return static_cast<bool>(extract_virtual_sink_info(sink)) && !config::audio.keep_default_sink;
+    }
+
+    /**
+     * @brief Whether startup may move the default away from Steam Streaming Speakers.
+     *
+     * @return False in hands-off modes that never touch the host default.
+     */
+    [[nodiscard]] bool should_reset_default_device() const noexcept {
+      return !config::audio.keep_default_sink;
+    }
+
+    /**
+     * @brief Whether the Steam Streaming Speakers driver may be installed.
+     *
+     * Installing a driver reconfigures the audio subsystem (device arrival makes
+     * Windows re-evaluate defaults), which keep-default sessions must not trigger.
+     *
+     * @return False in hands-off modes that never touch the host audio graph.
+     */
+    [[nodiscard]] bool should_install_steam_drivers() const noexcept {
+      return !config::audio.keep_default_sink && config::audio.install_steam_drivers;
     }
 
     /**
@@ -1186,13 +1220,13 @@ namespace platf::audio {
      * @param name Endpoint name or identifier to match across all fields.
      * @return Field list requiring every supported endpoint field to match the name.
      */
-    audio_control_t::match_fields_list_t match_all_fields(const std::wstring &name) {
+    audio_control_t::match_fields_list_t match_all_fields(std::wstring_view name) {
       using enum match_field_e;
       return {
-        {device_id, name},  // {0.0.0.00000000}.{29dd7668-45b2-4846-882d-950f55bf7eb8}
-        {device_friendly_name, name},  // Digital Audio (S/PDIF) (High Definition Audio Device)
-        {device_description, name},  // Digital Audio (S/PDIF)
-        {adapter_friendly_name, name},  // High Definition Audio Device
+        {device_id, std::wstring {name}},  // {0.0.0.00000000}.{29dd7668-45b2-4846-882d-950f55bf7eb8}
+        {device_friendly_name, std::wstring {name}},  // Digital Audio (S/PDIF) (High Definition Audio Device)
+        {device_description, std::wstring {name}},  // Digital Audio (S/PDIF)
+        {adapter_friendly_name, std::wstring {name}},  // High Definition Audio Device
       };
     }
 
@@ -1276,7 +1310,7 @@ namespace platf::audio {
      * @brief Resets the default audio device from Steam Streaming Speakers.
      */
     void reset_default_device() {
-      if (config::audio.external_audio) {
+      if (!should_reset_default_device()) {
         return;
       }
 
@@ -1416,7 +1450,7 @@ namespace platf::audio {
      */
     template<typename CreateInstance = decltype(&CoCreateInstance)>
     int init(const CreateInstance &create_instance = &CoCreateInstance) {
-      if (!config::audio.external_audio) {
+      if (!config::audio.keep_default_sink) {
         auto status = create_instance(
           CLSID_CPolicyConfigClient,
           nullptr,
@@ -1455,7 +1489,6 @@ namespace platf::audio {
 
     policy_t policy;  ///< Windows policy configuration interface used to switch default audio devices.
     audio::device_enum_t device_enum;  ///< Device enumerator used to query and watch audio endpoints.
-    std::string assigned_sink;  ///< Sink assigned while Sunshine captures host audio, captured directly by the microphone.
   };
 
 #ifdef SUNSHINE_TESTS
@@ -1493,20 +1526,99 @@ namespace platf::audio {
      * @brief Exercise sink discovery without initializing Windows policy interfaces.
      * @return Sinks reported by the production controller for the current configuration.
      */
-    std::optional<sink_t> configured_sink_info() {
+    std::optional<sink_t> reported_sinks(IMMDeviceEnumerator *device_enum) {
       audio_control_t control;
+      device_enum->AddRef();
+      control.device_enum.reset(device_enum);
       return control.sink_info();
     }
 
     /**
-     * @brief Exercise the external-routing sink-change guard without policy interfaces.
+     * @brief Exercise the keep-default sink selection without policy interfaces.
      * @param sink Sink a caller attempts to select.
-     * @return Status from the production sink setter.
+     * @return Status from the production NVI sink selector.
      */
-    int set_external_sink(const std::string &sink) {
+    int set_keep_default_sink(const std::string &sink) {
       audio_control_t control;
       control.reset_default_device();
-      return control.set_sink(sink);
+      return control.select_sink(sink, platf::sink_route_mode_e::capture_only);
+    }
+
+    /**
+     * @brief Exercise keep-default support detection without initializing Windows policy interfaces.
+     * @return True when the backend captures without changing the host default.
+     */
+    bool keep_default_supported() {
+      audio_control_t control;
+      return control.supports_keep_default_sink();
+    }
+
+    /**
+     * @brief Exercise capture-only sink recording without policy interfaces.
+     * @param sink Sink a caller attempts to capture.
+     * @return Sink recorded for direct capture, or empty when recording failed.
+     */
+    std::string capture_assigned_sink(const std::string &sink) {
+      audio_control_t control;
+      if (control.select_sink(sink, platf::sink_route_mode_e::capture_only)) {
+        return {};
+      }
+      return control.recorded_sink();
+    }
+
+    /**
+     * @brief Exercise the default-callback guard with a controlled keep-default mode.
+     * @param sink Recorded sink name that would be reinstalled.
+     * @param keep_default keep_default_sink value to test with.
+     * @return True when the production guard installs the reassertion callback.
+     */
+    bool installs_default_callback(const std::string &sink, bool keep_default) {
+      audio_control_t control;
+      auto previous_keep = std::exchange(config::audio.keep_default_sink, keep_default);
+      bool installed = control.should_install_default_callback(sink);
+      config::audio.keep_default_sink = previous_keep;
+      return installed;
+    }
+
+    /**
+     * @brief Exercise the startup-reset guard with a controlled keep-default mode.
+     * @param keep_default keep_default_sink value to test with.
+     * @return True when the production guard permits resetting the default device.
+     */
+    bool resets_default_device(bool keep_default) {
+      audio_control_t control;
+      auto previous_keep = std::exchange(config::audio.keep_default_sink, keep_default);
+      bool resets = control.should_reset_default_device();
+      config::audio.keep_default_sink = previous_keep;
+      return resets;
+    }
+
+    /**
+     * @brief Exercise the driver-install guard with a controlled keep-default mode.
+     * @param keep_default keep_default_sink value to test with.
+     * @param install_requested install_steam_drivers value to test with.
+     * @return True when the production guard permits installing the Steam drivers.
+     */
+    bool installs_steam_drivers(bool keep_default, bool install_requested) {
+      audio_control_t control;
+      auto previous_keep = std::exchange(config::audio.keep_default_sink, keep_default);
+      auto previous_install = std::exchange(config::audio.install_steam_drivers, install_requested);
+      bool installs = control.should_install_steam_drivers();
+      config::audio.keep_default_sink = previous_keep;
+      config::audio.install_steam_drivers = previous_install;
+      return installs;
+    }
+
+    /**
+     * @brief Exercise the startup reset with keep-default enabled and null policy interfaces.
+     *
+     * Surviving this call proves the guard returns before touching policy or enumerator.
+     */
+    void reset_with_keep_default() {
+      audio_control_t control;
+      auto previous_keep = std::exchange(config::audio.keep_default_sink, true);
+      control.reset_default_device();
+      config::audio.keep_default_sink = previous_keep;
     }
 
     /**
@@ -1535,7 +1647,9 @@ namespace platf::audio {
       audio_control_t control;
       device_enum->AddRef();
       control.device_enum.reset(device_enum);
-      control.assigned_sink = assigned_sink;
+      if (!assigned_sink.empty()) {
+        control.select_sink(assigned_sink, platf::sink_route_mode_e::capture_only);
+      }
 
       auto previous_configured_sink = std::exchange(config::audio.sink, configured_sink);
       auto microphone = control.microphone(nullptr, 2, 48000, 240, false, false);
@@ -1623,7 +1737,7 @@ namespace platf {
 
     // Install Steam Streaming Speakers if needed. We do this during audio_control() to ensure
     // the sink information returned includes the new Steam Streaming Speakers device.
-    if (!config::audio.external_audio && config::audio.install_steam_drivers && !control->find_device_id(control->match_steam_speakers())) {
+    if (control->should_install_steam_drivers() && !control->find_device_id(control->match_steam_speakers())) {
       // This is best effort. Don't fail if it doesn't work.
       control->install_steam_audio_drivers();
     }

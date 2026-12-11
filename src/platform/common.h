@@ -7,6 +7,7 @@
 // standard includes
 #include <atomic>
 #include <bitset>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <mutex>
@@ -906,6 +907,14 @@ namespace platf {
   };
 
   /**
+   * @brief Sink selection mode for audio capture startup.
+   */
+  enum class sink_route_mode_e : std::uint8_t {
+    swap_default,  ///< Swap the host default sink via set_sink().
+    capture_only,  ///< Capture the sink without changing the host default.
+  };
+
+  /**
    * @brief Platform audio controller that manages sinks and microphone capture.
    */
   class audio_control_t {
@@ -917,6 +926,65 @@ namespace platf {
      * @return Status from updating sink.
      */
     virtual int set_sink(const std::string &sink) = 0;
+
+    /**
+     * @brief Whether the backend can capture a sink without changing the host default.
+     *
+     * Backends that return true capture via select_sink() with capture_only mode
+     * without touching the host default. Legacy backends return false and keep
+     * the historical swap-and-restore behavior.
+     *
+     * @return True when capture-only selection is supported.
+     */
+    virtual bool supports_keep_default_sink() const {
+      return false;
+    }
+
+    /**
+     * @brief Select the capture sink for startup (non-virtual interface).
+     *
+     * Capture-only mode records the sink for microphone() without changing the
+     * host default when the backend supports it; otherwise it falls back to
+     * set_sink(). Swap mode always goes through set_sink(). A successful
+     * set_sink() records the sink for later consumption in microphone().
+     *
+     * @param sink Audio sink name to route or capture.
+     * @param mode Whether to swap the host default or capture without touching it.
+     * @return Status from selecting the capture sink.
+     */
+    int select_sink(const std::string &sink, sink_route_mode_e mode) {
+      if (mode == sink_route_mode_e::capture_only && supports_keep_default_sink()) {
+        std::lock_guard lock {capture_state_mutex_};
+        recorded_sink_ = sink;
+        return 0;
+      }
+      const int status = set_sink(sink);
+      if (status == 0) {
+        std::lock_guard lock {capture_state_mutex_};
+        recorded_sink_ = sink;
+      }
+      return status;
+    }
+
+    /**
+     * @brief Restore the host default sink at teardown (non-virtual interface).
+     *
+     * @param sink Host sink name to restore.
+     * @return Status from restoring the sink.
+     */
+    int restore_sink(const std::string &sink) {
+      return set_sink(sink);
+    }
+
+    /**
+     * @brief Copy the recorded capture sink.
+     *
+     * @return Recorded sink name, possibly empty when nothing was recorded.
+     */
+    [[nodiscard]] std::string recorded_sink() const {
+      std::lock_guard lock {capture_state_mutex_};
+      return recorded_sink_;
+    }
 
     /**
      * @brief Create a microphone capture stream for the requested layout.
@@ -949,6 +1017,10 @@ namespace platf {
      * @brief Destroy the audio control.
      */
     virtual ~audio_control_t() = default;
+
+  private:
+    mutable std::mutex capture_state_mutex_;  ///< Guards `recorded_sink_` against concurrent sessions.
+    std::string recorded_sink_;  ///< Sink recorded for later consumption in microphone(), possibly empty.
   };
 
   /**
