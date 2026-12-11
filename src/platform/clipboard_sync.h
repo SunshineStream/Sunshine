@@ -106,12 +106,12 @@ namespace platf {
     std::string utf8;
     utf8.reserve(latin1.size());
     for (const char c : latin1) {
-      const auto byte = static_cast<unsigned char>(c);
-      if (byte < 0x80) {
+      const auto byte = static_cast<std::byte>(c);
+      if ((byte & std::byte {0x80}) == std::byte {0}) {
         utf8.push_back(c);
       } else {
-        utf8.push_back(static_cast<char>(0xC0 | (byte >> 6)));
-        utf8.push_back(static_cast<char>(0x80 | (byte & 0x3F)));
+        utf8.push_back(std::to_integer<char>(std::byte {0xC0} | (byte >> 6)));
+        utf8.push_back(std::to_integer<char>(std::byte {0x80} | (byte & std::byte {0x3F})));
       }
     }
     return utf8;
@@ -153,7 +153,8 @@ namespace platf {
           return false;
         }
       }
-      entries_.push_back(clipboard_subscriber_t {std::move(queue), nullptr});
+      auto &entry = entries_.emplace_back();
+      entry.queue = std::move(queue);
       return true;
     }
 

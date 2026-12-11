@@ -1386,10 +1386,10 @@ namespace platf {
   /**
    * @brief Replace the host clipboard with a clipboard from the client.
    *
-   * @param data Clipboard formats received from the client.
+   * @param data Clipboard formats received from the client. The host clipboard takes ownership of them.
    * @param origin Queue of the client that supplied the clipboard. That client is not sent an echo.
    */
-  void clipboard_set(clipboard_data_t data, const clipboard_queue_t &origin);
+  void clipboard_set(clipboard_data_t &&data, const clipboard_queue_t &origin);
 
   /**
    * @brief Start forwarding host clipboard changes to one client.

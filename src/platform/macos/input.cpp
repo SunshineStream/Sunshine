@@ -68,7 +68,7 @@ namespace platf {
     return gamepads;
   }
 
-  void clipboard_set(clipboard_data_t, const clipboard_queue_t &) {
+  void clipboard_set(clipboard_data_t &&, const clipboard_queue_t &) {
     // macOS host clipboard sync is not implemented yet.
   }
 

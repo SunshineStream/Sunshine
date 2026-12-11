@@ -25,7 +25,7 @@
 #ifndef SUNSHINE_BUILD_X11
 
 namespace platf {
-  void clipboard_set(clipboard_data_t, const clipboard_queue_t &) {
+  void clipboard_set(clipboard_data_t &&, const clipboard_queue_t &) {
     // This build has no X11 display, so the host clipboard cannot be updated.
   }
 
@@ -147,14 +147,22 @@ namespace platf {
     }
 
     /**
-     * @brief Display connection owned by the watcher thread.
+     * @brief State read by the X error handler, which Xlib calls without user data.
      */
-    std::atomic<Display *> watcher_display {nullptr};
+    struct error_handler_state_t {
+      std::atomic<Display *> display {nullptr};  ///< Display connection owned by the watcher thread.
+      std::atomic<XErrorHandler> previous {nullptr};  ///< X error handler that was installed before the watcher's.
+    };
 
     /**
-     * @brief X error handler that was installed before the watcher's.
+     * @brief Return the state shared with the X error handler.
+     *
+     * @return Error handler state.
      */
-    XErrorHandler previous_error_handler = nullptr;
+    error_handler_state_t &error_handler_state() {
+      static error_handler_state_t value;
+      return value;
+    }
 
     /**
      * @brief Ignore X errors on the watcher's display and pass the rest on.
@@ -167,11 +175,29 @@ namespace platf {
      * @return Zero. Xlib ignores the return value.
      */
     int handle_x_error(Display *display, XErrorEvent *event) {
-      if (display == watcher_display.load()) {
+      const auto &handler = error_handler_state();
+      if (display == handler.display.load()) {
         BOOST_LOG(debug) << "Clipboard sync ignored X error "sv << static_cast<int>(event->error_code);
         return 0;
       }
-      return previous_error_handler != nullptr ? previous_error_handler(display, event) : 0;
+      const auto previous = handler.previous.load();
+      return previous != nullptr ? previous(display, event) : 0;
+    }
+
+    /**
+     * @brief Copy format-32 items into the buffer XChangeProperty reads them from.
+     *
+     * Xlib reads format-32 property data as an array of C longs.
+     *
+     * @param items Items to write. Atom and long have the size of a C long.
+     * @return The items' bytes.
+     */
+    template<typename T>
+    std::vector<unsigned char> format32_property(const std::vector<T> &items) {
+      static_assert(sizeof(T) == sizeof(long), "Xlib reads format-32 items as longs");
+      std::vector<unsigned char> bytes(items.size() * sizeof(T));
+      std::memcpy(bytes.data(), items.data(), bytes.size());
+      return bytes;
     }
 
     /**
@@ -209,7 +235,9 @@ namespace platf {
         if (actual_format == 32) {
           fragment.data.resize(item_count * 4);
           for (unsigned long i = 0; i < item_count; ++i) {
-            const auto item = static_cast<std::uint32_t>(reinterpret_cast<const long *>(data)[i]);
+            long value = 0;
+            std::memcpy(&value, data + i * sizeof(long), sizeof(value));
+            const auto item = static_cast<std::uint32_t>(value);
             std::memcpy(fragment.data.data() + i * 4, &item, sizeof(item));
           }
         } else {
@@ -424,9 +452,8 @@ namespace platf {
           return;
         }
 
-        auto value = transfer_.consume(loaded->type, loaded->format, loaded->data, loaded->truncated, current_, incr_);
-        if (value) {
-          store(std::move(*value));
+        if (const auto value = transfer_.consume(loaded->type, loaded->format, loaded->data, loaded->truncated, current_, incr_); value) {
+          store(*value);
         } else if (transfer_.active()) {
           // Wait for the next INCR chunk
           return;
@@ -470,15 +497,19 @@ namespace platf {
        *
        * @param value Bytes of the converted selection.
        */
-      void store(std::vector<std::byte> value) {
-        const std::string_view bytes {reinterpret_cast<const char *>(value.data()), value.size()};
-        if (current_ == utf8_) {
-          fetched_.text = bytes;
-        } else if (current_ == XA_STRING) {
-          fetched_.text = latin1_to_utf8(bytes);
+      void store(const std::vector<std::byte> &value) {
+        if (current_ == utf8_ || current_ == XA_STRING) {
+          std::string text(value.size(), '\0');
+          std::ranges::transform(value, text.begin(), [](std::byte byte) {
+            return std::to_integer<char>(byte);
+          });
+          fetched_.text = current_ == utf8_ ? std::move(text) : latin1_to_utf8(text);
         } else if (!value.empty()) {
           fetched_.image_mime = current_ == png_ ? SS_CLIPBOARD_MIME_PNG : SS_CLIPBOARD_MIME_JPEG;
-          fetched_.image.assign(bytes.begin(), bytes.end());
+          fetched_.image.resize(value.size());
+          std::ranges::transform(value, fetched_.image.begin(), [](std::byte byte) {
+            return std::to_integer<std::uint8_t>(byte);
+          });
         }
       }
 
@@ -499,7 +530,7 @@ namespace platf {
         const bool supported = request.target == targets_ || bytes.has_value();
         const auto property = static_cast<Atom>(selection_reply_property(request.property, request.target, supported));
         if (property != None && request.target == targets_) {
-          std::vector<Atom> list {targets_};
+          std::vector list {targets_};
           if (data && !data->text.empty()) {
             list.push_back(utf8_);
             list.push_back(XA_STRING);
@@ -507,15 +538,16 @@ namespace platf {
           if (data && !data->image_mime.empty()) {
             list.push_back(data->image_mime == SS_CLIPBOARD_MIME_PNG ? png_ : jpeg_);
           }
-          XChangeProperty(display_, request.requestor, property, XA_ATOM, 32, PropModeReplace, reinterpret_cast<const unsigned char *>(list.data()), static_cast<int>(list.size()));
+          const auto items = format32_property(list);
+          XChangeProperty(display_, request.requestor, property, XA_ATOM, 32, PropModeReplace, items.data(), static_cast<int>(list.size()));
         } else if (property != None && bytes->size() <= chunk_size_) {
           XChangeProperty(display_, request.requestor, property, request.target, 8, PropModeReplace, bytes->data(), static_cast<int>(bytes->size()));
         } else if (property != None) {
           // Too large for one request, so announce the size and send it in INCR slices
           XSelectInput(display_, request.requestor, PropertyChangeMask);
-          const long size = static_cast<long>(bytes->size());
-          XChangeProperty(display_, request.requestor, property, incr_, 32, PropModeReplace, reinterpret_cast<const unsigned char *>(&size), 1);
-          sends_.push_back(send_t {request.requestor, property, request.target, *bytes, data, incr_sender_t {bytes->size(), chunk_size_}, std::chrono::steady_clock::now()});
+          const auto size = format32_property(std::vector {static_cast<long>(bytes->size())});
+          XChangeProperty(display_, request.requestor, property, incr_, 32, PropModeReplace, size.data(), 1);
+          sends_.emplace_back(request.requestor, property, request.target, *bytes, data, incr_sender_t {bytes->size(), chunk_size_}, std::chrono::steady_clock::now());
         }
 
         XSelectionEvent selection {};
@@ -635,8 +667,9 @@ namespace platf {
         return;
       }
 
-      watcher_display = display;
-      previous_error_handler = XSetErrorHandler(handle_x_error);
+      auto &handler = error_handler_state();
+      handler.display = display;
+      handler.previous = XSetErrorHandler(handle_x_error);
 
       auto window = XCreateSimpleWindow(display, DefaultRootWindow(display), 0, 0, 1, 1, 0, 0, 0);
       XSelectInput(display, window, PropertyChangeMask);
@@ -672,7 +705,7 @@ namespace platf {
     }
   }  // namespace
 
-  void clipboard_set(clipboard_data_t data, const clipboard_queue_t &origin) {
+  void clipboard_set(clipboard_data_t &&data, const clipboard_queue_t &origin) {
     if (data.text.empty() && data.image.empty()) {
       return;
     }

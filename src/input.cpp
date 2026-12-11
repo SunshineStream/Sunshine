@@ -362,7 +362,9 @@ namespace input {
         data = {};
         ClipboardAssemblerReset(&assembler);
       }
-    } clipboard_incoming;  ///< Client clipboard being received.
+    };
+
+    clipboard_incoming_t clipboard_incoming;  ///< Client clipboard being received.
 
     std::list<std::vector<uint8_t>> input_queue;  ///< Validated input packets waiting for processing.
     std::mutex input_queue_lock;  ///< Input queue lock.
