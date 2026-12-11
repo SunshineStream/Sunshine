@@ -507,6 +507,47 @@ TEST_F(InputGamepadSessionTest, ReusesGamepadsAcrossPauseAndDestroysThemOnTermin
   EXPECT_NE(replacement, resumed);
 }
 
+/**
+ * @brief One negotiated arrival creates one matching device even when the client clears other slots.
+ */
+TEST_F(InputGamepadSessionTest, AllocatesOnlyTheNegotiatedController) {
+  config::input.gamepad = "auto";
+  config::input.gamepad_driver = config::GAMEPAD_DRIVER_VIRTUALHID;
+  auto stream_input = input::alloc(std::make_shared<safe::mail_raw_t>(), "negotiated-controller");
+  input::testing::set_input_task_sink([](auto) {
+  });
+  const auto devices_before = runtime().active_device_count();
+
+  SS_CONTROLLER_ARRIVAL_PACKET arrival {};
+  arrival.header.size = util::endian::big<std::uint32_t>(sizeof(arrival) - sizeof(arrival.header.size));
+  arrival.header.magic = util::endian::little(SS_CONTROLLER_ARRIVAL_MAGIC);
+  arrival.type = 0x21;
+  std::vector<std::uint8_t> arrival_bytes(sizeof(arrival));
+  std::memcpy(arrival_bytes.data(), &arrival, sizeof(arrival));
+  input::passthrough(stream_input, std::move(arrival_bytes));
+  input::testing::process_queued_messages(stream_input);
+  const auto id = input::testing::gamepad_id(stream_input, 0);
+  ASSERT_GE(id, 0);
+  const auto *adapter = platf::virtualhid::gamepad_adapter_for_testing(context(), id);
+  ASSERT_NE(adapter, nullptr);
+  ASSERT_NE(adapter->gamepad(), nullptr);
+  EXPECT_EQ(adapter->gamepad()->profile().gamepad_kind, lvh::GamepadProfileKind::xbox_one);
+
+  NV_MULTI_CONTROLLER_PACKET inactive {};
+  inactive.header.size = util::endian::big<std::uint32_t>(sizeof(inactive) - sizeof(inactive.header.size));
+  inactive.header.magic = util::endian::little(MULTI_CONTROLLER_MAGIC_GEN5);
+  inactive.activeGamepadMask = util::endian::little<std::uint16_t>(1);
+  for (int slot = 1; slot < 4; ++slot) {
+    inactive.controllerNumber = util::endian::little<std::int16_t>(slot);
+    std::vector<std::uint8_t> inactive_bytes(sizeof(inactive));
+    std::memcpy(inactive_bytes.data(), &inactive, sizeof(inactive));
+    input::passthrough(stream_input, std::move(inactive_bytes));
+  }
+  input::testing::process_queued_messages(stream_input);
+  EXPECT_EQ(input::testing::gamepad_id(stream_input, 0), id);
+  EXPECT_EQ(runtime().active_device_count(), devices_before + 1);
+}
+
 TEST_F(InputGamepadSessionTest, ReplaysMotionAndRumbleAfterResumedControllerArrival) {
   config::input.gamepad = "ds5";
   const std::string session_id = "late-controller-arrival";

@@ -149,6 +149,21 @@ namespace platf::virtualhid {
   );
 
   /**
+   * @brief Choose a manual, model, family or capability-based libvirtualhid profile.
+   * @param metadata Controller family, optional model and capabilities reported by the client.
+   * @param configured_gamepad Configured profile name or "auto".
+   * @param motion_as_ds4 Whether unknown motion-capable controllers should use a PlayStation profile.
+   * @param touchpad_as_ds4 Whether unknown touchpad-capable controllers should use a PlayStation profile.
+   * @return Configured profile name used for allocation.
+   */
+  std::string_view select_gamepad_profile(
+    const gamepad_arrival_t &metadata,
+    std::string_view configured_gamepad,
+    bool motion_as_ds4,
+    bool touchpad_as_ds4
+  );
+
+  /**
    * @brief Decide whether ViGEmBus should be tried for a gamepad allocation.
    *
    * When Virtual HID Driver is unavailable or deliberately bypassed, ViGEmBus
