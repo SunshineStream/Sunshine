@@ -13,7 +13,7 @@
 
 // local includes required before library includes
 // Boost.Process must be included before MinHook pulls in Windows.h so Boost.Asio sees WinSock2.h first.
-#include "src/boost_process_compat.h"
+#include "src/compat/boost_process.h"
 
 // lib includes
 #include <boost/algorithm/string/join.hpp>
@@ -222,7 +222,7 @@ namespace platf::dxgi {
     release_frame();
   }
 
-  capture_e display_base_t::capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) {
+  capture_e display_base_t::capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, const std::atomic<bool> *cursor) {
     auto adjust_client_frame_rate = [&]() -> DXGI_RATIONAL {
       // Use exactly the requested rate if the client sent an X100 value
       if (client_frame_rate_strict.Numerator > 0) {

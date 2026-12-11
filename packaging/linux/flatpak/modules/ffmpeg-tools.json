@@ -1,0 +1,53 @@
+{
+  "name": "ffmpeg-tools-prebuilt",
+  "buildsystem": "simple",
+  "build-commands": [
+    "mkdir -p /app/ffmpeg-tools",
+    "tar -xzf ffmpeg-tools.tar.gz -C /app/ffmpeg-tools --strip-components=1"
+  ],
+  "cleanup": [
+    "/ffmpeg-tools"
+  ],
+  "sources": [
+    {
+      "type": "file",
+      "x-renovate": {
+        "datasource": "github-release-attachments",
+        "depName": "LizardByte/build-deps",
+        "versioning": "semver"
+      },
+      "url": "https://github.com/LizardByte/build-deps/releases/download/v2026.1207.15500/Linux-x86_64-ffmpeg-tools.tar.gz",
+      "sha256": "82134b2ba47837de920250fba87944c8fe73cb379eecb126fc1596e2cf12a64d",
+      "dest-filename": "ffmpeg-tools.tar.gz",
+      "only-arches": [
+        "x86_64"
+      ],
+      "x-checker-data": {
+        "type": "json",
+        "url": "https://api.github.com/repos/LizardByte/build-deps/releases/latest",
+        "version-query": ".tag_name",
+        "url-query": ".assets[] | select(.name==\"Linux-x86_64-ffmpeg-tools.tar.gz\") | .browser_download_url"
+      }
+    },
+    {
+      "type": "file",
+      "x-renovate": {
+        "datasource": "github-release-attachments",
+        "depName": "LizardByte/build-deps",
+        "versioning": "semver"
+      },
+      "url": "https://github.com/LizardByte/build-deps/releases/download/v2026.1207.15500/Linux-aarch64-ffmpeg-tools.tar.gz",
+      "sha256": "2ad8a6844a85f908432bb956f76d3f91896d981045e06cf4e2e57bdf5a0de4ef",
+      "dest-filename": "ffmpeg-tools.tar.gz",
+      "only-arches": [
+        "aarch64"
+      ],
+      "x-checker-data": {
+        "type": "json",
+        "url": "https://api.github.com/repos/LizardByte/build-deps/releases/latest",
+        "version-query": ".tag_name",
+        "url-query": ".assets[] | select(.name==\"Linux-aarch64-ffmpeg-tools.tar.gz\") | .browser_download_url"
+      }
+    }
+  ]
+}

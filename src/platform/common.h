@@ -5,7 +5,9 @@
 #pragma once
 
 // standard includes
+#include <atomic>
 #include <bitset>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -24,7 +26,7 @@
 
 // local includes
 #ifndef _WIN32
-  #include "src/boost_process_compat.h"
+  #include "src/compat/boost_process.h"
 #endif
 #include "src/config.h"
 #include "src/logging.h"
@@ -443,6 +445,7 @@ namespace platf {
     int env_offset_x {};  ///< Horizontal origin of the full input environment in native desktop coordinates.
     int env_offset_y {};  ///< Vertical origin of the full input environment in native desktop coordinates.
     std::string output_name {};  ///< Native connector name used to assign compositor-managed touch and pen devices.
+    int transform {};  ///< Wayland output transform (rotation) of the display.
   };
 
   // These values must match Limelight-internal.h's SS_FF_* constants!
@@ -460,6 +463,7 @@ namespace platf {
      * @brief Capability bit indicating controller touchpad and motion support.
      */
     constexpr caps_t controller_touch = 0x02;  // Controller touch and motion events
+    constexpr caps_t controller_model = 0x04;  ///< Controller arrival uses the high nibble for an optional model.
   };  // namespace platform_caps
 
   /**
@@ -490,13 +494,41 @@ namespace platf {
   };
 
   /**
+   * @brief Transport-independent controller models reported in the high nibble of an arrival type.
+   */
+  enum class gamepad_model_t : std::uint8_t {
+    unspecified = 0,  ///< Client reported only its controller family.
+    xbox_360 = 1,  ///< Xbox 360-compatible controller.
+    xbox_one = 2,  ///< Xbox One-compatible controller.
+    xbox_series = 3,  ///< Xbox Series-compatible controller.
+    dualshock4 = 4,  ///< DualShock 4-compatible controller.
+    dualsense = 5,  ///< DualSense-compatible controller.
+    switch_pro = 6,  ///< Nintendo Switch Pro-compatible controller.
+  };
+
+  /**
    * @brief Capabilities reported when a controller is connected.
    */
   struct gamepad_arrival_t {
-    std::uint8_t type;  ///< Protocol or controller type discriminator.
+    std::uint8_t type;  ///< Legacy controller family in the low nibble of the arrival type.
     std::uint16_t capabilities;  ///< Capability flags advertised by the controller.
     std::uint32_t supportedButtons;  ///< Button mask supported by the connected controller.
+    gamepad_model_t model = gamepad_model_t::unspecified;  ///< Optional model advertised by the client.
   };
+
+  /**
+   * @brief Decode the model and legacy fallback family from the packed arrival byte.
+   * @param type Arrival type byte, with a model in the high nibble when negotiated.
+   * @param capabilities Reported controller capabilities in host byte order.
+   * @param buttons Supported buttons in host byte order.
+   * @return Controller metadata with family and model separated.
+   */
+  constexpr gamepad_arrival_t decode_gamepad_arrival(std::uint8_t type, std::uint16_t capabilities, std::uint32_t buttons) {
+    const std::byte encoded_type {type};
+    const auto family = std::to_integer<std::uint8_t>(encoded_type & std::byte {0x0F});
+    const auto model = static_cast<gamepad_model_t>(std::to_integer<std::uint8_t>(encoded_type >> 4));
+    return {family, capabilities, buttons, model};
+  }
 
   /**
    * @brief Touchpad contact data reported by a controller.
@@ -733,6 +765,60 @@ namespace platf {
   };
 
   /**
+   * @brief A single encoded frame produced by a native VideoToolbox encoder.
+   */
+  struct vt_encoded_frame {
+    std::vector<uint8_t> data;  ///< Annex-B elementary stream for exactly one frame.
+    uint64_t frame_index = 0;  ///< Frame index the data corresponds to.
+    bool idr = false;  ///< Whether the frame is an IDR frame.
+  };
+
+  /**
+   * @brief Receives one encoded frame from a native VideoToolbox encoder.
+   *
+   * Called on a VideoToolbox thread, once for each frame that encodes successfully, in submission order.
+   */
+  using vt_frame_sink_t = std::function<void(vt_encoded_frame &&frame)>;
+
+  /**
+   * @brief Native VideoToolbox-backed encode device state.
+   */
+  struct vt_encode_device_t: encode_device_t {
+    /**
+     * @brief Supply display HDR10 static metadata before initializing the encoder.
+     *
+     * @param metadata Static HDR10 display and light-level metadata.
+     */
+    virtual void set_hdr_metadata([[maybe_unused]] const SS_HDR_METADATA &metadata) {
+      // Default no-op for VideoToolbox backends that do not consume static HDR10 metadata.
+    }
+
+    /**
+     * @brief Initialize the platform encoder for the client stream configuration.
+     *
+     * @param client_config Client stream configuration negotiated for this session.
+     * @param colorspace Colorimetry information used for conversion or encoding.
+     * @return True when the backend successfully completes the requested action.
+     */
+    virtual bool init_encoder(const video::config_t &client_config, const video::sunshine_colorspace_t &colorspace) = 0;
+
+    /**
+     * @brief Submit the frame most recently supplied via convert() for encoding.
+     *
+     * Returns once the frame is submitted, blocking only while the encoder already holds as many
+     * frames as it keeps in flight, or until the first frame of a session is encoded. The encoded
+     * frame is handed to the sink later. After a failure no further frames reach any sink, so the
+     * caller must tear down and recreate the device.
+     *
+     * @param frame_index Frame index to associate with the encoded output.
+     * @param force_idr Whether the frame must be encoded as an IDR frame.
+     * @param sink Receives the encoded frame.
+     * @return False when this or an earlier frame failed to encode.
+     */
+    virtual bool encode_frame(uint64_t frame_index, bool force_idr, vt_frame_sink_t sink) = 0;
+  };
+
+  /**
    * @brief Enumerates supported capture options.
    */
   enum class capture_e : int {
@@ -775,12 +861,12 @@ namespace platf {
      * @param pull_free_image_cb Capture backends call this callback to get empty image from the pool.
      * If backend uses multiple threads, calls to this callback must be synchronized.
      * Calls to this callback and push_captured_image_cb must be synchronized as well.
-     * @param cursor A pointer to the flag that indicates whether the cursor should be captured as well.
+     * @param cursor A pointer to the shared atomic flag that indicates whether the cursor should be captured as well.
      * @retval capture_e::ok When stopping
      * @retval capture_e::capture_error On error
      * @retval capture_e::reinit When need of reinitialization
      */
-    virtual capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) = 0;
+    virtual capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, const std::atomic<bool> *cursor) = 0;
 
     /**
      * @brief Allocate an image buffer compatible with this display backend.
@@ -814,6 +900,16 @@ namespace platf {
      * @return Constructed NVENC encode device object.
      */
     virtual std::unique_ptr<nvenc_encode_device_t> make_nvenc_encode_device(pix_fmt_e pix_fmt) {
+      return nullptr;
+    }
+
+    /**
+     * @brief Create a native VideoToolbox encode device.
+     *
+     * @param pix_fmt Sunshine pixel format to convert or allocate for.
+     * @return Constructed VideoToolbox encode device object.
+     */
+    virtual std::unique_ptr<vt_encode_device_t> make_vt_encode_device(pix_fmt_e pix_fmt) {
       return nullptr;
     }
 
@@ -863,6 +959,7 @@ namespace platf {
     int height {0};  ///< Height of the captured display in physical pixels.
     int logical_width {0};  ///< Width of the captured display after display scaling.
     int logical_height {0};  ///< Height of the captured display after display scaling.
+    int transform {0};  ///< Wayland output transform (rotation) of the captured display.
 
   protected:
     // collect capture timing data (at loglevel debug)

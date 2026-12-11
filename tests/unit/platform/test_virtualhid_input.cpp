@@ -13,13 +13,16 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <tuple>
 #include <utility>
 
+// lib includes
+#include <lizardbyte/common/env.h>
+
 #if defined(_WIN32) || defined(__APPLE__)
-  // lib includes
   #include <libvirtualhid/license.hpp>
 #endif
 
@@ -30,6 +33,46 @@
 
 using namespace std::chrono_literals;
 using namespace std::literals;
+
+/**
+ * @brief Negotiated arrivals select per-model profiles independent of physical transport.
+ */
+TEST(VirtualHidControllerModelTest, MatchesReportedModels) {
+  using platf::decode_gamepad_arrival;
+  using platf::virtualhid::select_gamepad_profile;
+  const std::array cases {
+    std::pair {0x11, "x360"sv},
+    std::pair {0x21, "xone"sv},
+    std::pair {0x31, "xseries"sv},
+    std::pair {0x42, "ds4"sv},
+    std::pair {0x52, "ds5"sv},
+    std::pair {0x63, "switch"sv},
+  };
+  for (const auto &[wire_type, profile] : cases) {
+    EXPECT_EQ(select_gamepad_profile(decode_gamepad_arrival(wire_type, LI_CCAP_GYRO, A_FLAG), "auto"sv, true, true), profile);
+  }
+
+  const auto xbox_one = decode_gamepad_arrival(0x21, LI_CCAP_RUMBLE, A_FLAG);
+  EXPECT_EQ(xbox_one.type, LI_CTYPE_XBOX);
+  EXPECT_EQ(xbox_one.capabilities, LI_CCAP_RUMBLE);
+  EXPECT_EQ(xbox_one.supportedButtons, A_FLAG);
+  EXPECT_EQ(select_gamepad_profile(xbox_one, "ds4"sv, true, true), "ds4"sv);
+}
+
+/**
+ * @brief Older clients and unmatched or inconsistent model hints retain automatic family and capability fallbacks.
+ */
+TEST(VirtualHidControllerModelTest, PreservesLegacyFallbacks) {
+  using platf::decode_gamepad_arrival;
+  using platf::virtualhid::select_gamepad_profile;
+  EXPECT_EQ(select_gamepad_profile(decode_gamepad_arrival(LI_CTYPE_XBOX, 0, 0), "auto"sv, true, true), "xseries"sv);
+  EXPECT_EQ(select_gamepad_profile(decode_gamepad_arrival(LI_CTYPE_PS, 0, 0), "auto"sv, true, true), "ds5"sv);
+  EXPECT_EQ(select_gamepad_profile(decode_gamepad_arrival(0xF3, 0, 0), "auto"sv, true, true), "switch"sv);
+  EXPECT_EQ(select_gamepad_profile(decode_gamepad_arrival(0x41, LI_CCAP_TOUCHPAD, 0), "auto"sv, true, true), "xseries"sv);
+  EXPECT_EQ(select_gamepad_profile(decode_gamepad_arrival(0xF0, LI_CCAP_GYRO, 0), "auto"sv, true, false), "ds5"sv);
+  EXPECT_EQ(select_gamepad_profile(decode_gamepad_arrival(LI_CTYPE_UNKNOWN, LI_CCAP_TOUCHPAD, 0), "auto"sv, false, true), "ds5"sv);
+  EXPECT_EQ(select_gamepad_profile(decode_gamepad_arrival(LI_CTYPE_STEAM, LI_CCAP_TOUCHPAD, 0), "auto"sv, false, false), "xseries"sv);
+}
 
 namespace {
 
@@ -215,6 +258,85 @@ namespace {
       public ::testing::WithParamInterface<auto_profile_case_t> {};
 
 }  // namespace
+
+TEST(VirtualHidSeatTest, LeavesDeviceNameUnchangedForDefaultSeat) {
+  EXPECT_EQ(platf::virtualhid::device_name_for_seat("libvirtualhid Keyboard"sv, ""sv), "libvirtualhid Keyboard");
+  EXPECT_EQ(platf::virtualhid::device_name_for_seat("libvirtualhid Keyboard"sv, "seat0"sv), "libvirtualhid Keyboard");
+}
+
+TEST(VirtualHidSeatTest, AppendsNonDefaultSeatToDeviceName) {
+  EXPECT_EQ(platf::virtualhid::device_name_for_seat("libvirtualhid Mouse"sv, "seat1"sv), "libvirtualhid Mouse (seat1)");
+  EXPECT_EQ(platf::virtualhid::device_name_for_seat("Sunshine DualSense"sv, "seat_vr"sv), "Sunshine DualSense (seat_vr)");
+}
+
+namespace {
+
+  /**
+   * @brief Fixture that creates fake virtual devices while `XDG_SEAT` targets a secondary seat.
+   */
+  class VirtualHidSeatDeviceTest: public ::testing::Test {
+  protected:
+    /**
+     * @brief Point `XDG_SEAT` at `seat1` before creating fake devices.
+     */
+    void SetUp() override {
+      if (std::string value; lizardbyte::common::get_env("XDG_SEAT", value)) {
+        original_seat_ = std::move(value);
+      }
+      original_input_ = config::input;
+      ASSERT_EQ(lizardbyte::common::set_env("XDG_SEAT", "seat1"), 0);
+      context_ = std::make_unique<platf::virtualhid::input_context_t>(lvh::BackendKind::fake);
+      client_ = std::make_unique<platf::virtualhid::client_context_t>(*context_);
+      feedback_queue_ = mail::man->queue<platf::gamepad_feedback_msg_t>("virtualhid-input-test-seat");
+    }
+
+    /**
+     * @brief Release fake devices and restore the original seat and input configuration.
+     */
+    void TearDown() override {
+      client_.reset();
+      context_.reset();
+      feedback_queue_.reset();
+      config::input = std::move(original_input_);
+      if (original_seat_) {
+        lizardbyte::common::set_env("XDG_SEAT", *original_seat_);
+      } else {
+        lizardbyte::common::unset_env("XDG_SEAT");
+      }
+    }
+
+    std::unique_ptr<platf::virtualhid::input_context_t> context_;  ///< Shared fake virtual devices.
+    std::unique_ptr<platf::virtualhid::client_context_t> client_;  ///< Per-client fake touch and pen devices.
+    platf::feedback_queue_t feedback_queue_;  ///< Captured gamepad feedback messages.
+
+  private:
+    std::optional<std::string> original_seat_;  ///< `XDG_SEAT` value restored after each test.
+    config::input_t original_input_;  ///< Input configuration restored after each test.
+  };
+
+}  // namespace
+
+TEST_F(VirtualHidSeatDeviceTest, ScopesEveryDeviceNameToTargetSeat) {
+  ASSERT_NE(context_->keyboard, nullptr);
+  ASSERT_NE(context_->mouse, nullptr);
+  ASSERT_NE(client_->touch, nullptr);
+  ASSERT_NE(client_->pen, nullptr);
+  EXPECT_EQ(context_->keyboard->profile().name, lvh::profiles::keyboard().name + " (seat1)");
+  EXPECT_EQ(context_->mouse->profile().name, lvh::profiles::mouse().name + " (seat1)");
+  EXPECT_EQ(client_->touch->profile().name, lvh::profiles::touchscreen().name + " (seat1)");
+  EXPECT_EQ(client_->pen->profile().name, lvh::profiles::pen_tablet().name + " (seat1)");
+
+  config::input.gamepad = "x360";
+  const platf::gamepad_id_t id {0, 0};
+  const platf::gamepad_arrival_t metadata {LI_CTYPE_XBOX, 0, 0};
+  ASSERT_EQ(platf::virtualhid::alloc_gamepad(*context_, id, metadata, feedback_queue_), 0);
+  auto *adapter = platf::virtualhid::gamepad_adapter_for_testing(*context_, 0);
+  ASSERT_NE(adapter, nullptr);
+  ASSERT_NE(adapter->gamepad(), nullptr);
+  EXPECT_TRUE(adapter->gamepad()->profile().name.starts_with("Sunshine "));
+  EXPECT_TRUE(adapter->gamepad()->profile().name.ends_with(" (seat1)"));
+  platf::virtualhid::free_gamepad(*context_, 0);
+}
 
 TEST_F(VirtualHidDeviceTest, CreatesEveryDeviceWithFakeRuntime) {
   EXPECT_EQ(context()->runtime->backend_kind(), lvh::BackendKind::fake);

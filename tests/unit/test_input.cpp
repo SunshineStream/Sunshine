@@ -31,6 +31,11 @@ extern "C" {
 #include "src/input.h"
 #include "src/platform/virtualhid_input.h"
 #include "src/utility.h"
+#include "src/video.h"
+#ifdef SUNSHINE_BUILD_WAYLAND
+  #include "src/platform/linux/display_geometry.h"
+  #include "src/platform/linux/wayland.h"
+#endif
 
 namespace {
   /**
@@ -537,6 +542,47 @@ TEST_F(InputGamepadSessionTest, ReusesGamepadsAcrossPauseAndDestroysThemOnTermin
   EXPECT_NE(replacement, resumed);
 }
 
+/**
+ * @brief One negotiated arrival creates one matching device even when the client clears other slots.
+ */
+TEST_F(InputGamepadSessionTest, AllocatesOnlyTheNegotiatedController) {
+  config::input.gamepad = "auto";
+  config::input.gamepad_driver = config::GAMEPAD_DRIVER_VIRTUALHID;
+  auto stream_input = input::alloc(std::make_shared<safe::mail_raw_t>(), "negotiated-controller");
+  input::testing::set_input_task_sink([](auto) {
+  });
+  const auto devices_before = runtime().active_device_count();
+
+  SS_CONTROLLER_ARRIVAL_PACKET arrival {};
+  arrival.header.size = util::endian::big<std::uint32_t>(sizeof(arrival) - sizeof(arrival.header.size));
+  arrival.header.magic = util::endian::little(SS_CONTROLLER_ARRIVAL_MAGIC);
+  arrival.type = 0x21;
+  std::vector<std::uint8_t> arrival_bytes(sizeof(arrival));
+  std::memcpy(arrival_bytes.data(), &arrival, sizeof(arrival));
+  input::passthrough(stream_input, std::move(arrival_bytes));
+  input::testing::process_queued_messages(stream_input);
+  const auto id = input::testing::gamepad_id(stream_input, 0);
+  ASSERT_GE(id, 0);
+  const auto *adapter = platf::virtualhid::gamepad_adapter_for_testing(context(), id);
+  ASSERT_NE(adapter, nullptr);
+  ASSERT_NE(adapter->gamepad(), nullptr);
+  EXPECT_EQ(adapter->gamepad()->profile().gamepad_kind, lvh::GamepadProfileKind::xbox_one);
+
+  NV_MULTI_CONTROLLER_PACKET inactive {};
+  inactive.header.size = util::endian::big<std::uint32_t>(sizeof(inactive) - sizeof(inactive.header.size));
+  inactive.header.magic = util::endian::little(MULTI_CONTROLLER_MAGIC_GEN5);
+  inactive.activeGamepadMask = util::endian::little<std::uint16_t>(1);
+  for (int slot = 1; slot < 4; ++slot) {
+    inactive.controllerNumber = util::endian::little<std::int16_t>(slot);
+    std::vector<std::uint8_t> inactive_bytes(sizeof(inactive));
+    std::memcpy(inactive_bytes.data(), &inactive, sizeof(inactive));
+    input::passthrough(stream_input, std::move(inactive_bytes));
+  }
+  input::testing::process_queued_messages(stream_input);
+  EXPECT_EQ(input::testing::gamepad_id(stream_input, 0), id);
+  EXPECT_EQ(runtime().active_device_count(), devices_before + 1);
+}
+
 TEST_F(InputGamepadSessionTest, ReplaysMotionAndRumbleAfterResumedControllerArrival) {
   config::input.gamepad = "ds5";
   const std::string session_id = "late-controller-arrival";
@@ -628,6 +674,41 @@ TEST_F(InputGamepadSessionTest, RefreshesSharedVirtualInputAfterLicenseStateChan
   EXPECT_EQ(runtime().active_device_count(), active_devices);
 }
 
+/**
+ * @brief Verify the disconnect reset releases every held mouse button, including X2.
+ */
+TEST_F(InputGamepadSessionTest, ReleasesEveryHeldMouseButtonOnDisconnect) {
+  auto stream_input = input::alloc(std::make_shared<safe::mail_raw_t>(), "held-mouse-buttons");
+  ASSERT_NE(stream_input, nullptr);
+  ASSERT_NE(context().mouse, nullptr);
+
+  const std::array<std::pair<std::uint8_t, lvh::MouseButton>, 5> buttons {{
+    {BUTTON_LEFT, lvh::MouseButton::left},
+    {BUTTON_MIDDLE, lvh::MouseButton::middle},
+    {BUTTON_RIGHT, lvh::MouseButton::right},
+    {BUTTON_X1, lvh::MouseButton::side},
+    {BUTTON_X2, lvh::MouseButton::extra},
+  }};
+
+  for (const auto &[button, expected] : buttons) {
+    SCOPED_TRACE(button);
+    input::testing::send_mouse_button_packet(stream_input, button, false);
+    auto event = context().mouse->last_submitted_event();
+    ASSERT_EQ(event.kind, lvh::MouseEventKind::button);
+    EXPECT_EQ(event.button, expected);
+    EXPECT_TRUE(event.pressed);
+
+    // A disconnect must release the button even though the client never sent the release.
+    const auto submitted_before_release = context().mouse->submit_count();
+    input::testing::release_held_mouse_buttons();
+    EXPECT_EQ(context().mouse->submit_count(), submitted_before_release + 1);
+    event = context().mouse->last_submitted_event();
+    ASSERT_EQ(event.kind, lvh::MouseEventKind::button);
+    EXPECT_EQ(event.button, expected);
+    EXPECT_FALSE(event.pressed);
+  }
+}
+
 TEST_F(InputGamepadSessionTest, RetargetsRelativeMouseFromLatestStreamGeometry) {
   auto session_mail = std::make_shared<safe::mail_raw_t>();
   auto stream_input = input::alloc(session_mail, "relative-mouse-client");
@@ -677,6 +758,181 @@ TEST_F(InputGamepadSessionTest, RetargetsRelativeMouseFromLatestStreamGeometry) 
   EXPECT_EQ(mouse_event.x, -5);
   EXPECT_EQ(mouse_event.y, 9);
   EXPECT_EQ(context().mouse_viewport.offset_x, 0);
+}
+
+namespace {
+  /**
+   * @brief Display that only carries geometry, for building a touch port.
+   */
+  class geometry_display_t: public platf::display_t {
+  public:
+    /**
+     * @brief Report no frames; only the geometry is used.
+     *
+     * @return Always `capture_e::ok`.
+     */
+    platf::capture_e capture(const push_captured_image_cb_t &, const pull_free_image_cb_t &, const std::atomic<bool> *) override {
+      return platf::capture_e::ok;
+    }
+
+    /**
+     * @brief Allocate no image; only the geometry is used.
+     *
+     * @return Always `nullptr`.
+     */
+    std::shared_ptr<platf::img_t> alloc_img() override {
+      return nullptr;
+    }
+
+    /**
+     * @brief Leave the image untouched; only the geometry is used.
+     *
+     * @return Always 0.
+     */
+    int dummy_img(platf::img_t *) override {
+      return 0;
+    }
+  };
+}  // namespace
+
+TEST_F(InputGamepadSessionTest, RebuildsTheTouchPortForARotatedDisplay) {
+  // The display after turning from 90 to 270 degrees: same 3000x1920 native and 960x1500 logical size.
+  geometry_display_t display;
+  display.width = 3000;
+  display.height = 1920;
+  display.logical_width = 960;
+  display.logical_height = 1500;
+  display.env_width = 3000;
+  display.env_height = 1920;
+  display.env_logical_width = 960;
+  display.env_logical_height = 1500;
+  display.transform = 3;
+
+  video::config_t config {};
+  config.width = 3000;
+  config.height = 1920;
+
+  const auto port = video::make_port(&display, config);
+  EXPECT_EQ(port.transform, 3);
+  EXPECT_FLOAT_EQ(port.scalar_tpcoords, 2.0F);
+
+  auto session_mail = std::make_shared<safe::mail_raw_t>();
+  auto stream_input = input::alloc(session_mail, "rotated-display-client");
+  ASSERT_NE(stream_input, nullptr);
+  session_mail->event<input::touch_port_t>(mail::touch_port)->raise(port);
+
+  input::testing::send_absolute_mouse_packet(stream_input, 300, 200, 3000, 1920);
+
+  const auto mouse_event = context().mouse->last_submitted_event();
+  EXPECT_EQ(mouse_event.kind, lvh::MouseEventKind::absolute_motion);
+  EXPECT_FLOAT_EQ(mouse_event.absolute_x, 100.0F);
+  EXPECT_FLOAT_EQ(mouse_event.absolute_y, 1350.0F);
+}
+
+#ifdef SUNSHINE_BUILD_WAYLAND
+TEST_F(InputGamepadSessionTest, FollowsAWlrOutputThroughARotationOnlyReinit) {
+  // A 3000x1920 output at scale 2 turned by 90 degrees: 960x1500 logical.
+  wl::monitor_t monitor {nullptr};
+  monitor.name = "TABLET";
+  monitor.wl_mode(nullptr, WL_OUTPUT_MODE_CURRENT, 3000, 1920, 120000);
+  monitor.xdg_position(nullptr, 0, 0);
+  monitor.xdg_size(nullptr, 960, 1500);
+  monitor.wl_listener.geometry(&monitor, nullptr, 0, 0, 0, 0, WL_OUTPUT_SUBPIXEL_UNKNOWN, "", "", WL_OUTPUT_TRANSFORM_90);
+
+  video::config_t config {};
+  config.width = 3000;
+  config.height = 1920;
+
+  // What wlr capture initialization does with the selected monitor, then the port the video pipeline publishes.
+  geometry_display_t display;
+  const auto initialize_capture = [&] {
+    wl::apply_monitor_geometry(display, monitor);
+    platf::desktop_geometry_t desktop;
+    desktop.add(monitor.viewport);
+    desktop.apply(display);
+    return video::make_port(&display, config);
+  };
+
+  auto session_mail = std::make_shared<safe::mail_raw_t>();
+  auto stream_input = input::alloc(session_mail, "rotated-capture-client");
+  ASSERT_NE(stream_input, nullptr);
+  const auto tap = [&](const input::touch_port_t &port) {
+    session_mail->event<input::touch_port_t>(mail::touch_port)->raise(port);
+    input::testing::send_absolute_mouse_packet(stream_input, 300, 200, 3000, 1920);
+    return context().mouse->last_submitted_event();
+  };
+
+  auto port = initialize_capture();
+  EXPECT_EQ(port.transform, WL_OUTPUT_TRANSFORM_90);
+  auto mouse_event = tap(port);
+  EXPECT_FLOAT_EQ(mouse_event.absolute_x, 860.0F);
+  EXPECT_FLOAT_EQ(mouse_event.absolute_y, 150.0F);
+
+  // A same-sized frame keeps capture going while the transform is unchanged.
+  EXPECT_FALSE(wl::capture_needs_reinit(3000, 1920, display.width, display.height, monitor.viewport.transform, display.transform));
+
+  // Turning on to 270 degrees changes neither size, so only the geometry event asks for a reinit.
+  monitor.wl_listener.geometry(&monitor, nullptr, 0, 0, 0, 0, WL_OUTPUT_SUBPIXEL_UNKNOWN, "", "", WL_OUTPUT_TRANSFORM_270);
+  EXPECT_TRUE(wl::capture_needs_reinit(3000, 1920, display.width, display.height, monitor.viewport.transform, display.transform));
+
+  port = initialize_capture();
+  EXPECT_EQ(port.transform, WL_OUTPUT_TRANSFORM_270);
+  EXPECT_FLOAT_EQ(port.scalar_tpcoords, 2.0F);
+  mouse_event = tap(port);
+  EXPECT_FLOAT_EQ(mouse_event.absolute_x, 100.0F);
+  EXPECT_FLOAT_EQ(mouse_event.absolute_y, 1350.0F);
+}
+#endif
+
+TEST_F(InputGamepadSessionTest, MapsAbsoluteMouseOntoRotatedOutputs) {
+  auto session_mail = std::make_shared<safe::mail_raw_t>();
+  auto stream_input = input::alloc(session_mail, "absolute-mouse-client");
+  ASSERT_NE(stream_input, nullptr);
+
+  // A 3000x1920 output at scale 2, streamed at its native size. Rotated outputs are captured in their native
+  // orientation, so the stream stays 3000x1920 while the logical size turns to 960x1500.
+  struct rotation_case_t {
+    int transform;  // wl_output transform: rotated by 0, 90, 180 or 270 degrees
+    int logical_width;
+    int logical_height;
+    float expected_x;
+    float expected_y;
+  };
+
+  for (const auto &[transform, logical_width, logical_height, expected_x, expected_y] : {
+         rotation_case_t {0, 1500, 960, 150.0F, 100.0F},
+         rotation_case_t {1, 960, 1500, 860.0F, 150.0F},
+         rotation_case_t {2, 1500, 960, 1350.0F, 860.0F},
+         rotation_case_t {3, 960, 1500, 100.0F, 1350.0F},
+       }) {
+    input::touch_port_t viewport {
+      {
+        .offset_x = 0,
+        .offset_y = 0,
+        .width = 3000,
+        .height = 1920,
+        .logical_width = logical_width,
+        .logical_height = logical_height,
+        .transform = transform,
+      },
+      3000,
+      1920,
+      0.0F,
+      0.0F,
+      1.0F,
+      2.0F,
+      logical_width,
+      logical_height,
+    };
+    session_mail->event<input::touch_port_t>(mail::touch_port)->raise(viewport);
+
+    input::testing::send_absolute_mouse_packet(stream_input, 300, 200, 3000, 1920);
+
+    const auto mouse_event = context().mouse->last_submitted_event();
+    EXPECT_EQ(mouse_event.kind, lvh::MouseEventKind::absolute_motion) << "transform " << transform;
+    EXPECT_FLOAT_EQ(mouse_event.absolute_x, expected_x) << "transform " << transform;
+    EXPECT_FLOAT_EQ(mouse_event.absolute_y, expected_y) << "transform " << transform;
+  }
 }
 
 TEST_F(InputGamepadSessionTest, TranslatesEditingKeysToCanonicalKeycodes) {

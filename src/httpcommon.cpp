@@ -203,7 +203,7 @@ namespace http {
   }
 
   /**
-   * @brief Send a static file response for a Web UI request.
+   * @brief Download a URL to a local file and report HTTP error responses as failures.
    */
   bool download_file(const std::string &url, const std::string &file, long ssl_version) {
     CURL *curl = curl_easy_init();
@@ -227,6 +227,7 @@ namespace http {
 
     curl_easy_setopt(curl, CURLOPT_SSLVERSION, ssl_version);
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, fwrite);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, fp);
 

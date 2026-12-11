@@ -593,6 +593,7 @@ namespace proc {
 
   /**
    * @brief Validate app image path.
+   * @details Use the default image when the configured path cannot be accessed or fails PNG validation.
    */
   std::string validate_app_image_path(std::string app_image_path) {
     if (app_image_path.empty()) {
@@ -609,7 +610,8 @@ namespace proc {
     }
 
     // check if image is in assets directory
-    if (auto full_image_path = std::filesystem::path(SUNSHINE_ASSETS_DIR) / app_image_path; std::filesystem::exists(full_image_path)) {
+    std::error_code code;
+    if (auto full_image_path = std::filesystem::path(SUNSHINE_ASSETS_DIR) / app_image_path; std::filesystem::exists(full_image_path, code)) {
       // Validate PNG signature
       if (!check_valid_png(full_image_path)) {
         BOOST_LOG(warning) << "Invalid PNG file at path ["sv << full_image_path << ']';
@@ -624,7 +626,7 @@ namespace proc {
     }
 
     // check if specified image exists
-    if (std::error_code code; !std::filesystem::exists(app_image_path, code)) {
+    if (!std::filesystem::exists(app_image_path, code)) {
       // return default box image if image does not exist
       BOOST_LOG(warning) << "Couldn't find app image at path ["sv << app_image_path << ']';
       return DEFAULT_APP_IMAGE_PATH;

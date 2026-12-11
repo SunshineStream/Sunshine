@@ -393,7 +393,7 @@ namespace nvhttp {
    */
   namespace test_support {
     /**
-     * @brief Create the production HTTPS server and expose its callback lifetime guard.
+     * @brief Create the production HTTPS server with its app asset endpoint and expose its callback lifetime guard.
      *
      * @param certificate_file Path to the server certificate PEM file.
      * @param private_key_file Path to the matching private key PEM file.

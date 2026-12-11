@@ -18,105 +18,77 @@ if(NOT DEFINED FFMPEG_PREPARED_BINARIES)
     # Determine download location
     set(FFMPEG_DOWNLOAD_DIR "${CMAKE_BINARY_DIR}/_deps")
 
-    # Fetch tags for the build-deps submodule so tag lookups work in CI shallow clones
-    execute_process(
-        COMMAND git -C "${CMAKE_SOURCE_DIR}/third-party/build-deps" fetch --tags --depth=1
-        OUTPUT_QUIET
-        ERROR_QUIET
-    )
-
-    # Get the current commit/tag from the build-deps submodule
-    execute_process(
-        COMMAND git -C "${CMAKE_SOURCE_DIR}/third-party/build-deps" describe --tags --exact-match
-        OUTPUT_VARIABLE FFMPEG_RELEASE_TAG
-        OUTPUT_STRIP_TRAILING_WHITESPACE
-        ERROR_QUIET
-    )
-
-    # If no exact tag match, try to get the commit hash and look for a tag
-    if(NOT FFMPEG_RELEASE_TAG)
-        execute_process(
-            COMMAND git -C "${CMAKE_SOURCE_DIR}/third-party/build-deps" rev-parse HEAD
-            OUTPUT_VARIABLE BUILD_DEPS_COMMIT
-            OUTPUT_STRIP_TRAILING_WHITESPACE
-            ERROR_QUIET
-        )
-
-        # Try to find a tag that points to this commit
-        execute_process(
-            COMMAND git -C "${CMAKE_SOURCE_DIR}/third-party/build-deps" tag --points-at ${BUILD_DEPS_COMMIT}
-            OUTPUT_VARIABLE FFMPEG_RELEASE_TAG
-            OUTPUT_STRIP_TRAILING_WHITESPACE
-            ERROR_QUIET
-        )
-    endif()
-
-    # Set GitHub release URL
+    # Use the release pinned alongside the build-deps-owned codec headers.
     set(FFMPEG_GITHUB_REPO "LizardByte/build-deps")
-    if(FFMPEG_RELEASE_TAG)
-        set(FFMPEG_RELEASE_URL "https://github.com/${FFMPEG_GITHUB_REPO}/releases/download/${FFMPEG_RELEASE_TAG}")
-        set(FFMPEG_VERSION_DIR "${FFMPEG_DOWNLOAD_DIR}/ffmpeg-${FFMPEG_RELEASE_TAG}")
-        message(STATUS "Using FFmpeg from build-deps tag: ${FFMPEG_RELEASE_TAG}")
-    else()
-        set(FFMPEG_RELEASE_URL "https://github.com/${FFMPEG_GITHUB_REPO}/releases/latest/download")
-        set(FFMPEG_VERSION_DIR "${FFMPEG_DOWNLOAD_DIR}/ffmpeg-latest")
-        message(STATUS "Using FFmpeg from latest build-deps release")
-    endif()
+    set(FFMPEG_RELEASE_URL "https://github.com/${FFMPEG_GITHUB_REPO}/releases/download/${BUILD_DEPS_TAG}")
+    set(FFMPEG_VERSION_DIR "${FFMPEG_DOWNLOAD_DIR}/ffmpeg-${BUILD_DEPS_TAG}")
+    message(STATUS "Using FFmpeg from build-deps tag: ${BUILD_DEPS_TAG}")
 
-    # Set extraction directory and prepared binaries path
-    set(FFMPEG_EXTRACT_DIR "${FFMPEG_VERSION_DIR}")
-    set(FFMPEG_PREPARED_BINARIES "${FFMPEG_EXTRACT_DIR}/ffmpeg")
-
-    # Set the archive filename based on architecture
+    # Set the archive filename based on architecture.
+    # Sunshine only encodes, so it links the encoder-only package by default.
     if(NOT DEFINED FFMPEG_RELEASE_ASSET_NAME)
-        set(FFMPEG_ARCHIVE_NAME "${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}-ffmpeg.tar.gz")
+        set(FFMPEG_ARCHIVE_NAME "${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}-ffmpeg-encode.tar.gz")
     else()
         set(FFMPEG_ARCHIVE_NAME "${FFMPEG_RELEASE_ASSET_NAME}")
     endif()
-    set(FFMPEG_ARCHIVE_PATH "${FFMPEG_VERSION_DIR}/${FFMPEG_ARCHIVE_NAME}")
-    set(FFMPEG_DOWNLOAD_URL "${FFMPEG_RELEASE_URL}/${FFMPEG_ARCHIVE_NAME}")
 
-    # Check if already downloaded and extracted
-    if(NOT EXISTS "${FFMPEG_PREPARED_BINARIES}/lib/libavcodec.a")
-        # Check if we need to download the archive
-        if(NOT EXISTS "${FFMPEG_ARCHIVE_PATH}")
-            message(STATUS "Downloading FFmpeg binaries from ${FFMPEG_DOWNLOAD_URL}")
+    # Extract each asset into its own directory, so switching assets in one build tree
+    # never reuses libraries from a different package.
+    string(REGEX REPLACE "\\.tar\\.gz$" "" FFMPEG_ARCHIVE_STEM "${FFMPEG_ARCHIVE_NAME}")
+    set(FFMPEG_EXTRACT_DIR "${FFMPEG_VERSION_DIR}/${FFMPEG_ARCHIVE_STEM}")
+    set(FFMPEG_PREPARED_BINARIES "${FFMPEG_EXTRACT_DIR}/ffmpeg")
 
-            # Download the archive
+    # Download and extract one build-deps archive unless CHECK_FILE already exists.
+    function(sunshine_fetch_ffmpeg_archive archive_name extract_dir check_file)
+        set(archive_path "${FFMPEG_VERSION_DIR}/${archive_name}")
+        set(download_url "${FFMPEG_RELEASE_URL}/${archive_name}")
+        if(EXISTS "${check_file}")
+            message(STATUS "Using existing ${archive_name} at ${extract_dir}")
+            return()
+        endif()
+
+        if(NOT EXISTS "${archive_path}")
+            message(STATUS "Downloading FFmpeg binaries from ${download_url}")
             file(DOWNLOAD
-                "${FFMPEG_DOWNLOAD_URL}"
-                "${FFMPEG_ARCHIVE_PATH}"
+                "${download_url}"
+                "${archive_path}"
                 SHOW_PROGRESS
-                STATUS FFMPEG_DOWNLOAD_STATUS
+                STATUS download_status
                 TIMEOUT 300
             )
-
-            # Check download status
-            list(GET FFMPEG_DOWNLOAD_STATUS 0 FFMPEG_DOWNLOAD_STATUS_CODE)
-            list(GET FFMPEG_DOWNLOAD_STATUS 1 FFMPEG_DOWNLOAD_STATUS_MESSAGE)
-
-            if(NOT FFMPEG_DOWNLOAD_STATUS_CODE EQUAL 0)
-                message(FATAL_ERROR "Failed to download FFmpeg binaries: ${FFMPEG_DOWNLOAD_STATUS_MESSAGE}")
+            list(GET download_status 0 download_status_code)
+            list(GET download_status 1 download_status_message)
+            if(NOT download_status_code EQUAL 0)
+                file(REMOVE "${archive_path}")
+                message(FATAL_ERROR "Failed to download ${archive_name}: ${download_status_message}")
             endif()
         else()
-            message(STATUS "Using cached FFmpeg archive at ${FFMPEG_ARCHIVE_PATH}")
+            message(STATUS "Using cached FFmpeg archive at ${archive_path}")
         endif()
 
-        # Extract the archive
-        message(STATUS "Extracting FFmpeg binaries to ${FFMPEG_EXTRACT_DIR}")
+        message(STATUS "Extracting ${archive_name} to ${extract_dir}")
         file(ARCHIVE_EXTRACT  # cmake-lint: disable=E1126
-            INPUT "${FFMPEG_ARCHIVE_PATH}"
-            DESTINATION "${FFMPEG_EXTRACT_DIR}"
+            INPUT "${archive_path}"
+            DESTINATION "${extract_dir}"
         )
-
-        # Verify extraction
-        if(NOT EXISTS "${FFMPEG_PREPARED_BINARIES}/lib/libavcodec.a")
-            message(FATAL_ERROR "FFmpeg extraction failed or unexpected directory structure")
+        if(NOT EXISTS "${check_file}")
+            message(FATAL_ERROR "FFmpeg extraction failed or unexpected directory structure in ${archive_name}")
         endif()
+    endfunction()
 
-        message(STATUS "FFmpeg binaries successfully downloaded and extracted")
-    else()
-        message(STATUS "Using existing FFmpeg binaries at ${FFMPEG_PREPARED_BINARIES}")
+    sunshine_fetch_ffmpeg_archive("${FFMPEG_ARCHIVE_NAME}" "${FFMPEG_EXTRACT_DIR}"
+            "${FFMPEG_PREPARED_BINARIES}/lib/libavcodec.a")
+
+    if(BUILD_TESTS AND NOT SUNSHINE_TEST_FFMPEG_EXECUTABLE)
+        # The tests decode Sunshine's legacy codec output with ffmpeg from the same release.
+        # Keep it apart from the linked package so it never reaches the install payload.
+        string(REGEX REPLACE "-ffmpeg(-[a-z]+)?\\.tar\\.gz$" "-ffmpeg-tools.tar.gz"
+                FFMPEG_TOOLS_ARCHIVE_NAME "${FFMPEG_ARCHIVE_NAME}")
+        string(REGEX REPLACE "\\.tar\\.gz$" "" FFMPEG_TOOLS_ARCHIVE_STEM "${FFMPEG_TOOLS_ARCHIVE_NAME}")
+        set(FFMPEG_TOOLS_EXTRACT_DIR "${FFMPEG_VERSION_DIR}/${FFMPEG_TOOLS_ARCHIVE_STEM}")
+        set(FFMPEG_TOOLS_EXECUTABLE "${FFMPEG_TOOLS_EXTRACT_DIR}/ffmpeg/bin/ffmpeg${CMAKE_EXECUTABLE_SUFFIX}")
+        sunshine_fetch_ffmpeg_archive("${FFMPEG_TOOLS_ARCHIVE_NAME}" "${FFMPEG_TOOLS_EXTRACT_DIR}"
+                "${FFMPEG_TOOLS_EXECUTABLE}")
     endif()
 
     # Set FFmpeg libraries
@@ -294,9 +266,6 @@ if(UNIX AND NOT APPLE)
         file(COPY "${FFMPEG_PREPARED_BINARIES}/include/" DESTINATION "${FFMPEG_INCLUDE_DIRS}" PATTERN "va" EXCLUDE)
     endif()
     set(_sunshine_bundled_include "${FFMPEG_PREPARED_BINARIES}/include")
-    if(NV_CODEC_HEADERS_13_1_INCLUDE_DIR STREQUAL _sunshine_bundled_include)
-        set(NV_CODEC_HEADERS_13_1_INCLUDE_DIR "${FFMPEG_INCLUDE_DIRS}")
-    endif()
     foreach(dependency FFMPEG OPUS)
         if(TARGET PkgConfig::SUNSHINE_BUNDLED_${dependency})
             get_target_property(_sunshine_include_dirs

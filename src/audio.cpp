@@ -4,6 +4,7 @@
  */
 // standard includes
 #include <array>
+#include <format>
 #include <thread>
 
 // lib includes
@@ -108,7 +109,7 @@ namespace audio {
    * @param channel_data Stream session carried with each encoded packet.
    */
   void encodeThread(sample_queue_t samples, config_t config, stream::session_t *channel_data) {
-    auto packets = mail::man->queue<packet_t>(mail::audio_packets);
+    auto packets = mail::man->queue<packet_t>(mail::audio_packets, max_queued_packets);
     auto stream = stream_configs[map_stream(config.channels, config.flags[config_t::HIGH_QUALITY])];
     if (config.flags[config_t::CUSTOM_SURROUND_PARAMS]) {
       apply_surround_params(stream, config.customStreamParams);
@@ -136,6 +137,8 @@ namespace audio {
                     << stream.bitrate / 1000 << " kbps (total), LOWDELAY"sv;
 
     auto frame_size = config.packetDuration * stream.sampleRate / 1000;
+    std::chrono::steady_clock::time_point last_drop_report {};
+    double pending_dropped_ms = 0;
     while (auto sample = samples->pop()) {
       buffer_t packet {1400};
 
@@ -149,6 +152,10 @@ namespace audio {
 
       packet.fake_resize(bytes);
       packets->raise(channel_data, std::move(packet));
+
+      if (auto report = lost_audio_report(packets->take_dropped() * config.packetDuration, "the sender fell behind and its queue filled"sv, std::chrono::steady_clock::now(), last_drop_report, pending_dropped_ms)) {
+        BOOST_LOG(warning) << *report;
+      }
     }
   }
 
@@ -234,7 +241,7 @@ namespace audio {
     // Capture takes place on this thread
     platf::adjust_thread_priority(platf::thread_priority_e::critical);
 
-    auto samples = std::make_shared<sample_queue_t::element_type>(30);
+    auto samples = std::make_shared<sample_queue_t::element_type>(max_queued_packets);
     std::jthread thread {encodeThread, samples, config, channel_data};
 
     auto fg = util::fail_guard([&samples, &thread, &shutdown_event]() {
@@ -245,6 +252,8 @@ namespace audio {
     });
 
     int samples_per_frame = frame_size * stream.channelCount;
+    std::chrono::steady_clock::time_point last_drop_report {};
+    double pending_dropped_ms = 0;
 
     while (!shutdown_event->peek()) {
       std::vector<float> sample_buffer;
@@ -271,7 +280,22 @@ namespace audio {
       }
 
       samples->raise(std::move(sample_buffer));
+
+      if (auto report = lost_audio_report(samples->take_dropped() * config.packetDuration, "the encoder fell behind and its queue filled"sv, std::chrono::steady_clock::now(), last_drop_report, pending_dropped_ms)) {
+        BOOST_LOG(warning) << *report;
+      }
     }
+  }
+
+  std::optional<std::string> lost_audio_report(double lost_ms, std::string_view cause, std::chrono::steady_clock::time_point now, std::chrono::steady_clock::time_point &last_report, double &pending_ms, std::chrono::steady_clock::duration interval) {
+    pending_ms += lost_ms;
+    if (pending_ms <= 0 || now - last_report < interval) {
+      return std::nullopt;
+    }
+    auto report = std::format("Lost {:.0f} ms of audio: {}", pending_ms, cause);
+    last_report = now;
+    pending_ms = 0;
+    return report;
   }
 
   audio_ctx_ref_t get_audio_ctx_ref() {

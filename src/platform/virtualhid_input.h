@@ -149,6 +149,21 @@ namespace platf::virtualhid {
   );
 
   /**
+   * @brief Choose a manual, model, family or capability-based libvirtualhid profile.
+   * @param metadata Controller family, optional model and capabilities reported by the client.
+   * @param configured_gamepad Configured profile name or "auto".
+   * @param motion_as_ds4 Whether unknown motion-capable controllers should use a PlayStation profile.
+   * @param touchpad_as_ds4 Whether unknown touchpad-capable controllers should use a PlayStation profile.
+   * @return Configured profile name used for allocation.
+   */
+  std::string_view select_gamepad_profile(
+    const gamepad_arrival_t &metadata,
+    std::string_view configured_gamepad,
+    bool motion_as_ds4,
+    bool touchpad_as_ds4
+  );
+
+  /**
    * @brief Decide whether ViGEmBus should be tried for a gamepad allocation.
    *
    * When Virtual HID Driver is unavailable or deliberately bypassed, ViGEmBus
@@ -355,5 +370,21 @@ namespace platf::virtualhid {
    * @return True when controller touchpad or motion input should be advertised.
    */
   bool configured_gamepad_supports_controller_extensions();
+
+  /**
+   * @brief Determine the logind seat targeted by this Sunshine instance.
+   *
+   * @return Value of `XDG_SEAT`, or an empty string when it is unset.
+   */
+  std::string target_seat();
+
+  /**
+   * @brief Append a seat suffix to a virtual device name for multi-seat udev rules.
+   *
+   * @param base_name Device name advertised by the libvirtualhid profile.
+   * @param seat Target logind seat.
+   * @return `base_name` unchanged for an empty seat or `seat0`, otherwise `"<base_name> (<seat>)"`.
+   */
+  std::string device_name_for_seat(std::string_view base_name, std::string_view seat);
 
 }  // namespace platf::virtualhid

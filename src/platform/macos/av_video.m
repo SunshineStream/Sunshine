@@ -5,7 +5,9 @@
 // local includes
 #import "av_video.h"
 
-@implementation AVVideo
+@implementation AVVideo {
+  AVCaptureScreenInput *_screenInput;  ///< Session-owned screen input, kept to toggle the cursor while capturing.
+}
 
 - (id)initWithDisplay:(CGDirectDisplayID)displayID frameRate:(int)frameRate {
   self = [super init];
@@ -33,11 +35,16 @@
 
   if ([self.session canAddInput:screenInput]) {
     [self.session addInput:screenInput];
+    // The session retains its inputs, so the borrowed pointer stays valid for the lifetime
+    // of the capture and can be used to toggle the cursor without restarting the session.
+    _screenInput = screenInput;
   } else {
     [screenInput release];
+    [self release];
     return nil;
   }
 
+  [screenInput release];
   [self.session startRunning];
 
   return self;
@@ -48,12 +55,22 @@
   [self.captureCallbacks release];
   [self.captureSignals release];
   [self.session stopRunning];
+  [self.session release];
   [super dealloc];
 }
 
 - (void)setFrameWidth:(int)frameWidth frameHeight:(int)frameHeight {
   self.frameWidth = frameWidth;
   self.frameHeight = frameHeight;
+}
+
+- (void)setCapturesCursor:(BOOL)visible {
+  // Serialize with capture:, which restarts the session under the same lock while adding outputs.
+  @synchronized(self) {
+    if (_screenInput.capturesCursor != visible) {
+      _screenInput.capturesCursor = visible;
+    }
+  }
 }
 
 - (dispatch_semaphore_t)capture:(FrameCallbackBlock)frameCallback {
@@ -91,6 +108,20 @@
 
     return signal;
   }
+}
+
+- (BOOL)capture:(FrameCallbackBlock)frameCallback cursorVisibility:(BOOL (^)(void))cursorVisibility {
+  [self setCapturesCursor:cursorVisibility()];
+  dispatch_semaphore_t signal = [self capture:frameCallback];
+  if (!signal) {
+    return NO;
+  }
+
+  // Poll even when a static screen produces no frames.
+  while (dispatch_semaphore_wait(signal, dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC)) != 0) {
+    [self setCapturesCursor:cursorVisibility()];
+  }
+  return YES;
 }
 
 - (void)captureOutput:(AVCaptureOutput *)captureOutput

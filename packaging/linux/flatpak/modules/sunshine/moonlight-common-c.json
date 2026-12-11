@@ -1,0 +1,14 @@
+[
+  {
+    "type": "git",
+    "x-renovate": {
+      "datasource": "git-refs",
+      "depName": "moonlight-stream/moonlight-common-c",
+      "versioning": "exact",
+      "ref": "master"
+    },
+    "url": "https://github.com/Wouze/moonlight-common-c.git",
+    "commit": "33db95460c902eaaf31e3b37832521b99d14edec",
+    "dest": "flatpak-cpm/moonlight-common-c"
+  }
+]

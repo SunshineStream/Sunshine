@@ -17,6 +17,7 @@
   #include <cstdint>
   #include <cstdlib>
   #include <deque>
+  #include <fstream>
   #include <latch>
   #include <map>
   #include <memory>
@@ -31,6 +32,7 @@
   #include <glad/gl.h>
   #ifdef SUNSHINE_BUILD_CUDA
     #include <ffnvcodec/dynlink_loader.h>
+    #include <NvFBC.h>
 
 extern "C" {
     #include <libavutil/frame.h>
@@ -42,6 +44,7 @@ extern "C" {
   #include "src/platform/linux/cuda.h"
   #include "src/utility.h"
   #ifdef SUNSHINE_BUILD_CUDA
+    #include "src/platform/common.h"
     #include "src/platform/linux/cuda_gl_textures.h"
     #include "src/platform/linux/graphics.h"
   #endif
@@ -2185,6 +2188,91 @@ TEST_F(CudaGlDriverTest, PlaneTextureRegistration) {
   EXPECT_EQ(cuda::register_plane_texture(api().cuda, &resource, 8), -1);
 }
 
+namespace {
+  /**
+   * @brief CUDA error lookup behavior and the text that is safe to log.
+   */
+  struct cuda_error_lookup_case_t {
+    tcuGetErrorName *lookup;  ///< Error name or description lookup with the shared CUDA signature.
+    const char *expected;  ///< Text to log, or nullptr when the appropriate fallback is required.
+  };
+}  // namespace
+
+TEST(CudaErrorLoggingTest, HandlesLookupFailuresAndNullTextIndependently) {
+  const std::array cases {
+    cuda_error_lookup_case_t {[](CUresult, const char **text) {
+                                *text = "resolved";
+                                return CUDA_SUCCESS;
+                              },
+                              "resolved"},
+    cuda_error_lookup_case_t {[](CUresult, const char **) {
+                                return cu_failed;
+                              },
+                              nullptr},
+    cuda_error_lookup_case_t {[](CUresult, const char **text) {
+                                *text = reinterpret_cast<const char *>(std::uintptr_t {1});
+                                return cu_failed;
+                              },
+                              nullptr},
+    cuda_error_lookup_case_t {[](CUresult, const char **text) {
+                                *text = nullptr;
+                                return CUDA_SUCCESS;
+                              },
+                              nullptr},
+  };
+
+  for (std::size_t name_case = 0; name_case < cases.size(); ++name_case) {
+    for (std::size_t description_case = 0; description_case < cases.size(); ++description_case) {
+      SCOPED_TRACE(testing::Message() << "name=" << name_case << ", description=" << description_case);
+      api() = fake_api_t {};
+      auto functions = fake_cuda_functions();
+      functions.cuGetErrorName = cases[name_case].lookup;
+      functions.cuGetErrorString = cases[description_case].lookup;
+      functions.cuGraphicsGLRegisterImage = [](CUgraphicsResource *, GLuint, GLenum, unsigned int) {
+        return static_cast<CUresult>(100);  // CUDA_ERROR_NO_DEVICE is not named in nv-codec-headers.
+      };
+      CUgraphicsResource resource = nullptr;
+      logging::log_flush();
+      std::ifstream log_file {"test_sunshine.log", std::ios::ate};
+      ASSERT_TRUE(log_file);
+      const auto log_position = log_file.tellg();
+
+      EXPECT_EQ(cuda::register_plane_texture(functions, &resource, 7), -1);
+
+      logging::log_flush();
+      log_file.seekg(log_position);
+      std::string line;
+      ASSERT_TRUE(static_cast<bool>(std::getline(log_file, line)));
+      const std::string expected = std::string {"Couldn't register plane texture: "} +
+                                   (cases[name_case].expected ? cases[name_case].expected : "Unknown CUDA error") +
+                                   " (100): " +
+                                   (cases[description_case].expected ? cases[description_case].expected : "No error description available");
+      EXPECT_NE(line.find(expected), std::string::npos) << line;
+    }
+  }
+}
+
+TEST(CudaErrorLoggingTest, SuccessfulCallsDoNotLookUpOrLogErrors) {
+  api() = fake_api_t {};
+  auto functions = fake_cuda_functions();
+  functions.cuGetErrorName = functions.cuGetErrorString = [](CUresult, const char **) {
+    ADD_FAILURE() << "Successful CUDA calls must not look up errors";
+    return cu_failed;
+  };
+  CUgraphicsResource resource = nullptr;
+  logging::log_flush();
+  std::ifstream log_file {"test_sunshine.log", std::ios::ate};
+  ASSERT_TRUE(log_file);
+  const auto log_position = log_file.tellg();
+
+  EXPECT_EQ(cuda::register_plane_texture(functions, &resource, 7), 0);
+
+  logging::log_flush();
+  log_file.seekg(log_position);
+  EXPECT_EQ(log_file.peek(), std::ifstream::traits_type::eof());
+  EXPECT_EQ(resource, &api().resources[0]);
+}
+
 TEST_F(CudaGlDriverTest, GlCommandsWaitDeletesItsFence) {
   EXPECT_EQ(cuda::wait_for_gl_commands(), 0);
 
@@ -2396,6 +2484,92 @@ TEST(CudaInitTest, CallersStartingTogetherLoadTheTableOnce) {
   EXPECT_EQ(results, (std::array<int, callers> {}));
   EXPECT_EQ(init_driver().table_loads.load(), 1);
   EXPECT_EQ(init_driver().cu_inits.load(), callers);
+}
+
+namespace {
+  /**
+   * @brief Fake NvFBC driver that records capture session parameters and grab attempts.
+   */
+  struct fake_nvfbc_driver_t {
+    NVFBC_BOOL direct_capture = NVFBC_FALSE;  ///< `bDirectCapture` value returned by grabs.
+    std::vector<NVFBC_CREATE_CAPTURE_SESSION_PARAMS> sessions;  ///< Parameters passed to `nvFBCCreateCaptureSession`.
+    std::size_t grab_calls = 0;  ///< Number of `nvFBCToCudaGrabFrame` invocations.
+
+    /**
+     * @brief Pointer to the driver instance active during a test call.
+     *
+     * @return Reference to the active driver pointer.
+     */
+    static fake_nvfbc_driver_t *&active_driver() {
+      static fake_nvfbc_driver_t *driver = nullptr;
+      return driver;
+    }
+
+    /**
+     * @brief Build an NvFBC function table backed by the active fake driver.
+     *
+     * @return Populated fake NvFBC function table.
+     */
+    static NVFBC_API_FUNCTION_LIST function_table() {
+      NVFBC_API_FUNCTION_LIST table {.dwVersion = NVFBC_VERSION};
+      table.nvFBCGetLastErrorStr = [](const NVFBC_SESSION_HANDLE) -> const char * {
+        return "fake nvfbc error";
+      };
+      table.nvFBCCreateCaptureSession = [](const NVFBC_SESSION_HANDLE, NVFBC_CREATE_CAPTURE_SESSION_PARAMS *params) {
+        if (auto *driver = active_driver(); driver && params) {
+          driver->sessions.push_back(*params);
+        }
+        return NVFBC_SUCCESS;
+      };
+      table.nvFBCDestroyCaptureSession = [](const NVFBC_SESSION_HANDLE, NVFBC_DESTROY_CAPTURE_SESSION_PARAMS *) {
+        return NVFBC_SUCCESS;
+      };
+      table.nvFBCToCudaSetUp = [](const NVFBC_SESSION_HANDLE, NVFBC_TOCUDA_SETUP_PARAMS *) {
+        return NVFBC_SUCCESS;
+      };
+      table.nvFBCToCudaGrabFrame = [](const NVFBC_SESSION_HANDLE, NVFBC_TOCUDA_GRAB_FRAME_PARAMS *params) {
+        if (auto *driver = active_driver()) {
+          ++driver->grab_calls;
+          if (params) {
+            if (params->pFrameGrabInfo) {
+              params->pFrameGrabInfo->bDirectCapture = driver->direct_capture;
+            }
+            if (params->pCUDADeviceBuffer) {
+              *static_cast<CUdeviceptr *>(params->pCUDADeviceBuffer) = 0;
+            }
+          }
+        }
+        return NVFBC_SUCCESS;
+      };
+      return table;
+    }
+
+    /**
+     * @brief Run `display_t::reinit()` against this fake driver.
+     *
+     * @param cursor Whether to composite the mouse cursor into captured frames.
+     * @return Capture status returned by `display_t::reinit()`.
+     */
+    platf::capture_e reinit(bool cursor) {
+      active_driver() = this;
+      auto clear_driver = util::fail_guard([] {
+        active_driver() = nullptr;
+      });
+      return cuda::test::reinit_nvfbc_display(function_table(), cursor);
+    }
+  };
+}  // namespace
+
+TEST(NvFbcCaptureSessionTest, KeepsDirectCaptureEnabledWhenStartingOnDesktop) {
+  fake_nvfbc_driver_t driver;
+  driver.direct_capture = NVFBC_FALSE;
+
+  ASSERT_EQ(driver.reinit(false), platf::capture_e::ok);
+  ASSERT_EQ(driver.sessions.size(), 1U);
+  EXPECT_EQ(driver.sessions.front().bAllowDirectCapture, NVFBC_TRUE);
+  EXPECT_EQ(driver.sessions.front().bPushModel, NVFBC_TRUE);
+  EXPECT_EQ(driver.sessions.front().bWithCursor, NVFBC_FALSE);
+  EXPECT_EQ(driver.grab_calls, 0U);
 }
   #endif  // SUNSHINE_BUILD_CUDA
 

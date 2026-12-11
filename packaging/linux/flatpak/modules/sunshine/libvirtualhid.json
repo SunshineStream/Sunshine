@@ -1,0 +1,15 @@
+[
+  {
+    "type": "git",
+    "x-renovate": {
+      "datasource": "git-refs",
+      "depName": "LizardByte/libvirtualhid",
+      "versioning": "exact",
+      "ref": "master"
+    },
+    "url": "https://github.com/LizardByte/libvirtualhid.git",
+    "commit": "bef56cead609cb5d181c85cf20f4f521f70061f2",
+    "dest": "flatpak-cpm/libvirtualhid",
+    "disable-submodules": true
+  }
+]

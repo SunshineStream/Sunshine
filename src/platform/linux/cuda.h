@@ -22,6 +22,9 @@
 
   // lib includes
   #include <ffnvcodec/dynlink_cuda.h>
+  #if defined(SUNSHINE_TESTS) && !defined(__CUDACC__)
+    #include <NvFBC.h>
+  #endif
   #ifdef SUNSHINE_BUILD_VULKAN
     #include <vulkan/vulkan.h>
   #endif
@@ -53,6 +56,7 @@ namespace cuda::nvfbc {
 #if defined(SUNSHINE_BUILD_CUDA)
 namespace platf {
   struct avcodec_encode_device_t;
+  enum class capture_e : int;
   struct img_t;
 }  // namespace platf
 
@@ -701,6 +705,16 @@ namespace cuda {
      * @return The converted planes, or `std::nullopt` when the input is invalid or a CUDA call fails.
      */
     std::optional<nv12_planes_t> convert_to_nv12(const std::vector<std::uint8_t> &bgra, int width, int height, const video::sunshine_colorspace_t &colorspace);
+    #if !defined(__CUDACC__)
+    /**
+     * @brief Run NvFBC display session reinitialization against an injected function table.
+     *
+     * @param funcs NvFBC API function table to use for the call.
+     * @param cursor Whether to composite the mouse cursor into captured frames.
+     * @return Capture status returned by `display_t::reinit()`.
+     */
+    platf::capture_e reinit_nvfbc_display(const NVFBC_API_FUNCTION_LIST &funcs, bool cursor);
+    #endif
   }  // namespace test
   #endif
 }  // namespace cuda

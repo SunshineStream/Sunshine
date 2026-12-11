@@ -135,13 +135,11 @@ if(NOT BOOST_USE_STATIC)
     set(CPACK_DEBIAN_PACKAGE_DEPENDS "\
                 ${CPACK_DEBIAN_PACKAGE_DEPENDS}, \
                 libboost-filesystem${Boost_VERSION}, \
-                libboost-locale${Boost_VERSION}, \
                 libboost-log${Boost_VERSION}, \
                 libboost-program-options${Boost_VERSION}")
     set(CPACK_RPM_PACKAGE_REQUIRES "\
                 ${CPACK_RPM_PACKAGE_REQUIRES}, \
                 boost-filesystem >= ${Boost_VERSION}, \
-                boost-locale >= ${Boost_VERSION}, \
                 boost-log >= ${Boost_VERSION}, \
                 boost-program-options >= ${Boost_VERSION}")
     list(APPEND CPACK_FREEBSD_PACKAGE_DEPS
