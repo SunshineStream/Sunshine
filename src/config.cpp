@@ -776,6 +776,7 @@ namespace config {
 
     {},  // capture
     false,  // fp16_sdr_gamma_encoded
+    false,  // kms_vblank_capture
     {},  // encoder
     {},  // adapter_name
     {},  // output_name
@@ -1769,6 +1770,7 @@ namespace config {
 
     string_f(vars, "capture", video.capture);
     bool_f(vars, "fp16_sdr_gamma_encoded", video.fp16_sdr_gamma_encoded);
+    bool_f(vars, "kms_vblank_capture", video.kms_vblank_capture);
     string_f(vars, "encoder", video.encoder);
     string_f(vars, "adapter_name", video.adapter_name);
     string_f(vars, "output_name", video.output_name);
