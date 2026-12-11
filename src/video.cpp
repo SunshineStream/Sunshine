@@ -1727,7 +1727,7 @@ namespace video {
 
     // If we had a name previously, let's try to find it in the new list
     if (!previous_display_name.empty()) {
-      if (const auto index {index_of(previous_display_name)}) {
+      if (const auto index {index_of(previous_display_name)}; index.has_value()) {
         return *index;
       }
 
