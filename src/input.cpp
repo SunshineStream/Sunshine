@@ -32,6 +32,10 @@ extern "C" {
 #include "config.h"
 #include "globals.h"
 #include "input.h"
+#include "mouse_button.h"
+#ifdef _WIN32
+  #include "src/platform/windows/text_context.h"
+#endif
 #include "logging.h"
 #include "platform/common.h"
 #include "platform/virtualhid_input.h"
@@ -328,7 +332,13 @@ namespace input {
     safe::mail_raw_t::event_t<input::touch_port_t> touch_port_event;  ///< Touch port event.
     platf::feedback_queue_t feedback_queue;  ///< Queue used to deliver controller feedback to the platform backend.
 
-    std::list<std::vector<uint8_t>> input_queue;  ///< Validated input packets waiting for processing.
+    /** @brief Validated input and the connection that supplied it. */
+    struct queued_packet_t {
+      std::vector<uint8_t> data;  ///< Original input payload.
+      std::uint64_t focus_session;  ///< Connection that negotiated focus, or zero for ordinary input.
+    };
+
+    std::list<queued_packet_t> input_queue;  ///< Validated input packets waiting for processing.
     std::mutex input_queue_lock;  ///< Input queue lock.
     bool input_task_scheduled {};  ///< Whether one worker task owns packet dispatch for this stream; guarded by input_queue_lock.
 
@@ -956,13 +966,43 @@ namespace input {
     platf::abs_mouse(platf_input, platform_touch_port(touch_port), x_out + touch_port.offset_x, y_out + touch_port.offset_y);
   }
 
+#ifdef _WIN32
+  /**
+   * @brief Capture-local pixels are measured from the signed global display origin.
+   *
+   * @param port Current capture geometry.
+   * @return Desktop rectangle of the captured display.
+   */
+  text_context::rect_t capture_bounds(const input::touch_port_t &port) {
+    return {port.capture_left, port.capture_top, port.capture_left + port.capture_width, port.capture_top + port.capture_height};
+  }
+
+  /**
+   * @brief Read the Windows cursor only for a negotiated connection.
+   *
+   * @param input Stream input context.
+   * @param sid Negotiated connection.
+   * @param action Mouse transition to record.
+   */
+  void record_mouse(std::shared_ptr<input_t> &input, std::uint64_t sid, text_context::action_e action) {
+    if (action == text_context::action_e::cancel) {
+      text_context::windows::pointer(sid, text_context::mouse_pointer, action, 0, 0, {});
+      return;
+    }
+    refresh_touch_port(input);
+    const auto cursor = platf::get_mouse_loc(platf_input);
+    text_context::windows::pointer(sid, text_context::mouse_pointer, cursor ? action : text_context::action_e::cancel, cursor ? static_cast<int>(cursor->x) : 0, cursor ? static_cast<int>(cursor->y) : 0, capture_bounds(input->touch_port));
+  }
+#endif
+
   /**
    * @brief Called to pass a mouse button message to the platform backend.
    *
    * @param input The input context pointer.
    * @param packet The mouse button packet.
+   * @param sid Negotiated focus connection, or zero for ordinary input.
    */
-  void passthrough(std::shared_ptr<input_t> &input, PNV_MOUSE_BUTTON_PACKET packet) {
+  void passthrough(std::shared_ptr<input_t> &input, PNV_MOUSE_BUTTON_PACKET packet, [[maybe_unused]] std::uint64_t sid) {
     if (!config::input.mouse) {
       return;
     }
@@ -977,49 +1017,30 @@ namespace input {
 
       mouse_press[button] = !release;
     }
-    /**
-     * When Moonlight sends mouse input through absolute coordinates,
-     * it's possible that BUTTON_RIGHT is pressed down immediately after releasing BUTTON_LEFT.
-     * As a result, Sunshine will left-click on hyperlinks in the browser before right-clicking
-     *
-     * This can be solved by delaying BUTTON_LEFT, however, any delay on input is undesirable during gaming
-     * As a compromise, Sunshine will only put delays on BUTTON_LEFT when
-     * absolute mouse coordinates have been sent.
-     *
-     * Try to make sure BUTTON_RIGHT gets called before BUTTON_LEFT is released.
-     *
-     * input->mouse_left_button_timeout can only be nullptr
-     * when the last mouse coordinates were absolute
-     */
-    if (button == BUTTON_LEFT && release && !input->mouse_left_button_timeout) {
-      auto f = [input, release]() {
-        if (auto left_released = mouse_press[BUTTON_LEFT]; left_released) {
-          // Already released left button
-          return;
+    auto track = [input, sid]([[maybe_unused]] text_context::action_e action) mutable {
+#ifdef _WIN32
+      if (sid) {
+        record_mouse(input, sid, action);
+      }
+#endif
+    };
+    auto defer = [input](auto emit_release) {
+      auto release_left = [input, emit_release = std::move(emit_release)]() mutable {
+        if (!mouse_press[BUTTON_LEFT]) {
+          emit_release();
+          input->mouse_left_button_timeout = ENABLE_LEFT_BUTTON_DELAY;
         }
-        platf::button_mouse(platf_input, BUTTON_LEFT, release);
-
-        mouse_press[BUTTON_LEFT] = false;
-        input->mouse_left_button_timeout = nullptr;
       };
-
-      input->mouse_left_button_timeout = task_pool.pushDelayed(std::move(f), 10ms).task_id;
-
-      return;
-    }
-    if (
-      button == BUTTON_RIGHT && !release &&
-      input->mouse_left_button_timeout > DISABLE_LEFT_BUTTON_DELAY
-    ) {
-      platf::button_mouse(platf_input, BUTTON_RIGHT, false);
-      platf::button_mouse(platf_input, BUTTON_RIGHT, true);
-
+      input->mouse_left_button_timeout = task_pool.pushDelayed(std::move(release_left), 10ms).task_id;
+    };
+    const auto emit = [](int key, bool released) {
+      platf::button_mouse(platf_input, key, released);
+    };
+    const bool right_click = button == BUTTON_RIGHT && !release && input->mouse_left_button_timeout > DISABLE_LEFT_BUTTON_DELAY;
+    dispatch_mouse_button(button, release, !input->mouse_left_button_timeout, right_click, emit, defer, track);
+    if (right_click) {
       mouse_press[BUTTON_RIGHT] = false;
-
-      return;
     }
-
-    platf::button_mouse(platf_input, button, release);
   }
 
   /**
@@ -1536,12 +1557,48 @@ namespace input {
     return absolute_pointer_data_t {*touch_port, *coords, rotation, contact_area};
   }
 
+#ifdef _WIN32
+  /**
+   * @brief Route a native touch transition in physical screen coordinates.
+   * @param sid Connection that owns the contact.
+   * @param touch Normalized touch event sent to Windows.
+   * @param port Current capture geometry.
+   */
+  void record_touch(std::uint64_t sid, const platf::touch_input_t &touch, const touch_port_t &port) {
+    using enum text_context::action_e;
+    text_context::action_e action;
+    switch (touch.eventType) {
+      case LI_TOUCH_EVENT_DOWN:
+        action = down;
+        break;
+      case LI_TOUCH_EVENT_UP:
+        action = up;
+        break;
+      case LI_TOUCH_EVENT_MOVE:
+        action = move;
+        break;
+      case LI_TOUCH_EVENT_CANCEL:
+        action = cancel;
+        break;
+      case LI_TOUCH_EVENT_CANCEL_ALL:
+        action = cancel_touches;
+        break;
+      default:
+        return;
+    }
+    const auto x = port.capture_left + static_cast<int>(std::clamp(touch.x, 0.f, 1.f) * std::max(0, port.capture_width - 1));
+    const auto y = port.capture_top + static_cast<int>(std::clamp(touch.y, 0.f, 1.f) * std::max(0, port.capture_height - 1));
+    text_context::windows::pointer(sid, touch.pointerId, action, x, y, capture_bounds(port));
+  }
+#endif
+
   /**
    * @brief Called to pass a touch message to the platform backend.
    * @param input The input context pointer.
    * @param packet The touch packet.
+   * @param sid Negotiated focus connection, or zero for ordinary input.
    */
-  void passthrough(std::shared_ptr<input_t> &input, PSS_TOUCH_PACKET packet) {
+  void passthrough(std::shared_ptr<input_t> &input, PSS_TOUCH_PACKET packet, [[maybe_unused]] std::uint64_t sid) {
     const auto pointer_data = prepare_absolute_pointer_data(input, packet);
     if (!pointer_data) {
       return;
@@ -1558,7 +1615,18 @@ namespace input {
       pointer_data->contact_area.second,
     };
 
+#ifdef _WIN32
+    const bool track = sid && config::input.native_pen_touch;
+    if (track && touch.eventType == LI_TOUCH_EVENT_DOWN) {
+      record_touch(sid, touch, input->touch_port);
+    }
+#endif
     platf::touch_update(input->client_context.get(), pointer_data->touch_port, touch);
+#ifdef _WIN32
+    if (track && touch.eventType != LI_TOUCH_EVENT_DOWN) {
+      record_touch(sid, touch, input->touch_port);
+    }
+#endif
   }
 
   /**
@@ -2182,7 +2250,7 @@ namespace input {
    */
   bool passthrough_next_message(std::shared_ptr<input_t> &input) {
     // 'entry' backs the 'payload' pointer, so they must remain in scope together
-    std::vector<uint8_t> entry;
+    input_t::queued_packet_t entry;
     PNV_INPUT_HEADER payload;
 
     // Lock the input queue while batching, but release it before sending
@@ -2198,15 +2266,18 @@ namespace input {
       }
 
       // Pop off the first entry, which we will send
-      entry = input->input_queue.front();
-      payload = (PNV_INPUT_HEADER) entry.data();
+      entry = std::move(input->input_queue.front());
+      payload = (PNV_INPUT_HEADER) entry.data.data();
       input->input_queue.pop_front();
 
       // Try to batch with remaining items on the queue
       auto i = input->input_queue.begin();
-      while (i != input->input_queue.end()) {
-        auto batchable_entry = *i;
-        auto batchable_payload = (PNV_INPUT_HEADER) batchable_entry.data();
+      const auto magic = util::endian::little(payload->magic);
+      const bool mouse_drag = mouse_press[BUTTON_LEFT] && (magic == MOUSE_MOVE_ABS_MAGIC || magic == MOUSE_MOVE_REL_MAGIC_GEN5);
+      // Keep intermediate drag points, even when the pointer returns to its origin.
+      const bool preserve_motion = entry.focus_session && (magic == SS_TOUCH_MAGIC || mouse_drag);
+      while (!preserve_motion && i != input->input_queue.end() && entry.focus_session == i->focus_session) {
+        auto batchable_payload = (PNV_INPUT_HEADER) i->data.data();
 
         auto batch_result = batch(payload, batchable_payload);
         if (batch_result == batch_result_e::terminate_batch) {
@@ -2235,19 +2306,39 @@ namespace input {
     switch (util::endian::little(payload->magic)) {
       case MOUSE_MOVE_REL_MAGIC_GEN5:
         passthrough(input, (PNV_REL_MOUSE_MOVE_PACKET) payload);
+#ifdef _WIN32
+        if (entry.focus_session && mouse_press[BUTTON_LEFT]) {
+          record_mouse(input, entry.focus_session, text_context::action_e::move);
+        }
+#endif
         break;
       case MOUSE_MOVE_ABS_MAGIC:
         passthrough(input, (PNV_ABS_MOUSE_MOVE_PACKET) payload);
+#ifdef _WIN32
+        if (entry.focus_session && mouse_press[BUTTON_LEFT]) {
+          record_mouse(input, entry.focus_session, text_context::action_e::move);
+        }
+#endif
         break;
       case MOUSE_BUTTON_DOWN_EVENT_MAGIC_GEN5:
       case MOUSE_BUTTON_UP_EVENT_MAGIC_GEN5:
-        passthrough(input, (PNV_MOUSE_BUTTON_PACKET) payload);
+        passthrough(input, (PNV_MOUSE_BUTTON_PACKET) payload, entry.focus_session);
         break;
       case SCROLL_MAGIC_GEN5:
         passthrough(input, (PNV_SCROLL_PACKET) payload);
+#ifdef _WIN32
+        if (entry.focus_session) {
+          record_mouse(input, entry.focus_session, text_context::action_e::cancel);
+        }
+#endif
         break;
       case SS_HSCROLL_MAGIC:
         passthrough(input, (PSS_HSCROLL_PACKET) payload);
+#ifdef _WIN32
+        if (entry.focus_session) {
+          record_mouse(input, entry.focus_session, text_context::action_e::cancel);
+        }
+#endif
         break;
       case KEY_DOWN_EVENT_MAGIC:
       case KEY_UP_EVENT_MAGIC:
@@ -2260,7 +2351,7 @@ namespace input {
         passthrough(input, (PNV_MULTI_CONTROLLER_PACKET) payload);
         break;
       case SS_TOUCH_MAGIC:
-        passthrough(input, (PSS_TOUCH_PACKET) payload);
+        passthrough(input, (PSS_TOUCH_PACKET) payload, entry.focus_session);
         break;
       case SS_PEN_MAGIC:
         passthrough(input, (PSS_PEN_PACKET) payload);
@@ -2309,8 +2400,9 @@ namespace input {
    * @brief Called on the control stream thread to queue an input message.
    * @param input The input context pointer.
    * @param input_data The input message.
+   * @param focus_session Negotiated focus connection, or zero for ordinary input.
    */
-  void passthrough(std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&input_data) {
+  void passthrough(std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&input_data, std::uint64_t focus_session) {
     NV_INPUT_HEADER header {};
     if (!validate_input_packet(input_data, &header)) {
       if (input_data.size() >= sizeof(header)) {
@@ -2328,7 +2420,7 @@ namespace input {
     bool schedule_task = false;
     {
       std::lock_guard lock {input->input_queue_lock};
-      input->input_queue.push_back(std::move(input_data));
+      input->input_queue.emplace_back(std::move(input_data), focus_session);
       if (!input->input_task_scheduled) {
         input->input_task_scheduled = true;
         schedule_task = true;
