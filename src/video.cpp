@@ -1714,6 +1714,34 @@ namespace video {
     }
   }
 
+  int select_display_index(const std::vector<std::string> &display_names, const std::string_view previous_display_name, const std::string_view output_name) {
+    const auto index_of {[&display_names](const std::string_view name) -> std::optional<int> {
+      for (int x = 0; x < display_names.size(); ++x) {
+        if (display_names[x] == name) {
+          return x;
+        }
+      }
+
+      return std::nullopt;
+    }};
+
+    // If we had a name previously, let's try to find it in the new list
+    if (!previous_display_name.empty()) {
+      if (const auto index {index_of(previous_display_name)}) {
+        return *index;
+      }
+
+      BOOST_LOG(warning) << "Previous active display ["sv << previous_display_name << "] is no longer present"sv;
+#ifndef __APPLE__
+      // The old display was removed, so we'll start back at the first display again
+      return 0;
+#endif
+    }
+
+    // A macOS display that returned under a new id is found again through the configured output
+    return index_of(output_name).value_or(0);
+  }
+
   /**
    * @brief Update the list of display names before or during a stream.
    * @details This will attempt to keep `current_display_index` pointing at the same display.
@@ -1744,28 +1772,8 @@ namespace video {
       display_names.emplace_back(output_name);
     }
 
-    // We now have a new display name list, so reset the index back to 0
-    current_display_index = 0;
-
-    // If we had a name previously, let's try to find it in the new list
-    if (!current_display_name.empty()) {
-      for (int x = 0; x < display_names.size(); ++x) {
-        if (display_names[x] == current_display_name) {
-          current_display_index = x;
-          return;
-        }
-      }
-
-      // The old display was removed, so we'll start back at the first display again
-      BOOST_LOG(warning) << "Previous active display ["sv << current_display_name << "] is no longer present"sv;
-    } else {
-      for (int x = 0; x < display_names.size(); ++x) {
-        if (display_names[x] == output_name) {
-          current_display_index = x;
-          return;
-        }
-      }
-    }
+    // We now have a new display name list, so keep pointing at the same display where possible
+    current_display_index = select_display_index(display_names, current_display_name, output_name);
   }
 
   /**

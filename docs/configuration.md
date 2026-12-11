@@ -1058,11 +1058,11 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
             <br>
             **macOS:**
             <br>
-            During Sunshine startup, you should see the list of detected displays:
+            Set the log level to `debug` and restart Sunshine to see the detected displays:
             @code{}
-            Info: Detecting displays
-            Info: Detected display: Monitor-0 (id: 3, uuid: 37D8832A-2D66-02CA-B9F7-8F30A301B230) connected: true
-            Info: Detected display: Monitor-1 (id: 2, uuid: 5B0E6E59-4F2B-4A1A-9C64-1A9E6B9E0C11) connected: true
+            Debug: Detecting displays
+            Debug: Detected display: Monitor-0 (id: 3, uuid: 37D8832A-2D66-02CA-B9F7-8F30A301B230) connected: true
+            Debug: Detected display: Monitor-1 (id: 2, uuid: 5B0E6E59-4F2B-4A1A-9C64-1A9E6B9E0C11) connected: true
             @endcode
             You can use either the id value inside the parenthesis, e.g. `3`, or the uuid value.
             The id may change when a display (for example a virtual display) is disconnected and reconnected,

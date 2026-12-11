@@ -1047,6 +1047,16 @@ namespace display_device {
 
     SingleDisplayConfiguration config;
     config.m_device_id = video_config.output_name;
+#ifdef __APPLE__
+    // libdisplaydevice only knows its own device ids, so a display UUID is translated to the matching enumerated device
+    if (const auto display_id {platf::display_id_from_uuid(config.m_device_id)}) {
+      const auto devices {enumerate_devices()};
+      const auto device {std::ranges::find(devices, std::to_string(*display_id), &EnumeratedDevice::m_display_name)};
+      if (device != std::end(devices)) {
+        config.m_device_id = device->m_device_id;
+      }
+    }
+#endif
     config.m_device_prep = *device_prep;
 
     const auto hdr_state {parse_hdr_option(video_config, session)};
