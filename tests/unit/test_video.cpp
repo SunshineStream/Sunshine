@@ -75,6 +75,39 @@ TEST(VideoEncoderProbingTest, InactiveDevicesBlockProbingOnlyOnWindows) {
 #endif
 }
 
+TEST(VideoDisplaySelectionTest, KeepsThePreviousDisplayWhileItIsPresent) {
+  const std::vector<std::string> display_names {"1", "48", "3"};
+
+  EXPECT_EQ(video::select_display_index(display_names, "48", "48"), 1);
+  // A display chosen during the stream wins over the configured output.
+  EXPECT_EQ(video::select_display_index(display_names, "3", "48"), 2);
+}
+
+TEST(VideoDisplaySelectionTest, UsesTheConfiguredOutputWithoutAPreviousDisplay) {
+  const std::vector<std::string> display_names {"1", "49"};
+
+  EXPECT_EQ(video::select_display_index(display_names, "", "49"), 1);
+}
+
+TEST(VideoDisplaySelectionTest, FallsBackToTheFirstDisplayWhenNothingMatches) {
+  const std::vector<std::string> display_names {"1", "49"};
+
+  EXPECT_EQ(video::select_display_index(display_names, "", ""), 0);
+  EXPECT_EQ(video::select_display_index(display_names, "", "7"), 0);
+  EXPECT_EQ(video::select_display_index(display_names, "48", "7"), 0);
+}
+
+TEST(VideoDisplaySelectionTest, RenumberedDisplayIsFoundThroughTheConfiguredOutputOnlyOnMacos) {
+  // The display captured as 48 came back as 49, which is what the configured output now maps to.
+  const std::vector<std::string> display_names {"1", "49"};
+
+#ifdef __APPLE__
+  EXPECT_EQ(video::select_display_index(display_names, "48", "49"), 1);
+#else
+  EXPECT_EQ(video::select_display_index(display_names, "48", "49"), 0);
+#endif
+}
+
 TEST(VideoFormatMappingTest, MapsSupportedHardwareDevicesAndRejectsUnsupportedOnes) {
   using enum platf::mem_type_e;
   const std::array cases {

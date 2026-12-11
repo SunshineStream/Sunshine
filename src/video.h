@@ -103,6 +103,18 @@ namespace video {
   bool allow_encoder_probing(const std::vector<display_device::EnumeratedDevice> &devices);
 
   /**
+   * @brief Pick the display to capture from a freshly enumerated display list.
+   * @details The previously captured display is kept while it is still present. On macOS a display can come back
+   * under a new numeric id, so the configured output is looked up next. The first display is used otherwise.
+   *
+   * @param display_names Display names currently enumerated by the capture backend.
+   * @param previous_display_name Display captured before the refresh, or empty if there was none.
+   * @param output_name Configured output, already mapped to a capture backend display name.
+   * @return Index into `display_names` of the display to capture.
+   */
+  int select_display_index(const std::vector<std::string> &display_names, std::string_view previous_display_name, std::string_view output_name);
+
+  /**
    * @brief Map an FFmpeg hardware device type to Sunshine's memory type.
    *
    * @param type FFmpeg hardware device type reported by the encoder backend.
