@@ -37,6 +37,10 @@
 # VSCode IDE
 .vscode/
 
+# Qt Creator IDE
+.qtcreator/
+CMakeLists.user*
+
 # build directories
 build/
 cmake-*/
