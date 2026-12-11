@@ -1410,6 +1410,20 @@ namespace confighttp {
    * @brief Get the list of paired clients.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
+   * The response is JSON serialized in the following format:
+   * @code{.json}
+   * {
+   *   "named_certs": [
+   *     {
+   *       "name": "My Phone",
+   *       "uuid": "<uuid>",
+   *       "enabled": true,
+   *       "fingerprint": "<SHA-256 of the client certificate, uppercase hex>"
+   *     }
+   *   ],
+   *   "status": true
+   * }
+   * @endcode
    *
    * @api_examples{/api/clients/list|:| GET|:| null}
    */
@@ -1894,6 +1908,23 @@ namespace confighttp {
 
   /**
    * @brief List client pairing requests that are waiting for PIN approval.
+   * The response is JSON serialized in the following format:
+   * @code{.json}
+   * {
+   *   "pairings": [
+   *     {
+   *       "id": "<pairing_id>",
+   *       "name": "<device name reported by the client>",
+   *       "address": "192.0.2.10",
+   *       "fingerprint": "<SHA-256 of the client certificate, uppercase hex>"
+   *     }
+   *   ]
+   * }
+   * @endcode
+   * The fingerprint covers the certificate supplied with the pending request. It is empty when Sunshine
+   * cannot compute the digest. A match identifies the supplied certificate. The client proves possession
+   * of its private key later in the handshake, after PIN submission. On successful pairing, the same
+   * certificate fingerprint appears in `/api/clients/list`.
    *
    * @api_examples{/api/pin|:| GET|:| null}
    */
@@ -1911,6 +1942,7 @@ namespace confighttp {
         {"id", pairing.id},
         {"name", pairing.name},
         {"address", pairing.address},
+        {"fingerprint", pairing.fingerprint},
       });
     }
     send_response(response, output_tree);
