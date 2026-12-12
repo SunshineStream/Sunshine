@@ -397,10 +397,9 @@ for license management and downloads. Sunshine’s DMG does not contain the brok
 standard macOS synthetic-input permission path.
 
 The `steam_triton` option requires a Virtual HID Broker build with support for the Steam Controller
-(2nd generation). It creates a native Steam Controller profile on macOS;
-Sunshine forwards its pads, rear buttons, motion, battery state, and feedback
-through the same client protocol used on Windows and Linux. The macOS path
-still needs a signed-broker, physical-controller test.
+(2nd generation). On macOS, Sunshine emulates the native controller and
+forwards its trackpads, rear buttons, motion, battery state, and feedback
+when the Moonlight client supports them.
 
 #### DMG
 
@@ -598,8 +597,9 @@ When Virtual HID Broker is used, Sunshine requires libvirtualhid version `2026.9
 
 Compared with the ViGEmBus fallback, Virtual HID Broker can create the Steam Controller (2nd generation), Xbox One,
 Xbox Series, DualSense, Nintendo Switch Pro, and Generic gamepads in addition to Xbox 360 and DualShock 4. The
-`steam_triton` selection specifically emulates the Steam Controller (2nd generation), not the original Steam Controller. It exposes the standard controls,
-Home and miscellaneous buttons, four rear buttons, motion, battery state, both trackpads, and separate clicks for both
+`steam_triton` selection requires a broker and driver package that includes the Steam Controller (2nd generation)
+profile. Existing profiles work with the minimum version above. The Steam profile exposes standard controls, Home and
+miscellaneous buttons, four rear buttons, motion, battery state, both trackpads, and separate clicks for both
 trackpads when the Moonlight client reports those capabilities. Standard rumble and the controller's independently
 addressable trackpad haptics are returned to capable Moonlight clients. Older clients retain pressure- and
 trigger-position-based click inference and do not receive addressable haptic effects. Virtual HID Broker

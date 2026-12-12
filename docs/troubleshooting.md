@@ -334,10 +334,8 @@ virtual gamepads and that notice without affecting keyboard or mouse input. Reco
 a different emulated gamepad profile.
 
 For `steam_triton`, use a broker build that includes the Steam Controller (2nd generation) profile.
-Older macOS broker builds reject that profile during creation. The
-new macOS path still needs validation with a signed broker and physical
-controller; if it fails, check the broker version and permission before
-changing Moonlight's gamepad mapping.
+If the virtual controller does not appear on macOS, check the installed broker
+version and the Device Control and Data Access permission.
 
 ### Dynamic session lookup failed
 If you get this error:

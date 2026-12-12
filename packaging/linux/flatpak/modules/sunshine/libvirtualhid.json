@@ -8,7 +8,7 @@
       "ref": "master"
     },
     "url": "https://github.com/LizardByte/libvirtualhid.git",
-    "commit": "f38e2b759cd3b4b0ac98decaf411477717c12b79",
+    "commit": "a5bd6d2b522006a553ef007b9c529f2b72b3a8e3",
     "dest": "flatpak-cpm/libvirtualhid",
     "disable-submodules": true
   }
