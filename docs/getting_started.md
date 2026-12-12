@@ -398,17 +398,11 @@ standard macOS synthetic-input permission path.
 
 #### DMG
 
-Prebuilt DMG packages require macOS 15.0 (Sequoia) or newer.
+The prebuilt DMG requires an Apple Silicon Mac with macOS 15.0 (Sequoia) or newer.
 
 ##### Install
 
-1. Download and install based on your architecture:
-
-   | Architecture          | Package                                                                                                                |
-   |-----------------------|------------------------------------------------------------------------------------------------------------------------|
-   | arm64 (Apple Silicon) | [Sunshine-macOS-arm64.dmg](https://github.com/SunshineStream/Sunshine/releases/latest/download/Sunshine-macOS-arm64.dmg)   |
-   | x86_64 (Intel)        | [Sunshine-macOS-x86_64.dmg](https://github.com/SunshineStream/Sunshine/releases/latest/download/Sunshine-macOS-x86_64.dmg) |
-
+1. Download [Sunshine-macOS-arm64.dmg](https://github.com/SunshineStream/Sunshine/releases/latest/download/Sunshine-macOS-arm64.dmg).
 2. Open the downloaded `.dmg` file.
 3. Drag `Sunshine.app` into the `Applications` folder.
 4. Eject the disk image.
