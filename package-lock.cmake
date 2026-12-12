@@ -63,7 +63,7 @@ CPMDeclarePackage(libdisplaydevice
 # libvirtualhid
 # renovate: datasource=git-refs depName=LizardByte/libvirtualhid
 # ref=master
-set(LIBVIRTUALHID_COMMIT bef56cead609cb5d181c85cf20f4f521f70061f2)
+set(LIBVIRTUALHID_COMMIT a5bd6d2b522006a553ef007b9c529f2b72b3a8e3)
 CPMDeclarePackage(libvirtualhid
         NAME libvirtualhid
         GIT_REPOSITORY https://github.com/LizardByte/libvirtualhid.git
@@ -76,10 +76,12 @@ CPMDeclarePackage(libvirtualhid
 # moonlight-common-c
 # renovate: datasource=git-refs depName=moonlight-stream/moonlight-common-c
 # ref=master
-set(MOONLIGHT_COMMON_C_COMMIT b4ee1cea3d19e13c0b37c26585e6b1ee174effcb)
+set(MOONLIGHT_COMMON_C_COMMIT b33e3b055c4d25da2c1ca1c4e645be1058a06d59)
 CPMDeclarePackage(moonlight-common-c
         NAME moonlight-common-c
         GIT_REPOSITORY https://github.com/moonlight-stream/moonlight-common-c.git
+        # Fetch the unmerged protocol PR while keeping the upstream repository.
+        GIT_CONFIG "remote.origin.fetch=+refs/pull/156/head:refs/remotes/origin/steam-controller"
         GIT_TAG ${MOONLIGHT_COMMON_C_COMMIT}
         GIT_SUBMODULES enet nanors
         DOWNLOAD_ONLY YES
