@@ -109,20 +109,23 @@ namespace system_tray {
   int end_tray();
 
   /**
-   * @brief Sets the tray icon in playing mode and spawns the appropriate notification
-   * @param app_name The started application name
+   * @brief Set the playing tray icon and name the current app in the notification and tooltip.
+   *
+   * @param app_name Name of the app whose stream started.
    */
   void update_tray_playing(std::string app_name);
 
   /**
-   * @brief Sets the tray icon in pausing mode (stream stopped but app running) and spawns the appropriate notification
-   * @param app_name The paused application name
+   * @brief Set the paused tray icon and name the current app in the notification and tooltip.
+   *
+   * @param app_name Name of the app that remains running after streaming pauses.
    */
   void update_tray_pausing(std::string app_name);
 
   /**
-   * @brief Sets the tray icon in stopped mode (app and stream stopped) and spawns the appropriate notification
-   * @param app_name The started application name
+   * @brief Restore the default tray icon and notify that the current app stopped.
+   *
+   * @param app_name Name of the app that stopped.
    */
   void update_tray_stopped(std::string app_name);
 
