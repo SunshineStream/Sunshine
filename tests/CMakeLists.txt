@@ -95,6 +95,19 @@ endif()
 list(FILTER SUNSHINE_DEFINITIONS EXCLUDE REGEX "^SUNSHINE_ASSETS_DIR=")
 list(APPEND TEST_DEFINITIONS SUNSHINE_ASSETS_DIR="${SUNSHINE_TEST_RUNTIME_DIR}/test_assets")
 
+# The legacy codec round-trip tests decode Sunshine's output in a separate FFmpeg process, so the
+# FFmpeg libraries linked into Sunshine don't need those decoders.
+set(SUNSHINE_TEST_FFMPEG_EXECUTABLE ""
+        CACHE FILEPATH "FFmpeg executable used to decode the legacy codec round-trip streams")
+set(SUNSHINE_TEST_FFMPEG "${SUNSHINE_TEST_FFMPEG_EXECUTABLE}")
+if(NOT SUNSHINE_TEST_FFMPEG AND FFMPEG_TOOLS_EXECUTABLE)
+    set(SUNSHINE_TEST_FFMPEG "${FFMPEG_TOOLS_EXECUTABLE}")
+elseif(NOT SUNSHINE_TEST_FFMPEG AND EXISTS "${FFMPEG_PREPARED_BINARIES}/bin/ffmpeg${CMAKE_EXECUTABLE_SUFFIX}")
+    set(SUNSHINE_TEST_FFMPEG "${FFMPEG_PREPARED_BINARIES}/bin/ffmpeg${CMAKE_EXECUTABLE_SUFFIX}")
+endif()
+message(STATUS "FFmpeg executable for tests: ${SUNSHINE_TEST_FFMPEG}")
+list(APPEND TEST_DEFINITIONS SUNSHINE_TEST_FFMPEG_EXECUTABLE="${SUNSHINE_TEST_FFMPEG}")
+
 if(NOT WIN32)
     find_package(Udev 255)  # we need 255+ for udevadm verify
     message(STATUS "UDEV_FOUND: ${UDEV_FOUND}")

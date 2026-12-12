@@ -7,6 +7,14 @@
 #include "../tests_common.h"
 #include "../tests_log_checker.h"
 
+// standard includes
+#include <array>
+#include <filesystem>
+#include <string>
+
+// lib includes
+#include <boost/filesystem/operations.hpp>
+
 // local includes
 #include <src/entry_handler.h>
 
@@ -69,4 +77,89 @@ TEST(EntryHandlerTests, LogPublisherDataTest) {
   ASSERT_TRUE(log_checker::line_starts_with("test_sunshine.log", "Info: Package Publisher: "));
   ASSERT_TRUE(log_checker::line_starts_with("test_sunshine.log", "Info: Publisher Website: "));
   ASSERT_TRUE(log_checker::line_starts_with("test_sunshine.log", "Info: Get support: "));
+}
+
+/**
+ * @brief Test fixture that redirects the credentials file to a temporary path.
+ */
+class CredsCommandTest: public BaseTest {
+private:
+  std::string original_credentials_file;
+  std::filesystem::path credentials_path_;
+
+protected:
+  /**
+   * @brief Redirect credential writes to a directory owned by this test.
+   */
+  void SetUp() override {
+    BaseTest::SetUp();
+    original_credentials_file = config::sunshine.credentials_file;
+    const auto directory = std::filesystem::temp_directory_path() / boost::filesystem::unique_path("sunshine-test-creds-%%%%%%%%%%%%%%%%").string();  // NOSONAR(cpp:S5443): The directory is reserved before use.
+    ASSERT_TRUE(std::filesystem::create_directory(directory));
+    credentials_path_ = directory / "credentials.json";
+    config::sunshine.credentials_file = credentials_path_.string();
+  }
+
+  /**
+   * @brief Restore the original path and clean up the fixture's directory.
+   */
+  void TearDown() override {
+    config::sunshine.credentials_file = original_credentials_file;
+    if (!credentials_path_.empty()) {
+      EXPECT_NO_THROW(std::filesystem::remove_all(credentials_path_.parent_path()));
+    }
+    BaseTest::TearDown();
+  }
+
+  const std::filesystem::path &credentials_path() const {
+    return credentials_path_;
+  }
+};
+
+/**
+ * @brief Test that `--creds` without arguments prints help instead of reading past the argument list.
+ */
+TEST_F(CredsCommandTest, MissingArgumentsPrintHelpWithoutSavingCredentials) {
+  std::array<char *, 1> no_args {nullptr};
+  EXPECT_EQ(args::creds("sunshine", 0, no_args.data()), 0);
+  EXPECT_TRUE(coutBuffer().str().contains("Usage: sunshine"));
+  EXPECT_FALSE(std::filesystem::exists(credentials_path()));
+  coutBuffer().str({});
+
+  // Only the username was supplied. The password slot is the argv terminator.
+  std::string username {"user"};
+  std::array<char *, 2> one_arg {username.data(), nullptr};
+  EXPECT_EQ(args::creds("sunshine", 1, one_arg.data()), 0);
+  EXPECT_TRUE(coutBuffer().str().contains("Usage: sunshine"));
+  EXPECT_FALSE(std::filesystem::exists(credentials_path()));
+}
+
+/**
+ * @brief Test that a `help` argument prints usage without saving credentials.
+ */
+TEST_F(CredsCommandTest, HelpArgumentDoesNotSaveCredentials) {
+  std::string help {"help"};
+  std::string secret {"secret"};
+  std::array<char *, 3> help_username {help.data(), secret.data(), nullptr};
+  EXPECT_EQ(args::creds("sunshine", 2, help_username.data()), 0);
+  EXPECT_TRUE(coutBuffer().str().contains("Usage: sunshine"));
+  EXPECT_FALSE(std::filesystem::exists(credentials_path()));
+  coutBuffer().str({});
+
+  std::string username {"user"};
+  std::array<char *, 3> help_password {username.data(), help.data(), nullptr};
+  EXPECT_EQ(args::creds("sunshine", 2, help_password.data()), 0);
+  EXPECT_TRUE(coutBuffer().str().contains("Usage: sunshine"));
+  EXPECT_FALSE(std::filesystem::exists(credentials_path()));
+}
+
+/**
+ * @brief Test that a username and password are still saved.
+ */
+TEST_F(CredsCommandTest, SavesProvidedCredentials) {
+  std::string username {"user"};
+  std::string secret {"secret"};
+  std::array<char *, 3> argv {username.data(), secret.data(), nullptr};
+  EXPECT_EQ(args::creds("sunshine", 2, argv.data()), 0);
+  EXPECT_TRUE(std::filesystem::exists(credentials_path()));
 }

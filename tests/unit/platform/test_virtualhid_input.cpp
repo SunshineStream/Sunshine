@@ -34,6 +34,46 @@
 using namespace std::chrono_literals;
 using namespace std::literals;
 
+/**
+ * @brief Negotiated arrivals select per-model profiles independent of physical transport.
+ */
+TEST(VirtualHidControllerModelTest, MatchesReportedModels) {
+  using platf::decode_gamepad_arrival;
+  using platf::virtualhid::select_gamepad_profile;
+  const std::array cases {
+    std::pair {0x11, "x360"sv},
+    std::pair {0x21, "xone"sv},
+    std::pair {0x31, "xseries"sv},
+    std::pair {0x42, "ds4"sv},
+    std::pair {0x52, "ds5"sv},
+    std::pair {0x63, "switch"sv},
+  };
+  for (const auto &[wire_type, profile] : cases) {
+    EXPECT_EQ(select_gamepad_profile(decode_gamepad_arrival(wire_type, LI_CCAP_GYRO, A_FLAG), "auto"sv, true, true), profile);
+  }
+
+  const auto xbox_one = decode_gamepad_arrival(0x21, LI_CCAP_RUMBLE, A_FLAG);
+  EXPECT_EQ(xbox_one.type, LI_CTYPE_XBOX);
+  EXPECT_EQ(xbox_one.capabilities, LI_CCAP_RUMBLE);
+  EXPECT_EQ(xbox_one.supportedButtons, A_FLAG);
+  EXPECT_EQ(select_gamepad_profile(xbox_one, "ds4"sv, true, true), "ds4"sv);
+}
+
+/**
+ * @brief Older clients and unmatched or inconsistent model hints retain automatic family and capability fallbacks.
+ */
+TEST(VirtualHidControllerModelTest, PreservesLegacyFallbacks) {
+  using platf::decode_gamepad_arrival;
+  using platf::virtualhid::select_gamepad_profile;
+  EXPECT_EQ(select_gamepad_profile(decode_gamepad_arrival(LI_CTYPE_XBOX, 0, 0), "auto"sv, true, true), "xseries"sv);
+  EXPECT_EQ(select_gamepad_profile(decode_gamepad_arrival(LI_CTYPE_PS, 0, 0), "auto"sv, true, true), "ds5"sv);
+  EXPECT_EQ(select_gamepad_profile(decode_gamepad_arrival(0xF3, 0, 0), "auto"sv, true, true), "switch"sv);
+  EXPECT_EQ(select_gamepad_profile(decode_gamepad_arrival(0x41, LI_CCAP_TOUCHPAD, 0), "auto"sv, true, true), "xseries"sv);
+  EXPECT_EQ(select_gamepad_profile(decode_gamepad_arrival(0xF0, LI_CCAP_GYRO, 0), "auto"sv, true, false), "ds5"sv);
+  EXPECT_EQ(select_gamepad_profile(decode_gamepad_arrival(LI_CTYPE_UNKNOWN, LI_CCAP_TOUCHPAD, 0), "auto"sv, false, true), "ds5"sv);
+  EXPECT_EQ(select_gamepad_profile(decode_gamepad_arrival(LI_CTYPE_STEAM, LI_CCAP_TOUCHPAD, 0), "auto"sv, false, false), "xseries"sv);
+}
+
 namespace {
 
   /**

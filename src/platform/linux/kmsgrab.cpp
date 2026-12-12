@@ -23,6 +23,7 @@
 #include <xf86drmMode.h>
 
 // local includes
+#include "capture_loop.h"
 #include "cuda.h"
 #include "graphics.h"
 #include "kms_display.h"
@@ -1671,40 +1672,10 @@ namespace platf {
        * @param cursor Whether the cursor should be included in the captured image.
        * @return Final capture status reported to the streaming pipeline.
        */
-      capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
-        using enum platf::capture_e;
-
-        auto next_frame = std::chrono::steady_clock::now();
-
-        sleep_overshoot_logger.reset();
-
-        while (true) {
-          platf::handle_pacing(next_frame, delay, sleep_overshoot_logger);
-
-          std::shared_ptr<platf::img_t> img_out;
-          auto status = snapshot(pull_free_image_cb, img_out, 1000ms, *cursor);
-          switch (status) {
-            case reinit:
-            case capture_error:
-            case interrupted:
-              return status;
-            case timeout:
-              if (!push_captured_image_cb(std::move(img_out), false)) {
-                return ok;
-              }
-              break;
-            case ok:
-              if (!push_captured_image_cb(std::move(img_out), true)) {
-                return ok;
-              }
-              break;
-            default:
-              BOOST_LOG(error) << "Unrecognized capture status ["sv << std::to_underlying(status) << ']';
-              return status;
-          }
-        }
-
-        return ok;
+      capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, const std::atomic<bool> *cursor) override {
+        return run_paced_capture_loop(push_captured_image_cb, *cursor, delay, sleep_overshoot_logger, [this, &pull_free_image_cb](std::shared_ptr<img_t> &image, bool cursor_visible) {
+          return snapshot(pull_free_image_cb, image, 1000ms, cursor_visible);
+        });
       }
 
       /**
@@ -1947,40 +1918,10 @@ namespace platf {
        * @param cursor Whether the cursor should be included in the captured image.
        * @return Final capture status reported to the streaming pipeline.
        */
-      capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
-        using enum platf::capture_e;
-
-        auto next_frame = std::chrono::steady_clock::now();
-
-        sleep_overshoot_logger.reset();
-
-        while (true) {
-          platf::handle_pacing(next_frame, delay, sleep_overshoot_logger);
-
-          std::shared_ptr<platf::img_t> img_out;
-          auto status = snapshot(pull_free_image_cb, img_out, 1000ms, *cursor);
-          switch (status) {
-            case reinit:
-            case capture_error:
-            case interrupted:
-              return status;
-            case timeout:
-              if (!push_captured_image_cb(std::move(img_out), false)) {
-                return ok;
-              }
-              break;
-            case ok:
-              if (!push_captured_image_cb(std::move(img_out), true)) {
-                return ok;
-              }
-              break;
-            default:
-              BOOST_LOG(error) << "Unrecognized capture status ["sv << std::to_underlying(status) << ']';
-              return status;
-          }
-        }
-
-        return ok;
+      capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, const std::atomic<bool> *cursor) override {
+        return run_paced_capture_loop(push_captured_image_cb, *cursor, delay, sleep_overshoot_logger, [this, &pull_free_image_cb](std::shared_ptr<img_t> &image, bool cursor_visible) {
+          return snapshot(pull_free_image_cb, image, 1000ms, cursor_visible);
+        });
       }
 
       /**
@@ -2079,10 +2020,9 @@ namespace platf {
    *
    * This is an ugly hack :(
    * @param cds Capture display state used by the KMS backend.
+   * @param monitors Outputs reported by the Wayland compositor.
    */
-  void correlate_to_wayland(std::vector<kms::card_descriptor_t> &cds) {
-    auto monitors = wl::monitors();
-
+  void correlate_to_wayland(std::vector<kms::card_descriptor_t> &cds, const std::vector<std::unique_ptr<wl::monitor_t>> &monitors) {
     BOOST_LOG(info) << "-------- Start of KMS monitor list --------"sv;
 
     for (auto &monitor : monitors) {
@@ -2246,15 +2186,16 @@ namespace platf {
       enumeration.cards.emplace_back(entry.path().string(), std::move(crtc_to_monitor));
     }
 
+    std::vector<touch_port_t> compositor_viewports;
     if (!wl::init()) {
-      correlate_to_wayland(enumeration.cards);
+      const auto monitors = wl::monitors();
+      correlate_to_wayland(enumeration.cards, monitors);
+      compositor_viewports = monitors | std::views::transform([](const auto &monitor) {
+                               return monitor->viewport;
+                             }) |
+                             std::ranges::to<std::vector>();
     }
-
-    for (const auto &card_descriptor : enumeration.cards) {
-      for (const auto &[_, monitor_descriptor] : card_descriptor.crtc_to_monitor) {
-        enumeration.desktop.add(monitor_descriptor.viewport);
-      }
-    }
+    enumeration.build_desktop(compositor_viewports);
     const auto &bounds = enumeration.desktop.bounds();
     BOOST_LOG(debug) << "Desktop resolution: "sv << bounds.width << 'x' << bounds.height;
 

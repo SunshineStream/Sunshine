@@ -4,19 +4,22 @@
  */
 #pragma once
 
+// standard includes
+#include <atomic>
+
 // local includes
 #include "entry_handler.h"
 #include "thread_pool.h"
 
 /**
+ * @brief A boolean flag to indicate whether the cursor should be displayed.
+ */
+extern std::atomic<bool> display_cursor;  // NOSONAR(cpp:S5421): Input shortcuts update this flag while capture threads read it.
+
+/**
  * @brief A thread pool for processing tasks.
  */
 extern thread_pool_util::ThreadPool task_pool;
-
-/**
- * @brief A boolean flag to indicate whether the cursor should be displayed.
- */
-extern bool display_cursor;
 
 #ifdef _WIN32
   // Declare global singleton used for NVIDIA control panel modifications

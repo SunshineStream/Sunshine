@@ -3,7 +3,7 @@
   "buildsystem": "simple",
   "build-commands": [
     "cd tools/build && bison -y -d -o src/engine/jamgram.cpp src/engine/jamgram.y",
-    "./bootstrap.sh --prefix=$FLATPAK_DEST --with-libraries=filesystem,locale,log,program_options",
+    "./bootstrap.sh --prefix=$FLATPAK_DEST --with-libraries=filesystem,log,program_options",
     "./b2 install variant=release link=shared runtime-link=shared cxxflags=\"$CXXFLAGS\""
   ],
   "sources": [

@@ -35,6 +35,7 @@
 
 // local includes
 #include "src/config.h"
+#include "src/globals.h"
 #include "src/input.h"
 #include "src/platform/virtualhid_input.h"
 
@@ -63,6 +64,7 @@ namespace {
   constexpr std::uint16_t VKEY_SPACE = 0x20;
   constexpr std::uint16_t VKEY_A = 0x41;
   constexpr std::uint16_t VKEY_B = 0x42;
+  constexpr std::uint16_t VKEY_N = 0x4E;
   constexpr std::uint16_t VKEY_Z = 0x5A;
   constexpr std::uint16_t VKEY_LWIN = 0x5B;
   constexpr std::uint16_t VKEY_RWIN = 0x5C;
@@ -676,6 +678,32 @@ TEST_F(KeyboardPassthroughTest, IgnoresRepeatedPressesAndUnmatchedReleases) {
 
   release(VKEY_Z);
   EXPECT_TRUE(taken().empty());
+}
+
+TEST_F(KeyboardPassthroughTest, CursorShortcutTogglesSharedCaptureState) {
+  const bool original = display_cursor.exchange(true);
+  auto restore_cursor = util::fail_guard([original]() {
+    display_cursor = original;
+  });
+
+  constexpr auto modifiers = MODIFIER_CTRL | MODIFIER_ALT | MODIFIER_SHIFT;
+  press(VKEY_LCONTROL, MODIFIER_CTRL);
+  press(VKEY_LMENU, MODIFIER_CTRL | MODIFIER_ALT);
+  press(VKEY_LSHIFT, modifiers);
+  taken();
+
+  press(VKEY_N, modifiers);
+  release(VKEY_N, modifiers);
+  EXPECT_FALSE(display_cursor.load());
+
+  press(VKEY_N, modifiers);
+  release(VKEY_N, modifiers);
+  EXPECT_TRUE(display_cursor.load());
+  EXPECT_TRUE(taken().empty());
+
+  release(VKEY_LSHIFT, MODIFIER_CTRL | MODIFIER_ALT);
+  release(VKEY_LMENU, MODIFIER_CTRL);
+  release(VKEY_LCONTROL);
 }
 
 TEST_F(KeyboardPassthroughTest, EmitsRemappedKeycodesFromKeybindings) {
