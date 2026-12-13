@@ -119,33 +119,39 @@ namespace platf::virtualhid {
   std::vector<supported_gamepad_t> static_supported_gamepads();
 
   /**
+   * @brief Check whether a libvirtualhid backend can create gamepads without paid components.
+   *
+   * Aurora never uses the paid Virtual HID Broker for gamepads. Backends that need an installed
+   * driver package (the Windows broker driver) and the native macOS backend, which creates every
+   * gamepad through the broker, are therefore treated as unavailable.
+   *
+   * @param capabilities Runtime backend capabilities.
+   * @return True when gamepads can be created with free components only.
+   */
+  bool free_gamepad_backend(const lvh::BackendCapabilities &capabilities);
+
+  /**
    * @brief Return gamepad choices and runtime availability.
    *
    * @param runtime Runtime to probe.
    * @param fallback_vigem_available Whether Windows ViGEm fallback can create gamepads.
-   * @param virtualhid_licensed Whether the broker has a valid license.
-   * @param require_license Whether this platform requires a broker license for gamepads.
    * @return Supported gamepad choices.
    */
   std::vector<supported_gamepad_t> supported_gamepads(
     lvh::Runtime *runtime,
-    bool fallback_vigem_available = false,
-    bool virtualhid_licensed = true,
-    bool require_license = false
+    bool fallback_vigem_available = false
   );
 
   /**
    * @brief Decide whether a libvirtualhid runtime may create a gamepad.
    *
    * @param capabilities Runtime backend capabilities.
-   * @param gamepad_driver Configured Windows virtual gamepad driver policy.
-   * @param virtualhid_licensed Whether the Virtual HID Driver machine license is valid.
+   * @param gamepad_driver Configured virtual gamepad driver policy.
    * @return True when the libvirtualhid runtime should receive gamepad allocations.
    */
   bool should_use_gamepad_runtime(
     const lvh::BackendCapabilities &capabilities,
-    std::string_view gamepad_driver,
-    bool virtualhid_licensed
+    std::string_view gamepad_driver
   );
 
   /**

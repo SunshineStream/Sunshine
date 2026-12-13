@@ -13,7 +13,6 @@
 #include <vector>
 
 // lib includes
-#include <libvirtualhid/license.hpp>
 
 // local includes
 #include "src/config.h"
@@ -40,7 +39,7 @@ namespace platf {
     }
 
     const auto &capabilities = runtime->capabilities();
-    if (config::input.gamepad_driver != config::GAMEPAD_DRIVER_NONE && capabilities.supports_gamepad && lvh::get_license_status().license.licensed() && virtualhid::configured_gamepad_supports_controller_extensions()) {
+    if (config::input.gamepad_driver != config::GAMEPAD_DRIVER_NONE && virtualhid::free_gamepad_backend(capabilities) && virtualhid::configured_gamepad_supports_controller_extensions()) {
       caps |= platform_caps::controller_touch;
     }
     if (config::input.native_pen_touch && (capabilities.supports_touchscreen || capabilities.supports_pen_tablet)) {
@@ -62,8 +61,7 @@ namespace platf {
       return gamepads;
     }
 
-    const auto licensed = lvh::get_license_status().license.licensed();
-    gamepads = virtualhid::supported_gamepads(virtualhid::get_input_context(*input).runtime.get(), false, licensed, true);
+    gamepads = virtualhid::supported_gamepads(virtualhid::get_input_context(*input).runtime.get());
     return gamepads;
   }
 

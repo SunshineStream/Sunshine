@@ -162,37 +162,24 @@ namespace {
 TEST_F(ConfigPersistenceTest, AppendsMissingOptionWithoutReplacingExistingText) {
   ASSERT_EQ(file_handler::write_file(config_file().string().c_str(), "# retained comment"), 0);
 
-  EXPECT_TRUE(config::persist_config_option_if_missing("gamepad_driver", "all"));
+  EXPECT_TRUE(config::persist_config_option_if_missing("gamepad_driver", "vigembus"));
   EXPECT_EQ(
     file_handler::read_file(config_file().string().c_str()),
-    "# retained comment\ngamepad_driver = all\n"
+    "# retained comment\ngamepad_driver = vigembus\n"
   );
 
-  EXPECT_FALSE(config::persist_config_option_if_missing("gamepad_driver", "virtualhid"));
+  EXPECT_FALSE(config::persist_config_option_if_missing("gamepad_driver", "none"));
   EXPECT_EQ(
     file_handler::read_file(config_file().string().c_str()),
-    "# retained comment\ngamepad_driver = all\n"
+    "# retained comment\ngamepad_driver = vigembus\n"
   );
 }
 
 TEST_F(ConfigPersistenceTest, DoesNotReplaceAnExistingOption) {
   ASSERT_EQ(file_handler::write_file(config_file().string().c_str(), "gamepad_driver = vigembus\n"), 0);
 
-  EXPECT_FALSE(config::persist_config_option_if_missing("gamepad_driver", "all"));
+  EXPECT_FALSE(config::persist_config_option_if_missing("gamepad_driver", "none"));
   EXPECT_EQ(file_handler::read_file(config_file().string().c_str()), "gamepad_driver = vigembus\n");
-}
-
-TEST_F(ConfigPersistenceTest, SelectsAllDriversOnlyForLicensedUsersWithoutAPreference) {
-  EXPECT_FALSE(config::select_all_gamepad_drivers_if_licensed(false));
-  EXPECT_TRUE(config::input.gamepad_driver.empty());
-  EXPECT_TRUE(file_handler::read_file(config_file().string().c_str()).empty());
-
-  EXPECT_TRUE(config::select_all_gamepad_drivers_if_licensed(true));
-  EXPECT_EQ(config::input.gamepad_driver, config::GAMEPAD_DRIVER_ALL);
-  EXPECT_EQ(file_handler::read_file(config_file().string().c_str()), "gamepad_driver = all\n");
-
-  EXPECT_FALSE(config::select_all_gamepad_drivers_if_licensed(true));
-  EXPECT_EQ(file_handler::read_file(config_file().string().c_str()), "gamepad_driver = all\n");
 }
 
 TEST_F(ConfigPersistenceTest, AcceptsAllGamepadProfilesAcrossRepeatedConfigurationChanges) {
@@ -204,8 +191,37 @@ TEST_F(ConfigPersistenceTest, AcceptsAllGamepadProfilesAcrossRepeatedConfigurati
   for (const auto profile : profiles) {
     config::input.gamepad = "auto";
     config::apply_config_for_test(std::string {"gamepad = "} + std::string {profile} + "\n");
+#ifdef _WIN32
+    // Windows gamepads use ViGEmBus, which only emulates Xbox 360 and DualShock 4 controllers.
+    const auto expected = profile == "x360"sv || profile == "ds4"sv ? profile : "auto"sv;
+    EXPECT_EQ(config::input.gamepad, expected);
+#else
     EXPECT_EQ(config::input.gamepad, profile);
+#endif
   }
+}
+
+TEST_F(ConfigPersistenceTest, AcceptsOnlyFreeGamepadDrivers) {
+  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
+  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
+  config::stream.file_apps = apps_file.string();
+
+  config::apply_config_for_test("gamepad_driver = vigembus\n");
+  EXPECT_EQ(config::input.gamepad_driver, config::GAMEPAD_DRIVER_VIGEMBUS);
+
+  config::apply_config_for_test("gamepad_driver = none\n");
+  EXPECT_EQ(config::input.gamepad_driver, config::GAMEPAD_DRIVER_NONE);
+
+  // Settings for the paid Virtual HID Broker fall back to the free default driver.
+  for (const auto legacy : {"all"sv, "virtualhid"sv}) {
+    config::input.gamepad_driver = config::GAMEPAD_DRIVER_NONE;
+    config::apply_config_for_test(std::string {"gamepad_driver = "} + std::string {legacy} + "\n");
+    EXPECT_TRUE(config::input.gamepad_driver.empty()) << legacy;
+  }
+
+  config::input.gamepad_driver = config::GAMEPAD_DRIVER_NONE;
+  config::apply_config_for_test("gamepad_driver = bogus\n");
+  EXPECT_EQ(config::input.gamepad_driver, config::GAMEPAD_DRIVER_NONE);
 }
 
 TEST_F(ConfigPersistenceTest, ParsesFp16SdrGammaEncodedOption) {

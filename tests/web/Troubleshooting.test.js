@@ -14,12 +14,11 @@ import en from '../../src_assets/common/assets/web/public/assets/locale/en.json'
  *
  * @param {string} platform Host platform.
  * @param {string} gamepadDriver Selected gamepad driver.
- * @param {object} licenseStatus License status overrides.
  * @param {Array} permissions Platform permissions.
  * @param {object|null} i18n Optional Vue I18n plugin.
  * @return {Promise<object>} Mounted troubleshooting wrapper.
  */
-async function mountTroubleshooting(platform, gamepadDriver, licenseStatus = {}, permissions = [], i18n = null) {
+async function mountTroubleshooting(platform, gamepadDriver, permissions = [], i18n = null) {
   vi.stubGlobal('fetch', vi.fn(async (url) => {
     if (url === '/api/config') {
       return { json: async () => ({ platform, gamepad_driver: gamepadDriver }) }
@@ -27,18 +26,9 @@ async function mountTroubleshooting(platform, gamepadDriver, licenseStatus = {},
     if (url === '/api/virtual-input/status') {
       return {
         json: async () => ({
-          virtualhid: {
-            installed: true,
-            version: '2026.914.1218',
-            version_compatible: true,
-            supported_versions: '>= 2026.914.1218',
-          },
           vigembus: { installed: false },
         }),
       }
-    }
-    if (url === '/api/virtual-input/license') {
-      return { ok: true, json: async () => ({ service_available: true, state: 'licensed', licensed: true, ...licenseStatus }) }
     }
     if (url === './api/permissions') {
       return { ok: true, json: async () => ({ permissions }) }
@@ -93,7 +83,7 @@ describe('virtual input troubleshooting', () => {
       json: async () => url === './api/configLocale' ? { locale: 'de' } : catalog,
     })))
     const i18n = await createSunshineI18n()
-    const wrapper = await mountTroubleshooting('linux', 'none', {}, [
+    const wrapper = await mountTroubleshooting('linux', 'none', [
       { id: 'input', status: 'granted', required: true },
     ], i18n)
 
@@ -129,7 +119,7 @@ describe('virtual input troubleshooting', () => {
       { id: 'screen_recording', status: 'granted', required: true },
     ]
     for (const platform of ['macos', 'windows']) {
-      const wrapper = await mountTroubleshooting(platform, 'none', {}, permissions)
+      const wrapper = await mountTroubleshooting(platform, 'none', permissions)
       expect(wrapper.findAll('.permission-table-shell tbody tr').map(row => row.get('strong').text())).toEqual([
         'troubleshooting.permission_screen_recording',
         'troubleshooting.permission_input',
@@ -144,7 +134,7 @@ describe('virtual input troubleshooting', () => {
   })
 
   it('shows macOS permission status and requests access from the row button', async () => {
-    const wrapper = await mountTroubleshooting('macos', 'all', {}, [
+    const wrapper = await mountTroubleshooting('macos', 'all', [
       { id: 'screen_recording', status: 'denied', required: true, requestable: true },
       { id: 'notifications', status: 'granted', required: false },
       { id: 'system_audio', status: 'on_use', required: true, requestable: true },
@@ -176,7 +166,7 @@ describe('virtual input troubleshooting', () => {
   })
 
   it('shows macOS input access recovery steps when the request button is used', async () => {
-    const wrapper = await mountTroubleshooting('macos', 'all', {}, [
+    const wrapper = await mountTroubleshooting('macos', 'all', [
       { id: 'input', status: 'denied', required: true, requestable: true },
     ])
 
@@ -192,7 +182,7 @@ describe('virtual input troubleshooting', () => {
   })
 
   it('shows Local Network setup steps after opening Privacy & Security', async () => {
-    const wrapper = await mountTroubleshooting('macos', 'all', {}, [
+    const wrapper = await mountTroubleshooting('macos', 'all', [
       { id: 'local_network', status: 'on_use', required: true, requestable: true },
     ])
 
@@ -209,7 +199,7 @@ describe('virtual input troubleshooting', () => {
   })
 
   it('shows Windows directory access with setup steps', async () => {
-    const wrapper = await mountTroubleshooting('windows', 'all', {}, [
+    const wrapper = await mountTroubleshooting('windows', 'all', [
       { id: 'config_directory', status: 'denied', required: true, verifiable: true, requestable: false },
     ])
     expect(wrapper.find('#permissions').exists()).toBe(true)
@@ -222,7 +212,7 @@ describe('virtual input troubleshooting', () => {
   })
 
   it('shows Linux input setup steps', async () => {
-    const wrapper = await mountTroubleshooting('linux', 'none', {}, [
+    const wrapper = await mountTroubleshooting('linux', 'none', [
       { id: 'input', status: 'denied', required: true, verifiable: true, requestable: false },
     ])
     await wrapper.get('.permission-table-shell tbody button').trigger('click')
@@ -230,52 +220,69 @@ describe('virtual input troubleshooting', () => {
     wrapper.unmount()
   })
 
-  it('shows the broker version table without ViGEmBus on macOS', async () => {
-    const wrapper = await mountTroubleshooting('macos', 'all')
+  it.each(['macos', 'linux'])('shows no gamepad driver or license section on %s', async platform => {
+    const wrapper = await mountTroubleshooting(platform, '')
 
-    expect(wrapper.find('.virtual-gamepad-section').exists()).toBe(true)
-    expect(wrapper.findAll('.driver-table-shell tbody tr')).toHaveLength(1)
-    expect(wrapper.find('.driver-table-shell').text()).toContain('2026.914.1218')
-    const status = wrapper.get('.driver-status-icon')
-    expect(status.classes()).toContain('status-icon-success')
-    expect(status.get('svg').exists()).toBe(true)
-    expect(status.get('.visually-hidden').text()).toBe('troubleshooting.driver_status_compatible')
-    expect(status.attributes('title')).toBe('troubleshooting.driver_status_compatible')
-    expect(status.attributes('role')).toBeUndefined()
-    expect(status.attributes('tabindex')).toBeUndefined()
+    expect(wrapper.find('.virtual-gamepad-card').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('license')
+    expect(fetch).not.toHaveBeenCalledWith('/api/virtual-input/status')
+    expect(fetch).not.toHaveBeenCalledWith('/api/virtual-input/license')
+    wrapper.unmount()
+  })
+
+  it('shows only the free ViGEmBus driver on Windows', async () => {
+    const wrapper = await mountTroubleshooting('windows', '')
+
     expect(fetch).toHaveBeenCalledWith('/api/virtual-input/status')
-    wrapper.unmount()
-  })
+    expect(fetch).not.toHaveBeenCalledWith('/api/virtual-input/license')
+    expect(wrapper.get('#virtual-gamepad').exists()).toBe(true)
+    expect(wrapper.text()).toContain('troubleshooting.virtual_gamepad_vigembus_desc')
+    expect(wrapper.findAll('.driver-table-shell tbody tr')).toHaveLength(1)
+    expect(wrapper.find('.virtualhid-license-section').exists()).toBe(false)
+    expect(wrapper.find('.virtual-gamepad-feature-grid').exists()).toBe(false)
 
-  it.each(['macos', 'windows'])('shows only the license activation limit on %s', async platform => {
-    const wrapper = await mountTroubleshooting(platform, 'all', { activation_usage: 1, activation_limit: 5 })
-
-    const activation = wrapper.findAll('.virtualhid-license-stat').find(stat =>
-      stat.find('dt').text() === 'troubleshooting.virtualhid_license_activation_limit'
-    )
-    expect(activation.find('dd').text()).toBe('5')
-    wrapper.unmount()
-  })
-
-  it('keeps both backend rows on Windows when all backends are enabled', async () => {
-    const wrapper = await mountTroubleshooting('windows', 'all')
-
-    expect(wrapper.findAll('.driver-table-shell tbody tr')).toHaveLength(2)
     const vigembusStatus = wrapper.get('#vigembus .driver-status-icon')
     expect(vigembusStatus.classes()).toContain('status-icon-neutral')
     expect(vigembusStatus.attributes('title')).toBe('troubleshooting.driver_status_not_installed')
     expect(vigembusStatus.get('.visually-hidden').text()).toBe('troubleshooting.driver_status_not_installed')
-    wrapper.vm.virtualhid.version_compatible = false
+
+    wrapper.vm.vigembus = { installed: true, version: '1.16.0.0', version_compatible: false, supported_versions: '>= 1.17.0.0' }
     await wrapper.vm.$nextTick()
-    const unsupportedStatus = wrapper.get('.driver-table-shell tbody tr:first-child .driver-status-icon')
+    const unsupportedStatus = wrapper.get('#vigembus .driver-status-icon')
     expect(unsupportedStatus.classes()).toContain('status-icon-danger')
     expect(unsupportedStatus.attributes('title')).toBe('troubleshooting.driver_status_unsupported')
-    expect(unsupportedStatus.get('.visually-hidden').text()).toBe('troubleshooting.driver_status_unsupported')
+
+    wrapper.vm.vigembus = { ...wrapper.vm.vigembus, version_compatible: true }
+    await wrapper.vm.$nextTick()
+    const compatibleStatus = wrapper.get('#vigembus .driver-status-icon')
+    expect(compatibleStatus.classes()).toContain('status-icon-success')
+    expect(compatibleStatus.get('.visually-hidden').text()).toBe('troubleshooting.driver_status_compatible')
+    expect(compatibleStatus.attributes('role')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('hides the driver table when gamepads are disabled on Windows', async () => {
+    const wrapper = await mountTroubleshooting('windows', 'none')
+
+    expect(wrapper.get('#virtual-gamepad').exists()).toBe(true)
+    expect(wrapper.text()).toContain('troubleshooting.virtual_gamepad_none_desc')
+    expect(wrapper.find('.driver-table-shell').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('refreshes the driver status on request', async () => {
+    const wrapper = await mountTroubleshooting('windows', '')
+    const calls = fetch.mock.calls.filter(([url]) => url === '/api/virtual-input/status').length
+
+    await wrapper.get('.driver-refresh-button').trigger('click')
+    await flushPromises()
+
+    expect(fetch.mock.calls.filter(([url]) => url === '/api/virtual-input/status')).toHaveLength(calls + 1)
     wrapper.unmount()
   })
 
   it('shows distinct icons for granted, unrequested, and unknown permissions', async () => {
-    const wrapper = await mountTroubleshooting('macos', 'all', {}, [
+    const wrapper = await mountTroubleshooting('macos', 'all', [
       { id: 'notifications', status: 'granted', required: false },
       { id: 'microphone', status: 'not_determined', required: false, requestable: true },
       { id: 'input', status: 'unknown', required: true },

@@ -852,7 +852,7 @@ namespace config {
     std::chrono::duration<double> {1 / 24.9},  // key_repeat_period
 
     "auto",  // Default gamepad profile.
-    {},  // Windows requests a backend choice; macOS defaults to Virtual HID Broker.
+    {},  // Not set: use the free default gamepad driver.
     true,  // back as touchpad click enabled for PlayStation-style gamepads
     true,  // client gamepads with motion events use PlayStation-style emulation
     true,  // client gamepads with touchpads use PlayStation-style emulation
@@ -1057,15 +1057,6 @@ namespace config {
     }
 
     BOOST_LOG(info) << "Automatically selected config option '"sv << name << "' = "sv << value;
-    return true;
-  }
-
-  bool select_all_gamepad_drivers_if_licensed(const bool virtualhid_licensed) {
-    if (!virtualhid_licensed || !input.gamepad_driver.empty() || !persist_config_option_if_missing("gamepad_driver", GAMEPAD_DRIVER_ALL)) {
-      return false;
-    }
-
-    input.gamepad_driver = GAMEPAD_DRIVER_ALL;
     return true;
   }
 
@@ -1900,15 +1891,21 @@ namespace config {
       input.key_repeat_delay = std::chrono::milliseconds {to};
     }
 
-    string_restricted_f(vars, "gamepad_driver", input.gamepad_driver, {
-                                                                        GAMEPAD_DRIVER_ALL,
-                                                                        GAMEPAD_DRIVER_VIRTUALHID,
-                                                                        GAMEPAD_DRIVER_VIGEMBUS,
-                                                                        GAMEPAD_DRIVER_NONE,
-                                                                      });
+    {
+      std::string gamepad_driver;
+      string_f(vars, "gamepad_driver", gamepad_driver);
+      if (gamepad_driver == GAMEPAD_DRIVER_VIGEMBUS || gamepad_driver == GAMEPAD_DRIVER_NONE) {
+        input.gamepad_driver = std::move(gamepad_driver);
+      } else if (gamepad_driver == "all"sv || gamepad_driver == "virtualhid"sv) {
+        // Older configs may still select the paid Virtual HID Broker, which Aurora does not use.
+        BOOST_LOG(info) << "gamepad_driver = "sv << gamepad_driver << " is no longer supported; using the free default driver"sv;
+        input.gamepad_driver.clear();
+      }
+    }
     string_restricted_f(vars, "gamepad"s, input.gamepad, get_supported_gamepad_options());
 #ifdef _WIN32
-    if (input.gamepad_driver == GAMEPAD_DRIVER_VIGEMBUS && input.gamepad != "auto"sv && input.gamepad != "x360"sv && input.gamepad != "ds4"sv) {
+    // Windows gamepads always use ViGEmBus, which only emulates Xbox 360 and DualShock 4 controllers.
+    if (input.gamepad_driver != GAMEPAD_DRIVER_NONE && input.gamepad != "auto"sv && input.gamepad != "x360"sv && input.gamepad != "ds4"sv) {
       BOOST_LOG(warning) << "Gamepad type '"sv << input.gamepad << "' is not supported by ViGEmBus; using automatic selection"sv;
       input.gamepad = "auto";
     }

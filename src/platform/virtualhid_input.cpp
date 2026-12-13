@@ -613,25 +613,23 @@ namespace platf::virtualhid {
     return gamepads;
   }
 
+  bool free_gamepad_backend(const lvh::BackendCapabilities &capabilities) {
+    // The Windows driver backend requires the paid Virtual HID Broker, and the native macOS
+    // backend creates every gamepad through it as well.
+    return capabilities.supports_gamepad && !capabilities.requires_installed_driver &&
+           !std::string_view {capabilities.backend_name}.starts_with("macos-"sv);
+  }
+
   std::vector<supported_gamepad_t> supported_gamepads(
     lvh::Runtime *runtime,
-    const bool fallback_vigem_available,
-    const bool virtualhid_licensed,
-    const bool require_license
+    const bool fallback_vigem_available
   ) {
     if (!runtime) {
       return static_supported_gamepads();
     }
 
-    const auto &capabilities = runtime->capabilities();
-    const auto license_valid = (!capabilities.requires_installed_driver && !require_license) || virtualhid_licensed;
-    const auto libvirtualhid_available = capabilities.supports_gamepad && license_valid;
-    std::string reason;
-    if (!capabilities.supports_gamepad) {
-      reason = "gamepads.virtualhid-not-available";
-    } else if (!license_valid) {
-      reason = "gamepads.virtualhid-license-invalid";
-    }
+    const auto libvirtualhid_available = free_gamepad_backend(runtime->capabilities());
+    const std::string reason = libvirtualhid_available ? "" : "gamepads.virtualhid-not-available";
     const auto auto_enabled = libvirtualhid_available || fallback_vigem_available;
     std::vector gamepads {
       supported_gamepad_t {"auto", auto_enabled, auto_enabled ? "" : reason},
@@ -645,7 +643,7 @@ namespace platf::virtualhid {
 
     for (auto &[name, is_enabled, reason_disabled] : gamepads) {
       if (!is_enabled) {
-        BOOST_LOG(warning) << "Gamepad "sv << name << " is disabled due to "sv << reason_disabled;
+        BOOST_LOG(debug) << "Gamepad "sv << name << " is disabled due to "sv << reason_disabled;
       }
     }
 
@@ -654,11 +652,9 @@ namespace platf::virtualhid {
 
   bool should_use_gamepad_runtime(
     const lvh::BackendCapabilities &capabilities,
-    const std::string_view gamepad_driver,
-    const bool virtualhid_licensed
+    const std::string_view gamepad_driver
   ) {
-    return gamepad_driver != config::GAMEPAD_DRIVER_VIGEMBUS && gamepad_driver != config::GAMEPAD_DRIVER_NONE && capabilities.supports_gamepad &&
-           (!capabilities.requires_installed_driver || virtualhid_licensed);
+    return gamepad_driver != config::GAMEPAD_DRIVER_VIGEMBUS && gamepad_driver != config::GAMEPAD_DRIVER_NONE && free_gamepad_backend(capabilities);
   }
 
   std::string_view select_gamepad_profile(
@@ -699,7 +695,7 @@ namespace platf::virtualhid {
     const bool virtualhid_selected,
     const std::string_view gamepad_driver
   ) {
-    if (gamepad_driver == config::GAMEPAD_DRIVER_VIRTUALHID || gamepad_driver == config::GAMEPAD_DRIVER_NONE) {
+    if (gamepad_driver == config::GAMEPAD_DRIVER_NONE) {
       return false;
     }
     if (gamepad_driver == config::GAMEPAD_DRIVER_VIGEMBUS || !virtualhid_selected) {
@@ -711,7 +707,7 @@ namespace platf::virtualhid {
   }
 
   int alloc_gamepad(input_context_t &context, const gamepad_id_t &id, const gamepad_arrival_t &metadata, feedback_queue_t feedback_queue) {
-    if (!context.runtime || !context.runtime->capabilities().supports_gamepad) {
+    if (!context.runtime || !free_gamepad_backend(context.runtime->capabilities())) {
       return -1;
     }
     if (id.globalIndex < 0 || id.globalIndex >= static_cast<int>(context.gamepads.size())) {

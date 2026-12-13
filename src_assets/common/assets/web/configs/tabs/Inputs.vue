@@ -73,9 +73,13 @@ const config = ref(props.config)
 const keybindingPairs = ref(parseKeybindings(config.value.keybindings))
 
 const vigembusGamepads = new Set(['auto', 'x360', 'ds4'])
-const vigembusOnly = computed(() => props.platform === 'windows' && config.value.gamepad_driver === 'vigembus')
+// Windows gamepads always use the free ViGEmBus driver, which only emulates Xbox 360 and DualShock 4.
+const vigembusOnly = computed(() => props.platform === 'windows')
+// macOS has no free virtual gamepad driver.
+const gamepadsSupported = computed(() => props.platform !== 'macos')
+const gamepadsActive = computed(() => gamepadsSupported.value && config.value.controller === 'enabled' && config.value.gamepad_driver !== 'none')
 const gamepadDriverSelection = computed({
-  get: () => props.platform === 'macos' && !config.value.gamepad_driver ? 'virtualhid' : config.value.gamepad_driver,
+  get: () => config.value.gamepad_driver === 'none' ? 'none' : 'vigembus',
   set: value => { config.value.gamepad_driver = value },
 })
 
@@ -104,12 +108,13 @@ watch(
 )
 
 watch(
-  () => config.value.gamepad_driver,
-  (gamepadDriver) => {
-    if (props.platform === 'windows' && gamepadDriver === 'vigembus' && !vigembusGamepads.has(config.value.gamepad)) {
+  () => config.value.gamepad,
+  (gamepad) => {
+    if (vigembusOnly.value && !vigembusGamepads.has(gamepad)) {
       config.value.gamepad = 'auto'
     }
   },
+  { immediate: true },
 )
 </script>
 
@@ -123,21 +128,23 @@ watch(
               default="true"
     ></Checkbox>
 
-    <!-- Virtual gamepad backend policy -->
-    <div class="mb-3" v-if="platform === 'windows' || platform === 'macos'">
+    <!-- macOS has no free virtual gamepad driver -->
+    <div class="alert alert-info mb-3" v-if="!gamepadsSupported && config.controller === 'enabled'">
+      {{ $t('config.gamepad_macos_unsupported') }}
+    </div>
+
+    <!-- Virtual gamepad driver (Windows: free ViGEmBus driver or none) -->
+    <div class="mb-3" v-if="platform === 'windows'">
       <label for="gamepad_driver" class="form-label">{{ $t('config.gamepad_driver') }}</label>
-      <select id="gamepad_driver" class="form-select" v-model="gamepadDriverSelection" required>
-        <option v-if="platform === 'windows'" value="" disabled>{{ $t('config.gamepad_driver_select') }}</option>
-        <option v-if="platform === 'windows'" value="all">{{ $t('config.gamepad_driver_all') }}</option>
-        <option value="virtualhid">{{ $t('config.gamepad_driver_virtualhid') }}</option>
-        <option v-if="platform === 'windows'" value="vigembus">{{ $t('config.gamepad_driver_vigembus') }}</option>
+      <select id="gamepad_driver" class="form-select" v-model="gamepadDriverSelection">
+        <option value="vigembus">{{ $t('config.gamepad_driver_vigembus') }}</option>
         <option value="none">{{ $t('config.gamepad_driver_none') }}</option>
       </select>
-      <div class="form-text">{{ $t(platform === 'macos' ? 'config.gamepad_driver_macos_desc' : 'config.gamepad_driver_desc') }}</div>
+      <div class="form-text">{{ $t('config.gamepad_driver_desc') }}</div>
     </div>
 
     <!-- Emulated Gamepad Type -->
-    <div class="mb-3" v-if="config.controller === 'enabled' && config.gamepad_driver !== 'none'">
+    <div class="mb-3" v-if="gamepadsActive">
       <label for="gamepad" class="form-label">{{ $t('config.gamepad') }}</label>
       <select id="gamepad" class="form-select" v-model="config.gamepad">
         <option value="auto">{{ $t('_common.auto') }}</option>
@@ -154,7 +161,7 @@ watch(
     </div>
 
     <!-- Additional options based on gamepad type -->
-    <template v-if="config.controller === 'enabled' && config.gamepad_driver !== 'none'">
+    <template v-if="gamepadsActive">
       <template v-if="config.gamepad === 'ds4' || config.gamepad === 'ds5' || config.gamepad === 'auto'">
         <div class="mb-3 accordion">
           <div class="accordion-item">
@@ -193,8 +200,8 @@ watch(
                             default="true"
                   ></Checkbox>
                 </template>
-                <!-- Virtual HID option: Controller MAC randomization -->
-                <template v-if="config.gamepad_driver !== 'vigembus' && (config.gamepad === 'ds4' || config.gamepad === 'ds5' || config.gamepad === 'auto')">
+                <!-- libvirtualhid option (Linux): Controller MAC randomization -->
+                <template v-if="!vigembusOnly && (config.gamepad === 'ds4' || config.gamepad === 'ds5' || config.gamepad === 'auto')">
                   <Checkbox class="mb-3"
                             id="virtualhid_randomize_mac"
                             locale-prefix="config"
@@ -210,7 +217,7 @@ watch(
     </template>
 
     <!-- Home/Guide Button Emulation Timeout -->
-    <div class="mb-3" v-if="config.controller === 'enabled' && config.gamepad_driver !== 'none'">
+    <div class="mb-3" v-if="gamepadsActive">
       <label for="back_button_timeout" class="form-label">{{ $t('config.back_button_timeout') }}</label>
       <input type="text" class="form-control" id="back_button_timeout" placeholder="-1"
              v-model="config.back_button_timeout" />

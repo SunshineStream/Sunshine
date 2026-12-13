@@ -32,7 +32,7 @@
       </RouterLink>
     </div>
 
-    <!-- Virtual gamepad broker status -->
+    <!-- Virtual gamepad driver status -->
     <div class="alert my-4" :class="virtualInputNotice.alertClass" v-if="virtualInputNotice">
       <div>
         <div class="d-flex align-items-center mb-3">
@@ -180,8 +180,6 @@
         platform: "",
         controllerEnabled: false,
         gamepadDriver: '',
-        virtualhid: null,
-        virtualhidLicense: null,
         vigembus: null,
         permissions: [],
       }
@@ -206,23 +204,13 @@
         this.preReleaseVersion = new SunshineVersion((await fetch("https://api.github.com/repos/SunshineStream/Sunshine/releases").then((r) => r.json())).find(release => release.prerelease), null);
         console.log("Pre-Release Version: ", this.preReleaseVersion.version)
 
-        // Read the broker version on both platforms to identify development builds.
-        if (this.platform === 'windows' || this.platform === 'macos') {
+        // Windows gamepads use the free ViGEmBus driver; check that it is installed.
+        if (this.platform === 'windows') {
           try {
             const virtualInputStatus = await fetch("./api/virtual-input/status").then((r) => r.json());
-            this.virtualhid = virtualInputStatus.virtualhid;
-            if (this.platform === 'windows') {
-              this.vigembus = virtualInputStatus.vigembus;
-            }
+            this.vigembus = virtualInputStatus.vigembus;
           } catch (e) {
             console.error("Failed to fetch virtual input driver status:", e);
-          }
-        }
-        if (this.platform === 'windows' || this.platform === 'macos') {
-          try {
-            this.virtualhidLicense = await fetch("./api/virtual-input/license").then((r) => r.json());
-          } catch (e) {
-            console.error("Failed to fetch Virtual HID Broker license status:", e);
           }
         }
       } catch (e) {
@@ -242,54 +230,14 @@
       },
       /**
        * Build the virtual-input message shown on the home page.
-       * Warn about broker or gamepad driver issues when virtual gamepads are enabled.
+       * Warn when Windows gamepads are enabled but ViGEmBus is missing or outdated.
        */
       virtualInputNotice() {
-        if (!this.controllerEnabled || this.gamepadDriver === 'none') {
+        if (!this.controllerEnabled || this.gamepadDriver === 'none' || this.platform !== 'windows' || !this.vigembus) {
           return null;
         }
 
-        if (this.platform === 'macos') {
-          return this.buildMacosVirtualInputNotice();
-        }
-
-        if (this.platform !== 'windows' || !this.virtualhid || !this.vigembus) {
-          return null;
-        }
-
-        const vigembusUsable = this.vigembus.installed && this.vigembus.version_compatible;
-
-        if (!this.gamepadDriver) {
-          return this.buildVirtualInputNotice(false, 'index.gamepad_driver_choice_title', [{
-            key: 'index.gamepad_driver_choice_desc',
-          }], {
-            action: 'index.choose_gamepad_driver',
-            chooseDriver: true,
-            to: '/config#gamepad_driver',
-          });
-        }
-
-        if (this.gamepadDriver === 'vigembus') {
-          return this.buildVigembusNotice(vigembusUsable);
-        }
-
-        if (this.virtualhid.installed) {
-          return this.buildInstalledVirtualhidNotice(vigembusUsable);
-        }
-
-        if (this.gamepadDriver === 'virtualhid') {
-          return this.buildVirtualInputNotice(true, 'index.virtualhid_broker_unavailable_title', [{ key: 'index.virtualhid_required_desc' }]);
-        }
-
-        if (this.controllerEnabled && !vigembusUsable) {
-          return this.buildVirtualInputNotice(true, 'index.virtual_input_unavailable_title', [{ key: 'index.virtual_input_unavailable_desc' }]);
-        }
-
-        return this.buildVirtualInputNotice(
-          false,
-          'index.virtualhid_optional_title',
-          [{ key: this.controllerEnabled ? 'index.virtualhid_optional_vigembus_desc' : 'index.virtualhid_optional_desc' }],
-        );
+        return this.buildVigembusNotice(this.vigembus.installed && this.vigembus.version_compatible);
       },
       installedVersionNotStable() {
         if (!this.githubVersion || !this.version) {
@@ -327,21 +275,6 @@
     },
     methods: {
       /**
-       * Build the macOS broker notice, prioritizing license and service warnings.
-       *
-       * @returns {object|null} Warning or development-build notice, when applicable.
-       */
-      buildMacosVirtualInputNotice() {
-        if (this.virtualhidLicense && !this.virtualhidLicense.licensed) {
-          return this.virtualhidLicense.service_available
-            ? this.buildVirtualInputNotice(true, 'index.virtualhid_macos_license_title', [{ key: 'index.virtualhid_macos_license_desc' }])
-            : this.buildVirtualInputNotice(true, 'index.virtualhid_broker_unavailable_title', [{ key: 'index.virtualhid_macos_broker_desc' }]);
-        }
-        return this.virtualhid?.development_version
-          ? this.buildVirtualInputNotice(false, 'index.virtualhid_development_title', [{ key: 'index.virtualhid_development_desc' }])
-          : null;
-      },
-      /**
        * Build a home-page notice for the current virtual-input state.
        *
        * @param {boolean} warning Whether the notice represents an actionable warning.
@@ -356,14 +289,14 @@
           alertClass: warning ? 'alert-warning' : 'alert-info',
           buttonClass: warning ? 'btn-warning' : 'btn-info',
           chooseDriver: options.chooseDriver || false,
-          to: options.to || '/troubleshooting#virtualhid',
+          to: options.to || '/troubleshooting#virtual-gamepad',
           messages,
           title,
           warning,
         };
       },
       /**
-       * Build the notice for an explicitly selected ViGEmBus backend.
+       * Build the notice for the ViGEmBus gamepad driver.
        *
        * @param {boolean} vigembusUsable Whether ViGEmBus is installed and compatible.
        * @returns {object|null} Warning data, or no notice when ViGEmBus is usable.
@@ -376,34 +309,6 @@
           key: this.vigembus.installed ? 'index.vigembus_outdated_desc' : 'index.vigembus_not_installed_desc',
           params: { version: this.vigembus.version, supported_versions: this.vigembus.supported_versions },
         }]);
-      },
-      /**
-       * Build the notice for an installed Virtual HID Driver.
-       *
-       * @param {boolean} vigembusUsable Whether ViGEmBus is available as a fallback.
-       * @returns {object|null} Warning or informational data, or no notice when fully usable.
-       */
-      buildInstalledVirtualhidNotice(vigembusUsable) {
-        const messages = [];
-        if (!this.virtualhid.version_compatible && !this.virtualhid.development_version) {
-          messages.push({
-            key: 'index.virtualhid_outdated_desc',
-            params: { version: this.virtualhid.version, supported_versions: this.virtualhid.supported_versions },
-          });
-        }
-        if (this.virtualhidLicense && !this.virtualhidLicense.licensed) {
-          const licenseMessageKey = this.gamepadDriver === 'all' && vigembusUsable ?
-            'index.virtualhid_license_invalid_fallback_desc' :
-            'index.virtualhid_license_invalid_desc';
-          messages.push({ key: licenseMessageKey });
-        }
-        if (messages.length) {
-          return this.buildVirtualInputNotice(true, 'index.virtualhid_attention_title', messages);
-        }
-        if (this.virtualhid.development_version) {
-          return this.buildVirtualInputNotice(false, 'index.virtualhid_development_title', [{ key: 'index.virtualhid_development_desc' }]);
-        }
-        return null;
       },
       convertMarkdownToHtml(markdown) {
         if (!markdown) return '';

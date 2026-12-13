@@ -207,55 +207,60 @@ describe('gamepad input configuration', () => {
     })
   }
 
-  it.each(['freebsd', 'linux', 'macos', 'windows'])('offers all profiles and automatic detection on %s', platform => {
-    const wrapper = mountInputs(platform, platform === 'windows' ? 'virtualhid' : '')
+  it.each(['freebsd', 'linux'])('offers all profiles and automatic detection on %s', platform => {
+    const wrapper = mountInputs(platform)
 
-    expect(wrapper.find('#gamepad_driver').exists()).toBe(platform === 'windows' || platform === 'macos')
+    expect(wrapper.find('#gamepad_driver').exists()).toBe(false)
     expect(wrapper.get('#gamepad').findAll('option').map(option => option.attributes('value'))).toEqual([
       'auto', 'generic', 'x360', 'xone', 'xseries', 'ds4', 'ds5', 'switch',
     ])
     expect(wrapper.find('#motion_as_ds4').exists()).toBe(true)
     expect(wrapper.find('#touchpad_as_ds4').exists()).toBe(true)
+    expect(wrapper.find('#virtualhid_randomize_mac').exists()).toBe(true)
   })
 
-  it('shows the existing Enable Gamepad Input control on macOS', () => {
+  it.each(['', 'vigembus'])('uses only the free ViGEmBus driver on Windows (configured "%s")', gamepadDriver => {
+    const wrapper = mountInputs('windows', gamepadDriver)
+
+    const backend = wrapper.get('#gamepad_driver')
+    expect(backend.findAll('option').map(option => option.attributes('value'))).toEqual(['vigembus', 'none'])
+    expect(backend.element.value).toBe('vigembus')
+    expect(wrapper.get('#gamepad').findAll('option').map(option => option.attributes('value'))).toEqual([
+      'auto', 'x360', 'ds4',
+    ])
+    expect(wrapper.find('#virtualhid_randomize_mac').exists()).toBe(false)
+  })
+
+  it('resets unsupported Windows gamepad types to automatic selection', () => {
+    const wrapper = mountInputs('windows', '', 'xone')
+    expect(wrapper.get('#gamepad').element.value).toBe('auto')
+  })
+
+  it('explains that macOS has no free gamepad driver', () => {
     const enabled = mountInputs('macos')
     expect(enabled.find('#controller').exists()).toBe(true)
-    expect(enabled.find('#gamepad').exists()).toBe(true)
+    expect(enabled.text()).toContain('config.gamepad_macos_unsupported')
+    expect(enabled.find('#gamepad_driver').exists()).toBe(false)
+    expect(enabled.find('#gamepad').exists()).toBe(false)
+    expect(enabled.find('#back_button_timeout').exists()).toBe(false)
+    expect(enabled.find('#keyboard').exists()).toBe(true)
 
     const disabled = mountInputs('macos', '', 'auto', 'disabled')
-    expect(disabled.find('#controller').exists()).toBe(true)
-    expect(disabled.find('#gamepad_driver').exists()).toBe(true)
-    expect(disabled.find('#gamepad').exists()).toBe(false)
-    expect(disabled.find('#keyboard').exists()).toBe(true)
+    expect(disabled.text()).not.toContain('config.gamepad_macos_unsupported')
     expect(disabled.find('#mouse').exists()).toBe(true)
   })
 
-  it.each(['macos', 'windows'])('offers None to disable gamepads on %s', async platform => {
-    const wrapper = mountInputs(platform)
+  it('offers None to disable gamepads on Windows', async () => {
+    const wrapper = mountInputs('windows')
 
-    const backend = wrapper.get('#gamepad_driver')
-    expect(backend.findAll('option').map(option => option.attributes('value'))).toContain('none')
-    if (platform === 'macos') {
-      expect(backend.element.value).toBe('virtualhid')
-    }
-
-    await backend.setValue('none')
+    await wrapper.get('#gamepad_driver').setValue('none')
     expect(wrapper.find('#gamepad').exists()).toBe(false)
     expect(wrapper.find('#motion_as_ds4').exists()).toBe(false)
     expect(wrapper.find('#back_button_timeout').exists()).toBe(false)
     expect(wrapper.find('#keyboard').exists()).toBe(true)
     expect(wrapper.find('#mouse').exists()).toBe(true)
-  })
-
-  it('limits Windows ViGEmBus to Xbox 360 and DualShock 4', async () => {
-    const wrapper = mountInputs('windows', 'virtualhid', 'xone')
 
     await wrapper.get('#gamepad_driver').setValue('vigembus')
-
-    expect(wrapper.get('#gamepad').findAll('option').map(option => option.attributes('value'))).toEqual([
-      'auto', 'x360', 'ds4',
-    ])
-    expect(wrapper.get('#gamepad').element.value).toBe('auto')
+    expect(wrapper.find('#gamepad').exists()).toBe(true)
   })
 })

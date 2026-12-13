@@ -71,18 +71,17 @@
         </div>
       </div>
     </div>
-    <!-- Virtual gamepad broker and license -->
-    <div class="card my-4 virtual-gamepad-card" v-if="platform === 'windows' || platform === 'macos'">
+    <!-- Virtual gamepad driver (Windows: free ViGEmBus driver) -->
+    <div class="card my-4 virtual-gamepad-card" v-if="platform === 'windows'">
       <div class="card-body">
         <header class="virtual-gamepad-hero">
           <div class="virtual-gamepad-heading-icon" aria-hidden="true">
             <gamepad-2 :size="28"></gamepad-2>
           </div>
           <div>
-            <h2 id="virtualhid" class="mb-1">{{ $t('troubleshooting.virtual_gamepad') }}</h2>
+            <h2 id="virtual-gamepad" class="mb-1">{{ $t('troubleshooting.virtual_gamepad') }}</h2>
             <p class="mb-0">{{ $t(virtualInputDescriptionKey) }}</p>
-            <RouterLink v-if="platform === 'windows' && gamepadDriver === 'vigembus'"
-               class="btn btn-primary mt-3"
+            <RouterLink class="btn btn-primary mt-3"
                to="/config#gamepad_driver">
               <gamepad-2 :size="18" class="icon"></gamepad-2>
               {{ $t('troubleshooting.change_gamepad_driver') }}
@@ -90,48 +89,7 @@
           </div>
         </header>
 
-        <div class="virtual-gamepad-feature-grid"
-             v-if="showVirtualhidBenefits"
-             :aria-label="$t('troubleshooting.virtualhid_benefits_title')">
-          <article class="virtual-gamepad-feature">
-            <div class="virtual-gamepad-feature-icon" aria-hidden="true">
-              <gamepad-2 :size="21"></gamepad-2>
-            </div>
-            <div>
-              <h3>{{ $t('troubleshooting.virtualhid_benefit_gamepads_title') }}</h3>
-              <p>{{ $t('troubleshooting.virtualhid_benefit_gamepads') }}</p>
-            </div>
-          </article>
-          <article class="virtual-gamepad-feature">
-            <div class="virtual-gamepad-feature-icon" aria-hidden="true">
-              <mouse-pointer-2 :size="21"></mouse-pointer-2>
-            </div>
-            <div>
-              <h3>{{ $t('troubleshooting.virtualhid_benefit_mouse_title') }}</h3>
-              <p>{{ $t('troubleshooting.virtualhid_benefit_mouse') }}</p>
-            </div>
-          </article>
-          <article class="virtual-gamepad-feature">
-            <div class="virtual-gamepad-feature-icon" aria-hidden="true">
-              <sparkles :size="21"></sparkles>
-            </div>
-            <div>
-              <h3>{{ $t('troubleshooting.virtualhid_benefit_features_title') }}</h3>
-              <p>{{ $t('troubleshooting.virtualhid_benefit_features') }}</p>
-            </div>
-          </article>
-          <article class="virtual-gamepad-feature">
-            <div class="virtual-gamepad-feature-icon" aria-hidden="true">
-              <shield-check :size="21"></shield-check>
-            </div>
-            <div>
-              <h3>{{ $t('troubleshooting.virtualhid_benefit_maintained_title') }}</h3>
-              <p>{{ $t('troubleshooting.virtualhid_benefit_maintained') }}</p>
-            </div>
-          </article>
-        </div>
-
-        <section class="virtual-gamepad-section" v-if="platform === 'windows' || platform === 'macos'">
+        <section class="virtual-gamepad-section" v-if="gamepadDriver !== 'none'">
           <div class="virtual-gamepad-section-heading">
             <div>
               <h3 class="h4 mb-1">{{ $t('troubleshooting.virtual_gamepad_drivers') }}</h3>
@@ -140,7 +98,7 @@
             <button class="btn btn-outline-secondary driver-refresh-button"
                     type="button"
                     @click="refreshDriverInformation">
-              <refresh-cw :size="17" :class="{ 'driver-release-spinning': driverReleaseLoading }"></refresh-cw>
+              <refresh-cw :size="17"></refresh-cw>
               {{ $t('troubleshooting.driver_refresh') }}
             </button>
           </div>
@@ -160,46 +118,6 @@
                 </tr>
               </thead>
               <tbody>
-                <tr v-if="showVirtualhid">
-                  <th scope="row">{{ $t('troubleshooting.virtualhid_driver') }}</th>
-                  <td>{{ driverVersion(virtualhid) }}</td>
-                  <td>
-                    <div class="driver-release-state"
-                         :class="driverReleaseStateClass(virtualhid, virtualhidRelease)"
-                         :title="driverReleaseStatusText(virtualhid, virtualhidRelease)"
-                         aria-live="polite">
-                      <refresh-cw v-if="virtualhidRelease.loading"
-                                  :size="17"
-                                  class="driver-release-spinning"></refresh-cw>
-                      <check-circle v-else-if="driverReleaseState(virtualhid, virtualhidRelease) === 'current'"
-                                    :size="17"></check-circle>
-                      <alert-triangle v-else-if="driverReleaseState(virtualhid, virtualhidRelease) === 'outdated'"
-                                      :size="17"></alert-triangle>
-                      <alert-circle v-else :size="17"></alert-circle>
-                      <span>{{ driverLatestVersion(virtualhidRelease) }}</span>
-                    </div>
-                    <small class="driver-release-detail">{{ driverReleaseStatusText(virtualhid, virtualhidRelease) }}</small>
-                  </td>
-                  <td>{{ virtualhid.supported_versions }}</td>
-                  <td>
-                    <span class="status-icon driver-status-icon" :class="driverStatusClass(virtualhid)"
-                          :title="driverStatusText(virtualhid)">
-                      <alert-circle v-if="!virtualhid.installed" :size="20" aria-hidden="true"></alert-circle>
-                      <check-circle v-else-if="virtualhid.version_compatible" :size="20" aria-hidden="true"></check-circle>
-                      <x-circle v-else :size="20" aria-hidden="true"></x-circle>
-                      <span class="visually-hidden">{{ driverStatusText(virtualhid) }}</span>
-                    </span>
-                  </td>
-                  <td class="driver-download-column">
-                    <a class="btn btn-outline-primary driver-download-button"
-                       :href="virtualhidRelease.url"
-                       target="_blank"
-                       rel="noopener noreferrer">
-                      <download :size="17"></download>
-                      {{ $t('troubleshooting.driver_download') }}
-                    </a>
-                  </td>
-                </tr>
                 <tr id="vigembus" v-if="showVigembus">
                   <th scope="row">{{ $t('troubleshooting.vigembus_driver') }}</th>
                   <td>{{ driverVersion(vigembus) }}</td>
@@ -234,115 +152,6 @@
           </div>
         </section>
 
-        <section class="virtualhid-license-section" aria-labelledby="virtualhid-license" v-if="showVirtualhid">
-          <div class="virtualhid-license-heading">
-            <div>
-              <h3 id="virtualhid-license" class="h4 mb-1">{{ $t('troubleshooting.virtualhid_broker_license') }}</h3>
-              <p class="mb-0">{{ $t(platform === 'macos' ? 'troubleshooting.virtualhid_macos_license_desc' : 'troubleshooting.virtualhid_license_desc') }}</p>
-            </div>
-            <span :class="licenseStatusClass()">{{ licenseStatusText() }}</span>
-          </div>
-
-          <div class="alert alert-danger alert-inline" role="alert" v-if="licenseError">
-            <alert-circle :size="18" class="icon flex-shrink-0"></alert-circle>
-            <span>{{ licenseError }}</span>
-          </div>
-          <div class="alert alert-warning alert-inline" role="alert" v-else-if="!virtualhidLicense.service_available">
-            <alert-triangle :size="18" class="icon flex-shrink-0"></alert-triangle>
-            <span>{{ virtualhidLicense.message || $t('troubleshooting.virtualhid_broker_unavailable') }}</span>
-          </div>
-
-          <div class="virtualhid-license-stats">
-            <dl class="virtualhid-license-stat" v-if="virtualhidLicense.plan_name">
-              <dt>{{ $t('troubleshooting.virtualhid_license_plan') }}</dt>
-              <dd>{{ virtualhidLicense.plan_name }}</dd>
-            </dl>
-            <dl class="virtualhid-license-stat">
-              <dt>{{ $t('troubleshooting.virtualhid_license_activation_limit') }}</dt>
-              <dd>{{ licenseActivationLimitText() }}</dd>
-            </dl>
-            <dl class="virtualhid-license-stat">
-              <dt>{{ $t('troubleshooting.virtualhid_license_active_devices') }}</dt>
-              <dd>{{ virtualhidLicense.active_devices }}</dd>
-            </dl>
-            <dl class="virtualhid-license-stat" v-if="virtualhidLicense.customer_email">
-              <dt>{{ $t('troubleshooting.virtualhid_license_customer') }}</dt>
-              <dd>{{ virtualhidLicense.customer_email }}</dd>
-            </dl>
-          </div>
-
-          <p class="virtualhid-license-message"
-             v-if="virtualhidLicense.message && virtualhidLicense.service_available">
-            {{ virtualhidLicense.message }}
-          </p>
-
-          <div class="virtualhid-license-toolbar">
-            <button class="btn btn-secondary"
-                    type="button"
-                    :disabled="licenseBusy || !virtualhidLicense.service_available"
-                    @click="updateLicense('validate')">
-              <refresh-cw :size="18" :class="{ 'driver-release-spinning': licenseBusy }"></refresh-cw>
-              {{ $t('troubleshooting.virtualhid_license_refresh') }}
-            </button>
-            <a class="btn btn-outline-primary"
-               v-if="virtualhidLicense.manage_account_url"
-               :href="virtualhidLicense.manage_account_url"
-               target="_blank"
-               rel="noopener noreferrer">
-              <external-link :size="18"></external-link>
-              {{ $t('troubleshooting.virtualhid_license_manage') }}
-            </a>
-            <a class="btn btn-success"
-               v-if="virtualhidLicense.purchase_url && !virtualhidLicense.licensed"
-               :href="virtualhidLicense.purchase_url"
-               target="_blank"
-               rel="noopener noreferrer">
-              {{ $t('troubleshooting.virtualhid_license_buy') }}
-            </a>
-            <button class="btn btn-danger"
-                    type="button"
-                    v-if="virtualhidLicense.licensed"
-                    :disabled="licenseBusy || !virtualhidLicense.service_available"
-                    @click="updateLicense('deactivate')">
-              <trash-2 :size="18" class="icon"></trash-2>
-              {{ $t('troubleshooting.virtualhid_license_deactivate') }}
-            </button>
-          </div>
-
-          <div class="virtualhid-license-activation" v-if="!virtualhidLicense.licensed">
-            <label for="virtualhid-license-key" class="form-label">
-              {{ $t('troubleshooting.virtualhid_license_key') }}
-            </label>
-            <div class="input-group virtualhid-license-input">
-              <input id="virtualhid-license-key"
-                     class="form-control"
-                     type="password"
-                     v-model="licenseKey"
-                     :placeholder="$t('troubleshooting.virtualhid_license_key_placeholder')"
-                     :disabled="licenseBusy || !virtualhidLicense.service_available"
-                     autocomplete="off"
-                     autocapitalize="off"
-                     spellcheck="false"
-                     @keyup.enter="updateLicense('activate')" />
-              <button class="btn btn-primary"
-                      type="button"
-                      :disabled="licenseBusy || !virtualhidLicense.service_available || !licenseKey.trim()"
-                      @click="updateLicense('activate')">
-                <key-round :size="18"></key-round>
-                {{ $t('troubleshooting.virtualhid_license_activate') }}
-              </button>
-            </div>
-            <div class="form-text">{{ $t('troubleshooting.virtualhid_license_key_desc') }}</div>
-          </div>
-
-          <div class="virtualhid-license-active" v-else>
-            <check-circle :size="22" aria-hidden="true"></check-circle>
-            <div>
-              <strong>{{ $t('troubleshooting.virtualhid_license_machine_activated') }}</strong>
-              <p class="mb-0">{{ $t('troubleshooting.virtualhid_broker_activated_desc') }}</p>
-            </div>
-          </div>
-        </section>
       </div>
     </div>
     <!-- Force Close App -->
@@ -533,15 +342,10 @@
       Clock3,
       Copy,
       Download,
-      ExternalLink,
       Gamepad2,
-      KeyRound,
-      MousePointer2,
       RefreshCw,
       RotateCcw,
       Search,
-      ShieldCheck,
-      Sparkles,
       Trash2,
       XCircle,
     } from '@lucide/vue'
@@ -562,16 +366,11 @@
         Clock3,
         Copy,
         Download,
-        ExternalLink,
-        Gamepad2,
-        KeyRound,
-        MousePointer2,
-        RefreshCw,
+          Gamepad2,
+            RefreshCw,
         RotateCcw,
         Search,
-        ShieldCheck,
-        Sparkles,
-        Trash2,
+            Trash2,
         XCircle,
       },
       data() {
@@ -585,9 +384,6 @@
           logs: 'Loading...',
           logFilter: null,
           logInterval: null,
-          licenseBusy: false,
-          licenseError: '',
-          licenseKey: '',
           portalResetPressed: false,
           portalResetStatus: null,
           permissions: [],
@@ -600,33 +396,6 @@
           gamepadDriver: '',
           unpairAllPressed: false,
           unpairAllStatus: null,
-          virtualhid: {
-            installed: false,
-            version: '',
-            version_compatible: false,
-            minimum_version: '',
-            supported_versions: '',
-          },
-          virtualhidLicense: {
-            operation_ok: false,
-            service_available: false,
-            state: 'unavailable',
-            licensed: false,
-            active_devices: 0,
-            activation_limit: 0,
-            activation_usage: 0,
-            plan_name: '',
-            customer_email: '',
-            message: '',
-            purchase_url: '',
-            manage_account_url: '',
-          },
-          virtualhidRelease: {
-            loading: false,
-            version: '',
-            url: 'https://github.com/LizardByte/libvirtualhid/releases/latest',
-            error: false,
-          },
           vigembus: {
             installed: false,
             version: '',
@@ -649,37 +418,14 @@
           });
         },
 
-        showVirtualhid() {
-          return this.gamepadDriver !== 'none' && (this.platform === 'macos' || this.gamepadDriver !== 'vigembus');
-        },
-
         showVigembus() {
-          return this.platform === 'windows' && this.gamepadDriver !== 'none' && this.gamepadDriver !== 'virtualhid';
-        },
-
-        showVirtualhidBenefits() {
-          return this.platform === 'windows' && this.gamepadDriver !== 'none' && !(this.virtualhid.installed && this.virtualhidLicense.licensed);
+          return this.platform === 'windows' && this.gamepadDriver !== 'none';
         },
 
         virtualInputDescriptionKey() {
-          if (this.gamepadDriver === 'none') {
-            return 'troubleshooting.virtual_gamepad_none_desc';
-          }
-          if (this.platform === 'macos') {
-            return 'troubleshooting.virtual_gamepad_macos_desc';
-          }
-          if (!this.gamepadDriver) {
-            return 'troubleshooting.virtual_gamepad_unset_desc';
-          }
-          if (this.gamepadDriver === 'vigembus') {
-            return 'troubleshooting.virtual_gamepad_vigembus_desc';
-          }
-          if (this.virtualhid.installed && this.virtualhidLicense.licensed) {
-            return this.gamepadDriver === 'all' ?
-              'troubleshooting.virtual_gamepad_licensed_all_desc' :
-              'troubleshooting.virtual_gamepad_licensed_desc';
-          }
-          return 'troubleshooting.virtual_gamepad_desc';
+          return this.gamepadDriver === 'none' ?
+            'troubleshooting.virtual_gamepad_none_desc' :
+            'troubleshooting.virtual_gamepad_vigembus_desc';
         },
 
         actualLogs() {
@@ -799,9 +545,6 @@
           return indices.some((i) => i < this.currentLogIndex);
         },
 
-        driverReleaseLoading() {
-          return this.showVirtualhid && this.virtualhidRelease.loading;
-        }
       },
       created() {
         this._logsCopyTimeout = null;
@@ -811,12 +554,8 @@
             this.platform = r.platform;
             this.gamepadDriver = r.gamepad_driver || '';
             this.refreshPermissions();
-            // The Windows broker also backs relative mouse input when gamepads are disabled.
-            if (this.platform === 'windows' || this.platform === 'macos') {
+            if (this.platform === 'windows') {
               this.refreshDriverInformation();
-            }
-            if ((this.platform === 'windows' || this.platform === 'macos') && this.showVirtualhid) {
-              this.refreshLicenseStatus();
             }
           });
 
@@ -1019,83 +758,16 @@
             });
         },
         /**
-         * @brief Refresh the installed backend details and latest stable Virtual HID Broker release.
+         * @brief Refresh the installed virtual gamepad driver details.
          */
         refreshDriverInformation() {
           this.refreshVirtualInputStatus();
-          this.refreshDriverReleases();
-        },
-        /**
-         * @brief Refresh the latest stable release metadata for Virtual HID Broker.
-         */
-        refreshDriverReleases() {
-          if (this.showVirtualhid) {
-            this.updateLatestRelease(
-              'virtualhidRelease',
-              'LizardByte/libvirtualhid',
-              'https://github.com/LizardByte/libvirtualhid/releases/latest',
-            );
-          }
-        },
-        /**
-         * @brief Fetch one repository's latest non-prerelease release from GitHub.
-         *
-         * @param {string} property Component data property that stores the release metadata.
-         * @param {string} repository GitHub repository in owner/name form.
-         * @param {string} fallbackUrl Releases page used if the API request fails.
-         */
-        updateLatestRelease(property, repository, fallbackUrl) {
-          this[property] = {
-            ...this[property],
-            loading: true,
-            error: false,
-          };
-
-          fetch(`https://api.github.com/repos/${repository}/releases/latest`, {
-            headers: {
-              Accept: 'application/vnd.github+json',
-            },
-          })
-            .then((response) => {
-              if (!response.ok) {
-                throw new Error(`GitHub returned ${response.status}`);
-              }
-              return response.json();
-            })
-            .then((release) => {
-              if (!release.tag_name || release.draft || release.prerelease) {
-                throw new Error('GitHub did not return a stable release');
-              }
-              this[property] = {
-                loading: false,
-                version: release.tag_name,
-                url: release.html_url || fallbackUrl,
-                error: false,
-              };
-            })
-            .catch((error) => {
-              console.error(`Failed to fetch the latest ${repository} release:`, error);
-              this[property] = {
-                loading: false,
-                version: '',
-                url: fallbackUrl,
-                error: true,
-              };
-            });
         },
         refreshVirtualInputStatus() {
           fetch("/api/virtual-input/status")
             .then((r) => r.json())
             .then((r) => {
-              const virtualhid = r.virtualhid || {};
               const vigembus = r.vigembus || {};
-              this.virtualhid = {
-                installed: virtualhid.installed || false,
-                version: virtualhid.version || '',
-                version_compatible: virtualhid.version_compatible || false,
-                minimum_version: virtualhid.minimum_version || '',
-                supported_versions: virtualhid.supported_versions || '',
-              };
               this.vigembus = {
                 installed: vigembus.installed || false,
                 version: vigembus.version || '',
@@ -1107,185 +779,6 @@
             .catch((err) => {
               console.error("Failed to fetch virtual input driver status:", err);
             });
-        },
-        /**
-         * @brief Parse a numeric dotted driver or release version.
-         *
-         * @param {string} version Version string, optionally prefixed with "v".
-         * @return {number[]|null} Numeric version parts, or null for an invalid version.
-         */
-        parseDriverVersion(version) {
-          const match = /^v?(\d+(?:\.\d+)*)/i.exec(String(version || '').trim());
-          return match ? match[1].split('.').map(Number) : null;
-        },
-        /**
-         * @brief Compare installed and latest driver versions.
-         *
-         * @param {string} installedVersion Installed driver version.
-         * @param {string} latestVersion Latest stable release version.
-         * @return {number|null} Negative if outdated, zero if equal, positive if newer, or null if invalid.
-         */
-        compareDriverVersions(installedVersion, latestVersion) {
-          const installedParts = this.parseDriverVersion(installedVersion);
-          const latestParts = this.parseDriverVersion(latestVersion);
-          if (!installedParts || !latestParts) {
-            return null;
-          }
-
-          const partCount = Math.max(installedParts.length, latestParts.length);
-          for (let index = 0; index < partCount; ++index) {
-            const installedPart = installedParts[index] || 0;
-            const latestPart = latestParts[index] || 0;
-            if (installedPart !== latestPart) {
-              return installedPart > latestPart ? 1 : -1;
-            }
-          }
-          return 0;
-        },
-        /**
-         * @brief Get the availability state for one installed driver and GitHub release.
-         *
-         * @param {object} driver Installed driver status.
-         * @param {object} release Latest GitHub release status.
-         * @return {string} Release state used to select the icon and message.
-         */
-        driverReleaseState(driver, release) {
-          if (release.loading) {
-            return 'loading';
-          }
-          if (release.error || !release.version) {
-            return 'unavailable';
-          }
-          if (!driver.installed) {
-            return 'not-installed';
-          }
-
-          const comparison = this.compareDriverVersions(driver.version, release.version);
-          if (comparison === null) {
-            return 'unknown';
-          }
-          return comparison >= 0 ? 'current' : 'outdated';
-        },
-        /**
-         * @brief Get the localized release comparison message for a driver.
-         *
-         * @param {object} driver Installed driver status.
-         * @param {object} release Latest GitHub release status.
-         * @return {string} Localized release comparison message.
-         */
-        driverReleaseStatusText(driver, release) {
-          const state = this.driverReleaseState(driver, release).replace('-', '_');
-          return this.$t(`troubleshooting.driver_release_${state}`);
-        },
-        /**
-         * @brief Get a theme-aware text class for a driver release state.
-         *
-         * @param {object} driver Installed driver status.
-         * @param {object} release Latest GitHub release status.
-         * @return {string} CSS class for the release icon and version.
-         */
-        driverReleaseStateClass(driver, release) {
-          const state = this.driverReleaseState(driver, release);
-          if (state === 'current') {
-            return 'driver-release-current';
-          }
-          if (state === 'outdated') {
-            return 'driver-release-outdated';
-          }
-          return 'driver-release-neutral';
-        },
-        /**
-         * @brief Format a latest release version for the drivers table.
-         *
-         * @param {object} release Latest GitHub release status.
-         * @return {string} Release version or a localized placeholder.
-         */
-        driverLatestVersion(release) {
-          if (release.loading) {
-            return this.$t('troubleshooting.driver_release_checking');
-          }
-          return release.version || this.$t('troubleshooting.driver_release_unavailable');
-        },
-        applyLicenseStatus(status) {
-          this.virtualhidLicense = {
-            ...this.virtualhidLicense,
-            ...status,
-          };
-          this.licenseError = status.error || '';
-        },
-        refreshLicenseStatus() {
-          this.licenseBusy = true;
-          this.licenseError = '';
-          fetch("/api/virtual-input/license")
-            .then(async (response) => {
-              const status = await response.json();
-              if (!response.ok) {
-                throw new Error(status.error || this.$t('troubleshooting.virtualhid_license_request_failed'));
-              }
-              this.applyLicenseStatus(status);
-            })
-            .catch((error) => {
-              this.licenseError = error.message;
-            })
-            .finally(() => {
-              this.licenseBusy = false;
-            });
-        },
-        updateLicense(action) {
-          if (this.licenseBusy || (action === 'activate' && !this.licenseKey.trim())) {
-            return;
-          }
-
-          this.licenseBusy = true;
-          this.licenseError = '';
-          const body = { action };
-          if (action === 'activate') {
-            body.license_key = this.licenseKey.trim();
-          }
-
-          apiFetch("/api/virtual-input/license", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify(body),
-          })
-            .then(async (response) => {
-              const status = await response.json();
-              if (!response.ok) {
-                throw new Error(status.error || this.$t('troubleshooting.virtualhid_license_request_failed'));
-              }
-              this.applyLicenseStatus(status);
-              if (action === 'activate' && status.operation_ok) {
-                this.licenseKey = '';
-              }
-            })
-            .catch((error) => {
-              this.licenseError = error.message;
-            })
-            .finally(() => {
-              body.license_key = '';
-              this.licenseBusy = false;
-            });
-        },
-        licenseStatusClass() {
-          if (this.virtualhidLicense.state === 'licensed') {
-            return 'badge text-bg-success';
-          }
-          if (['expired', 'disabled', 'invalid'].includes(this.virtualhidLicense.state)) {
-            return 'badge text-bg-danger';
-          }
-          return 'badge text-bg-secondary';
-        },
-        licenseStatusText() {
-          const key = `troubleshooting.virtualhid_license_state_${this.virtualhidLicense.state}`;
-          return this.$t(key);
-        },
-        licenseActivationLimitText() {
-          if (!this.virtualhidLicense.activation_limit) {
-            return this.$t('troubleshooting.virtualhid_license_not_reported');
-          }
-          return String(this.virtualhidLicense.activation_limit);
         },
         driverVersion(driver) {
           if (!driver.installed) {

@@ -512,7 +512,7 @@ TEST_F(InputGamepadSessionTest, ReusesGamepadsAcrossPauseAndDestroysThemOnTermin
  */
 TEST_F(InputGamepadSessionTest, AllocatesOnlyTheNegotiatedController) {
   config::input.gamepad = "auto";
-  config::input.gamepad_driver = config::GAMEPAD_DRIVER_VIRTUALHID;
+  config::input.gamepad_driver.clear();
   auto stream_input = input::alloc(std::make_shared<safe::mail_raw_t>(), "negotiated-controller");
   input::testing::set_input_task_sink([](auto) {
   });

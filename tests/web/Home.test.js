@@ -10,24 +10,16 @@ vi.mock('../../src_assets/common/assets/web/ResourceCard.vue', () => ({
 
 import Home from '../../src_assets/common/assets/web/Home.vue'
 
-async function mountHome(platform, { developmentVersion = true, licensed = true, serviceAvailable = true, gamepadDriver = 'virtualhid', permissions = [] } = {}) {
+async function mountHome(platform, { vigembus = { installed: true, version_compatible: true }, gamepadDriver = '', controller = 'enabled', permissions = [] } = {}) {
   vi.stubGlobal('fetch', vi.fn(async url => {
     if (url === './api/config') {
-      return { json: async () => ({ platform, controller: 'enabled', gamepad_driver: gamepadDriver, version: '2026.927.1200' }) }
+      return { json: async () => ({ platform, controller, gamepad_driver: gamepadDriver, version: '2026.927.1200' }) }
     }
     if (url === './api/virtual-input/status') {
-      return {
-        json: async () => ({
-          virtualhid: { installed: true, development_version: developmentVersion, version_compatible: true },
-          vigembus: { installed: false, version_compatible: false },
-        }),
-      }
+      return { json: async () => ({ vigembus }) }
     }
     if (url === './api/permissions') {
       return { json: async () => ({ permissions }) }
-    }
-    if (url === './api/virtual-input/license') {
-      return { json: async () => ({ licensed, service_available: serviceAvailable }) }
     }
     if (url === './api/logs') {
       return { text: async () => '' }
@@ -55,7 +47,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('development broker home notice', () => {
+describe('home notices', () => {
   it('links to permission controls when macOS is missing required access', async () => {
     const wrapper = await mountHome('macos', { permissions: [
       { id: 'screen_recording', status: 'denied', required: true, verifiable: true },
@@ -75,41 +67,41 @@ describe('development broker home notice', () => {
     wrapper.unmount()
   })
 
-  it.each(['windows', 'macos'])('shows the development card on %s', async platform => {
-    const wrapper = await mountHome(platform)
+  it('shows no gamepad notice when ViGEmBus is ready on Windows', async () => {
+    const wrapper = await mountHome('windows')
 
     expect(fetch).toHaveBeenCalledWith('./api/virtual-input/status')
-    expect(wrapper.get('.alert.my-4').text()).toContain('index.virtualhid_development_title')
-    expect(wrapper.get('.alert.my-4').text()).toContain('index.virtualhid_development_desc')
-    wrapper.unmount()
-  })
-
-  it('prioritizes a macOS license warning over the development card', async () => {
-    const wrapper = await mountHome('macos', { licensed: false })
-
-    expect(wrapper.get('.alert.my-4').text()).toContain('index.virtualhid_macos_license_title')
-    expect(wrapper.get('.alert.my-4').text()).not.toContain('index.virtualhid_development_title')
-    wrapper.unmount()
-  })
-
-  it('shows the macOS broker warning when the license service is unavailable', async () => {
-    const wrapper = await mountHome('macos', { licensed: false, serviceAvailable: false })
-
-    expect(wrapper.get('.alert.my-4').text()).toContain('index.virtualhid_broker_unavailable_title')
-    expect(wrapper.get('.alert.my-4').text()).not.toContain('index.virtualhid_development_title')
-    wrapper.unmount()
-  })
-
-  it('does not show a development card for a stable macOS broker', async () => {
-    const wrapper = await mountHome('macos', { developmentVersion: false })
-
     expect(wrapper.find('.alert.my-4').exists()).toBe(false)
     wrapper.unmount()
   })
 
-  it('does not show a broker card when gamepads are disabled', async () => {
-    const wrapper = await mountHome('macos', { gamepadDriver: 'none' })
+  it.each([
+    [{ installed: false, version_compatible: false }, 'index.vigembus_not_installed_desc'],
+    [{ installed: true, version_compatible: false, version: '1.16.0.0', supported_versions: '>= 1.17.0.0' }, 'index.vigembus_outdated_desc'],
+  ])('warns when ViGEmBus is not usable (%o)', async (vigembus, message) => {
+    const wrapper = await mountHome('windows', { vigembus })
 
+    const notice = wrapper.get('.alert.my-4')
+    expect(notice.text()).toContain('index.vigembus_required_title')
+    expect(notice.text()).toContain(message)
+    expect(notice.text()).not.toContain('virtualhid')
+    wrapper.unmount()
+  })
+
+  it.each([
+    ['gamepads are disabled', { gamepadDriver: 'none', vigembus: { installed: false } }],
+    ['the controller is turned off', { controller: 'disabled', vigembus: { installed: false } }],
+  ])('shows no gamepad notice when %s', async (_name, options) => {
+    const wrapper = await mountHome('windows', options)
+    expect(wrapper.find('.alert.my-4').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it.each(['macos', 'linux'])('never asks for a paid driver or license on %s', async platform => {
+    const wrapper = await mountHome(platform)
+
+    expect(fetch).not.toHaveBeenCalledWith('./api/virtual-input/status')
+    expect(fetch).not.toHaveBeenCalledWith('./api/virtual-input/license')
     expect(wrapper.find('.alert.my-4').exists()).toBe(false)
     wrapper.unmount()
   })
