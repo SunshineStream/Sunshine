@@ -24,7 +24,7 @@
   },
   "type": "module",
   "dependencies": {
-    "@intlify/message-compiler": "11.4.27",
+    "@intlify/message-compiler": "11.5.0",
     "@lucide/vue": "1.91.0",
     "bootstrap": "5.3.9",
     "date-fns": "4.4.0",
