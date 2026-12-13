@@ -183,7 +183,7 @@ TEST_F(BindAddressTest, AddressFormatsAsUrlHost) {
  */
 TEST_F(BindAddressTest, ConfiguredIPv4Address) {
   // Set a specific IPv4 address
-  config::sunshine.bind_address = "192.168.1.100";
+  config::sunshine.bind_address = "192.168.1.100";  // NOSONAR(cpp:S1313): The test checks the returned address string without binding a socket.
 
   const auto bind_addr = net::get_bind_address(net::af_e::IPV4);
   ASSERT_EQ(bind_addr, "192.168.1.100");
@@ -232,12 +232,12 @@ TEST_F(BindAddressTest, LoopbackAddresses) {
  */
 TEST_F(BindAddressTest, LinkLocalAddresses) {
   // Test IPv4 link-local
-  config::sunshine.bind_address = "169.254.1.1";
+  config::sunshine.bind_address = "169.254.1.1";  // NOSONAR(cpp:S1313): The test checks the returned IPv4 link-local address without binding a socket.
   const auto bind_addr_v4 = net::get_bind_address(net::af_e::IPV4);
   ASSERT_EQ(bind_addr_v4, "169.254.1.1");
 
   // Test IPv6 link-local
-  config::sunshine.bind_address = "fe80::1";
+  config::sunshine.bind_address = "fe80::1";  // NOSONAR(cpp:S1313): The test checks the returned IPv6 link-local address without binding a socket.
   const auto bind_addr_v6 = net::get_bind_address(net::af_e::BOTH);
   ASSERT_EQ(bind_addr_v6, "fe80::1");
 }
