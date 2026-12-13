@@ -222,8 +222,7 @@ namespace crypto {
         EVP_CIPHER_CTX_reset(decrypt_ctx.get());
       });
 
-      // Gen 7 servers use 128-bit AES ECB
-      if (EVP_DecryptInit_ex(decrypt_ctx.get(), EVP_aes_128_ecb(), nullptr, key.data(), nullptr) != 1) {
+      if (EVP_DecryptInit_ex(decrypt_ctx.get(), EVP_aes_128_ecb(), nullptr, key.data(), nullptr) != 1) {  // NOSONAR(cpp:S5542): GameStream Gen 7 pairing requires AES-128-ECB on the wire.
         return -1;
       }
 
@@ -250,8 +249,7 @@ namespace crypto {
         EVP_CIPHER_CTX_reset(encrypt_ctx.get());
       });
 
-      // Gen 7 servers use 128-bit AES ECB
-      if (EVP_EncryptInit_ex(encrypt_ctx.get(), EVP_aes_128_ecb(), nullptr, key.data(), nullptr) != 1) {
+      if (EVP_EncryptInit_ex(encrypt_ctx.get(), EVP_aes_128_ecb(), nullptr, key.data(), nullptr) != 1) {  // NOSONAR(cpp:S5542): GameStream Gen 7 pairing requires AES-128-ECB on the wire.
         return -1;
       }
 
