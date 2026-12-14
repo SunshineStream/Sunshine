@@ -19,11 +19,18 @@ set(PATCH_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/patches")
 set(BOOST_TAG boost-1.93.0)
 set(BOOST_SHA256 86e28244650fe9204838a7e74fd08e3a31ba4913cafe9cd9e4da30fa192646e5)
 string(REGEX REPLACE "^boost-" "" BOOST_VERSION "${BOOST_TAG}")
+
+set(BOOST_PATCH_ARGS "")
+if(BOOST_TAG STREQUAL "boost-1.93.0")
+    # Fix Boost.Serialization when NULL expands to nullptr, as it does on Alpine.
+    set(BOOST_PATCH_ARGS PATCHES "${PATCH_DIRECTORY}/boost-1.93.0-serialization-null.patch")
+endif()
 CPMDeclarePackage(Boost
         NAME Boost
         VERSION ${BOOST_VERSION}
         URL https://github.com/boostorg/boost/releases/download/${BOOST_TAG}/${BOOST_TAG}-cmake.tar.xz
         URL_HASH SHA256=${BOOST_SHA256}
+        ${BOOST_PATCH_ARGS}
         DOWNLOAD_ONLY YES
 )
 
