@@ -1,0 +1,10 @@
+Backport https://github.com/boostorg/serialization/commit/3e4f164ed226215bf2772a4f04a621a516d7978c
+
+diff --git a/libs/serialization/include/boost/archive/iterators/istream_iterator.hpp b/libs/serialization/include/boost/archive/iterators/istream_iterator.hpp
+--- a/libs/serialization/include/boost/archive/iterators/istream_iterator.hpp
++++ b/libs/serialization/include/boost/archive/iterators/istream_iterator.hpp
+@@ -78,3 +78,3 @@ public:
+         m_istream(NULL),
+-        m_current_value(NULL)
++        m_current_value()
+     {}
