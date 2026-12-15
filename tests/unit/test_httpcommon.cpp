@@ -64,8 +64,8 @@ TEST_P(DownloadFileTest, Run) {
 
 #ifdef SUNSHINE_BUILD_FLATPAK
 // requires running `npm run serve` prior to running the tests
-constexpr const char *URL_1 = "http://0.0.0.0:3000/hello.txt";
-constexpr const char *URL_2 = "http://0.0.0.0:3000/hello-redirect.txt";
+constexpr const char *URL_1 = "http://0.0.0.0:3000/hello.txt";  // NOSONAR(cpp:S5332): The Flatpak test fetches a local fixture served by npm run serve.
+constexpr const char *URL_2 = "http://0.0.0.0:3000/hello-redirect.txt";  // NOSONAR(cpp:S5332): The Flatpak test fetches a local fixture served by npm run serve.
 #else
 constexpr const char *URL_1 = "https://httpbin.org/base64/aGVsbG8h";
 constexpr const char *URL_2 = "https://httpbin.org/redirect-to?url=/base64/aGVsbG8h";
