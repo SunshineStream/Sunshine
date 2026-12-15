@@ -137,7 +137,6 @@ const effectivePort = computed(() => Number(config.value?.port ?? defaultMoonlig
       <input type="text"
              class="form-control"
              id="web_ui_base_path"
-             placeholder="/sunshine/"
              v-model="config.web_ui_base_path" />
       <div class="form-text">{{ $t('config.web_ui_base_path_desc') }}</div>
     </div>
