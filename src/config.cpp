@@ -1603,20 +1603,13 @@ namespace config {
     while (!value.empty()) {
       const auto delimiter = value.find('+');
       const auto token = value.substr(0, delimiter);
-      bool found = false;
-      for (const auto &[name, button] : buttons) {
-        if (token == name) {
-          if (mask & button) {
-            return std::nullopt;
-          }
-          mask |= button;
-          found = true;
-          break;
-        }
-      }
-      if (!found) {
+      const auto button = std::ranges::find_if(buttons, [token](const auto &entry) {
+        return entry.first == token;
+      });
+      if (button == buttons.end() || (mask & button->second)) {
         return std::nullopt;
       }
+      mask |= button->second;
       ++count;
       if (delimiter == std::string_view::npos) {
         break;
@@ -1938,10 +1931,9 @@ namespace config {
 
     std::string guide_button_combo;
     string_f(vars, "guide_button_combo", guide_button_combo);
-    input.guide_button_combo = 0;
-    if (const auto mask = parse_guide_button_combo(guide_button_combo)) {
-      input.guide_button_combo = *mask;
-    } else {
+    const auto mask = parse_guide_button_combo(guide_button_combo);
+    input.guide_button_combo = mask.value_or(0);
+    if (!mask.has_value()) {
       BOOST_LOG(warning) << "Invalid guide_button_combo: "sv << guide_button_combo;
     }
 

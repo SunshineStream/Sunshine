@@ -556,6 +556,81 @@ TEST_F(InputGamepadSessionTest, ConvertsConfiguredGuideComboOnlyWhileAllButtonsA
   EXPECT_GT(trigger_released.left_trigger, 0.0F);
 }
 
+/**
+ * @brief Controller packets are not batched across a trigger threshold used by the Guide combination.
+ */
+TEST_F(InputGamepadSessionTest, DoesNotBatchAcrossGuideComboTriggerThreshold) {
+  ASSERT_FALSE(task_pool.running());
+  config::input.mouse = false;
+  config::input.controller = false;
+  config::input.native_pen_touch = false;
+  input::testing::set_input_task_sink([](std::shared_ptr<input::input_t>) {
+  });
+
+  NV_MULTI_CONTROLLER_PACKET controller {};
+  controller.leftTrigger = 127;
+  controller.rightTrigger = 127;
+  auto left_pressed = controller;
+  left_pressed.leftTrigger = 128;
+  auto right_pressed = controller;
+  right_pressed.rightTrigger = 128;
+
+  config::input.guide_button_combo = 0;
+  expect_packet_dispatches(controller, left_pressed, MULTI_CONTROLLER_MAGIC_GEN5, 1);
+  expect_packet_dispatches(controller, right_pressed, MULTI_CONTROLLER_MAGIC_GEN5, 1);
+
+  config::input.guide_button_combo = platf::A | config::GUIDE_COMBO_L2;
+  expect_packet_dispatches(controller, left_pressed, MULTI_CONTROLLER_MAGIC_GEN5, 3);
+  expect_packet_dispatches(left_pressed, controller, MULTI_CONTROLLER_MAGIC_GEN5, 3);
+  expect_packet_dispatches(controller, right_pressed, MULTI_CONTROLLER_MAGIC_GEN5, 1);
+
+  config::input.guide_button_combo = platf::A | config::GUIDE_COMBO_R2;
+  expect_packet_dispatches(controller, right_pressed, MULTI_CONTROLLER_MAGIC_GEN5, 3);
+  expect_packet_dispatches(right_pressed, controller, MULTI_CONTROLLER_MAGIC_GEN5, 3);
+  expect_packet_dispatches(controller, left_pressed, MULTI_CONTROLLER_MAGIC_GEN5, 1);
+}
+
+/**
+ * @brief The long-Back timer does not release Guide while the Guide combination is held.
+ */
+TEST_F(InputGamepadSessionTest, KeepsGuideComboHeldWhenBackTimeoutExpires) {
+  ASSERT_FALSE(task_pool.running());
+  while (task_pool.pop()) {
+  }
+  config::input.back_button_timeout = std::chrono::milliseconds {0};
+  config::input.guide_button_combo = platf::X | platf::Y;
+  input::testing::set_input_task_sink([](std::shared_ptr<input::input_t>) {
+  });
+  auto stream_input = input::alloc(std::make_shared<safe::mail_raw_t>(), "guide-chord-back");
+  ASSERT_NE(stream_input, nullptr);
+  const auto id = input::testing::alloc_gamepad(stream_input, 0, {LI_CTYPE_XBOX, 0, 0});
+  ASSERT_GE(id, 0);
+  auto *adapter = platf::virtualhid::gamepad_adapter_for_testing(context(), id);
+  ASSERT_NE(adapter, nullptr);
+
+  NV_MULTI_CONTROLLER_PACKET packet {};
+  packet.header.size = util::endian::big<std::uint32_t>(sizeof(packet) - sizeof(packet.header.size));
+  packet.header.magic = util::endian::little(MULTI_CONTROLLER_MAGIC_GEN5);
+  packet.controllerNumber = 0;
+  packet.activeGamepadMask = 1;
+  packet.buttonFlags = static_cast<std::uint16_t>(platf::X | platf::Y | platf::BACK);
+  std::vector<std::uint8_t> bytes(sizeof(packet));
+  std::memcpy(bytes.data(), &packet, sizeof(packet));
+  input::passthrough(stream_input, std::move(bytes));
+  input::testing::process_queued_messages(stream_input);
+
+  using enum lvh::GamepadButton;
+  ASSERT_TRUE(adapter->state().buttons.test(guide));
+  ASSERT_TRUE(adapter->state().buttons.test(back));
+
+  auto back_timeout = task_pool.pop();
+  ASSERT_TRUE(back_timeout);
+  (*back_timeout)->run();
+
+  EXPECT_TRUE(adapter->state().buttons.test(guide));
+  EXPECT_FALSE(adapter->state().buttons.test(back));
+}
+
 TEST_F(InputGamepadSessionTest, ReusesGamepadsAcrossPauseAndDestroysThemOnTermination) {
   const std::string session_id = "paired-client-certificate";
   auto first_mail = std::make_shared<safe::mail_raw_t>();

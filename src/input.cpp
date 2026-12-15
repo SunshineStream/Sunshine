@@ -1684,6 +1684,48 @@ namespace input {
   }
 
   /**
+   * @brief Check whether a trigger value counts as pressed in a Guide combination.
+   *
+   * @param value Trigger value reported by the client.
+   * @return True when the trigger is at least half pressed.
+   */
+  constexpr bool is_guide_trigger_pressed(std::uint8_t value) {
+    return value >= 128;
+  }
+
+  /**
+   * @brief Replace a fully held Guide combination with the Guide button.
+   *
+   * @param gamepad_state Gamepad state updated in place.
+   * @param guide_combo Configured combination mask, or zero when disabled.
+   */
+  void apply_guide_button_combo(platf::gamepad_state_t &gamepad_state, std::uint32_t guide_combo) {
+    if (!guide_combo) {
+      return;
+    }
+
+    auto pressed_buttons = gamepad_state.buttonFlags;
+    if (is_guide_trigger_pressed(gamepad_state.lt)) {
+      pressed_buttons |= config::GUIDE_COMBO_L2;
+    }
+    if (is_guide_trigger_pressed(gamepad_state.rt)) {
+      pressed_buttons |= config::GUIDE_COMBO_R2;
+    }
+    if ((pressed_buttons & guide_combo) != guide_combo) {
+      return;
+    }
+
+    gamepad_state.buttonFlags &= ~guide_combo;
+    if (guide_combo & config::GUIDE_COMBO_L2) {
+      gamepad_state.lt = 0;
+    }
+    if (guide_combo & config::GUIDE_COMBO_R2) {
+      gamepad_state.rt = 0;
+    }
+    gamepad_state.buttonFlags |= platf::HOME;
+  }
+
+  /**
    * @brief Forward a client gamepad packet, applying the configured Guide combination.
    *
    * @param input Platform input backend that receives the event.
@@ -1728,24 +1770,7 @@ namespace input {
       packet->rightStickY
     };
 
-    const auto guide_combo = config::input.guide_button_combo;
-    auto pressed_buttons = gamepad_state.buttonFlags;
-    if (gamepad_state.lt >= 128) {
-      pressed_buttons |= config::GUIDE_COMBO_L2;
-    }
-    if (gamepad_state.rt >= 128) {
-      pressed_buttons |= config::GUIDE_COMBO_R2;
-    }
-    if (guide_combo && (pressed_buttons & guide_combo) == guide_combo) {
-      gamepad_state.buttonFlags &= ~guide_combo;
-      if (guide_combo & config::GUIDE_COMBO_L2) {
-        gamepad_state.lt = 0;
-      }
-      if (guide_combo & config::GUIDE_COMBO_R2) {
-        gamepad_state.rt = 0;
-      }
-      gamepad_state.buttonFlags |= platf::HOME;
-    }
+    apply_guide_button_combo(gamepad_state, config::input.guide_button_combo);
 
     auto bf_new = gamepad_state.buttonFlags;
     switch (gamepad.back_button_state) {
@@ -1782,6 +1807,12 @@ namespace input {
             gamepad.back_button_state = button_state_e::UP;
             state.buttonFlags &= ~platf::BACK;
             platf::gamepad_update(platf_input, gamepad.id, state);
+
+            // A held Guide combination already presses Home, so keep it held
+            if (state.buttonFlags & platf::HOME) {
+              gamepad.back_timeout_id = nullptr;
+              return;
+            }
 
             // Press Home button
             state.buttonFlags |= platf::HOME;
@@ -1996,6 +2027,12 @@ namespace input {
 
     // Do not allow batching if the button state changes on this controller
     if (dest->buttonFlags != src->buttonFlags || dest->buttonFlags2 != src->buttonFlags2) {
+      return terminate_batch;
+    }
+
+    // Do not allow batching across a trigger threshold used by the Guide combination
+    const auto guide_combo = config::input.guide_button_combo;
+    if (((guide_combo & config::GUIDE_COMBO_L2) && is_guide_trigger_pressed(dest->leftTrigger) != is_guide_trigger_pressed(src->leftTrigger)) || ((guide_combo & config::GUIDE_COMBO_R2) && is_guide_trigger_pressed(dest->rightTrigger) != is_guide_trigger_pressed(src->rightTrigger))) {
       return terminate_batch;
     }
 
