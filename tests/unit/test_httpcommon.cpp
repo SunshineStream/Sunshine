@@ -49,6 +49,9 @@ INSTANTIATE_TEST_SUITE_P(
   testing::Values(
     std::make_tuple("https://images.igdb.com/example.txt", "images.igdb.com"),
     std::make_tuple("http://localhost:8080", "localhost"),
+    std::make_tuple("https://user@images.igdb.com/a.png", "images.igdb.com"),
+    std::make_tuple("images.igdb.com/a.png", ""),
+    std::make_tuple("images.igdb.com/abcd.png", ""),
     std::make_tuple("nonsense!!}{::", "")
   )
 );
