@@ -1444,11 +1444,11 @@ namespace input {
       return;
     }
 
-    platf::gamepad_arrival_t arrival {
+    const auto arrival = platf::decode_gamepad_arrival(
       packet->type,
       util::endian::little(packet->capabilities),
-      util::endian::little(packet->supportedButtonFlags),
-    };
+      util::endian::little(packet->supportedButtonFlags)
+    );
     static_cast<void>(alloc_gamepad(input, packet->controllerNumber, arrival));
   }
 
@@ -1702,23 +1702,17 @@ namespace input {
 
     auto &gamepad = input->gamepads[packet->controllerNumber];
 
-    // If this is an event for a new gamepad, create the gamepad now. Ideally, the client would
-    // send a controller arrival instead of this but it's still supported for legacy clients.
-    if ((packet->activeGamepadMask & (1 << packet->controllerNumber)) && gamepad.id < 0) {
-      if (alloc_gamepad(input, packet->controllerNumber, {}) < 0) {
-        return;
+    if (!(packet->activeGamepadMask & (1 << packet->controllerNumber))) {
+      // A new connection can clear an unused slot to remove a retained gamepad.
+      if (gamepad.id >= 0) {
+        ::input::free_gamepad(platf_input, gamepad.id);
+        gamepad.id = -1;
       }
-    } else if (!(packet->activeGamepadMask & (1 << packet->controllerNumber)) && gamepad.id >= 0) {
-      // If this is the final event for a gamepad being removed, free the gamepad and return.
-      ::input::free_gamepad(platf_input, gamepad.id);
-      gamepad.id = -1;
       return;
     }
 
-    // If this gamepad has not been initialized, ignore it.
-    // This could happen when platf::alloc_gamepad fails
-    if (gamepad.id < 0) {
-      BOOST_LOG(warning) << "ControllerNumber ["sv << packet->controllerNumber << "] not allocated"sv;
+    // A legacy client can send its first state before any controller arrival.
+    if (gamepad.id < 0 && alloc_gamepad(input, packet->controllerNumber, {}) < 0) {
       return;
     }
 

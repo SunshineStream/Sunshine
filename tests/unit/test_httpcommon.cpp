@@ -49,6 +49,9 @@ INSTANTIATE_TEST_SUITE_P(
   testing::Values(
     std::make_tuple("https://images.igdb.com/example.txt", "images.igdb.com"),
     std::make_tuple("http://localhost:8080", "localhost"),
+    std::make_tuple("https://user@images.igdb.com/a.png", "images.igdb.com"),
+    std::make_tuple("images.igdb.com/a.png", ""),
+    std::make_tuple("images.igdb.com/abcd.png", ""),
     std::make_tuple("nonsense!!}{::", "")
   )
 );
@@ -64,8 +67,8 @@ TEST_P(DownloadFileTest, Run) {
 
 #ifdef SUNSHINE_BUILD_FLATPAK
 // requires running `npm run serve` prior to running the tests
-constexpr const char *URL_1 = "http://0.0.0.0:3000/hello.txt";
-constexpr const char *URL_2 = "http://0.0.0.0:3000/hello-redirect.txt";
+constexpr const char *URL_1 = "http://0.0.0.0:3000/hello.txt";  // NOSONAR(cpp:S5332): The Flatpak test fetches a local fixture served by npm run serve.
+constexpr const char *URL_2 = "http://0.0.0.0:3000/hello-redirect.txt";  // NOSONAR(cpp:S5332): The Flatpak test fetches a local fixture served by npm run serve.
 #else
 constexpr const char *URL_1 = "https://httpbin.org/base64/aGVsbG8h";
 constexpr const char *URL_2 = "https://httpbin.org/redirect-to?url=/base64/aGVsbG8h";

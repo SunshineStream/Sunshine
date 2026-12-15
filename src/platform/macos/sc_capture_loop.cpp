@@ -23,8 +23,27 @@ namespace platf::sckit {
     return _stream_start_failed.exchange(false);
   }
 
+  void backend_policy_t::note_hdr_capture_failure() {
+    _hdr_capture_failed = true;
+  }
+
+  bool backend_policy_t::hdr_capture_failed() const {
+    return _hdr_capture_failed;
+  }
+
+  bool backend_policy_t::take_hdr_capture_failure() {
+    return _hdr_capture_failed.exchange(false);
+  }
+
+  bool backend_policy_t::take_hdr_capture_failure_for(mem_type_e hwdevice_type, int dynamic_range) {
+    if (hwdevice_type != mem_type_e::videotoolbox || dynamic_range <= 0) {
+      return false;
+    }
+    return take_hdr_capture_failure();
+  }
+
   backend_policy_t &backend_policy() {
-    static backend_policy_t policy;
+    thread_local backend_policy_t policy;
     return policy;
   }
 
@@ -38,9 +57,14 @@ namespace platf::sckit {
     const std::atomic<bool> &cursor
   ) {
     if (!source.start(cursor.load())) {
-      // The display was built for ScreenCaptureKit but the stream never came up: ask the
-      // capture thread to rebuild the display, which the policy steers to AVFoundation once.
-      policy.note_stream_start_failure();
+      if (source.hdr_start_failed()) {
+        // The HDR stream could not start: keep ScreenCaptureKit, but steer the next rebuild to SDR.
+        policy.note_hdr_capture_failure();
+      } else {
+        // The display was built for ScreenCaptureKit but the stream never came up: ask the
+        // capture thread to rebuild the display, which the policy steers to AVFoundation once.
+        policy.note_stream_start_failure();
+      }
       return capture_e::reinit;
     }
 

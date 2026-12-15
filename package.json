@@ -24,14 +24,14 @@
   },
   "type": "module",
   "dependencies": {
-    "@intlify/message-compiler": "11.4.27",
-    "@lucide/vue": "1.88.0",
+    "@intlify/message-compiler": "11.5.0",
+    "@lucide/vue": "1.91.0",
     "bootstrap": "5.3.9",
     "date-fns": "4.4.0",
     "marked": "18.0.12",
     "vue": "3.5.47",
-    "vue-i18n": "11.4.27",
-    "vue-router": "5.6.1",
+    "vue-i18n": "11.5.1",
+    "vue-router": "5.7.1",
     "vue3-simple-icons": "16.10.0"
   },
   "devDependencies": {
@@ -39,9 +39,9 @@
     "@vitejs/plugin-vue": "6.1.1",
     "@vitest/coverage-v8": "5.1.2",
     "@vue/test-utils": "2.6.0",
-    "jsdom": "31.0.1",
+    "jsdom": "31.3.0",
     "serve": "14.2.8",
-    "vite": "8.4.1",
+    "vite": "8.4.2",
     "vitest": "5.1.2"
   },
   "overrides": {

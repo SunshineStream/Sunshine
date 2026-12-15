@@ -85,6 +85,62 @@ TEST(KmsDisplayEnumerationTest, KeepsPlaneAndDesktopGeometryWithTheSelectedBacke
   EXPECT_EQ(software_display.env_offset_x, -1280);
 }
 
+/**
+ * @brief Outputs on cards skipped for the memory type still belong to the compositor desktop.
+ */
+TEST(KmsDisplayEnumerationTest, BuildsTheDesktopFromTheCompositorLayout) {
+  platf::kms::display_enumeration_t enumeration;
+  enumeration.cards.push_back({"/dev/dri/card2", {{51U, {.viewport = {.width = 1920, .height = 1080, .logical_width = 1920, .logical_height = 1080}}}}});
+  const std::array<platf::touch_port_t, 2> compositor_viewports {{
+    {.width = 1920, .height = 1080, .logical_width = 1920, .logical_height = 1080},
+    {.offset_y = -1080, .width = 1920, .height = 1080, .logical_width = 1920, .logical_height = 1080},
+  }};
+
+  enumeration.build_desktop(compositor_viewports);
+
+  const auto &bounds = enumeration.desktop.bounds();
+  EXPECT_EQ(bounds.offset_x, 0);
+  EXPECT_EQ(bounds.offset_y, -1080);
+  EXPECT_EQ(bounds.width, 1920);
+  EXPECT_EQ(bounds.height, 2160);
+  EXPECT_EQ(bounds.logical_height, 2160);
+}
+
+/**
+ * @brief A Wayland session that shares no output with the KMS capture keeps the KMS bounds.
+ */
+TEST(KmsDisplayEnumerationTest, KeepsKmsBoundsForAnUnrelatedCompositorLayout) {
+  platf::kms::display_enumeration_t enumeration;
+  enumeration.cards.push_back({"/dev/dri/card0", {{51U, {.viewport = {.width = 3840, .height = 2160}}}}});
+  const std::array<platf::touch_port_t, 1> compositor_viewports {{{.width = 1280, .height = 720, .logical_width = 1280, .logical_height = 720}}};
+
+  enumeration.build_desktop(compositor_viewports);
+
+  const auto &bounds = enumeration.desktop.bounds();
+  EXPECT_EQ(bounds.width, 3840);
+  EXPECT_EQ(bounds.height, 2160);
+  EXPECT_EQ(bounds.logical_width, 3840);
+  EXPECT_EQ(bounds.logical_height, 2160);
+}
+
+/**
+ * @brief Without a valid compositor layout, the correlated KMS outputs define the desktop.
+ */
+TEST(KmsDisplayEnumerationTest, BuildsTheDesktopFromKmsOutputsWithoutACompositorLayout) {
+  platf::kms::display_enumeration_t enumeration;
+  enumeration.cards.push_back({"/dev/dri/card0", {{51U, {.viewport = {.offset_x = 1920, .width = 2560, .height = 1440, .logical_width = 1280, .logical_height = 720}}}}});
+  const std::array<platf::touch_port_t, 1> invalid_viewports {{{.width = 0, .height = 0}}};
+
+  enumeration.build_desktop(invalid_viewports);
+
+  const auto &bounds = enumeration.desktop.bounds();
+  EXPECT_EQ(bounds.offset_x, 1920);
+  EXPECT_EQ(bounds.width, 2560);
+  EXPECT_EQ(bounds.height, 1440);
+  EXPECT_EQ(bounds.logical_width, 1280);
+  EXPECT_EQ(bounds.logical_height, 720);
+}
+
 TEST(LinuxDisplayGeometryTest, EmptyAndInvalidMonitorsDoNotCreateAnInputDesktop) {
   platf::desktop_geometry_t desktop;
   EXPECT_EQ(desktop.bounds().width, 0);

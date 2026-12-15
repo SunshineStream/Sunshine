@@ -104,4 +104,31 @@ TEST(PacedCaptureLoop, ReturnsTerminalStatusesWithoutPushing) {
     EXPECT_EQ(status, terminal_status);
   }
 }
+
+TEST(PacedCaptureLoop, PacesEachSnapshotWithGivenPacer) {
+  std::atomic<bool> cursor {true};
+  int paces = 0;
+  int snapshots = 0;
+  std::chrono::steady_clock::time_point first_frame;
+  const auto status = platf::run_paced_capture_loop(
+    [](std::shared_ptr<platf::img_t> &&, bool) {
+      return true;
+    },
+    cursor,
+    [&](std::chrono::steady_clock::time_point &next_frame) {
+      if (++paces == 1) {
+        first_frame = next_frame;
+      }
+      EXPECT_EQ(next_frame, first_frame + 1ms * (paces - 1));
+      next_frame += 1ms;
+    },
+    [&](std::shared_ptr<platf::img_t> &, bool) {
+      EXPECT_EQ(paces, snapshots + 1);
+      return ++snapshots == 3 ? capture_e::interrupted : capture_e::timeout;
+    }
+  );
+  EXPECT_EQ(status, capture_e::interrupted);
+  EXPECT_EQ(paces, 3);
+  EXPECT_EQ(snapshots, 3);
+}
 #endif

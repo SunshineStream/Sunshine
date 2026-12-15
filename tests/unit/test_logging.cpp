@@ -172,7 +172,7 @@ TEST_P(LogLevelsTest, PutMessage) {
   auto &logger = *plogger;
 
   std::random_device rand_dev;
-  std::mt19937_64 rand_gen(rand_dev());
+  std::mt19937_64 rand_gen(rand_dev());  // NOSONAR(cpp:S2245): The generator only produces a test log message.
   auto test_message = std::format("{}{}", rand_gen(), rand_gen());
   BOOST_LOG(logger) << test_message;
 

@@ -376,9 +376,11 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>Description</td>
         <td colspan="2">
-            The type of gamepad to emulate on the host. Automatic selection uses the controller type
-            reported by the client. If the type is unknown, Sunshine can select a PlayStation-style
-            controller from reported motion or touchpad support; otherwise it uses an Xbox-style controller.
+            The type of gamepad to emulate on the host. Automatic selection prefers a matching
+            model profile when the client reports one. Compatible controllers can share a profile
+            across brands and connection types. When a model cannot be matched, Sunshine uses the
+            reported controller family. For an unknown family, Sunshine can select a PlayStation-style
+            controller from motion or touchpad support. The default is an Xbox-style controller.
             @note{When gamepad_driver is `vigembus` on Windows, only auto, x360, and ds4 are available.}
         </td>
     </tr>
@@ -2506,6 +2508,35 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
         <td>Example</td>
         <td colspan="2">@code{}
             fp16_sdr_gamma_encoded = enabled
+            @endcode</td>
+    </tr>
+</table>
+
+### kms_vblank_capture
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Capture each frame right after the vertical blank that shows it, instead of on a timer that runs
+            independently of the display. This removes the wait between a new frame appearing and its capture,
+            up to one refresh interval, and avoids repeated or skipped frames when the timer and the display drift
+            against each other. Captures never exceed the framerate requested by the client. When the display
+            refreshes slower than the stream, or waiting for a vertical blank fails, capture falls back to the timer.
+            This is opt-in while the new pacing path gets tested on more GPUs and compositors.
+            @note{Applies to Linux only, with KMS capture.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            kms_vblank_capture = enabled
             @endcode</td>
     </tr>
 </table>

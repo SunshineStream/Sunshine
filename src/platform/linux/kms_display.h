@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -53,7 +54,39 @@ namespace platf::kms {
   struct display_enumeration_t {
     std::vector<output_t> outputs;  ///< Displays in capture order.
     std::vector<card_descriptor_t> cards;  ///< DRM cards in capture order.
-    desktop_geometry_t desktop;  ///< Geometry of this enumeration's available outputs.
+    desktop_geometry_t desktop;  ///< Desktop that absolute input is mapped across.
+
+    /**
+     * @brief Build the absolute input desktop from the compositor layout when it shares an output with KMS, or from the enumerated outputs otherwise.
+     *
+     * The compositor maps absolute input across all of its outputs, including outputs on cards skipped for this memory type.
+     * An enumerated output only has logical dimensions once it was correlated with the compositor, so an unrelated Wayland session keeps the KMS bounds.
+     *
+     * @param compositor_viewports Output geometry reported by the compositor.
+     */
+    void build_desktop(std::span<const touch_port_t> compositor_viewports) {
+      bool has_correlated_output = false;
+      for (const auto &card : cards) {
+        for (const auto &[_, monitor] : card.crtc_to_monitor) {
+          const auto &viewport = monitor.viewport;
+          desktop.add(viewport);
+          if (viewport.width > 0 && viewport.height > 0 && viewport.logical_width > 0 && viewport.logical_height > 0) {
+            has_correlated_output = true;
+          }
+        }
+      }
+      if (!has_correlated_output) {
+        return;
+      }
+
+      desktop_geometry_t compositor_desktop;
+      for (const auto &viewport : compositor_viewports) {
+        compositor_desktop.add(viewport);
+      }
+      if (compositor_desktop.bounds().width > 0 && compositor_desktop.bounds().height > 0) {
+        desktop = compositor_desktop;
+      }
+    }
 
     /**
      * @brief Map a connector name or a legacy numeric display name to a capture index.

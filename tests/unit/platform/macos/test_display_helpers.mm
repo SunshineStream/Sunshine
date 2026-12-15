@@ -9,8 +9,10 @@
 
   // standard includes
   #include <algorithm>
+  #include <cmath>
   #include <cstdint>
   #include <cstring>
+  #include <limits>
   #include <memory>
 
   // platform includes
@@ -242,5 +244,59 @@ TEST(DisplayHelpers, InitDisplayGeometryMatchesCoreGraphics) {
   EXPECT_EQ(display.env_offset_y, static_cast<int>(desktop.origin.y));
   EXPECT_EQ(display.env_logical_width, static_cast<int>(desktop.size.width));
   EXPECT_EQ(display.env_logical_height, static_cast<int>(desktop.size.height));
+}
+
+TEST(DisplayHelpers, HdrDetectionFromEdrHeadroom) {
+  EXPECT_FALSE(platf::display_helpers::is_display_hdr_from_edr(1.0));
+  EXPECT_FALSE(platf::display_helpers::is_display_hdr_from_edr(0.5));
+  EXPECT_FALSE(platf::display_helpers::is_display_hdr_from_edr(std::numeric_limits<double>::quiet_NaN()));
+  EXPECT_FALSE(platf::display_helpers::is_display_hdr_from_edr(std::numeric_limits<double>::infinity()));
+  EXPECT_TRUE(platf::display_helpers::is_display_hdr_from_edr(1.5));
+  EXPECT_TRUE(platf::display_helpers::is_display_hdr_from_edr(16.0));
+}
+
+TEST(DisplayHelpers, PopulateHdrMetadataRejectsSdrAndZeroesOutput) {
+  SS_HDR_METADATA metadata;
+  std::memset(&metadata, 0xff, sizeof(metadata));
+
+  EXPECT_FALSE(platf::display_helpers::populate_hdr_metadata(1.0, 1.0, metadata));
+  EXPECT_EQ(metadata.maxDisplayLuminance, 0);
+  EXPECT_EQ(metadata.minDisplayLuminance, 0);
+  EXPECT_EQ(metadata.displayPrimaries[0].x, 0);
+  EXPECT_EQ(metadata.whitePoint.x, 0);
+}
+
+TEST(DisplayHelpers, PopulateHdrMetadataUsesRec2020PqDefaultsAndClampsReferenceLuminance) {
+  SS_HDR_METADATA metadata {};
+  ASSERT_TRUE(platf::display_helpers::populate_hdr_metadata(2.0, 1.0, metadata));
+
+  EXPECT_EQ(metadata.displayPrimaries[0].x, 35400);
+  EXPECT_EQ(metadata.displayPrimaries[0].y, 14600);
+  EXPECT_EQ(metadata.displayPrimaries[1].x, 8500);
+  EXPECT_EQ(metadata.displayPrimaries[1].y, 39850);
+  EXPECT_EQ(metadata.displayPrimaries[2].x, 6550);
+  EXPECT_EQ(metadata.displayPrimaries[2].y, 2300);
+  EXPECT_EQ(metadata.whitePoint.x, 15635);
+  EXPECT_EQ(metadata.whitePoint.y, 16450);
+  EXPECT_EQ(metadata.maxDisplayLuminance, 1000);
+  EXPECT_EQ(metadata.minDisplayLuminance, 50);
+  EXPECT_EQ(metadata.maxFullFrameLuminance, 0);
+
+  SS_HDR_METADATA xdr_metadata {};
+  ASSERT_TRUE(platf::display_helpers::populate_hdr_metadata(16.0, 16.0, xdr_metadata));
+  EXPECT_EQ(xdr_metadata.maxDisplayLuminance, 1600);
+  EXPECT_EQ(xdr_metadata.minDisplayLuminance, 50);
+  EXPECT_EQ(xdr_metadata.maxFullFrameLuminance, 0);
+
+  SS_HDR_METADATA clamped_metadata {};
+  ASSERT_TRUE(platf::display_helpers::populate_hdr_metadata(200.0, 200.0, clamped_metadata));
+  EXPECT_EQ(clamped_metadata.maxDisplayLuminance, 10000);
+}
+
+TEST(DisplayHelpers, ShouldCaptureHdrRequiresClientHdrAndNoFallback) {
+  EXPECT_FALSE(platf::display_helpers::should_capture_hdr(false, 0));
+  EXPECT_FALSE(platf::display_helpers::should_capture_hdr(true, 0));
+  EXPECT_FALSE(platf::display_helpers::should_capture_hdr(true, 1));
+  EXPECT_TRUE(platf::display_helpers::should_capture_hdr(false, 1));
 }
 #endif

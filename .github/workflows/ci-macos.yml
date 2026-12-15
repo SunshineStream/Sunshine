@@ -36,6 +36,7 @@ on:
         required: false
 
 env:
+  ARTIFACT_PLATFORM: macOS-arm64
   BRANCH: ${{ github.head_ref || github.ref_name }}
   BUILD_VERSION: ${{ inputs.release_version }}
   COMMIT: ${{ inputs.release_commit }}
@@ -44,25 +45,12 @@ env:
 
 jobs:
   build_dmg:
-    name: ${{ matrix.name }}
+    name: macOS-arm64
     permissions:
       contents: read
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-15
     outputs:
-      notarytool_submission_id_arm64: ${{ steps.notarize_submit.outputs.submission_id_arm64 }}
-      notarytool_submission_id_x86_64: ${{ steps.notarize_submit.outputs.submission_id_x86_64 }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: "macos-15"
-            name: "macOS-arm64"
-            arch: "arm64"
-            build_docs: "ON"
-          - os: "macos-15-intel"
-            name: "macOS-x86_64"
-            arch: "x86_64"
-            build_docs: "OFF"
+      notarytool_submission_id: ${{ steps.notarize_submit.outputs.submission_id }}
     steps:
       - name: Install Apple certificate
         uses: apple-actions/import-codesign-certs@288b8ec97b82c66b6f2a6baaf7acc8dfbcbe331c  # v7.2.0
@@ -124,7 +112,7 @@ jobs:
           cmake \
             -B build \
             -S . \
-            -DBUILD_DOCS="${{ matrix.build_docs }}" \
+            -DBUILD_DOCS=ON \
             -DBUILD_WERROR=ON \
             -DCMAKE_BUILD_TYPE=Release \
             -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@4 2>/dev/null)" \
@@ -145,7 +133,6 @@ jobs:
       - name: Package DMG
         env:
           APPLE_CODESIGN_IDENTITY: ${{ secrets.APPLE_CODESIGN_IDENTITY }}
-          MATRIX_NAME: ${{ matrix.name }}
           SHOULD_SIGN: ${{ inputs.publish_release }}
         run: |
           # build DMG and sign everything (see cmake/packaging/macos.cmake)
@@ -160,7 +147,7 @@ jobs:
           fi
 
           mkdir -p artifacts
-          cp "build/cpack_artifacts/Sunshine.dmg" "artifacts/Sunshine-${MATRIX_NAME}.dmg"
+          cp "build/cpack_artifacts/Sunshine.dmg" "artifacts/Sunshine-${ARTIFACT_PLATFORM}.dmg"
 
       - name: Submit for notarization
         id: notarize_submit
@@ -169,7 +156,6 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_NOTARYTOOL_PASSWORD: ${{ secrets.APPLE_NOTARYTOOL_PASSWORD }}
-          MATRIX_ARCH: ${{ matrix.arch }}
         run: |
           # Notarizing allows the signed .app to run on any Mac with no prompts.
           # If you don't notarize, users must jump through the "Open Anyway" hoop as well as run
@@ -182,7 +168,7 @@ jobs:
               --output-format json \
               | jq -r '.id')
             echo "Submission ID: ${submission_id}"
-            echo "submission_id_${MATRIX_ARCH}=${submission_id}" >> "${GITHUB_OUTPUT}"
+            echo "submission_id=${submission_id}" >> "${GITHUB_OUTPUT}"
           fi
 
       - name: Test
@@ -196,7 +182,7 @@ jobs:
           (steps.test.outcome == 'success' || steps.test.outcome == 'failure')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: sunshine-screenshots-${{ matrix.name }}
+          name: sunshine-screenshots-${{ env.ARTIFACT_PLATFORM }}
           path: build/tests/screenshots
           if-no-files-found: error
 
@@ -222,7 +208,7 @@ jobs:
           (steps.test_report.outcome == 'success')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: coverage-${{ matrix.name }}
+          name: coverage-${{ env.ARTIFACT_PLATFORM }}
           path: |
             build/coverage.xml
             build/tests/test_results.xml
@@ -242,27 +228,17 @@ jobs:
       - name: Upload Artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: ${{ steps.artifact_prefix.outputs.prefix }}-${{ matrix.name }}
+          name: ${{ steps.artifact_prefix.outputs.prefix }}-${{ env.ARTIFACT_PLATFORM }}
           path: artifacts/
           if-no-files-found: error
 
   notarize_dmg:
-    name: Notarize ${{ matrix.name }}
+    name: Notarize macOS-arm64
     needs: build_dmg
     if: inputs.publish_release == 'true'
     permissions:
       contents: read
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: "macos-15"
-            name: "macOS-arm64"
-            arch: "arm64"
-          - os: "macos-15-intel"
-            name: "macOS-x86_64"
-            arch: "x86_64"
+    runs-on: macos-15
     steps:
       - name: Install Apple certificate
         uses: apple-actions/import-codesign-certs@288b8ec97b82c66b6f2a6baaf7acc8dfbcbe331c  # v7.2.0
@@ -273,7 +249,7 @@ jobs:
       - name: Download DMG artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: unsigned-${{ matrix.name }}
+          name: unsigned-${{ env.ARTIFACT_PLATFORM }}
           path: artifacts
 
       - name: Wait for notarization and staple
@@ -281,10 +257,7 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_NOTARYTOOL_PASSWORD: ${{ secrets.APPLE_NOTARYTOOL_PASSWORD }}
-          MATRIX_NAME: ${{ matrix.name }}
-          SUBMISSION_ID: ${{ matrix.arch == 'arm64'
-            && needs.build_dmg.outputs.notarytool_submission_id_arm64
-            || needs.build_dmg.outputs.notarytool_submission_id_x86_64 }}
+          SUBMISSION_ID: ${{ needs.build_dmg.outputs.notarytool_submission_id }}
         run: |
           if [[ -z "${SUBMISSION_ID}" ]]; then
             echo "No submission ID found; skipping notarization wait."
@@ -316,11 +289,11 @@ jobs:
             sleep 30
           done
 
-          xcrun stapler staple -v "artifacts/Sunshine-${MATRIX_NAME}.dmg"
+          xcrun stapler staple -v "artifacts/Sunshine-${ARTIFACT_PLATFORM}.dmg"
 
       - name: Upload stapled artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: build-${{ matrix.name }}
+          name: build-${{ env.ARTIFACT_PLATFORM }}
           path: artifacts/
           if-no-files-found: error
