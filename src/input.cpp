@@ -754,9 +754,8 @@ namespace input {
    * @param input Input session receiving the geometry.
    */
   void refresh_touch_port(std::shared_ptr<input_t> &input) {
-    auto &touch_port_event = input->touch_port_event;
-    if (touch_port_event->peek()) {
-      input->touch_port = *touch_port_event->pop();
+    if (const auto touch_port = input->touch_port_event->try_pop()) {
+      input->touch_port = *touch_port;
     }
   }
 

@@ -7,7 +7,10 @@
 #include "../tests_common.h"
 
 // standard includes
+#include <chrono>
 #include <cstdint>
+#include <future>
+#include <memory>
 #include <type_traits>
 
 // local includes
@@ -30,6 +33,7 @@ TEST(ThreadSafeEvent, ConstPeekPreservesPendingValuesAcrossStateChanges) {
   event.raise(7);
   event.stop();
   EXPECT_FALSE(view.peek());
+  EXPECT_FALSE(event.try_pop());
   event.reset();
   EXPECT_FALSE(view.peek());
   event.raise(9);
@@ -70,6 +74,58 @@ TEST(ThreadSafeMail, ReusesExistingEventAndQueueForDuplicateIdentifiers) {
   EXPECT_EQ(same_queue, queue);
   EXPECT_EQ(same_queue->pop(), 7);
   EXPECT_EQ(mailbox->id_to_post.size(), 2);
+}
+
+/**
+ * @brief A snapshot taken before another consumer drains the queue cannot reserve an item.
+ */
+TEST(ThreadSafeQueue, TryPopReturnsEmptyWhenAnotherConsumerTookTheLastItem) {
+  using namespace std::chrono_literals;
+  const auto mailbox = std::make_shared<safe::mail_raw_t>();
+  const auto queue = mailbox->queue<int>("feedback");
+  const auto other = mailbox->queue<int>("feedback");
+  ASSERT_TRUE(queue->raise(42));
+  ASSERT_TRUE(queue->peek());
+  ASSERT_EQ(other->pop(), 42);
+
+  auto result = std::async(std::launch::async, [queue] {
+    return queue->try_pop();
+  });
+  const auto status = result.wait_for(2s);
+  queue->stop();  // Release the worker even if the regression returns.
+  EXPECT_EQ(status, std::future_status::ready);
+  EXPECT_FALSE(result.get());
+}
+
+/**
+ * @brief Nonblocking reads preserve the order and ownership of queued packets.
+ */
+TEST(ThreadSafeQueue, TryPopMovesPacketsInOrder) {
+  safe::queue_t<std::unique_ptr<int>> packets;
+  ASSERT_TRUE(packets.raise(std::make_unique<int>(1)));
+  ASSERT_TRUE(packets.raise(std::make_unique<int>(2)));
+  auto first = packets.try_pop();
+  auto second = packets.try_pop();
+  ASSERT_TRUE(first);
+  ASSERT_TRUE(second);
+  EXPECT_EQ(*first, 1);
+  EXPECT_EQ(*second, 2);
+  EXPECT_FALSE(packets.try_pop());
+  EXPECT_TRUE(packets.running());
+}
+
+/**
+ * @brief A stopped queue retains pending contexts for shutdown cleanup.
+ */
+TEST(ThreadSafeQueue, TryPopLeavesPendingItemsForShutdown) {
+  safe::queue_t<int> queue;
+  ASSERT_TRUE(queue.raise(7));
+  queue.stop();
+  EXPECT_FALSE(queue.running());
+  EXPECT_FALSE(queue.peek());
+  EXPECT_FALSE(queue.try_pop());
+  ASSERT_EQ(queue.unsafe().size(), 1U);
+  EXPECT_EQ(queue.unsafe().front(), 7);
 }
 
 TEST(ThreadSafeQueue, RejectsNewestItemAtCapacity) {
