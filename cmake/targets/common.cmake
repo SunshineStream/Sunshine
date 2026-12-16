@@ -106,6 +106,11 @@ add_custom_target(web-ui ALL
 if(BUILD_DOCS)
     include(third-party/dockle/cmake/Dockle.cmake)
     dockle_add_docs(docs TARGETS docs)
+    find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
+    add_custom_command(TARGET docs POST_BUILD
+            COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/scripts/generate_openapi.py"
+            COMMENT "Generating the Sunshine Web UI OpenAPI specification"
+            VERBATIM)
 endif()
 
 # tests

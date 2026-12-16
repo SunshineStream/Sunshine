@@ -1134,6 +1134,9 @@ namespace confighttp {
    * @param request The HTTP request object.
    *
    * @api_examples{/api/csrf-token|:| GET|:| null}
+   *
+   * @par Example response
+   * `{"csrf_token":"<token>"}`
    */
   void getCSRFToken(const resp_https_t &response, const req_https_t &request) {
     if (!authenticate(response, request)) {
@@ -1156,6 +1159,9 @@ namespace confighttp {
    * @param request The HTTP request object.
    *
    * @api_examples{/api/apps|:| GET|:| null}
+   *
+   * @par Example response
+   * `{"env":{},"apps":[{"name":"Desktop","image-path":"desktop.png"}]}`
    */
   void getApps(const resp_https_t &response, const req_https_t &request) {
     if (!authenticate(response, request)) {
@@ -1342,6 +1348,9 @@ namespace confighttp {
    * Null optional fields are omitted before persistence; explicit `false` and `0` are preserved.
    *
    * @api_examples{/api/apps|:| POST|:| {"name":"Hello, World!","index":-1}}
+   *
+   * @par Example response
+   * `{"status":true}`
    */
   void saveApp(const resp_https_t &response, const req_https_t &request) {
     if (!check_content_type(response, request, "application/json")) {
@@ -1411,6 +1420,9 @@ namespace confighttp {
    * @param request The HTTP request object.
    *
    * @api_examples{/api/apps/close|:| POST|:| null}
+   *
+   * @par Example response
+   * `{"status":true}`
    */
   void closeApp(const resp_https_t &response, const req_https_t &request) {
     if (!authenticate(response, request)) {
@@ -1437,6 +1449,9 @@ namespace confighttp {
    * @param request The HTTP request object.
    *
    * @api_examples{/api/apps/9999|:| DELETE|:| null}
+   *
+   * @par Example response
+   * `{"status":true,"result":"application 0 deleted"}`
    */
   void deleteApp(const resp_https_t &response, const req_https_t &request) {
     if (!authenticate(response, request)) {
@@ -1488,6 +1503,9 @@ namespace confighttp {
    * @param request The HTTP request object.
    *
    * @api_examples{/api/clients/list|:| GET|:| null}
+   *
+   * @par Example response
+   * `{"status":true,"named_certs":[{"name":"Living room","uuid":"<uuid>","enabled":true}]}`
    */
   void getClients(const resp_https_t &response, const req_https_t &request) {
     if (!authenticate(response, request)) {
@@ -1517,6 +1535,9 @@ namespace confighttp {
    * @endcode
    *
    * @api_examples{/api/clients/update|:| POST|:| {"uuid":"<uuid>","enabled":true}}
+   *
+   * @par Example response
+   * `{"status":true}`
    */
   void updateClient(resp_https_t response, req_https_t request) {
     if (!check_content_type(response, request, "application/json")) {
@@ -1570,7 +1591,10 @@ namespace confighttp {
    * }
    * @endcode
    *
-   * @api_examples{/api/unpair|:| POST|:| {"uuid":"1234"}}
+   * @api_examples{/api/clients/unpair|:| POST|:| {"uuid":"1234"}}
+   *
+   * @par Example response
+   * `{"status":true}`
    */
   void unpair(const resp_https_t &response, const req_https_t &request) {
     if (!check_content_type(response, request, "application/json")) {
@@ -1615,6 +1639,9 @@ namespace confighttp {
    * @param request The HTTP request object.
    *
    * @api_examples{/api/clients/unpair-all|:| POST|:| null}
+   *
+   * @par Example response
+   * `{"status":true}`
    */
   void unpairAll(const resp_https_t &response, const req_https_t &request) {
     if (!authenticate(response, request)) {
@@ -1642,6 +1669,9 @@ namespace confighttp {
    * @param request The HTTP request object.
    *
    * @api_examples{/api/audio-sinks|:| GET|:| null}
+   *
+   * @par Example response
+   * `{"status":true,"sinks":{"alsa_output.usb-speakers.analog-stereo":"USB Speakers"}}`
    */
   void getAudioSinks(const resp_https_t &response, const req_https_t &request) {
     if (!authenticate(response, request)) {
@@ -1664,6 +1694,9 @@ namespace confighttp {
    * @param request The HTTP request object.
    *
    * @api_examples{/api/config|:| GET|:| null}
+   *
+   * @par Example response
+   * `{"status":true,"platform":"macos","version":"0.0.0","locale":"en"}`
    */
   void getConfig(const resp_https_t &response, const req_https_t &request) {
     if (!authenticate(response, request)) {
@@ -1698,6 +1731,9 @@ namespace confighttp {
    * @param request The HTTP request object.
    *
    * @api_examples{/api/configLocale|:| GET|:| null}
+   *
+   * @par Example response
+   * `{"status":true,"locale":"en"}`
    */
   void getLocale(const resp_https_t &response, const req_https_t &request) {
     // we need to return the locale whether authenticated or not
@@ -1724,6 +1760,9 @@ namespace confighttp {
    * @attention{It is recommended to ONLY save the config settings that differ from the default behavior.}
    *
    * @api_examples{/api/config|:| POST|:| {"key":"value"}}
+   *
+   * @par Example response
+   * `{"status":true}`
    */
   void saveConfig(const resp_https_t &response, const req_https_t &request) {
     if (!check_content_type(response, request, "application/json")) {
@@ -1843,6 +1882,9 @@ namespace confighttp {
    * @endcode
    *
    * @api_examples{/api/covers/upload|:| POST|:| {"key":"igdb_1234","url":"https://images.igdb.com/igdb/image/upload/t_cover_big_2x/abc123.png"}}
+   *
+   * @par Example response
+   * `{"status":true,"path":"/home/user/.config/sunshine/covers/igdb_1234.png"}`
    */
   void uploadCover(const resp_https_t &response, const req_https_t &request) {
     if (!check_content_type(response, request, "application/json")) {
@@ -1916,7 +1958,8 @@ namespace confighttp {
   }
 
   /**
-   * @brief Update existing credentials.
+   * @brief Set the initial credentials or update existing credentials.
+   * @note Authentication is optional only during initial setup.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
    * The body for the post request should be JSON serialized in the following format:
@@ -1931,6 +1974,9 @@ namespace confighttp {
    * @endcode
    *
    * @api_examples{/api/password|:| POST|:| {"currentUsername":"admin","currentPassword":"admin","newUsername":"admin","newPassword":"admin","confirmNewPassword":"admin"}}
+   *
+   * @par Example response
+   * `{"status":true}`
    */
   void savePassword(const resp_https_t &response, const req_https_t &request) {
     if (!check_content_type(response, request, "application/json")) {
@@ -2000,6 +2046,9 @@ namespace confighttp {
    * @brief List client pairing requests that are waiting for PIN approval.
    *
    * @api_examples{/api/pin|:| GET|:| null}
+   *
+   * @par Example response
+   * `{"pairings":[{"id":"0123456789abcdef0123456789abcdef","name":"My PC","address":"192.0.2.1"}]}`
    */
   void getPendingPairings(const resp_https_t &response, const req_https_t &request) {
     if (!authenticate(response, request)) {
@@ -2030,6 +2079,9 @@ namespace confighttp {
    * @endcode
    *
    * @api_examples{/api/pin|:| DELETE|:| {"pairing_id":"0123456789abcdef0123456789abcdef"}}
+   *
+   * @par Example response
+   * `{"status":true}`
    */
   void cancelPairing(const resp_https_t &response, const req_https_t &request) {
     if (!check_content_type(response, request, "application/json")) {
@@ -2081,6 +2133,9 @@ namespace confighttp {
    * @endcode
    *
    * @api_examples{/api/pin|:| POST|:| {"pairing_id":"0123456789abcdef0123456789abcdef","pin":"1234","name":"My PC"}}
+   *
+   * @par Example response
+   * `{"status":true}`
    */
   void savePin(const resp_https_t &response, const req_https_t &request) {
     if (!check_content_type(response, request, "application/json")) {
@@ -2132,6 +2187,9 @@ namespace confighttp {
    * @param request The HTTP request object.
    *
    * @api_examples{/api/reset-display-device-persistence|:| POST|:| null}
+   *
+   * @par Example response
+   * `{"status":true}`
    */
   void resetDisplayDevicePersistence(const resp_https_t &response, const req_https_t &request) {
     if (!authenticate(response, request)) {
@@ -2158,6 +2216,9 @@ namespace confighttp {
    * @param request HTTP request carrying the client identity and CSRF token.
    *
    * @api_examples{/api/reset-portal-token|:| POST|:| null}
+   *
+   * @par Example response
+   * `{"status":true}`
    */
   void resetPortalToken(const resp_https_t &response, const req_https_t &request) {
     if (!authenticate(response, request)) {
@@ -2214,6 +2275,9 @@ namespace confighttp {
    * @brief Return permission status for the current host platform.
    *
    * @api_examples{/api/permissions|:| GET|:| null}
+   *
+   * @par Example response
+   * `{"permissions":[{"id":"screen_recording","status":"granted","required":true,"verifiable":true,"requestable":true}]}`
    */
   void getPermissions(const resp_https_t &response, const req_https_t &request) {
     if (!authenticate(response, request)) {
@@ -2255,6 +2319,9 @@ namespace confighttp {
    * @brief Start a native permission request or open its settings pane.
    *
    * @api_examples{/api/permissions/request|:| POST|:| {"id":"screen_recording"}}
+   *
+   * @par Example response
+   * `{"status":true}`
    */
   void requestPermission(const resp_https_t &response, const req_https_t &request) {
     if (!authenticate(response, request)) {
@@ -2368,6 +2435,9 @@ namespace confighttp {
    * @param request The HTTP request object.
    *
    * @api_examples{/api/virtual-input/status|:| GET|:| null}
+   *
+   * @par Example response
+   * `{"virtualhid":{"installed":true,"version_compatible":true},"vigembus":{"installed":false}}`
    */
   void getVirtualInputStatus(const resp_https_t &response, const req_https_t &request) {
     if (!authenticate(response, request)) {
@@ -2389,6 +2459,9 @@ namespace confighttp {
    * @param request Authenticated HTTP request.
    *
    * @api_examples{/api/virtual-input/license|:| GET|:| null}
+   *
+   * @par Example response
+   * `{"operation_ok":true,"service_available":true,"licensed":false,"state":"unlicensed"}`
    */
   void getVirtualInputLicense(const resp_https_t &response, const req_https_t &request) {
     get_virtual_input_license(response, request);
@@ -2405,6 +2478,9 @@ namespace confighttp {
    * @param request Authenticated HTTP request with a JSON action.
    *
    * @api_examples{/api/virtual-input/license|:| POST|:| {"action":"validate"}}
+   *
+   * @par Example response
+   * `{"operation_ok":true,"service_available":true,"licensed":false,"state":"unlicensed"}`
    */
   void updateVirtualInputLicense(const resp_https_t &response, const req_https_t &request) {
     if (!authenticate(response, request)) {
@@ -2570,6 +2646,9 @@ namespace confighttp {
    * @note On non-Windows, an empty path defaults to the filesystem root ("/").
    *
    * @api_examples{/api/browse?path=/home/user&type=directory|:| GET|:| null}
+   *
+   * @par Example response
+   * `{"path":"/home","parent":"/","entries":[{"name":"user","path":"/home/user","type":"directory"}]}`
    */
   void browseDirectory(const resp_https_t &response, const req_https_t &request) {
     if (!authenticate(response, request)) {
