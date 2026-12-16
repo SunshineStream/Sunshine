@@ -1726,6 +1726,66 @@ namespace input {
   }
 
   /**
+   * @brief Keep Back released or held after the long-Back emulation took over.
+   *
+   * @param gamepad Gamepad whose forced Back state is applied.
+   * @param gamepad_state Client state about to be forwarded.
+   */
+  void apply_forced_back_state(gamepad_t &gamepad, platf::gamepad_state_t &gamepad_state) {
+    const auto back_pressed = (gamepad_state.buttonFlags & platf::BACK) != 0;
+    switch (gamepad.back_button_state) {
+      using enum button_state_e;
+      case UP:
+        if (!back_pressed) {
+          gamepad.back_button_state = NONE;
+        }
+        gamepad_state.buttonFlags &= ~platf::BACK;
+        break;
+      case DOWN:
+        if (back_pressed) {
+          gamepad.back_button_state = NONE;
+        }
+        gamepad_state.buttonFlags |= platf::BACK;
+        break;
+      case NONE:
+        break;
+    }
+  }
+
+  /**
+   * @brief Turn a long Back press into a short Home press.
+   *
+   * A held Guide combination already presses Home, so Home stays held in that case.
+   *
+   * @param input Input session that owns the gamepad.
+   * @param controller Client controller number.
+   */
+  void release_back_as_home(const std::shared_ptr<input_t> &input, int controller) {
+    auto &gamepad = input->gamepads[controller];
+    auto &state = gamepad.gamepad_state;
+
+    // Force the back button up
+    gamepad.back_button_state = button_state_e::UP;
+    state.buttonFlags &= ~platf::BACK;
+    platf::gamepad_update(platf_input, gamepad.id, state);
+
+    if (!(state.buttonFlags & platf::HOME)) {
+      // Press Home button
+      state.buttonFlags |= platf::HOME;
+      platf::gamepad_update(platf_input, gamepad.id, state);
+
+      // Sleep for a short time to allow the input to be detected
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+      // Release Home button
+      state.buttonFlags &= ~platf::HOME;
+      platf::gamepad_update(platf_input, gamepad.id, state);
+    }
+
+    gamepad.back_timeout_id = nullptr;
+  }
+
+  /**
    * @brief Forward a client gamepad packet, applying the configured Guide combination.
    *
    * @param input Platform input backend that receives the event.
@@ -1772,60 +1832,17 @@ namespace input {
 
     apply_guide_button_combo(gamepad_state, config::input.guide_button_combo);
 
-    auto bf_new = gamepad_state.buttonFlags;
-    switch (gamepad.back_button_state) {
-      using enum button_state_e;
-      case UP:
-        if (!(platf::BACK & bf_new)) {
-          gamepad.back_button_state = NONE;
-        }
-        gamepad_state.buttonFlags &= ~platf::BACK;
-        break;
-      case DOWN:
-        if (platf::BACK & bf_new) {
-          gamepad.back_button_state = NONE;
-        }
-        gamepad_state.buttonFlags |= platf::BACK;
-        break;
-      case NONE:
-        break;
-    }
+    apply_forced_back_state(gamepad, gamepad_state);
 
     bf = gamepad_state.buttonFlags ^ gamepad.gamepad_state.buttonFlags;
-    bf_new = gamepad_state.buttonFlags;
+    const auto bf_new = gamepad_state.buttonFlags;
 
     if (platf::BACK & bf) {
       if (platf::BACK & bf_new) {
         // Don't emulate home button if timeout < 0
         if (config::input.back_button_timeout >= 0ms) {
           auto f = [input, controller = packet->controllerNumber]() {
-            auto &gamepad = input->gamepads[controller];
-
-            auto &state = gamepad.gamepad_state;
-
-            // Force the back button up
-            gamepad.back_button_state = button_state_e::UP;
-            state.buttonFlags &= ~platf::BACK;
-            platf::gamepad_update(platf_input, gamepad.id, state);
-
-            // A held Guide combination already presses Home, so keep it held
-            if (state.buttonFlags & platf::HOME) {
-              gamepad.back_timeout_id = nullptr;
-              return;
-            }
-
-            // Press Home button
-            state.buttonFlags |= platf::HOME;
-            platf::gamepad_update(platf_input, gamepad.id, state);
-
-            // Sleep for a short time to allow the input to be detected
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-
-            // Release Home button
-            state.buttonFlags &= ~platf::HOME;
-            platf::gamepad_update(platf_input, gamepad.id, state);
-
-            gamepad.back_timeout_id = nullptr;
+            release_back_as_home(input, controller);
           };
 
           gamepad.back_timeout_id = task_pool.pushDelayed(std::move(f), config::input.back_button_timeout).task_id;

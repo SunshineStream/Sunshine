@@ -487,7 +487,7 @@ TEST_F(InputGamepadSessionTest, ConvertsConfiguredGuideComboOnlyWhileAllButtonsA
   auto *adapter = platf::virtualhid::gamepad_adapter_for_testing(context(), id);
   ASSERT_NE(adapter, nullptr);
 
-  const auto send_buttons = [&](std::uint32_t buttons, std::uint8_t left_trigger = 0, std::uint8_t right_trigger = 0) {
+  const auto send_buttons = [&session = stream_input, adapter](std::uint32_t buttons, std::uint8_t left_trigger = 0, std::uint8_t right_trigger = 0) {
     NV_MULTI_CONTROLLER_PACKET packet {};
     packet.header.size = util::endian::big<std::uint32_t>(sizeof(packet) - sizeof(packet.header.size));
     packet.header.magic = util::endian::little(MULTI_CONTROLLER_MAGIC_GEN5);
@@ -499,8 +499,8 @@ TEST_F(InputGamepadSessionTest, ConvertsConfiguredGuideComboOnlyWhileAllButtonsA
     packet.rightTrigger = right_trigger;
     std::vector<std::uint8_t> bytes(sizeof(packet));
     std::memcpy(bytes.data(), &packet, sizeof(packet));
-    input::passthrough(stream_input, std::move(bytes));
-    input::testing::process_queued_messages(stream_input);
+    input::passthrough(session, std::move(bytes));
+    input::testing::process_queued_messages(session);
     return adapter->state();
   };
 
@@ -596,6 +596,7 @@ TEST_F(InputGamepadSessionTest, DoesNotBatchAcrossGuideComboTriggerThreshold) {
 TEST_F(InputGamepadSessionTest, KeepsGuideComboHeldWhenBackTimeoutExpires) {
   ASSERT_FALSE(task_pool.running());
   while (task_pool.pop()) {
+    // Drop tasks left over by earlier tests.
   }
   config::input.back_button_timeout = std::chrono::milliseconds {0};
   config::input.guide_button_combo = platf::X | platf::Y;
