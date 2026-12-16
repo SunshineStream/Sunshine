@@ -48,9 +48,9 @@ onMounted(async () => {
       <datalist id="audio_sink_options">
         <option v-for="(name, id) in sinks" :key="id" :value="id" :label="name"></option>
       </datalist>
-      <div v-if="showSinkHint" id="audio_sink_hint" class="form-text" role="status">
+      <output v-if="showSinkHint" id="audio_sink_hint" for="audio_sink" class="form-text d-block">
         {{ selectedName || $t('config.audio_sink_not_detected') }}
-      </div>
+      </output>
       <div class="form-text">
         {{ $tp('config.audio_sink_desc') }}<br>
         <PlatformLayout :platform="platform">
