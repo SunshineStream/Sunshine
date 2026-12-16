@@ -983,7 +983,7 @@ TEST_P(DisplaySwitchKeysTest, SwitchesDisplayOnlyForEnabledKeys) {
   release(key_code, all);
 
   const auto requested = switch_display->try_pop();
-  if (display) {
+  if (display.has_value()) {
     ASSERT_TRUE(requested);
     EXPECT_EQ(*requested, *display);
     EXPECT_TRUE(taken().empty());
