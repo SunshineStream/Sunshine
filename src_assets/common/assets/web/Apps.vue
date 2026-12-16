@@ -9,11 +9,16 @@
     <!-- Actions toolbar -->
     <div class="toolbar apps-toolbar d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
       <!-- Left side actions -->
-      <div class="d-flex align-items-center gap-2">
+      <div class="d-flex flex-wrap align-items-center gap-2">
         <!-- Add new application -->
-        <button class="btn btn-primary" @click="newApp">
+        <button class="btn btn-primary" @click="newApp()">
           <layers-plus :size="18" class="icon"></layers-plus>
           {{ $t('apps.add_new') }}
+        </button>
+        <button type="button" class="btn btn-outline-primary" :disabled="scanning || !platform"
+                @click="browseFor('directory', 'apps.scan_directory', '', scanGames)">
+          <folder-open :size="18" class="icon"></folder-open>
+          {{ $t('apps.scan_games') }}
         </button>
       </div>
       <!-- Right side actions -->
@@ -41,6 +46,30 @@
         </div>
       </div>
     </div>
+
+    <div v-if="scanning" role="status" class="mb-3">{{ $t('apps.scanning') }}</div>
+    <div v-else-if="scanError" role="alert" class="alert alert-danger alert-dismissible">
+      {{ $t('apps.scan_error') }}
+      <button type="button" class="btn-close" :aria-label="$t('_common.close')" @click="scanError = false"></button>
+    </div>
+    <section v-else-if="scannedGames" class="card mb-3" aria-labelledby="scan-heading">
+      <div class="card-body">
+        <div class="d-flex align-items-center justify-content-between gap-2">
+          <div class="h6 mb-0" id="scan-heading" role="status">
+            {{ $t(scannedGames.length ? 'apps.scan_review' : 'apps.scan_empty') }}
+          </div>
+          <button type="button" class="btn-close" :aria-label="$t('_common.close')" @click="scannedGames = null"></button>
+        </div>
+        <div v-if="scannedGames.length" class="list-group mt-2 overflow-auto" style="max-height: 16rem">
+          <button v-for="game in scannedGames" :key="game.command" type="button"
+                  class="list-group-item list-group-item-action d-flex justify-content-between gap-2"
+                  @click="newApp(game)">
+            <span class="text-break">{{ game.name }}</span>
+            <span class="text-muted text-nowrap">{{ game.store }}</span>
+          </button>
+        </div>
+      </div>
+    </section>
 
     <!-- Apps Grid -->
     <div class="row g-3" v-if="displayedApps.length > 0">
@@ -683,6 +712,9 @@
     data() {
       return {
         apps: [],
+        scanning: false,
+        scannedGames: null,
+        scanError: false,
         editForm: null,
         editFormError: "",
         detachedCmd: "",
@@ -791,9 +823,50 @@
         .catch((e) => console.error(e));
     },
     methods: {
-      newApp() {
+      /**
+       * @brief Scan the selected host folder and offer games without a matching launch command.
+       * @param {string} path Folder selected in the host file browser.
+       */
+      async scanGames(path) {
+        this.scanning = true;
+        this.scanError = false;
+        this.scannedGames = null;
+        try {
+          const params = new URLSearchParams({ type: 'games', path });
+          const response = await fetch(`./api/browse?${params}`);
+          if (!response.ok) {
+            this.scanError = true;
+            return;
+          }
+          const { games } = await response.json();
+          const existing = new Set(this.apps.flatMap(app => [app.cmd, ...(app.detached ?? [])]));
+          this.scannedGames = Object.entries(games)
+            .map(([uri, name]) => {
+              const steam = uri.startsWith('steam://');
+              let command = uri;
+              if (this.platform === 'macos') {
+                command = `open ${uri}`;
+              } else if (this.platform !== 'windows') {
+                command = steam ? `setsid steam ${uri}` : `xdg-open ${uri}`;
+              }
+              return { name, command, store: steam ? 'Steam' : 'Epic Games' };
+            })
+            .filter(game => !existing.has(game.command))
+            .sort((a, b) => a.name.localeCompare(b.name));
+        } catch {
+          this.scanError = true;
+        } finally {
+          this.scanning = false;
+        }
+      },
+      /**
+       * @brief Start an editable draft without saving or launching a discovered game.
+       * @param {object|null} game Suggested title and detached command, or null for a blank draft.
+       */
+      newApp(game = null) {
         this.editForm = {
-          name: "",
+          // Escape dollar signs so a title cannot expand Sunshine environment variables.
+          name: game ? game.name.replaceAll('$', () => '$$') : "",
           output: "",
           cmd: "",
           index: -1,
@@ -803,7 +876,7 @@
           "wait-all": true,
           "exit-timeout": 5,
           "prep-cmd": [],
-          detached: [],
+          detached: game ? [game.command] : [],
           "working-dir": "",
           "image-path": ""
         };
