@@ -2420,7 +2420,7 @@ namespace stream {
       }
 
       const auto addr = boost::asio::ip::make_address(addr_string);
-      session.input = input::alloc(session.mail, session.input_session_id);
+      session.input = input::alloc(session.mail, session.input_session_id, running_sessions == 0);
       session.control.expected_peer_address = addr_string;
       BOOST_LOG(debug) << "Expecting incoming session connections from "sv << addr_string;
 
