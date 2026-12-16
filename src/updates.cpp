@@ -23,8 +23,16 @@ using namespace std::chrono_literals;
 
 namespace updates {
   namespace {
-    monitor_t monitor;  ///< Shared by the tray callback and the single update worker.
     using version_t = std::array<unsigned, 3>;  ///< Numeric components of a Sunshine release.
+
+    /**
+     * @brief Access the update monitor shared by the tray and the single worker.
+     * @return Monitor for this Sunshine session.
+     */
+    monitor_t &session_monitor() {
+      static monitor_t monitor;
+      return monitor;
+    }
 
     /**
      * @brief Accept only three numeric version components and an optional v prefix.
@@ -37,8 +45,8 @@ namespace updates {
       }
       version_t version {};
       for (size_t i = 0; i < version.size(); ++i) {
-        const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), version[i]);
-        if (error != std::errc {}) {
+        const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), version[i]);
+        if (ec != std::errc {}) {
           return std::nullopt;
         }
         text.remove_prefix(end - text.data());
@@ -74,7 +82,7 @@ namespace updates {
      * @param context Destination string.
      * @return Number of bytes consumed or zero to abort the request.
      */
-    size_t append_response(char *data, size_t size, size_t count, void *context) noexcept {
+    constexpr curl_write_callback append_response = [](auto data, size_t size, size_t count, auto context) noexcept -> size_t {
       auto &body = *static_cast<std::string *>(context);
       constexpr size_t limit = 2 * 1024 * 1024;
       const auto bytes = size * count;
@@ -87,7 +95,7 @@ namespace updates {
       } catch (const std::bad_alloc &) {
         return 0;
       }
-    }
+    };
 
     /**
      * @brief Read a bounded release response without following redirects.
@@ -95,7 +103,7 @@ namespace updates {
      * @return Response body, or an empty string on transport or HTTP failure.
      */
     std::string fetch(const char *url) {
-      std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl {curl_easy_init(), curl_easy_cleanup};
+      std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl {curl_easy_init(), &curl_easy_cleanup};
       std::string body;
       if (!curl) {
         return {};
@@ -145,9 +153,36 @@ namespace updates {
       const auto stable = fetch("https://api.github.com/repos/SunshineStream/Sunshine/releases/latest");
       if (!stable.empty() && config::sunshine.notify_pre_releases && !stop.stop_requested()) {
         const auto releases = fetch("https://api.github.com/repos/SunshineStream/Sunshine/releases?per_page=10");
-        return monitor.evaluate(PROJECT_VERSION, stable, releases);
+        return session_monitor().evaluate(PROJECT_VERSION, stable, releases);
       }
-      return monitor.evaluate(PROJECT_VERSION, stable);
+      return session_monitor().evaluate(PROJECT_VERSION, stable);
+    }
+
+    /**
+     * @brief Deliver one check without letting a failed request or callback terminate the worker.
+     * @param stop Cancellation token for shutdown.
+     * @param manual Whether the user requested feedback even if no new release is available.
+     * @param notify Optional tray callback.
+     */
+    void check_and_notify(std::stop_token stop, bool manual, const notification_cb_t &notify) noexcept {
+      using enum status_e;
+      try {
+        const auto result = check(stop);
+        if (stop.stop_requested()) {
+          return;
+        }
+        if (result.status == failed) {
+          BOOST_LOG(warning) << "Could not check for Sunshine updates";
+        }
+        if (notify && (manual || result.status == available)) {
+          notify(result);
+        }
+        if (result.status == available && !config::sunshine.update_command.empty()) {
+          run_command(result.tag);
+        }
+      } catch (const std::exception &ex) {
+        BOOST_LOG(warning) << "Update check failed: " << ex.what();
+      }
     }
   }  // namespace
 
@@ -192,54 +227,45 @@ namespace updates {
   }
 
   bool monitor_t::wait(std::stop_token stop, std::chrono::milliseconds delay) {
+    // Register before locking because a prior stop request invokes the callback immediately.
+    const std::stop_callback on_stop(stop, [this]() {
+      // Synchronize with the predicate so a stop between the check and the wait cannot be lost.
+      const std::scoped_lock lock(mutex);
+      wake.notify_one();
+    });
     std::unique_lock lock(mutex);
-    const auto requested = [this]() {
-      return pending;
+    const auto ready = [this, &stop]() {
+      return pending || stop.stop_requested();
     };
     if (delay == 0ms) {
-      wake.wait(lock, stop, requested);
+      wake.wait(lock, ready);
     } else {
-      wake.wait_for(lock, stop, delay, requested);
+      wake.wait_for(lock, delay, ready);
     }
-    return std::exchange(pending, false);
+    const bool manual = std::exchange(pending, false);
+    return manual && !stop.stop_requested();
   }
 
   void request_check() {
-    monitor.request();
+    session_monitor().request();
   }
 
-  std::jthread start(void (*notify)(const result_t &)) {
+  std::jthread start(notification_cb_t notify) {
     const auto interval = std::chrono::hours(config::sunshine.update_check_interval);
     if (!notify && (interval == 0h || config::sunshine.update_command.empty())) {
       return {};
     }
 
-    return std::jthread([interval, notify](std::stop_token stop) {
+    return std::jthread([interval, notify = std::move(notify)](std::stop_token stop) {
       platf::set_thread_name("update_checker");
       auto delay = interval == 0h ? 0min : 1min;
       while (!stop.stop_requested()) {
-        const bool manual = monitor.wait(stop, delay);
+        const bool manual = session_monitor().wait(stop, delay);
         if (stop.stop_requested()) {
-          break;
+          return;
         }
+        check_and_notify(stop, manual, notify);
         delay = interval;
-        try {
-          const auto result = check(stop);
-          if (stop.stop_requested()) {
-            break;
-          }
-          if (result.status == status_e::failed) {
-            BOOST_LOG(warning) << "Could not check for Sunshine updates";
-          }
-          if (notify && (manual || result.status == status_e::available)) {
-            notify(result);
-          }
-          if (result.status == status_e::available && !config::sunshine.update_command.empty()) {
-            run_command(result.tag);
-          }
-        } catch (const std::exception &error) {
-          BOOST_LOG(warning) << "Update check failed: " << error.what();
-        }
       }
     });
   }

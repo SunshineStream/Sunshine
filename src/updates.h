@@ -8,6 +8,7 @@
 #include <array>
 #include <chrono>
 #include <condition_variable>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -62,7 +63,7 @@ namespace updates {
 
   private:
     std::mutex mutex;  ///< Guards the pending request.
-    std::condition_variable_any wake;  ///< Interruptible timer for manual requests and shutdown.
+    std::condition_variable wake;  ///< Interruptible timer for manual requests and shutdown.
     bool pending = false;  ///< Coalesce repeated clicks before a check starts.
     std::array<unsigned, 3> announced {};  ///< Highest version announced during this session.
   };
@@ -72,10 +73,12 @@ namespace updates {
    */
   void request_check();
 
+  using notification_cb_t = std::function<void(const result_t &)>;  ///< Deliver a check result to the tray.
+
   /**
    * @brief Start the session worker if it has a notification destination.
    * @param notify Tray callback or nullptr when the tray is unavailable.
    * @return Worker owned by the main thread until shutdown.
    */
-  std::jthread start(void (*notify)(const result_t &));
+  std::jthread start(notification_cb_t notify);
 }  // namespace updates

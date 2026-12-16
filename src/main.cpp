@@ -546,7 +546,7 @@ int main(int argc, char *argv[]) {
     });
   }
 
-  auto update_worker = updates::start(tray_is_enabled && config::sunshine.system_tray ? system_tray::show_update_result : nullptr);
+  auto update_worker = updates::start(tray_is_enabled && config::sunshine.system_tray ? &system_tray::show_update_result : nullptr);
   mainThreadLoop(shutdown_event);
   update_worker.request_stop();
 
