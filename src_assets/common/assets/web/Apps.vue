@@ -47,7 +47,7 @@
       </div>
     </div>
 
-    <div v-if="scanning" role="status" class="mb-3">{{ $t('apps.scanning') }}</div>
+    <output v-if="scanning" class="d-block mb-3">{{ $t('apps.scanning') }}</output>
     <div v-else-if="scanError" role="alert" class="alert alert-danger alert-dismissible">
       {{ $t('apps.scan_error') }}
       <button type="button" class="btn-close" :aria-label="$t('_common.close')" @click="scanError = false"></button>
@@ -55,9 +55,9 @@
     <section v-else-if="scannedGames" class="card mb-3" aria-labelledby="scan-heading">
       <div class="card-body">
         <div class="d-flex align-items-center justify-content-between gap-2">
-          <div class="h6 mb-0" id="scan-heading" role="status">
+          <output class="h6 mb-0" id="scan-heading">
             {{ $t(scannedGames.length ? 'apps.scan_review' : 'apps.scan_empty') }}
-          </div>
+          </output>
           <button type="button" class="btn-close" :aria-label="$t('_common.close')" @click="scannedGames = null"></button>
         </div>
         <div v-if="scannedGames.length" class="list-group mt-2 overflow-auto" style="max-height: 16rem">
