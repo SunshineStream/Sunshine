@@ -93,7 +93,14 @@ namespace confighttp {
   using https_handler_t = std::function<void(resp_https_t, req_https_t)>;
 
   namespace {
-    web_sessions_t sessions;  ///< Active Web UI sessions for this process.
+    /**
+     * @brief Access the session store shared by Web UI request handlers.
+     * @return Process-local store initialized on first use.
+     */
+    web_sessions_t &web_sessions() {
+      static web_sessions_t store;
+      return store;
+    }
 
     using license_status_provider_t = std::function<lvh::LicenseResult()>;  ///< Provider for the current libvirtualhid license status.
 #ifdef SUNSHINE_TESTS
@@ -777,7 +784,7 @@ namespace confighttp {
       send_redirect(response, request, "/welcome");
       return false;
     }
-    if (!sessions.valid(request_token(request))) {
+    if (!web_sessions().valid(request_token(request))) {
       send_unauthorized(response, request);
       return false;
     }
@@ -1067,7 +1074,7 @@ namespace confighttp {
       send_unauthorized(response, request);
       return;
     }
-    const auto token = sessions.issue();
+    const auto token = web_sessions().issue();
     if (!token) {
       response->write(SimpleWeb::StatusCode::server_error_internal_server_error);
       return;
@@ -1084,7 +1091,7 @@ namespace confighttp {
     if (!authenticate(response, request) || !valid_session_origin(response, request)) {
       return;
     }
-    sessions.revoke(request_token(request));
+    web_sessions().revoke(request_token(request));
     send_session(response, {});
   }
 
@@ -1773,7 +1780,7 @@ namespace confighttp {
     nlohmann::json output_tree;
     output_tree["status"] = true;
     output_tree["locale"] = config::sunshine.locale;
-    output_tree["login_required"] = !config::sunshine.username.empty() && !sessions.valid(request_token(request));
+    output_tree["login_required"] = !config::sunshine.username.empty() && !web_sessions().valid(request_token(request));
     send_response(response, output_tree);
   }
 
@@ -2042,7 +2049,7 @@ namespace confighttp {
         response->write(SimpleWeb::StatusCode::server_error_internal_server_error);
         return;
       }
-      sessions.clear();
+      web_sessions().clear();
       if (http::reload_user_creds(file) != 0) {
         response->write(SimpleWeb::StatusCode::server_error_internal_server_error);
         return;
@@ -2720,7 +2727,7 @@ namespace confighttp {
     // Public SPA routes with authentication behavior that differs from the default fallback
     server.resource[web_ui_route("^/logout/?$")]["GET"] = [](const resp_https_t &response, const req_https_t &request) {
       // A bookmarked GET must neither end a session nor claim that it has ended.
-      if (sessions.valid(request_token(request))) {
+      if (web_sessions().valid(request_token(request))) {
         send_redirect(response, request, "/");
         return;
       }
