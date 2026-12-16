@@ -1401,17 +1401,15 @@ namespace stream {
           if (!session->control.peer) {
             has_session_awaiting_peer = true;
           } else {
-            auto &feedback_queue = session->control.feedback_queue;
-            while (feedback_queue->peek()) {
-              auto feedback_msg = feedback_queue->pop();
-
+            while (auto feedback_msg = session->control.feedback_queue->try_pop()) {
               send_feedback_msg(session, *feedback_msg);
             }
 
-            auto &hdr_queue = session->control.hdr_queue;
-            while (session->control.peer && hdr_queue->peek()) {
-              auto hdr_info = hdr_queue->pop();
-
+            while (session->control.peer) {
+              auto hdr_info = session->control.hdr_queue->try_pop();
+              if (!hdr_info) {
+                break;
+              }
               send_hdr_mode(session, std::move(hdr_info));
             }
           }
@@ -1488,8 +1486,7 @@ namespace stream {
     platf::set_thread_name("stream::recv");
 
     auto populate_peer_to_session = [&]() {
-      while (message_queue_queue->peek()) {
-        auto message_queue_opt = message_queue_queue->pop();
+      while (auto message_queue_opt = message_queue_queue->try_pop()) {
         TUPLE_3D_REF(socket_type, session_id, message_queue, *message_queue_opt);
 
         switch (socket_type) {
