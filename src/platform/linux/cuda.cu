@@ -262,8 +262,12 @@ namespace cuda {
   std::optional<tex_t> tex_t::make(int height, int pitch) {
     tex_t tex;
 
+    if (height <= 0 || pitch <= 0 || pitch % sizeof(uchar4) != 0) {
+      return std::nullopt;
+    }
     auto format = cudaCreateChannelDesc<uchar4>();
-    CU_CHECK_OPT(cudaMallocArray(&tex.array, &format, pitch, height, cudaArrayDefault), "Couldn't allocate cuda array");
+    // cudaMallocArray takes element count, whereas pitch is in bytes.
+    CU_CHECK_OPT(cudaMallocArray(&tex.array, &format, pitch / sizeof(uchar4), height, cudaArrayDefault), "Couldn't allocate cuda array");
 
     cudaResourceDesc res {};
     res.resType = cudaResourceTypeArray;
