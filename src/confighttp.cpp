@@ -49,6 +49,7 @@
 #include "crypto.h"
 #include "display_device.h"
 #include "file_handler.h"
+#include "game_scanner.h"
 #include "globals.h"
 #include "httpcommon.h"
 #include "input.h"
@@ -2540,7 +2541,9 @@ namespace confighttp {
    * @note On Windows, an empty or root path returns the list of available drive letters.
    * @note On non-Windows, an empty path defaults to the filesystem root ("/").
    *
+   * @note With type=games, scan only the requested directory and return game titles keyed by launch URI.
    * @api_examples{/api/browse?path=/home/user&type=directory|:| GET|:| null}
+   * @api_examples{/api/browse?path=/games/steamapps&type=games|:| GET|:| null}
    */
   void browseDirectory(const resp_https_t &response, const req_https_t &request) {
     if (!authenticate(response, request)) {
@@ -2563,6 +2566,18 @@ namespace confighttp {
       }
 
       nlohmann::json output_tree;
+
+      // A scan must never inherit the browser's fallback to the parent of a missing path.
+      if (type_str == "games") {
+        const fs::path directory(path_str);
+        if (!directory.is_absolute() || path_str.contains('\0') || !fs::is_directory(directory)) {
+          bad_request(response, "Select a game manifest directory");
+          return;
+        }
+        output_tree["games"] = game_scanner::scan(directory);
+        send_response(response, output_tree);
+        return;
+      }
 
 #ifdef _WIN32
       // On Windows with an empty or root path, return the list of available drive letters
