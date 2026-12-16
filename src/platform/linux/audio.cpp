@@ -719,7 +719,7 @@ namespace platf {
      */
     void add_sink(audio_sink_map_t &sinks, const pa_sink_info &sink) {
       if (sink.name && *sink.name) {
-        sinks.emplace(sink.name, sink.description && *sink.description ? sink.description : sink.name);
+        sinks.try_emplace(sink.name, sink.description && *sink.description ? sink.description : sink.name);
       }
     }
   }  // namespace pa
@@ -738,13 +738,13 @@ namespace platf {
 
     audio_sink_map_t sinks;
     bool complete = false;
-    pa::cb_t<pa_sink_info *> collect = [&](pa_context *, const pa_sink_info *sink, int eol) {
+    pa::cb_t<pa_sink_info *> collect = [&sinks, &complete](pa_context *, const pa_sink_info *sink, int eol) {
       if (sink) {
         pa::add_sink(sinks, *sink);
       }
       complete = eol > 0;
     };
-    const auto disconnect = util::fail_guard([&]() {
+    const auto disconnect = util::fail_guard([&ctx]() {
       pa_context_disconnect(ctx.get());
     });
 

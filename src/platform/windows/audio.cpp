@@ -1494,7 +1494,7 @@ namespace platf::audio {
       const auto value = utf_utils::to_utf8(id.get());
       if (!value.empty()) {
         const auto name = endpoint_name(*device);
-        sinks.emplace(value, name.empty() ? value : name);
+        sinks.try_emplace(value, name.empty() ? value : name);
       }
     }
     return sinks;
@@ -1659,16 +1659,12 @@ namespace platf {
   std::optional<audio_sink_map_t> audio_sinks() {
     // The web server runs on a separate thread. Do not initialize the routing
     // controller here, since it can install Steam Streaming Speakers.
-    const audio::co_init_t com;
-    if (FAILED(com.status) && com.status != RPC_E_CHANGED_MODE) {
-      return std::nullopt;
+    if (const audio::co_init_t com; SUCCEEDED(com.status) || com.status == RPC_E_CHANGED_MODE) {
+      if (audio::device_enum_t enumerator; SUCCEEDED(CoCreateInstance(CLSID_MMDeviceEnumerator, nullptr, CLSCTX_ALL, IID_IMMDeviceEnumerator, (void **) &enumerator))) {
+        return audio::enumerate_sinks(*enumerator);
+      }
     }
-
-    audio::device_enum_t enumerator;
-    if (FAILED(CoCreateInstance(CLSID_MMDeviceEnumerator, nullptr, CLSCTX_ALL, IID_IMMDeviceEnumerator, (void **) &enumerator))) {
-      return std::nullopt;
-    }
-    return audio::enumerate_sinks(*enumerator);
+    return std::nullopt;
   }
 
   std::unique_ptr<audio_control_t> audio_control() {
