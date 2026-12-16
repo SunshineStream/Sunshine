@@ -31,8 +31,29 @@ namespace updates {
    */
   struct result_t {
     status_e status;  ///< Outcome of the check.
-    std::string tag;  ///< Validated GitHub release tag, if newer.
+    std::string tag;  ///< Validated release tag available from the selected source.
+    std::string upstream {};  ///< Newly observed GitHub release ahead of the selected package.
   };
+
+  using fetch_cb_t = std::function<std::string(const char *)>;  ///< Fetch metadata from a fixed HTTPS endpoint.
+
+  /**
+   * @brief Find the newest version published by a package source.
+   * @param source Package preset from update_source.
+   * @param preview Select the beta feed when available.
+   * @param fetch Fetch a response body, or return an empty string on failure.
+   * @return Version text or an empty string if the feed cannot be read.
+   */
+  std::string package_version(std::string_view source, bool preview, const fetch_cb_t &fetch);
+
+  /**
+   * @brief Run a trusted version probe with a bounded wait and read its output for validation.
+   * @param command Configured executable and arguments.
+   * @param preview Request the beta channel instead of stable.
+   * @param stop Cancellation token to interrupt the probe on shutdown.
+   * @return Candidate version text or an empty string on failure.
+   */
+  std::string custom_version(const std::string &command, bool preview, std::stop_token stop);
 
   /**
    * @brief Serialize tray requests and scheduled checks within one session.
@@ -57,14 +78,16 @@ namespace updates {
      * @param installed Running Sunshine version.
      * @param stable GitHub latest stable release response.
      * @param releases Optional releases response when pre-release notifications are enabled.
+     * @param package Published version, empty on lookup failure or absent for direct GitHub checks.
      * @return Decision for this check. Only the worker calls this method.
      */
-    result_t evaluate(std::string_view installed, std::string_view stable, std::optional<std::string_view> releases = std::nullopt);
+    result_t evaluate(std::string_view installed, std::string_view stable, std::optional<std::string_view> releases = std::nullopt, std::optional<std::string_view> package = std::nullopt);
 
   private:
     std::mutex mutex;  ///< Guards the pending request.
     std::condition_variable wake;  ///< Interruptible timer for manual requests and shutdown.
     bool pending = false;  ///< Coalesce repeated clicks before a check starts.
+    std::array<unsigned, 3> announced_upstream {};  ///< Newest upstream release reported before package publication.
     std::array<unsigned, 3> announced {};  ///< Highest version announced during this session.
   };
 

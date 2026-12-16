@@ -190,7 +190,7 @@
     async created() {
       try {
         let config = await fetch("./api/config").then((r) => r.json());
-        this.notifyPreReleases = config.notify_pre_releases;
+        this.notifyPreReleases = parseBooleanSetting(config.notify_pre_releases)?.enabled ?? false;
         this.platform = config.platform;
         this.controllerEnabled = parseBooleanSetting(config.controller)?.enabled ?? true;
         this.gamepadDriver = config.gamepad_driver || '';

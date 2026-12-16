@@ -135,6 +135,29 @@ function removeCmd(index) {
       </button>
     </div>
 
+    <div class="mb-3">
+      <label for="update_source" class="form-label">{{ $t('config.update_source') }}</label>
+      <select id="update_source" class="form-select" v-model="config.update_source"
+              aria-describedby="update_source_desc">
+        <option value="github">GitHub Releases</option>
+        <option value="winget">WinGet (LizardByte.Sunshine)</option>
+        <option value="homebrew">Homebrew (LizardByte/homebrew)</option>
+        <option value="pacman">LizardByte/pacman-repo</option>
+        <option value="aur">AUR (sunshine)</option>
+        <option value="flathub">Flathub</option>
+        <option value="copr">Copr (lizardbyte)</option>
+        <option value="custom">{{ $t('config.update_source_custom') }}</option>
+      </select>
+      <div id="update_source_desc" class="form-text">{{ $t('config.update_source_desc') }}</div>
+    </div>
+
+    <div v-if="config.update_source === 'custom'" class="mb-3">
+      <label for="update_check_command" class="form-label">{{ $t('config.update_check_command') }}</label>
+      <input id="update_check_command" class="form-control monospace" type="text" v-model="config.update_check_command"
+             aria-describedby="update_check_command_desc" required />
+      <div id="update_check_command_desc" class="form-text">{{ $t('config.update_check_command_desc') }}</div>
+    </div>
+
     <!-- Notify Pre-Releases -->
     <Checkbox class="mb-3"
               id="notify_pre_releases"

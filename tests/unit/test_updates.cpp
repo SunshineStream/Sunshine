@@ -75,6 +75,144 @@ TEST(UpdateCheck, RejectsInvalidVersionsAndResponses) {
 }
 
 /**
+ * @brief A delayed upload and the eventual package each get a single, different notification.
+ */
+TEST(UpdateCheck, ReportsUpstreamBeforePackageWithoutConsumingTheUpdate) {
+  updates::monitor_t monitor;
+  constexpr auto installed = "2026.101.9";
+  const auto waiting = monitor.evaluate(installed, stable, std::nullopt, installed);
+  EXPECT_EQ(waiting.status, status_e::current);
+  EXPECT_TRUE(waiting.tag.empty());
+  EXPECT_EQ(waiting.upstream, "v2026.101.10");
+  const auto again = monitor.evaluate(installed, stable, std::nullopt, installed);
+  EXPECT_EQ(again.status, status_e::reported);
+  EXPECT_TRUE(again.upstream.empty());
+  const auto ready = monitor.evaluate(installed, stable, std::nullopt, "2026.101.10");
+  EXPECT_EQ(ready.status, status_e::available);
+  EXPECT_EQ(ready.tag, waiting.upstream);
+  EXPECT_TRUE(ready.upstream.empty());
+  EXPECT_EQ(monitor.evaluate(installed, stable, std::nullopt, ready.tag).status, status_e::reported);
+}
+
+/**
+ * @brief Never pass untrusted or failed checker output through to the notification command.
+ */
+TEST(UpdateCheck, DistinguishesMissingMetadataFromAPackageDelay) {
+  updates::monitor_t monitor;
+  for (const auto *invalid : {"", "v2.1.0;extra", "2.1.0\n3.0.0", "failed", "2026.101.10-beta"}) {
+    EXPECT_EQ(monitor.evaluate("1.0.0", stable, std::nullopt, invalid).status, status_e::failed);
+  }
+  updates::monitor_t offline;
+  const auto unknown = offline.evaluate("1.0.0", stable, std::nullopt, "");
+  EXPECT_EQ(unknown.status, status_e::failed);
+  EXPECT_EQ(unknown.upstream, "v2026.101.10");
+  EXPECT_TRUE(offline.evaluate("1.0.0", stable, std::nullopt, "").upstream.empty());
+  const auto independent = offline.evaluate("1.0.0", "", std::nullopt, "v2.1.0");
+  EXPECT_EQ(independent.status, status_e::available);
+  EXPECT_EQ(independent.tag, "v2.1.0");
+}
+
+/**
+ * @brief A newer GitHub preview must not replace the version actually published by the provider.
+ */
+TEST(UpdateCheck, KeepsTheAvailablePackageWhenGitHubIsAhead) {
+  updates::monitor_t monitor;
+  const auto result = monitor.evaluate("2026.101.9", stable, R"([{"tag_name":"v2026.101.12","prerelease":true}])", "2026.101.10");
+  EXPECT_EQ(result.status, status_e::available);
+  EXPECT_EQ(result.tag, "v2026.101.10");
+  EXPECT_EQ(result.upstream, "v2026.101.12");
+}
+
+/**
+ * @brief Select numeric versions from the requested package, ignoring unrelated or malformed records.
+ */
+TEST(UpdateCheck, ReadsPublishedPackageMetadata) {
+  const auto feed = [](std::string_view url) -> std::string {
+    if (url.ends_with("/LizardByte/Sunshine")) {
+      return R"([{"name":"2.10.0","type":"dir"},{"name":"2.9.1","type":"dir"},{"name":"3.0.0","type":"file"}])";
+    }
+    if (url.starts_with("https://aur.archlinux.org/")) {
+      return R"({"results":[{"Name":"sunshine-git","Version":"3.0.0-1"},{"Name":"sunshine","Version":"2.1.0-5"}]})";
+    }
+    if (url.ends_with("dev.lizardbyte.app.Sunshine")) {
+      return R"({"releases":[{"type":"stable","version":"2.1.0"},{"type":"development","version":"3.0.0"}]})";
+    }
+    return {};
+  };
+  EXPECT_EQ(updates::package_version("winget", false, feed), "2.10.0");
+  EXPECT_EQ(updates::package_version("aur", false, feed), "2.1.0");
+  EXPECT_EQ(updates::package_version("flathub", true, feed), "2.1.0");
+}
+
+/**
+ * @brief Use the separate beta formula, archives and successful RPM builds only when requested.
+ */
+TEST(UpdateCheck, SelectsLizardBytePackageChannels) {
+  const auto feed = [](std::string_view url) -> std::string {
+    if (url.ends_with("sunshine.rb")) {
+      return R"(tag:      "v1.0.0",)";
+    }
+    if (url.ends_with("sunshine-beta.rb")) {
+      return R"(tag: "v2.0.0",)";
+    }
+    if (url.ends_with("/stable")) {
+      return R"({"assets":[{"state":"uploaded","name":"sunshine-1.0.0-1-x86_64.pkg.tar.zst"},{"state":"uploaded","name":"sunshine-1.0.0-1-aarch64.pkg.tar.zst"}]})";
+    }
+    if (url.ends_with("/beta")) {
+      return R"({"assets":[{"state":"uploaded","name":"sunshine-git-2.0.0-1-x86_64.pkg.tar.zst"},{"state":"uploaded","name":"sunshine-git-2.0.0-1-aarch64.pkg.tar.zst"}]})";
+    }
+    if (url.find("projectname=stable") != std::string_view::npos) {
+      return R"({"items":[{"state":"failed","source_package":{"name":"Sunshine","version":"3.0.0-1"}},{"state":"succeeded","source_package":{"name":"Sunshine","version":"1.0.0-1"}}]})";
+    }
+    if (url.find("projectname=beta") != std::string_view::npos) {
+      return R"({"items":[{"state":"succeeded","source_package":{"name":"Sunshine","version":"2.0.0-1"}}]})";
+    }
+    return {};
+  };
+  EXPECT_EQ(updates::package_version("homebrew", false, feed), "v1.0.0");
+  EXPECT_EQ(updates::package_version("homebrew", true, feed), "v2.0.0");
+  for (const auto *source : {"pacman", "copr"}) {
+    EXPECT_EQ(updates::package_version(source, false, feed), "1.0.0");
+    EXPECT_EQ(updates::package_version(source, true, feed), "2.0.0");
+  }
+}
+
+/**
+ * @brief Do not accept invalid package responses or turn an unknown preset into an arbitrary request.
+ */
+TEST(UpdateCheck, RejectsInvalidPackageFeeds) {
+  for (const auto *source : {"homebrew", "winget", "pacman", "flathub", "aur", "copr"}) {
+    for (const auto *response : {"", "tag: \"not a release\"", "null", "[null,{}]", R"({"assets":{},"items":true,"results":[{"Name":"sunshine","Version":42}],"releases":0})"}) {
+      EXPECT_TRUE(updates::package_version(source, false, [response](const char *) {
+                    return response;
+                  }).empty());
+    }
+  }
+  EXPECT_TRUE(updates::package_version("unknown", false, {}).empty());
+}
+
+/**
+ * @brief A custom checker must exit successfully and provide a short result.
+ */
+TEST(UpdateCheck, ReadsCustomCheckerOutputAndHonorsCancellation) {
+#ifdef _WIN32
+  const std::string echo = "cmd.exe /d /c echo ";
+  constexpr auto fail = "cmd.exe /d /c exit 2";
+#else
+  const std::string echo = "/bin/echo ";
+  constexpr auto fail = "/bin/false";
+#endif
+  EXPECT_TRUE(updates::custom_version("", false, {}).empty());
+  EXPECT_EQ(updates::custom_version(echo + "v2026.101.10", false, {}), "v2026.101.10");
+  EXPECT_EQ(updates::custom_version(echo + "2026.101.11", true, {}), "2026.101.11");
+  EXPECT_TRUE(updates::custom_version(echo + std::string(80, '9'), false, {}).empty());
+  EXPECT_TRUE(updates::custom_version(fail, false, {}).empty());
+  std::stop_source shutdown;
+  shutdown.request_stop();
+  EXPECT_TRUE(updates::custom_version(echo + "2026.101.12", false, shutdown.get_token()).empty());
+}
+
+/**
  * @brief Manual checks interrupt disabled timers and coalesce before the next check.
  */
 TEST(UpdateCheck, SupportsManualRequestsAndTimedWakeups) {

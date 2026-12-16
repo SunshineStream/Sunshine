@@ -41,6 +41,25 @@ describe('configuration accessibility', () => {
     expect(config.update_command).toBe('notify.cmd')
   })
 
+  it('keeps package checks separate from commands that act on an available update', async () => {
+    const config = { ...configTabs.find(tab => tab.id === 'general').options }
+    const wrapper = mount(General, { props: { platform: 'windows', config }, global: globalOptions })
+    const source = wrapper.get('#update_source')
+    expect(source.element.value).toBe('github')
+    expect(source.findAll('option').map(option => option.element.value)).toEqual([
+      'github', 'winget', 'homebrew', 'pacman', 'aur', 'flathub', 'copr', 'custom',
+    ])
+    expect(wrapper.find('#update_check_command').exists()).toBe(false)
+    await source.setValue('custom')
+    await wrapper.get('#update_check_command').setValue('check-version.cmd')
+    expect(config.update_check_command).toBe('check-version.cmd')
+    expect(config.update_command).toBe('')
+    await source.setValue('winget')
+    expect(config.update_source).toBe('winget')
+    expect(wrapper.find('#update_check_command').exists()).toBe(false)
+    expect(config.notify_pre_releases).toBe('disabled')
+  })
+
   it('gives every global prep command input an accessible label', () => {
     const wrapper = mount(General, {
       props: {

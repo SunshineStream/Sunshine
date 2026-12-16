@@ -889,7 +889,8 @@ namespace system_tray {
 
   void show_update_result(const updates::result_t &result) {
     // A repeated manual check opens the release notes without another update notification.
-    if (result.status == updates::status_e::reported) {
+    using enum updates::status_e;
+    if (result.status == reported && result.upstream.empty()) {
       launch_ui();
       return;
     }
@@ -902,13 +903,24 @@ namespace system_tray {
     static std::string message;
     tray.notification_title = "Sunshine Updates";
     tray.notification_cb = nullptr;
-    if (result.status == updates::status_e::available) {
+    if (!result.upstream.empty()) {
+      message = std::format("Sunshine {} is on GitHub. ", result.upstream);
+      if (result.status == failed) {
+        message += "Could not verify your package source.";
+      } else if (result.status == available) {
+        message += std::format("Your package source has {} so far.", result.tag);
+      } else {
+        message += "Not yet available from your package source.";
+      }
+    } else if (result.status == available) {
       message = std::format("Sunshine {} is available. Click to view release notes.", result.tag);
+    } else {
+      message = result.status == current ? "Sunshine is up to date." : "Could not check for updates. Try again later.";
+    }
+    if (result.status == available || !result.upstream.empty()) {
       tray.notification_cb = []() {
         launch_ui();
       };
-    } else {
-      message = result.status == updates::status_e::current ? "Sunshine is up to date." : "Could not check for updates. Try again later.";
     }
     tray.notification_text = message.c_str();
     tray.notification_icon = notification_icon_path(0);

@@ -53,6 +53,7 @@ namespace config {
    */
   inline constexpr std::array redacted_config = {
     "csrf_allowed_origins",
+    "update_check_command",
     "update_command"
   };
 
@@ -406,6 +407,8 @@ namespace config {
 
     std::string log_file;  ///< Path to the configured log file.
     bool notify_pre_releases;  ///< Notify users about pre-release updates.
+    std::string update_source;  ///< Package feed used to decide when an update is available.
+    std::string update_check_command;  ///< Local version probe for the custom feed.
     int update_check_interval;  ///< Hours between background release checks, or zero for manual checks only.
     std::string update_command;  ///< Optional command to launch once per newly detected release.
     bool system_tray;  ///< Enable the system tray integration.

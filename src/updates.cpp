@@ -1,16 +1,19 @@
 /**
  * @file src/updates.cpp
- * @brief Check GitHub releases off the tray thread and notify once per version.
+ * @brief Check the configured update source and GitHub away from the tray thread.
  */
 
 // standard includes
-#include <charconv>
+#include <cstdio>
+#include <format>
 #include <memory>
 #include <utility>
 
 // lib includes
 #include <curl/curl.h>
-#include <nlohmann/json.hpp>
+#ifdef _WIN32
+  #include <boost/filesystem/operations.hpp>
+#endif
 
 // local includes
 #include "compat/boost_process.h"
@@ -18,13 +21,12 @@
 #include "logging.h"
 #include "platform/common.h"
 #include "updates.h"
+#include "utility.h"
 
 using namespace std::chrono_literals;
 
 namespace updates {
   namespace {
-    using version_t = std::array<unsigned, 3>;  ///< Numeric components of a Sunshine release.
-
     /**
      * @brief Access the update monitor shared by the tray and the single worker.
      * @return Monitor for this Sunshine session.
@@ -35,47 +37,7 @@ namespace updates {
     }
 
     /**
-     * @brief Accept only three numeric version components and an optional v prefix.
-     * @param text Local build version or remote release tag.
-     * @return Parsed version or no value for development builds and invalid tags.
-     */
-    std::optional<version_t> parse_version(std::string_view text) {
-      if (text.starts_with('v')) {
-        text.remove_prefix(1);
-      }
-      version_t version {};
-      for (size_t i = 0; i < version.size(); ++i) {
-        const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), version[i]);
-        if (ec != std::errc {}) {
-          return std::nullopt;
-        }
-        text.remove_prefix(end - text.data());
-        if (i + 1 < version.size()) {
-          if (!text.starts_with('.')) {
-            return std::nullopt;
-          }
-          text.remove_prefix(1);
-        }
-      }
-      return text.empty() ? std::optional {version} : std::nullopt;
-    }
-
-    /**
-     * @brief Read a published release tag from the requested channel.
-     * @param entry GitHub release object.
-     * @param preview Whether the entry must be a pre-release.
-     * @return Tag string, or an empty string for an unrelated or malformed entry.
-     */
-    std::string release_tag(const nlohmann::json &entry, bool preview) {
-      const auto tag = entry.find("tag_name");
-      if (tag == entry.end() || !tag->is_string() || entry.value("draft", nlohmann::json(false)) != false || entry.value("prerelease", nlohmann::json(false)) != preview) {
-        return {};
-      }
-      return tag->get<std::string>();
-    }
-
-    /**
-     * @brief Limit memory used by GitHub metadata, including release notes.
+     * @brief Limit memory used by release and package metadata.
      * @param data Response bytes from libcurl.
      * @param size Size of each element.
      * @param count Number of elements in the chunk.
@@ -99,7 +61,7 @@ namespace updates {
 
     /**
      * @brief Read a bounded release response without following redirects.
-     * @param url Fixed GitHub releases endpoint.
+     * @param url Fixed metadata endpoint.
      * @return Response body, or an empty string on transport or HTTP failure.
      */
     std::string fetch(const char *url) {
@@ -133,7 +95,7 @@ namespace updates {
     void run_command(const std::string &tag) {
       boost::process::v1::environment env = boost::this_process::environment();
       env["SUNSHINE_UPDATE_VERSION"] = tag;
-      env["SUNSHINE_UPDATE_URL"] = "https://github.com/SunshineStream/Sunshine/releases/tag/" + tag;
+      env["SUNSHINE_UPDATE_URL"] = std::format("https://github.com/SunshineStream/Sunshine/releases/tag/{}", tag);
       boost::filesystem::path working_dir;
       std::error_code ec;
       auto child = platf::run_command(false, false, config::sunshine.update_command, working_dir, env, nullptr, ec, nullptr);
@@ -145,17 +107,56 @@ namespace updates {
     }
 
     /**
-     * @brief Check the stable channel and optionally include recent pre-releases.
+     * @brief Capture a local probe's output in a private file that closes with the worker.
+     * @return Temporary stream or nullptr on failure.
+     */
+    std::FILE *probe_output() {
+#ifdef _WIN32
+      // The Windows CRT's tmpfile uses the drive root, which is usually not writable.
+      const auto path = boost::filesystem::temp_directory_path() / boost::filesystem::unique_path();
+      return _wfopen(path.c_str(), L"w+bxD");
+#else
+      return std::tmpfile();
+#endif
+    }
+
+    /**
+     * @brief Wait briefly for a local version probe, interrupting it on shutdown.
+     * @param child Non-interactive checker process.
+     * @param stop Worker cancellation token.
+     * @return True only for a successful exit before the deadline.
+     */
+    bool probe_succeeded(boost::process::v1::child &child, std::stop_token stop) {
+      const auto deadline = std::chrono::steady_clock::now() + 10s;
+      std::error_code ec;
+      while (!stop.stop_requested() && std::chrono::steady_clock::now() < deadline) {
+        if (!child.running(ec)) {
+          return !ec && child.exit_code() == 0;
+        }
+        std::this_thread::sleep_for(50ms);
+      }
+      child.terminate(ec);
+      return false;
+    }
+
+    /**
+     * @brief Check the selected package source alongside GitHub releases.
      * @param stop Cancellation token for shutdown between requests.
      * @return Decision for the current release information.
      */
     result_t check(std::stop_token stop) {
+      const auto preview = config::sunshine.notify_pre_releases;
+      const auto &source = config::sunshine.update_source;
       const auto stable = fetch("https://api.github.com/repos/SunshineStream/Sunshine/releases/latest");
-      if (!stable.empty() && config::sunshine.notify_pre_releases && !stop.stop_requested()) {
-        const auto releases = fetch("https://api.github.com/repos/SunshineStream/Sunshine/releases?per_page=10");
-        return session_monitor().evaluate(PROJECT_VERSION, stable, releases);
+      std::optional<std::string> releases;
+      if (!stable.empty() && preview && !stop.stop_requested()) {
+        releases = fetch("https://api.github.com/repos/SunshineStream/Sunshine/releases?per_page=10");
       }
-      return session_monitor().evaluate(PROJECT_VERSION, stable);
+      std::optional<std::string> package;
+      if (source != "github" && !stop.stop_requested()) {
+        package = source == "custom" ? custom_version(config::sunshine.update_check_command, preview, stop) : package_version(source, preview, &fetch);
+      }
+      return session_monitor().evaluate(PROJECT_VERSION, stable, releases, package);
     }
 
     /**
@@ -174,7 +175,10 @@ namespace updates {
         if (result.status == failed) {
           BOOST_LOG(warning) << "Could not check for Sunshine updates";
         }
-        if (notify && (manual || result.status == available)) {
+        if (!result.upstream.empty()) {
+          BOOST_LOG(info) << "Sunshine " << result.upstream << " is on GitHub. " << (result.status == failed ? "Package check failed." : "Waiting for the selected package source.");
+        }
+        if (notify && (manual || result.status == available || !result.upstream.empty())) {
           notify(result);
         }
         if (result.status == available && !config::sunshine.update_command.empty()) {
@@ -186,36 +190,35 @@ namespace updates {
     }
   }  // namespace
 
-  result_t monitor_t::evaluate(std::string_view installed, std::string_view stable, std::optional<std::string_view> releases) {
-    const auto current = parse_version(installed);
-    auto tag = release_tag(nlohmann::json::parse(stable, nullptr, false), false);
-    auto version = parse_version(tag);
-    if (!current || !version) {
-      return {status_e::failed, {}};
+  std::string custom_version(const std::string &command, bool preview, std::stop_token stop) {
+    if (command.empty() || stop.stop_requested()) {
+      return {};
+    }
+    util::safe_ptr_v2<std::FILE, int, &std::fclose> output {probe_output()};
+    if (!output) {
+      return {};
+    }
+    boost::process::v1::environment env = boost::this_process::environment();
+    env["SUNSHINE_UPDATE_CHANNEL"] = preview ? "beta" : "stable";
+    env["SUNSHINE_CURRENT_VERSION"] = PROJECT_VERSION;
+    boost::filesystem::path working_dir;
+    std::error_code ec;
+    auto child = platf::run_command(false, false, command, working_dir, env, output.get(), ec, nullptr);
+    if (ec || !probe_succeeded(child, stop)) {
+      return {};
     }
 
-    if (releases) {
-      const auto entries = nlohmann::json::parse(*releases, nullptr, false);
-      if (!entries.is_array()) {
-        return {status_e::failed, {}};
-      }
-      for (const auto &entry : entries) {
-        const auto candidate = release_tag(entry, true);
-        if (const auto parsed = parse_version(candidate); parsed && *parsed > *version) {
-          tag = candidate;
-          version = parsed;
-        }
-      }
+    if (std::fseek(output.get(), 0, SEEK_SET) != 0) {
+      return {};
     }
-
-    if (*version <= *current) {
-      return {status_e::current, {}};
+    std::array<char, 64> buffer {};
+    const auto count = std::fread(buffer.data(), 1, buffer.size(), output.get());
+    if (count == buffer.size() || std::ferror(output.get())) {
+      return {};
     }
-    if (*version <= announced) {
-      return {status_e::reported, tag};
-    }
-    announced = *version;
-    return {status_e::available, tag};
+    std::string version(buffer.data(), count);
+    version.erase(version.find_last_not_of("\r\n") + 1);
+    return version;
   }
 
   void monitor_t::request() {
