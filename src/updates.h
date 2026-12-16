@@ -35,7 +35,31 @@ namespace updates {
     std::string upstream {};  ///< Newly observed GitHub release ahead of the selected package.
   };
 
-  using fetch_cb_t = std::function<std::string(const char *)>;  ///< Fetch metadata from a fixed HTTPS endpoint.
+  /**
+   * @brief Fixed metadata endpoint and optional JSON array for a package source.
+   */
+  struct package_feed_t {
+    const char *url;  ///< HTTPS endpoint, or nullptr for an unknown preset.
+    const char *list;  ///< JSON array key, or nullptr for a top-level response.
+  };
+
+  /**
+   * @brief Select a package feed without making any requests.
+   * @param source Package preset.
+   * @param preview Whether to prefer a separate beta feed.
+   * @return Endpoint and response layout for the selected channel.
+   */
+  package_feed_t package_feed(std::string_view source, bool preview);
+
+  /**
+   * @brief Extract the newest eligible release from a package feed.
+   * @param source Package preset.
+   * @param preview Whether to include beta releases.
+   * @param list Optional JSON array key.
+   * @param body Raw package metadata.
+   * @return Version text, or an empty string when metadata is unavailable or invalid.
+   */
+  std::string parse_package_version(std::string_view source, bool preview, const char *list, std::string_view body);
 
   /**
    * @brief Find the newest version published by a package source.
@@ -44,7 +68,13 @@ namespace updates {
    * @param fetch Fetch a response body, or return an empty string on failure.
    * @return Version text or an empty string if the feed cannot be read.
    */
-  std::string package_version(std::string_view source, bool preview, const fetch_cb_t &fetch);
+  std::string package_version(std::string_view source, bool preview, const auto &fetch) {
+    const auto feed = package_feed(source, preview);
+    if (!feed.url) {
+      return {};
+    }
+    return parse_package_version(source, preview, feed.list, fetch(feed.url));
+  }
 
   /**
    * @brief Run a trusted version probe with a bounded wait and read its output for validation.

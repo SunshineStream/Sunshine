@@ -407,10 +407,18 @@ namespace config {
 
     std::string log_file;  ///< Path to the configured log file.
     bool notify_pre_releases;  ///< Notify users about pre-release updates.
-    std::string update_source;  ///< Package feed used to decide when an update is available.
-    std::string update_check_command;  ///< Local version probe for the custom feed.
-    int update_check_interval;  ///< Hours between background release checks, or zero for manual checks only.
-    std::string update_command;  ///< Optional command to launch once per newly detected release.
+
+    /**
+     * @brief Package selection and actions for manual and scheduled update checks.
+     */
+    struct updates_t {
+      std::string source = "github";  ///< Feed used to decide when an update is available.
+      std::string check_command;  ///< Local version probe for the custom feed.
+      int interval = 0;  ///< Hours between background checks, or zero for manual checks only.
+      std::string command;  ///< Optional command to run once per newly detected release.
+    };
+
+    updates_t updates;  ///< Package update settings.
     bool system_tray;  ///< Enable the system tray integration.
     std::vector<prep_cmd_t> prep_cmds;  ///< Preparation commands executed around application launch.
 

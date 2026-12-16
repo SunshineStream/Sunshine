@@ -148,29 +148,33 @@ TEST(UpdateCheck, ReadsPublishedPackageMetadata) {
  * @brief Use the separate beta formula, archives and successful RPM builds only when requested.
  */
 TEST(UpdateCheck, SelectsLizardBytePackageChannels) {
-  const auto feed = [](std::string_view url) -> std::string {
+  const auto formula = [](std::string_view url) -> std::string {
     if (url.ends_with("sunshine.rb")) {
       return R"(tag:      "v1.0.0",)";
     }
     if (url.ends_with("sunshine-beta.rb")) {
       return R"(tag: "v2.0.0",)";
     }
+    return {};
+  };
+  EXPECT_EQ(updates::package_version("homebrew", false, formula), "v1.0.0");
+  EXPECT_EQ(updates::package_version("homebrew", true, formula), "v2.0.0");
+
+  const auto feed = [](std::string_view url) -> std::string {
     if (url.ends_with("/stable")) {
       return R"({"assets":[{"state":"uploaded","name":"sunshine-1.0.0-1-x86_64.pkg.tar.zst"},{"state":"uploaded","name":"sunshine-1.0.0-1-aarch64.pkg.tar.zst"}]})";
     }
     if (url.ends_with("/beta")) {
       return R"({"assets":[{"state":"uploaded","name":"sunshine-git-2.0.0-1-x86_64.pkg.tar.zst"},{"state":"uploaded","name":"sunshine-git-2.0.0-1-aarch64.pkg.tar.zst"}]})";
     }
-    if (url.find("projectname=stable") != std::string_view::npos) {
+    if (url.contains("projectname=stable")) {
       return R"({"items":[{"state":"failed","source_package":{"name":"Sunshine","version":"3.0.0-1"}},{"state":"succeeded","source_package":{"name":"Sunshine","version":"1.0.0-1"}}]})";
     }
-    if (url.find("projectname=beta") != std::string_view::npos) {
+    if (url.contains("projectname=beta")) {
       return R"({"items":[{"state":"succeeded","source_package":{"name":"Sunshine","version":"2.0.0-1"}}]})";
     }
     return {};
   };
-  EXPECT_EQ(updates::package_version("homebrew", false, feed), "v1.0.0");
-  EXPECT_EQ(updates::package_version("homebrew", true, feed), "v2.0.0");
   for (const auto *source : {"pacman", "copr"}) {
     EXPECT_EQ(updates::package_version(source, false, feed), "1.0.0");
     EXPECT_EQ(updates::package_version(source, true, feed), "2.0.0");
@@ -188,7 +192,11 @@ TEST(UpdateCheck, RejectsInvalidPackageFeeds) {
                   }).empty());
     }
   }
-  EXPECT_TRUE(updates::package_version("unknown", false, {}).empty());
+  const auto unexpected = [](const char *) {
+    ADD_FAILURE() << "Unknown presets must not trigger a request";
+    return std::string {};
+  };
+  EXPECT_TRUE(updates::package_version("unknown", false, unexpected).empty());
 }
 
 /**
@@ -211,6 +219,18 @@ TEST(UpdateCheck, ReadsCustomCheckerOutputAndHonorsCancellation) {
   shutdown.request_stop();
   EXPECT_TRUE(updates::custom_version(echo + "2026.101.12", false, shutdown.get_token()).empty());
 }
+
+#ifdef _WIN32
+/**
+ * @brief A probe must inherit the selected channel and complete even when no bytes are written.
+ */
+TEST(UpdateCheck, CapturesTheWindowsProbeChannelAndEmptyOutput) {
+  constexpr auto channel = "cmd.exe /d /c echo %SUNSHINE_UPDATE_CHANNEL%";
+  EXPECT_EQ(updates::custom_version(channel, false, {}), "stable");
+  EXPECT_EQ(updates::custom_version(channel, true, {}), "beta");
+  EXPECT_TRUE(updates::custom_version("cmd.exe /d /c exit 0", false, {}).empty());
+}
+#endif
 
 /**
  * @brief Manual checks interrupt disabled timers and coalesce before the next check.
@@ -271,19 +291,16 @@ TEST(UpdateCheck, CancelsManualAndScheduledWaits) {
  * @brief A headless server should not contact GitHub without a configured destination and interval.
  */
 TEST(UpdateCheck, StartsOnlyWithAnActiveDestination) {
-  const auto interval = config::sunshine.update_check_interval;
-  const auto command = config::sunshine.update_command;
-  const auto restore = util::fail_guard([interval, command]() {
-    config::sunshine.update_check_interval = interval;
-    config::sunshine.update_command = command;
+  const auto restore = util::fail_guard([original = config::sunshine.updates]() {
+    config::sunshine.updates = original;
   });
-  config::sunshine.update_check_interval = 0;
-  config::sunshine.update_command = "notify";
+  config::sunshine.updates.interval = 0;
+  config::sunshine.updates.command = "notify";
   EXPECT_FALSE(updates::start(nullptr).joinable());
   EXPECT_TRUE(updates::start([](const updates::result_t &) {
               }).joinable());
-  config::sunshine.update_check_interval = 24;
+  config::sunshine.updates.interval = 24;
   EXPECT_TRUE(updates::start(nullptr).joinable());
-  config::sunshine.update_command.clear();
+  config::sunshine.updates.command.clear();
   EXPECT_FALSE(updates::start(nullptr).joinable());
 }

@@ -176,13 +176,7 @@ namespace updates {
     }
   }  // namespace
 
-  std::string package_version(std::string_view source, bool preview, const fetch_cb_t &fetch) {
-    if (source == "homebrew") {
-      const auto formula = fetch(preview ? "https://raw.githubusercontent.com/LizardByte/homebrew-homebrew/master/Formula/s/sunshine-beta.rb" : "https://raw.githubusercontent.com/LizardByte/homebrew-homebrew/master/Formula/s/sunshine.rb");
-      const auto tag = formula_tag(formula);
-      return parse_version(tag) ? std::string(tag) : std::string {};
-    }
-
+  package_feed_t package_feed(std::string_view source, bool preview) {
     // Each URL is fixed. Neither config values nor downloaded metadata become request URLs.
     struct feed_t {
       std::string_view name;  ///< Configuration value.
@@ -191,7 +185,8 @@ namespace updates {
       const char *beta;  ///< Optional separate pre-release feed.
     };
 
-    static constexpr std::array<feed_t, 5> feeds {{
+    static constexpr std::array<feed_t, 6> feeds {{
+      {"homebrew", nullptr, "https://raw.githubusercontent.com/LizardByte/homebrew-homebrew/master/Formula/s/sunshine.rb", "https://raw.githubusercontent.com/LizardByte/homebrew-homebrew/master/Formula/s/sunshine-beta.rb"},
       {"winget", nullptr, "https://api.github.com/repos/microsoft/winget-pkgs/contents/manifests/l/LizardByte/Sunshine", nullptr},
       {"pacman", "assets", "https://api.github.com/repos/LizardByte/pacman-repo/releases/tags/stable", "https://api.github.com/repos/LizardByte/pacman-repo/releases/tags/beta"},
       {"aur", "results", "https://aur.archlinux.org/rpc/v5/info?arg%5B%5D=sunshine", nullptr},
@@ -202,11 +197,19 @@ namespace updates {
     if (feed == feeds.end()) {
       return {};
     }
-    const auto response = nlohmann::json::parse(fetch(preview && feed->beta ? feed->beta : feed->stable), nullptr, false);
-    if (feed->list && !response.contains(feed->list)) {
+    return {preview && feed->beta ? feed->beta : feed->stable, feed->list};
+  }
+
+  std::string parse_package_version(std::string_view source, bool preview, const char *list, std::string_view body) {
+    if (source == "homebrew") {
+      const auto tag = formula_tag(body);
+      return parse_version(tag) ? std::string(tag) : std::string {};
+    }
+    const auto response = nlohmann::json::parse(body, nullptr, false);
+    if (list && !response.contains(list)) {
       return {};
     }
-    const auto &entries = feed->list ? response.at(feed->list) : response;
+    const auto &entries = list ? response.at(list) : response;
     if (!entries.is_array()) {
       return {};
     }
