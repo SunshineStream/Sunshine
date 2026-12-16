@@ -30,6 +30,7 @@
 #include "nvhttp.h"
 #include "platform/common.h"
 #include "rtsp.h"
+#include "sunshine/update_defaults.h"
 #include "utility.h"
 
 #ifdef _WIN32
@@ -867,6 +868,21 @@ namespace config {
     true,  // high resolution scrolling
     true,  // native pen/touch support
   };
+
+  sunshine_t::updates_t::updates_t():
+      source(update_defaults::source),
+      check_command(update_defaults::check_command) {
+  }
+
+  std::string sunshine_t::updates_t::enabled_command() const {
+    if (!command_enabled) {
+      return {};
+    }
+    if (!command.empty()) {
+      return command;
+    }
+    return source == update_defaults::source ? update_defaults::command : std::string {};
+  }
 
   /**
    * @brief Default top-level Sunshine configuration values used before file and CLI overrides.
@@ -1989,6 +2005,7 @@ namespace config {
     string_f(vars, "update_source", sunshine.updates.source);
     string_f(vars, "update_check_command", sunshine.updates.check_command);
     int_between_f(vars, "update_check_interval", sunshine.updates.interval, {0, 8760});
+    bool_f(vars, "update_command_enabled", sunshine.updates.command_enabled);
     string_f(vars, "update_command", sunshine.updates.command);
     bool_f(vars, "system_tray", sunshine.system_tray);
 

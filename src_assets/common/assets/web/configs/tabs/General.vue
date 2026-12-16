@@ -1,6 +1,7 @@
 <script setup>
 import Checkbox from '../../Checkbox.vue'
 import { ref } from 'vue'
+import { parseBooleanSetting } from '../boolean.js'
 import {
   Play,
   Plus,
@@ -11,9 +12,16 @@ import {
 
 const props = defineProps({
   platform: String,
-  config: Object
+  config: Object,
+  updateDefaults: { type: Object, default: () => ({}) },
 })
 const config = ref(props.config)
+
+/** @brief Require a fresh opt-in when the selected package source changes. */
+function disableUpdateCommand() {
+  const setting = parseBooleanSetting(config.value.update_command_enabled)
+  config.value.update_command_enabled = setting?.values[1] ?? 'disabled'
+}
 
 function addCmd() {
   let template = {
@@ -138,7 +146,7 @@ function removeCmd(index) {
     <div class="mb-3">
       <label for="update_source" class="form-label">{{ $t('config.update_source') }}</label>
       <select id="update_source" class="form-select" v-model="config.update_source"
-              aria-describedby="update_source_desc">
+              @change="disableUpdateCommand" aria-describedby="update_source_desc">
         <option value="github">GitHub Releases</option>
         <option value="winget">WinGet (LizardByte.Sunshine)</option>
         <option value="homebrew">Homebrew (LizardByte/homebrew)</option>
@@ -173,11 +181,27 @@ function removeCmd(index) {
       <div id="update_check_interval_desc" class="form-text">{{ $t('config.update_check_interval_desc') }}</div>
     </div>
 
+    <Checkbox class="mb-3"
+              id="update_command_enabled"
+              locale-prefix="config"
+              v-model="config.update_command_enabled"
+              default="false"
+    ></Checkbox>
+
     <div class="mb-3">
       <label for="update_command" class="form-label">{{ $t('config.update_command') }}</label>
       <input id="update_command" class="form-control monospace" type="text" v-model="config.update_command"
              aria-describedby="update_command_desc" />
-      <div id="update_command_desc" class="form-text">{{ $t('config.update_command_desc') }}</div>
+      <div id="update_command_desc" class="form-text">
+        {{ $t('config.update_command_desc') }}
+        <code v-if="config.update_source === updateDefaults.source && updateDefaults.command"
+              class="d-block text-break">{{ updateDefaults.command }}</code>
+      </div>
+    </div>
+
+    <div v-if="platform === 'windows' && config.update_source === 'github' && !config.update_command && updateDefaults.command"
+         class="alert alert-warning" role="note">
+      {{ $t('config.update_command_portable_warning') }}
     </div>
 
     <!-- Enable system tray -->

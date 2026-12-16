@@ -33,6 +33,13 @@ namespace updates {
     status_e status;  ///< Outcome of the check.
     std::string tag;  ///< Validated release tag available from the selected source.
     std::string upstream {};  ///< Newly observed GitHub release ahead of the selected package.
+
+    /**
+     * @brief Prepare the action for a newly available, validated version.
+     * @param command Configured command with an optional {tag} placeholder.
+     * @return Command to launch, or empty when this check should only notify.
+     */
+    [[nodiscard]] std::string action_command(std::string command) const;
   };
 
   /**
@@ -129,7 +136,7 @@ namespace updates {
   using notification_cb_t = std::function<void(const result_t &)>;  ///< Deliver a check result to the tray.
 
   /**
-   * @brief Start the session worker if it has a notification destination.
+   * @brief Start the session worker for the tray or an enabled background action.
    * @param notify Tray callback or nullptr when the tray is unavailable.
    * @return Worker owned by the main thread until shutdown.
    */

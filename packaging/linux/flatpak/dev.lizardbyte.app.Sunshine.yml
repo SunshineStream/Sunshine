@@ -87,6 +87,8 @@ modules:
       - -DGLAD_SKIP_PIP_INSTALL=ON
       - -DSUNSHINE_ASSETS_DIR=share/sunshine
       - -DSUNSHINE_BUILD_FLATPAK=ON
+      - -DSUNSHINE_DEFAULT_UPDATE_SOURCE=flathub
+      - -DSUNSHINE_DEFAULT_UPDATE_COMMAND=/usr/bin/flatpak-spawn --host flatpak update --noninteractive -y @PROJECT_FQDN@
       - -DSUNSHINE_ENABLE_CUDA=ON
       - -DSUNSHINE_ENABLE_DRM=ON
       - -DSUNSHINE_ENABLE_KWIN=ON

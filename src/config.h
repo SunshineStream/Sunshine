@@ -412,10 +412,22 @@ namespace config {
      * @brief Package selection and actions for manual and scheduled update checks.
      */
     struct updates_t {
-      std::string source = "github";  ///< Feed used to decide when an update is available.
+      /**
+       * @brief Load the package defaults before applying user settings.
+       */
+      updates_t();
+
+      /**
+       * @brief Select the action for a newly available update.
+       * @return Explicit override or matching package action, empty when disabled or unavailable.
+       */
+      [[nodiscard]] std::string enabled_command() const;
+
+      std::string source;  ///< Feed used to decide when an update is available.
       std::string check_command;  ///< Local version probe for the custom feed.
       int interval = 0;  ///< Hours between background checks, or zero for manual checks only.
-      std::string command;  ///< Optional command to run once per newly detected release.
+      bool command_enabled = false;  ///< Allow a tray or scheduled check to run an update action.
+      std::string command;  ///< Explicit action overriding the package default.
     };
 
     updates_t updates;  ///< Package update settings.

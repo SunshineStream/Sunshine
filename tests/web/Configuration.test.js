@@ -1,12 +1,17 @@
-import { mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import Config from '../../src_assets/common/assets/web/Config.vue'
 import configTabs from '../../src_assets/common/assets/web/configs/config_tabs.json'
 import DisplayDeviceOptions from '../../src_assets/common/assets/web/configs/tabs/audiovideo/DisplayDeviceOptions.vue'
 import Advanced from '../../src_assets/common/assets/web/configs/tabs/Advanced.vue'
 import General from '../../src_assets/common/assets/web/configs/tabs/General.vue'
 import Inputs from '../../src_assets/common/assets/web/configs/tabs/Inputs.vue'
 import Network from '../../src_assets/common/assets/web/configs/tabs/Network.vue'
+
+vi.mock('../../src_assets/common/assets/web/Navbar.vue', () => ({
+  default: { template: '<div />' },
+}))
 
 const globalOptions = {
   mocks: {
@@ -26,6 +31,83 @@ const globalOptions = {
     Undo: true,
   },
 }
+
+describe('package update defaults', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  async function mountConfig(settings = {}) {
+    const fetch = vi.fn(async () => ({
+      status: 200,
+      json: async () => ({
+        platform: 'linux',
+        update_defaults: { source: 'custom', check_command: 'probe --latest', command: 'upgrade sunshine' },
+        ...settings,
+      }),
+    }))
+    vi.stubGlobal('fetch', fetch)
+    const wrapper = mount(Config, {
+      global: {
+        mocks: globalOptions.mocks,
+        stubs: { ContainerEncoders: true },
+      },
+    })
+    await flushPromises()
+    const save = async () => {
+      await wrapper.vm.save()
+      return JSON.parse(fetch.mock.lastCall[1].body)
+    }
+    return { wrapper, save }
+  }
+
+  it('shows the package defaults without saving or enabling them', async () => {
+    const { wrapper, save } = await mountConfig()
+    const enabled = wrapper.get('#update_command_enabled')
+    expect(wrapper.get('#update_source').element.value).toBe('custom')
+    expect(wrapper.get('#update_check_command').element.value).toBe('probe --latest')
+    expect(wrapper.get('#update_command_desc code').text()).toBe('upgrade sunshine')
+    expect(enabled.element.checked).toBe(false)
+    expect(await save()).toEqual({})
+    await enabled.setValue(true)
+    expect(await save()).toEqual({ update_command_enabled: 'enabled' })
+    await wrapper.get('#update_source').setValue('github')
+    expect(enabled.element.checked).toBe(false)
+    expect(wrapper.find('#update_command_desc code').exists()).toBe(false)
+    expect(await save()).toEqual({ update_source: 'github' })
+    wrapper.unmount()
+  })
+
+  it('warns Windows Lite users before running the GitHub installer', async () => {
+    const { wrapper, save } = await mountConfig({
+      platform: 'windows',
+      update_defaults: { source: 'github', check_command: '', command: 'msiexec.exe /i package.msi' },
+    })
+    expect(wrapper.get('#update_source').element.value).toBe('github')
+    expect(wrapper.get('[role="note"]').text()).toBe('config.update_command_portable_warning')
+    expect(await save()).toEqual({})
+    await wrapper.get('#update_source').setValue('winget')
+    expect(wrapper.find('[role="note"]').exists()).toBe(false)
+    expect(await save()).toEqual({ update_source: 'winget' })
+    wrapper.unmount()
+  })
+
+  it('preserves explicit source and command overrides across unrelated saves', async () => {
+    const settings = {
+      update_source: 'github',
+      update_check_command: 'another-probe',
+      update_command: 'notify',
+      update_command_enabled: 'true',
+    }
+    const { wrapper, save } = await mountConfig(settings)
+    expect(wrapper.get('#update_source').element.value).toBe('github')
+    expect(wrapper.get('#update_command').element.value).toBe('notify')
+    expect(wrapper.get('#update_command_enabled').element.checked).toBe(true)
+    expect(await save()).toEqual(settings)
+    await wrapper.get('#update_source').setValue('custom')
+    expect(wrapper.get('#update_check_command').element.value).toBe('another-probe')
+    expect(wrapper.get('#update_command_enabled').element.checked).toBe(false)
+    wrapper.unmount()
+  })
+})
 
 describe('configuration accessibility', () => {
   it('keeps background checks opt-in and binds the interval and notification command', async () => {
@@ -67,6 +149,7 @@ describe('configuration accessibility', () => {
         config: {
           global_prep_cmd: [{ do: 'start', elevated: false, undo: 'stop' }],
           notify_pre_releases: false,
+          update_command_enabled: false,
           system_tray: true,
         },
       },

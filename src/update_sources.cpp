@@ -176,6 +176,18 @@ namespace updates {
     }
   }  // namespace
 
+  std::string result_t::action_command(std::string command) const {
+    if (status != status_e::available || command.empty() || !parse_version(tag)) {
+      return {};
+    }
+    // Expand only the numeric release tag. Never substitute a URL supplied by a feed.
+    constexpr std::string_view placeholder = "{tag}";
+    if (const auto pos = command.find(placeholder); pos != std::string::npos) {
+      command.replace(pos, placeholder.size(), tag);
+    }
+    return command;
+  }
+
   package_feed_t package_feed(std::string_view source, bool preview) {
     // Each URL is fixed. Neither config values nor downloaded metadata become request URLs.
     struct feed_t {
