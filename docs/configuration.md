@@ -260,7 +260,9 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>Description</td>
         <td colspan="2">
-            Whether to be notified of new pre-release versions of Sunshine.
+            Leave disabled to check stable releases. Enable to include newer GitHub pre-releases
+            and select the beta feed for Homebrew, pacman and Copr. This does not switch the installed package.
+            WinGet, AUR and Flathub continue to report their stable packages.
         </td>
     </tr>
     <tr>
@@ -277,18 +279,87 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
 </table>
 
+### update_source
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Where to check for an installable version from the tray or on a schedule.
+            Choose the source you used to install Sunshine. If GitHub publishes a newer release first,
+            Sunshine reports the delay separately. The update command runs only for a newer version
+            listed by the selected source. A failed lookup does not trigger an upgrade.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            github
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            update_source = homebrew
+            @endcode</td>
+    </tr>
+</table>
+
+| Value | Source |
+|-------|--------|
+| `github` | Sunshine releases on GitHub |
+| `winget` | Microsoft WinGet manifests for LizardByte.Sunshine |
+| `homebrew` | LizardByte/homebrew tap, sunshine or sunshine-beta |
+| `pacman` | LizardByte/pacman-repo archives for the host architecture, sunshine or sunshine-git |
+| `aur` | Arch User Repository, sunshine |
+| `flathub` | Flathub, dev.lizardbyte.app.Sunshine |
+| `copr` | Successful Sunshine builds in lizardbyte/stable or lizardbyte/beta |
+| `custom` | Local program configured below |
+
+The presets read published metadata. Local mirrors, package pins and OS compatibility can still affect installation.
+Choose a custom check if you need to verify your exact repository or system.
+
+### update_check_command
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Only used with <code>update_source = custom</code>. Run a trusted local program that prints
+            just the newest available version, for example <code>v2026.101.10</code>, and exits with
+            code 0 within 10 seconds. The leading v is optional. Keep standard error empty.
+            The program receives <code>SUNSHINE_CURRENT_VERSION</code> and
+            <code>SUNSHINE_UPDATE_CHANNEL</code> (stable or beta). It should only check availability.
+            Use <code>update_command</code> for any action after the version comparison.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            (empty)
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            update_source = custom
+            update_check_command = /usr/local/bin/check-sunshine-version
+            @endcode</td>
+    </tr>
+</table>
+
 ### update_check_interval
 
 <table>
     <tr>
         <td>Description</td>
         <td colspan="2">
-            How often Sunshine checks GitHub for new releases, in whole hours (1 to 8760).
+            How often Sunshine checks the selected source and GitHub, in whole hours (1 to 8760).
             Set to 0 to disable background checks. When enabled, the first check runs one minute after startup.
             Sunshine checks in the background only when the system tray or an update command is enabled.
             Select <b>Check for Updates</b> in the system tray to check immediately, even with the interval set to 0.
-            Checks respect <code>notify_pre_releases</code>. Each new version triggers at most one update
-            notification per Sunshine session. Click the notification to see release notes in the Web UI.
+            Checks respect <code>notify_pre_releases</code>. Each version can trigger one notice while awaiting
+            publication and one when available per Sunshine session. Click the notification to see release notes in the Web UI.
             Checking manually again opens those notes without repeating the notification.
         </td>
     </tr>
@@ -315,7 +386,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
             Optional command to run when a background or tray check finds a newer version, once per version
             per Sunshine session. This also works without the tray when background checks are enabled.
             The command runs without requesting elevation. Its environment includes <code>SUNSHINE_UPDATE_VERSION</code>
-            (the release tag) and <code>SUNSHINE_UPDATE_URL</code> (the GitHub release page).
+            (the available package tag) and <code>SUNSHINE_UPDATE_URL</code> (the corresponding GitHub release URL).
             Use a local script for notifications and keep credentials out of the command.
             Opening the Web UI still checks independently and does not run this command.
         </td>
@@ -333,6 +404,34 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
             @endcode</td>
     </tr>
 </table>
+
+#### Automatic upgrade examples
+
+An upgrade may stop Sunshine and disconnect an active stream. Test the command in the account that runs
+the update before enabling a schedule. Use a local wrapper to defer installation until the host is idle
+or to handle any required restart. A package manager that needs confirmation or additional permissions
+may fail in the background. Each command targets only the named Sunshine package.
+
+For a stable WinGet installation on Windows, use the
+[WinGet upgrade command](https://learn.microsoft.com/en-us/windows/package-manager/winget/upgrade).
+
+```ini
+update_source = winget
+notify_pre_releases = disabled
+update_check_interval = 24
+update_command = winget.exe upgrade --id LizardByte.Sunshine --exact --source winget --silent --disable-interactivity
+```
+
+For the stable LizardByte Homebrew tap, use [brew upgrade](https://docs.brew.sh/Manpage.html).
+Adjust the executable path to match the output of `command -v brew`. For an existing beta installation,
+enable pre-release notifications and use `lizardbyte/homebrew/sunshine-beta` instead.
+
+```ini
+update_source = homebrew
+notify_pre_releases = disabled
+update_check_interval = 24
+update_command = /opt/homebrew/bin/brew upgrade lizardbyte/homebrew/sunshine
+```
 
 ### system_tray
 

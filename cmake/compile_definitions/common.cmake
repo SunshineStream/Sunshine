@@ -190,6 +190,7 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/move_by_copy.h"
         "${CMAKE_SOURCE_DIR}/src/system_tray.cpp"
         "${CMAKE_SOURCE_DIR}/src/system_tray.h"
+        "${CMAKE_SOURCE_DIR}/src/update_sources.cpp"
         "${CMAKE_SOURCE_DIR}/src/updates.cpp"
         "${CMAKE_SOURCE_DIR}/src/updates.h"
         "${CMAKE_SOURCE_DIR}/src/task_pool.h"

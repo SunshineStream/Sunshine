@@ -543,9 +543,13 @@ TEST_F(ConfigPersistenceTest, ParsesWebUiBasePathOption) {
  * @brief Parse the update command verbatim and reject intervals outside the supported range.
  */
 TEST_F(ConfigPersistenceTest, ReadsUpdateCheckSettings) {
+  const auto original_source = config::sunshine.update_source;
+  const auto original_probe = config::sunshine.update_check_command;
   const auto original_interval = config::sunshine.update_check_interval;
   const auto original_command = config::sunshine.update_command;
-  const auto restore = util::fail_guard([original_interval, original_command]() {
+  const auto restore = util::fail_guard([original_source, original_probe, original_interval, original_command]() {
+    config::sunshine.update_source = original_source;
+    config::sunshine.update_check_command = original_probe;
     config::sunshine.update_check_interval = original_interval;
     config::sunshine.update_command = original_command;
   });
@@ -553,6 +557,9 @@ TEST_F(ConfigPersistenceTest, ReadsUpdateCheckSettings) {
   ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
   config::stream.file_apps = apps_file.string();
 
+  config::apply_config_for_test("update_source = custom\nupdate_check_command = probe --version\n");
+  EXPECT_EQ(config::sunshine.update_source, "custom");
+  EXPECT_EQ(config::sunshine.update_check_command, "probe --version");
   config::apply_config_for_test("update_check_interval = 24\nupdate_command = notify --channel sunshine\n");
   EXPECT_EQ(config::sunshine.update_check_interval, 24);
   EXPECT_EQ(config::sunshine.update_command, "notify --channel sunshine");
