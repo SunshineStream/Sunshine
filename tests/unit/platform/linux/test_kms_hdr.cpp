@@ -30,7 +30,7 @@ TEST(KmsHdrMetadataTest, TracksIdenticalReplacementsWithoutReadingRetiredIds) {
   const char bytes[] = {'A', '\0', 'B', 'C'};
   const blob_t replacement {sizeof(bytes), bytes};
   int reads = 0;
-  const auto read = [&](std::uint64_t requested) {
+  const auto read = [&reads, &replacement](std::uint64_t requested) {
     ++reads;
     EXPECT_EQ(requested, 146u);
     return &replacement;
@@ -46,7 +46,7 @@ TEST(KmsHdrMetadataTest, TracksIdenticalReplacementsWithoutReadingRetiredIds) {
 TEST(KmsHdrMetadataTest, RestartsOnDifferentBytesOrLength) {
   std::optional<std::uint64_t> id = 159;
   for (const auto &replacement : {blob_t {4, "A\0BD"}, blob_t {3, "A\0B"}}) {
-    EXPECT_TRUE(platf::kms::hdr_metadata_changed(id, &snapshot, 146, [&](std::uint64_t) {
+    EXPECT_TRUE(platf::kms::hdr_metadata_changed(id, &snapshot, 146, [&replacement](std::uint64_t) {
       return &replacement;
     }));
     EXPECT_EQ(id, 159u);
@@ -56,7 +56,7 @@ TEST(KmsHdrMetadataTest, RestartsOnDifferentBytesOrLength) {
 TEST(KmsHdrMetadataTest, RetriesAnUnreadableReplacementWithoutLosingTheSnapshot) {
   std::optional<std::uint64_t> id = 159;
   const blob_t *replacement = nullptr;
-  const auto read = [&](std::uint64_t) {
+  const auto read = [&replacement](std::uint64_t) {
     return replacement;
   };
 
