@@ -538,3 +538,26 @@ TEST_F(ConfigPersistenceTest, ParsesWebUiBasePathOption) {
   config::apply_config_for_test("dscp_tagging = enabled\n");
   EXPECT_TRUE(config::sunshine.web_ui_base_path.empty());
 }
+
+/**
+ * @brief Parse the update command verbatim and reject intervals outside the supported range.
+ */
+TEST_F(ConfigPersistenceTest, ReadsUpdateCheckSettings) {
+  const auto original_interval = config::sunshine.update_check_interval;
+  const auto original_command = config::sunshine.update_command;
+  const auto restore = util::fail_guard([&]() {
+    config::sunshine.update_check_interval = original_interval;
+    config::sunshine.update_command = original_command;
+  });
+  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
+  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
+  config::stream.file_apps = apps_file.string();
+
+  config::apply_config_for_test("update_check_interval = 24\nupdate_command = notify --channel sunshine\n");
+  EXPECT_EQ(config::sunshine.update_check_interval, 24);
+  EXPECT_EQ(config::sunshine.update_command, "notify --channel sunshine");
+  config::apply_config_for_test("update_check_interval = 8761\n");
+  EXPECT_EQ(config::sunshine.update_check_interval, 24);
+  config::apply_config_for_test("update_check_interval = 0\n");
+  EXPECT_EQ(config::sunshine.update_check_interval, 0);
+}

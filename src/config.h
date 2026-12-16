@@ -52,7 +52,8 @@ namespace config {
    * @brief Configuration keys whose values must be hidden in logs.
    */
   inline constexpr std::array redacted_config = {
-    "csrf_allowed_origins"
+    "csrf_allowed_origins",
+    "update_command"
   };
 
   /**
@@ -405,6 +406,8 @@ namespace config {
 
     std::string log_file;  ///< Path to the configured log file.
     bool notify_pre_releases;  ///< Notify users about pre-release updates.
+    int update_check_interval;  ///< Hours between background release checks, or zero for manual checks only.
+    std::string update_command;  ///< Optional command to launch once per newly detected release.
     bool system_tray;  ///< Enable the system tray integration.
     std::vector<prep_cmd_t> prep_cmds;  ///< Preparation commands executed around application launch.
 

@@ -28,6 +28,19 @@ const globalOptions = {
 }
 
 describe('configuration accessibility', () => {
+  it('keeps background checks opt-in and binds the interval and notification command', async () => {
+    const config = { ...configTabs.find(tab => tab.id === 'general').options }
+    const wrapper = mount(General, { props: { platform: 'windows', config }, global: globalOptions })
+    const interval = wrapper.get('#update_check_interval')
+    const command = wrapper.get('#update_command')
+    expect(interval.element.value).toBe('0')
+    expect(command.element.value).toBe('')
+    await interval.setValue('12')
+    await command.setValue('notify.cmd')
+    expect(config.update_check_interval).toBe(12)
+    expect(config.update_command).toBe('notify.cmd')
+  })
+
   it('gives every global prep command input an accessible label', () => {
     const wrapper = mount(General, {
       props: {

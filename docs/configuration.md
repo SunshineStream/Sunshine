@@ -277,6 +277,63 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
 </table>
 
+### update_check_interval
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            How often Sunshine checks GitHub for new releases, in whole hours (1 to 8760).
+            Set to 0 to disable background checks. When enabled, the first check runs one minute after startup.
+            Sunshine checks in the background only when the system tray or an update command is enabled.
+            Select <b>Check for Updates</b> in the system tray to check immediately, even with the interval set to 0.
+            Checks respect <code>notify_pre_releases</code>. Each new version triggers at most one update
+            notification per Sunshine session. Click the notification to see release notes in the Web UI.
+            Checking manually again opens those notes without repeating the notification.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            0
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            update_check_interval = 24
+            @endcode</td>
+    </tr>
+</table>
+
+### update_command
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Optional command to run when a background or tray check finds a newer version, once per version
+            per Sunshine session. This also works without the tray when background checks are enabled.
+            The command runs without requesting elevation. Its environment includes <code>SUNSHINE_UPDATE_VERSION</code>
+            (the release tag) and <code>SUNSHINE_UPDATE_URL</code> (the GitHub release page).
+            Use a local script for notifications and keep credentials out of the command.
+            Opening the Web UI still checks independently and does not run this command.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            (empty)
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            update_command = /usr/local/bin/notify-sunshine-update
+            @endcode</td>
+    </tr>
+</table>
+
 ### system_tray
 
 <table>
