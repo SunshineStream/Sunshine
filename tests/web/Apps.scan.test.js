@@ -46,6 +46,7 @@ describe('host game discovery', () => {
     await wrapper.get('#file-browser-path').setValue(path)
     await button('file_browser.select').trigger('click')
     await flushPromises()
+    expect(wrapper.get('output#scan-heading').text()).toBe('apps.scan_review')
     await wrapper.get('section .list-group-item').trigger('click')
     expect(wrapper.get('#appName').element.value).toBe('Zoo $$(HOME)')
     expect(wrapper.get('#detached-command-0').element.value).toBe(`open ${steam}`)

@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <istream>
 #include <map>
@@ -21,7 +22,6 @@
 #include <utility>
 
 // lib includes
-#include <boost/locale/encoding_utf.hpp>
 #include <nlohmann/json.hpp>
 
 // local includes
@@ -56,8 +56,8 @@ namespace game_scanner {
      * @param input Steam KeyValues stream positioned after the opening brace.
      * @return Fields keyed by name, or an empty map for incomplete or malformed input.
      */
-    std::map<std::string, std::string> steam_fields(std::istream &input) {
-      std::map<std::string, std::string> fields;
+    std::map<std::string, std::string, std::less<>> steam_fields(std::istream &input) {
+      std::map<std::string, std::string, std::less<>> fields;
       int depth = 1;
       while (depth > 0) {
         input >> std::ws;
@@ -80,7 +80,7 @@ namespace game_scanner {
           return {};
         }
         if (depth == 1) {
-          fields.emplace(std::move(key), std::move(value));
+          fields.try_emplace(std::move(key), std::move(value));
         }
       }
       return fields;
@@ -95,8 +95,7 @@ namespace game_scanner {
     std::optional<game_t> steam_game(const fs::path &path, std::string data) {
       std::istringstream input(std::move(data));
       std::string key;
-      char brace;
-      if (!(input >> std::quoted(key) >> brace) || key != "AppState" || brace != '{') {
+      if (char brace; !(input >> std::quoted(key) >> brace) || key != "AppState" || brace != '{') {
         return std::nullopt;
       }
 
@@ -154,8 +153,7 @@ namespace game_scanner {
       const auto &path = entry.path();
       const auto ext = path.extension();
       const bool steam = ext == ".acf" && path.filename().string().starts_with("appmanifest_");
-      const bool epic = ext == ".item" || (ext == ".mancpn" && path.parent_path().filename() == ".egstore");
-      if (!steam && !epic) {
+      if (const bool epic = ext == ".item" || (ext == ".mancpn" && path.parent_path().filename() == ".egstore"); !steam && !epic) {
         return std::nullopt;
       }
 
@@ -177,31 +175,34 @@ namespace game_scanner {
     }
 
     /**
-     * @brief Check a launcher title before it is serialized in a UTF-8 JSON response.
-     * @param title Display name supplied by the manifest or installation directory.
-     * @return True for nonblank titles without invalid UTF-8 or control characters.
+     * @brief Isolate malformed manifests and validate titles with the response serializer.
+     * @param entry Candidate manifest in the selected directory.
+     * @return Game with a nonblank UTF-8 title, or no value for an unusable entry.
      */
-    bool valid_title(const std::string &title) {
-      return title.size() <= 512 && title.find_first_not_of(' ') != std::string::npos &&
-             std::ranges::none_of(title, [](unsigned char c) {
-               return c < 32 || c == 127;
-             }) &&
-             boost::locale::conv::utf_to_utf<char>(title) == title;
+    std::optional<game_t> validated_game(const fs::directory_entry &entry) {
+      try {
+        auto game = read_manifest(entry);
+        if (!game || game->name.size() > 512 || game->name.find_first_not_of(' ') == std::string::npos || std::ranges::any_of(game->name, [](unsigned char c) {
+              return c < 32 || c == 127;
+            })) {
+          return std::nullopt;
+        }
+        // Steam and directory names can contain bytes that JSON cannot encode.
+        static_cast<void>(nlohmann::json(game->name).dump());
+        return game;
+      } catch (const nlohmann::json::type_error &) {
+        return std::nullopt;
+      } catch (const std::filesystem::filesystem_error &) {
+        return std::nullopt;
+      }
     }
   }  // namespace
 
-  std::map<std::string, std::string> scan(const std::filesystem::path &directory) {
-    std::map<std::string, std::string> games;
+  games_t scan(const std::filesystem::path &directory) {
+    games_t games;
     for (const auto &entry : fs::directory_iterator(directory)) {
-      try {
-        auto game = read_manifest(entry);
-        if (game && valid_title(game->name)) {
-          games.emplace(std::move(game->uri), std::move(game->name));
-        }
-      } catch (const nlohmann::json::type_error &) {
-        // A manifest with unexpected field types must not hide the other games.
-      } catch (const std::filesystem::filesystem_error &) {
-        // Skip filenames that cannot be represented in the host encoding.
+      if (auto game = validated_game(entry)) {
+        games.try_emplace(std::move(game->uri), std::move(game->name));
       }
     }
     return games;
