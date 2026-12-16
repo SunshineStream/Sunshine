@@ -2351,6 +2351,22 @@ namespace confighttp {
   }
 
   /**
+   * @brief Get the latest decoded XR input events.
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * @api_examples{/api/xr/input|:| GET|:| null}
+   */
+  void getXRInputStatus(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+    send_response(response, xr_telemetry::input_status_json());
+  }
+
+  /**
    * @brief Get virtual input driver version and installation status.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
@@ -2660,6 +2676,7 @@ namespace confighttp {
 
     // rest api
     server.resource[web_ui_route("^/api/xr/telemetry$")]["GET"] = getXRTelemetryStatus;
+    server.resource[web_ui_route("^/api/xr/input$")]["GET"] = getXRInputStatus;
     server.resource[web_ui_route("^/api/browse$")]["GET"] = browseDirectory;
     server.resource[web_ui_route("^/api/apps$")]["GET"] = getApps;
     server.resource[web_ui_route("^/api/apps$")]["POST"] = saveApp;

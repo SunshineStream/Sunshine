@@ -225,6 +225,14 @@ namespace confighttp {
    */
   void getXRTelemetryStatus(const resp_https_t &response, const req_https_t &request);
 
+  /**
+   * @brief Get the latest decoded XR input events.
+   *
+   * @param response HTTPS response receiving the input JSON.
+   * @param request Authenticated HTTPS request.
+   */
+  void getXRInputStatus(const resp_https_t &response, const req_https_t &request);
+
   void getVirtualInputStatus(const resp_https_t &response, const req_https_t &request);
 
   /**

@@ -26,6 +26,7 @@
 
 // local includes
 #include "logging.h"
+#include "xr_input.h"
 #include "xr_telemetry.h"
 
 using namespace std::literals;
@@ -49,8 +50,9 @@ namespace xr_telemetry {
     constexpr std::uint8_t k_display = 8;  ///< Display metrics.
     constexpr std::uint8_t k_hand = 9;  ///< Hand joints.
     constexpr std::uint8_t k_depth_chunk = 10;  ///< Chunked depth frame.
+    constexpr std::uint8_t k_input = 11;  ///< Timestamped input event.
 
-    constexpr std::array<const char *, 11> k_packet_names {
+    constexpr std::array<const char *, 12> k_packet_names {
       "",
       "gyro",
       "accel",
@@ -62,6 +64,7 @@ namespace xr_telemetry {
       "display",
       "hand",
       "depth_chunk",
+      "input",
     };
 
     constexpr std::array<const char *, 4> k_depth_view_names {"mono", "left", "right", "camera2"};
@@ -273,7 +276,7 @@ namespace xr_telemetry {
      * @brief Mutable telemetry state shared between the IO thread and API readers.
      */
     struct telemetry_state_t {
-      std::array<std::uint64_t, 11> packet_counts {};  ///< Valid datagrams per AXR1 type.
+      std::array<std::uint64_t, 12> packet_counts {};  ///< Valid datagrams per AXR1 type.
       std::uint64_t malformed_packets = 0;  ///< Datagrams rejected by validation.
       std::uint64_t bytes_received = 0;  ///< Bytes in valid datagrams.
       std::uint64_t clock_pings = 0;  ///< Valid clock pings received.
@@ -287,6 +290,7 @@ namespace xr_telemetry {
       std::optional<client_stats_t> stats;  ///< Latest client stats packet.
       std::array<depth_view_state_t, 4> depth_views;  ///< Counters for mono, left, right, camera2 depth.
       std::map<std::pair<std::uint8_t, std::uint32_t>, pending_depth_frame_t> pending_depth;  ///< Incomplete depth frames keyed by (view, frame_id).
+      xr_input::state_t input;  ///< Latest decoded input events.
     };
 
     /**
@@ -343,6 +347,7 @@ namespace xr_telemetry {
         {"hands", nlohmann::json::array()},
         {"depth", nlohmann::json::array()},
         {"client_stats", nullptr},
+        {"input", xr_input::to_json(state.input)},
       };
 
       if (state.gyro) {
@@ -594,6 +599,9 @@ namespace xr_telemetry {
             return true;
           }
 
+        case k_input:
+          return xr_input::apply(state.input, payload);
+
         case k_depth_chunk:
           {
             if (size < 22) {
@@ -678,7 +686,7 @@ namespace xr_telemetry {
       }
       const std::uint8_t type = data[5];
       if (read_u32_be(data.data()) != k_magic || data[4] != k_version ||
-          type < k_gyro || type > k_depth_chunk) {
+          type < k_gyro || type > k_input) {
         note_malformed();
         return;
       }
@@ -829,6 +837,14 @@ namespace xr_telemetry {
     return state_json(impl_->state, impl_->running.load(), impl_->bound_port.load());
   }
 
+  nlohmann::json receiver::input_json() const {
+    if (!impl_) {
+      return xr_input::to_json(xr_input::state_t {});
+    }
+    std::lock_guard lock(impl_->mutex);
+    return xr_input::to_json(impl_->state.input);
+  }
+
   namespace {
     std::mutex global_mutex;  ///< Guards the process-wide receiver pointer.
     std::unique_ptr<receiver> global_receiver;  ///< Receiver started by Sunshine's main loop.
@@ -865,5 +881,14 @@ namespace xr_telemetry {
       return empty.status_json();
     }
     return global_receiver->status_json();
+  }
+
+  nlohmann::json input_status_json() {
+    std::lock_guard lock(global_mutex);
+    if (!global_receiver) {
+      receiver empty;
+      return empty.input_json();
+    }
+    return global_receiver->input_json();
   }
 }  // namespace xr_telemetry

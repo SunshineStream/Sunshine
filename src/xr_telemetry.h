@@ -21,7 +21,7 @@
  * metrics, clock pings, client stats, and chunked depth frames. This module is
  * the host half of that channel. It parses the datagrams, answers clock pings
  * with the host's monotonic receive/send timestamps, and keeps a thread-safe
- * snapshot of the latest telemetry for host consumers.
+ * snapshot of the latest telemetry and input for host consumers.
  */
 namespace xr_telemetry {
   /**
@@ -83,6 +83,14 @@ namespace xr_telemetry {
      */
     [[nodiscard]] nlohmann::json status_json() const;
 
+    /**
+     * @brief Build a JSON snapshot of the decoded input events.
+     *
+     * @return JSON object with input counters and the latest key, motion and
+     * controller pose events.
+     */
+    [[nodiscard]] nlohmann::json input_json() const;
+
   private:
     struct impl;  ///< Hidden receiver implementation.
     std::unique_ptr<impl> impl_;  ///< Socket, IO thread, and telemetry state.
@@ -110,4 +118,11 @@ namespace xr_telemetry {
    * @return A status object even when no receiver was ever started.
    */
   nlohmann::json status_json();
+
+  /**
+   * @brief Get the process-wide receiver's decoded input snapshot.
+   *
+   * @return A JSON object even when no receiver was ever started.
+   */
+  nlohmann::json input_status_json();
 }  // namespace xr_telemetry

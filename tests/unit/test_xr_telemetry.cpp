@@ -135,6 +135,26 @@ namespace {
   }
 
   /**
+   * @brief Build the shared type-11 input prefix.
+   *
+   * @param time_ns Device timestamp.
+   * @param kind Input kind.
+   * @param flags Wire flags.
+   * @param source Android input source bits.
+   * @param device_id Android input device id.
+   * @return Prefix bytes.
+   */
+  std::vector<std::uint8_t> input_prefix(std::uint64_t time_ns, std::uint8_t kind, std::uint8_t flags, std::uint32_t source, std::int32_t device_id) {
+    std::vector<std::uint8_t> payload;
+    put_u64(payload, time_ns);
+    payload.push_back(kind);
+    payload.push_back(flags);
+    put_u32(payload, source);
+    put_u32(payload, static_cast<std::uint32_t>(device_id));
+    return payload;
+  }
+
+  /**
    * @brief Send one datagram to a loopback receiver.
    *
    * @param port Receiver UDP port.
@@ -189,6 +209,11 @@ TEST(XRTelemetryReceiverTests, IdleStatusHasCompleteShape) {
   EXPECT_EQ(status["depth"][2]["view"].get<std::string>(), "right");
   EXPECT_EQ(status["depth"][3]["view"].get<std::string>(), "camera2");
   EXPECT_EQ(status["packets"]["head_pose"].get<std::uint64_t>(), 0);
+  EXPECT_EQ(status["packets"]["input"].get<std::uint64_t>(), 0);
+  EXPECT_EQ(status["input"]["packets"].get<std::uint64_t>(), 0);
+  EXPECT_TRUE(status["input"]["key"].is_null());
+  EXPECT_TRUE(status["input"]["motion"].is_null());
+  EXPECT_TRUE(status["input"]["controller"].is_null());
 }
 
 TEST(XRTelemetryReceiverTests, StartBindsEphemeralPortAndStops) {
@@ -415,6 +440,143 @@ TEST(XRTelemetryReceiverTests, ClockPingGetsPongWithEchoedTimestamp) {
   });
   EXPECT_EQ(status["clock"]["pings"].get<std::uint64_t>(), 1U);
   EXPECT_EQ(status["clock"]["pongs_sent"].get<std::uint64_t>(), 1U);
+}
+
+TEST(XRTelemetryReceiverTests, KeyInputPacketUpdatesLatestKey) {
+  xr_telemetry::receiver receiver;
+  ASSERT_TRUE(receiver.start("127.0.0.1", 0));
+  const auto port = receiver.port();
+
+  auto payload = input_prefix(777, 0, 1, 0x401, 5);
+  payload.push_back(0);  // KEY down
+  put_u16(payload, 2);  // repeat
+  put_u32(payload, 96);  // key code
+  put_u32(payload, 3);  // meta state
+  put_u32(payload, 30);  // scan code
+  send_datagram(port, make_packet(11, 1, payload));
+
+  const auto status = wait_for_status(receiver, [](const nlohmann::json &j) {
+    return j["input"]["packets"].get<std::uint64_t>() == 1;
+  });
+  EXPECT_EQ(status["packets"]["input"].get<std::uint64_t>(), 1U);
+  EXPECT_EQ(status["input"]["counts"]["key"].get<std::uint64_t>(), 1U);
+  ASSERT_FALSE(status["input"]["key"].is_null());
+  EXPECT_TRUE(status["input"]["motion"].is_null());
+  EXPECT_EQ(status["input"]["key"]["time_ns"].get<std::uint64_t>(), 777U);
+  EXPECT_EQ(status["input"]["key"]["flags"].get<int>(), 1);
+  EXPECT_EQ(status["input"]["key"]["source"].get<std::uint32_t>(), 0x401U);
+  EXPECT_EQ(status["input"]["key"]["device_id"].get<int>(), 5);
+  EXPECT_EQ(status["input"]["key"]["action"].get<int>(), 0);
+  EXPECT_EQ(status["input"]["key"]["repeat"].get<int>(), 2);
+  EXPECT_EQ(status["input"]["key"]["key_code"].get<int>(), 96);
+  EXPECT_EQ(status["input"]["key"]["meta_state"].get<std::uint32_t>(), 3U);
+  EXPECT_EQ(status["input"]["key"]["scan_code"].get<int>(), 30);
+}
+
+TEST(XRTelemetryReceiverTests, MotionInputPacketKeepsPointersAndAxes) {
+  xr_telemetry::receiver receiver;
+  ASSERT_TRUE(receiver.start("127.0.0.1", 0));
+  const auto port = receiver.port();
+
+  auto payload = input_prefix(888, 1, 1, 0x01000010, 7);
+  put_u32(payload, 2);  // action
+  put_u32(payload, 0);  // meta state
+  put_u32(payload, 1);  // button state
+  payload.push_back(1);  // pointer count
+  payload.push_back(2);  // axis count
+  put_u32(payload, 3);  // pointer id
+  payload.push_back(1);  // tool type
+  put_f32(payload, 0.5F);  // normalized x
+  put_f32(payload, 0.25F);  // normalized y
+  put_f32(payload, 0.75F);  // pressure
+  put_u16(payload, 0);
+  put_f32(payload, 0.5F);
+  put_u16(payload, 11);
+  put_f32(payload, 1.0F);
+  send_datagram(port, make_packet(11, 2, payload));
+
+  const auto status = wait_for_status(receiver, [](const nlohmann::json &j) {
+    return j["input"]["counts"]["motion"].get<std::uint64_t>() == 1;
+  });
+  EXPECT_EQ(status["input"]["packets"].get<std::uint64_t>(), 1U);
+  ASSERT_FALSE(status["input"]["motion"].is_null());
+  EXPECT_EQ(status["input"]["motion"]["time_ns"].get<std::uint64_t>(), 888U);
+  EXPECT_EQ(status["input"]["motion"]["source"].get<std::uint32_t>(), 0x01000010U);
+  EXPECT_EQ(status["input"]["motion"]["device_id"].get<int>(), 7);
+  EXPECT_EQ(status["input"]["motion"]["action"].get<int>(), 2);
+  EXPECT_EQ(status["input"]["motion"]["button_state"].get<std::uint32_t>(), 1U);
+  ASSERT_EQ(status["input"]["motion"]["pointers"].size(), 1);
+  EXPECT_EQ(status["input"]["motion"]["pointers"][0]["pointer_id"].get<int>(), 3);
+  EXPECT_EQ(status["input"]["motion"]["pointers"][0]["tool_type"].get<int>(), 1);
+  EXPECT_NEAR(status["input"]["motion"]["pointers"][0]["x"].get<float>(), 0.5F, 0.0001F);
+  EXPECT_NEAR(status["input"]["motion"]["pointers"][0]["y"].get<float>(), 0.25F, 0.0001F);
+  EXPECT_NEAR(status["input"]["motion"]["pointers"][0]["pressure"].get<float>(), 0.75F, 0.0001F);
+  ASSERT_EQ(status["input"]["motion"]["axes"].size(), 2);
+  EXPECT_EQ(status["input"]["motion"]["axes"][1]["axis"].get<int>(), 11);
+  EXPECT_NEAR(status["input"]["motion"]["axes"][1]["value"].get<float>(), 1.0F, 0.0001F);
+}
+
+TEST(XRTelemetryReceiverTests, ControllerPosePacketIsDecoded) {
+  xr_telemetry::receiver receiver;
+  ASSERT_TRUE(receiver.start("127.0.0.1", 0));
+  const auto port = receiver.port();
+
+  auto payload = input_prefix(999, 2, 0, 0, 4);
+  payload.push_back(1);  // controller id
+  payload.push_back(0x7F);  // validity
+  for (const float value : {1.5F, -2.0F, 3.0F, 0.0F, 0.5F, 0.0F, 0.866F, 0.1F, 0.2F, 0.3F, 0.4F, 0.5F, 0.6F, 0.7F, 0.8F}) {
+    put_f32(payload, value);
+  }
+  put_u32(payload, 0x10203);
+  put_f32(payload, 0.25F);
+  put_f32(payload, 0.75F);
+  payload.push_back(1);
+  send_datagram(port, make_packet(11, 3, payload));
+
+  const auto status = wait_for_status(receiver, [](const nlohmann::json &j) {
+    return j["input"]["counts"]["controller"].get<std::uint64_t>() == 1;
+  });
+  EXPECT_EQ(status["input"]["packets"].get<std::uint64_t>(), 1U);
+  ASSERT_FALSE(status["input"]["controller"].is_null());
+  EXPECT_EQ(status["input"]["controller"]["time_ns"].get<std::uint64_t>(), 999U);
+  EXPECT_EQ(status["input"]["controller"]["controller_id"].get<int>(), 1);
+  EXPECT_EQ(status["input"]["controller"]["validity"].get<int>(), 0x7F);
+  EXPECT_NEAR(status["input"]["controller"]["position"][0].get<float>(), 1.5F, 0.0001F);
+  EXPECT_NEAR(status["input"]["controller"]["position"][2].get<float>(), 3.0F, 0.0001F);
+  EXPECT_NEAR(status["input"]["controller"]["rotation"][3].get<float>(), 0.866F, 0.0001F);
+  EXPECT_NEAR(status["input"]["controller"]["angular_velocity"][0].get<float>(), 0.1F, 0.0001F);
+  EXPECT_NEAR(status["input"]["controller"]["linear_velocity"][2].get<float>(), 0.6F, 0.0001F);
+  EXPECT_NEAR(status["input"]["controller"]["grip"].get<float>(), 0.7F, 0.0001F);
+  EXPECT_NEAR(status["input"]["controller"]["trigger"].get<float>(), 0.8F, 0.0001F);
+  EXPECT_EQ(status["input"]["controller"]["buttons"].get<std::uint32_t>(), 0x10203U);
+  EXPECT_NEAR(status["input"]["controller"]["touchpad"][0].get<float>(), 0.25F, 0.0001F);
+  EXPECT_NEAR(status["input"]["controller"]["touchpad"][1].get<float>(), 0.75F, 0.0001F);
+  EXPECT_TRUE(status["input"]["controller"]["touchpad_pressed"].get<bool>());
+}
+
+TEST(XRTelemetryReceiverTests, MalformedInputPacketsAreCounted) {
+  xr_telemetry::receiver receiver;
+  ASSERT_TRUE(receiver.start("127.0.0.1", 0));
+  const auto port = receiver.port();
+
+  send_datagram(port, make_packet(11, 1, input_prefix(1, 3, 0, 0, 0)));
+
+  auto truncated_motion = input_prefix(2, 1, 0, 0, 0);
+  put_u32(truncated_motion, 0);  // action
+  put_u32(truncated_motion, 0);  // meta state
+  put_u32(truncated_motion, 0);  // button state
+  truncated_motion.push_back(1);  // pointer count, but no pointer record follows
+  truncated_motion.push_back(0);  // axis count
+  send_datagram(port, make_packet(11, 2, truncated_motion));
+
+  const auto status = wait_for_status(receiver, [](const nlohmann::json &j) {
+    return j["malformed_packets"].get<std::uint64_t>() == 2;
+  });
+  EXPECT_EQ(status["malformed_packets"].get<std::uint64_t>(), 2U);
+  EXPECT_EQ(status["input"]["packets"].get<std::uint64_t>(), 0U);
+  EXPECT_EQ(status["packets"]["input"].get<std::uint64_t>(), 0U);
+  EXPECT_TRUE(status["input"]["key"].is_null());
+  EXPECT_TRUE(status["input"]["motion"].is_null());
 }
 
 TEST(XRTelemetryReceiverTests, MalformedDatagramsAreCountedAndReceiverContinues) {
