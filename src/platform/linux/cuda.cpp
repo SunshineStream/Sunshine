@@ -98,7 +98,14 @@ namespace cuda {
    */
   using cdf_t = util::safe_ptr<CudaFunctions, cff>;
 
-  static cdf_t cdf;
+  /**
+   * @brief Access the CUDA driver function table, loaded lazily by init().
+   * @return Reference to the process-wide owning function-table handle.
+   */
+  static cdf_t &driver_table() {
+    static cdf_t table;
+    return table;
+  }
 
   /**
    * @brief Log a failed CUDA call with its numeric result and safe fallback error text.
@@ -137,7 +144,7 @@ namespace cuda {
    * @return 0 on success or -1 on failure.
    */
   inline static int check(CUresult result, const std::string_view &sv) {
-    return check(*cdf, result, sv);
+    return check(*driver_table(), result, sv);
   }
 
   /**
@@ -146,7 +153,7 @@ namespace cuda {
    * @param stream CUDA stream or PipeWire stream involved in the operation.
    */
   void freeStream(CUstream stream) {
-    CU_CHECK_IGNORE(cdf->cuStreamDestroy(stream), "Couldn't destroy cuda stream");
+    CU_CHECK_IGNORE(driver_table()->cuStreamDestroy(stream), "Couldn't destroy cuda stream");
   }
 
   /**
@@ -155,7 +162,7 @@ namespace cuda {
    * @param resource CUDA graphics resource being mapped or unmapped.
    */
   void unregisterResource(CUgraphicsResource resource) {
-    CU_CHECK_IGNORE(cdf->cuGraphicsUnregisterResource(resource), "Couldn't unregister resource");
+    CU_CHECK_IGNORE(driver_table()->cuGraphicsUnregisterResource(resource), "Couldn't unregister resource");
   }
 
   /**
@@ -205,7 +212,7 @@ namespace cuda {
    * @return 0 on success; nonzero or negative platform status on failure.
    */
   int init() {
-    return init(&cdf, [](CudaFunctions **table) {
+    return init(&driver_table(), [](CudaFunctions **table) {
       return cuda_load_functions(table, nullptr);
     });
   }
@@ -216,6 +223,13 @@ namespace cuda {
    */
   int reset_startup_runtime_context();
 
+  /**
+   * @brief Reset an active primary context at the startup cleanup boundary.
+   * @param functions Loaded CUDA driver table, or null if CUDA has not been loaded.
+   * @param reset CUDA runtime reset operation.
+   * @return True if the context was reset and the temporary binding and retain were released.
+   * @warning Call only after all probe resources and workers have been destroyed.
+   */
   bool release_startup_context(const CudaFunctions *functions, const std::function<int()> &reset) {
     if (!functions) {
       return false;
@@ -249,8 +263,12 @@ namespace cuda {
     return status == 0 && pop == CUDA_SUCCESS && release == CUDA_SUCCESS;
   }
 
+  /**
+   * @brief Release retained CUDA runtime state after startup encoder discovery.
+   * @warning Call before starting any streaming workers or request handlers.
+   */
   void release_startup_context() {
-    if (release_startup_context(cdf.get(), reset_startup_runtime_context)) {
+    if (release_startup_context(driver_table().get(), reset_startup_runtime_context)) {
       BOOST_LOG(debug) << "Released CUDA context retained by startup probing";
     }
   }
@@ -268,7 +286,7 @@ namespace cuda {
      * @return 0 on success; nonzero or negative platform status on failure.
      */
     int init(int in_width, int in_height) {
-      if (!cdf) {
+      if (!driver_table()) {
         BOOST_LOG(warning) << "cuda not initialized"sv;
         return -1;
       }
@@ -452,15 +470,15 @@ namespace cuda {
 
   namespace {
     bool cuda_is_initialized() {
-      return static_cast<bool>(cdf);
+      return static_cast<bool>(driver_table());
     }
 
     CUresult cuda_get_device(CUdevice *device, int index) {
-      return cdf->cuDeviceGet(device, index);
+      return driver_table()->cuDeviceGet(device, index);
     }
 
     CUresult cuda_get_pci_bus_id(char *pci_bus_id, int len, CUdevice device) {
-      return cdf->cuDeviceGetPCIBusId(pci_bus_id, len, device);
+      return driver_table()->cuDeviceGetPCIBusId(pci_bus_id, len, device);
     }
 
     const cuda_pci_accessors_t cuda_pci_accessors {
@@ -524,12 +542,12 @@ namespace cuda {
    */
   file_t open_drm_fd_for_cuda_device(int index) {
     CUdevice device;
-    CU_CHECK(cdf->cuDeviceGet(&device, index), "Couldn't get CUDA device");
+    CU_CHECK(driver_table()->cuDeviceGet(&device, index), "Couldn't get CUDA device");
 
     // There's no way to directly go from CUDA to a DRM device, so we'll
     // use sysfs to look up the DRM device name from the PCI ID.
     std::array<char, 13> pci_bus_id;
-    CU_CHECK(cdf->cuDeviceGetPCIBusId(pci_bus_id.data(), pci_bus_id.size(), device), "Couldn't get CUDA device PCI bus ID");
+    CU_CHECK(driver_table()->cuDeviceGetPCIBusId(pci_bus_id.data(), pci_bus_id.size(), device), "Couldn't get CUDA device PCI bus ID");
     BOOST_LOG(debug) << "Found CUDA device with PCI bus ID: "sv << pci_bus_id.data();
 
     // Linux uses lowercase hexadecimal while CUDA uses uppercase
@@ -1080,7 +1098,7 @@ namespace cuda {
   std::unique_ptr<shared_memory_driver_t> make_shared_memory_driver() {
 #ifdef SUNSHINE_BUILD_VULKAN
     return make_vulkan_shared_memory(real_vulkan_calls(), [] {
-      return static_cast<const CudaFunctions *>(cdf.get());
+      return static_cast<const CudaFunctions *>(driver_table().get());
     });
 #else
     return nullptr;
@@ -1199,8 +1217,8 @@ namespace cuda {
   public:
     ~gl_cuda_vram_t() override {
       // Let queued copies finish before the shared planes they read are released.
-      if (stream && cdf) {
-        CU_CHECK_IGNORE(cdf->cuStreamSynchronize(stream.get()), "Couldn't synchronize CUDA stream");
+      if (stream && driver_table()) {
+        CU_CHECK_IGNORE(driver_table()->cuStreamSynchronize(stream.get()), "Couldn't synchronize CUDA stream");
       }
     }
 
@@ -1299,7 +1317,7 @@ namespace cuda {
       // Share the output planes through external memory when possible, so CUDA can
       // read them without a synchronizing map/unmap every frame.
       return create_gl_cuda_textures(textures, shared, frame->width, frame->height, sw_format, is_yuv444, [this](std::size_t plane, std::uint32_t texture) {
-        return register_plane_texture(*cdf, &cu_res[plane], texture);
+        return register_plane_texture(*driver_table(), &cu_res[plane], texture);
       });
     }
 
@@ -1332,7 +1350,7 @@ namespace cuda {
 
       const int plane_count = is_yuv444 ? 3 : 2;
       const gl_cuda_frame_copy_t copy {
-        .cu = *cdf,
+        .cu = *driver_table(),
         .shared = shared,
         .stream = stream.get(),
         .frame = *frame,
