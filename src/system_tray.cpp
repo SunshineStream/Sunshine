@@ -92,6 +92,7 @@
   #include "string_hash.h"
   #include "system_tray.h"
   #include "thread_safe.h"
+  #include "updates.h"
   #ifdef _WIN32
     #include "platform/windows/utf_utils.h"
   #endif
@@ -329,6 +330,9 @@ namespace system_tray {
   #ifdef _WIN32
         {.text = "Reset Display Device Config", .cb = tray_reset_display_device_config_cb},
   #endif
+        {.text = "Check for Updates", .cb = [](struct tray_menu *) {
+           updates::request_check();
+         }},
         {.text = "Restart", .cb = tray_restart_cb},
         {.text = "Quit", .cb = tray_quit_cb},
         {.text = nullptr}
@@ -881,6 +885,34 @@ namespace system_tray {
       worker.join();
     }
     return 0;
+  }
+
+  void show_update_result(const updates::result_t &result) {
+    // A repeated manual check opens the release notes without another update notification.
+    if (result.status == updates::status_e::reported) {
+      launch_ui();
+      return;
+    }
+
+    const std::scoped_lock lock(tray_state_mutex());
+    if (!tray_initialized_state().load()) {
+      return;
+    }
+
+    static std::string message;
+    tray.notification_title = "Sunshine Updates";
+    tray.notification_cb = nullptr;
+    if (result.status == updates::status_e::available) {
+      message = std::format("Sunshine {} is available. Click to view release notes.", result.tag);
+      tray.notification_cb = []() {
+        launch_ui();
+      };
+    } else {
+      message = result.status == updates::status_e::current ? "Sunshine is up to date." : "Could not check for updates. Try again later.";
+    }
+    tray.notification_text = message.c_str();
+    tray.notification_icon = notification_icon_path(0);
+    tray_update(&tray);
   }
 
   void update_tray_playing(std::string app_name) {

@@ -9,6 +9,10 @@
 #include <string>
 #include <string_view>
 
+namespace updates {
+  struct result_t;
+}
+
 namespace safe {
   template<class T>
   class event_t;
@@ -24,6 +28,12 @@ namespace lvh {
  * @brief Handles the system tray icon and notification system.
  */
 namespace system_tray {
+  /**
+   * @brief Display a release check result without changing the current streaming icon.
+   * @param result Result from the update worker.
+   */
+  void show_update_result(const updates::result_t &result);
+
   /**
    * @brief Callback for opening the UI from the system tray.
    * @param item The tray menu item.

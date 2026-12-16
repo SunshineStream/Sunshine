@@ -143,6 +143,20 @@ function removeCmd(index) {
               default="false"
     ></Checkbox>
 
+    <div class="mb-3">
+      <label for="update_check_interval" class="form-label">{{ $t('config.update_check_interval') }}</label>
+      <input id="update_check_interval" class="form-control" type="number" min="0" max="8760" step="1"
+             v-model.number="config.update_check_interval" aria-describedby="update_check_interval_desc" />
+      <div id="update_check_interval_desc" class="form-text">{{ $t('config.update_check_interval_desc') }}</div>
+    </div>
+
+    <div class="mb-3">
+      <label for="update_command" class="form-label">{{ $t('config.update_command') }}</label>
+      <input id="update_command" class="form-control monospace" type="text" v-model="config.update_command"
+             aria-describedby="update_command_desc" />
+      <div id="update_command_desc" class="form-text">{{ $t('config.update_command_desc') }}</div>
+    </div>
+
     <!-- Enable system tray -->
     <Checkbox class="mb-3"
               id="system_tray"

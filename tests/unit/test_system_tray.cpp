@@ -41,6 +41,7 @@
   #include <src/config.h>
   #include <src/system_tray.h>
   #include <src/thread_safe.h>
+  #include <src/updates.h>
 
 namespace {
   using namespace std::chrono_literals;
@@ -161,17 +162,21 @@ namespace {
     #ifdef _WIN32
     EXPECT_STREQ(tray_data.menu[6].text, "Reset Display Device Config");
     EXPECT_NE(tray_data.menu[6].cb, nullptr);
+    EXPECT_STREQ(tray_data.menu[7].text, "Check for Updates");
+    EXPECT_NE(tray_data.menu[7].cb, nullptr);
+    EXPECT_STREQ(tray_data.menu[8].text, "Restart");
+    EXPECT_NE(tray_data.menu[8].cb, nullptr);
+    EXPECT_STREQ(tray_data.menu[9].text, "Quit");
+    EXPECT_NE(tray_data.menu[9].cb, nullptr);
+    EXPECT_EQ(tray_data.menu[10].text, nullptr);
+    #else
+    EXPECT_STREQ(tray_data.menu[6].text, "Check for Updates");
+    EXPECT_NE(tray_data.menu[6].cb, nullptr);
     EXPECT_STREQ(tray_data.menu[7].text, "Restart");
     EXPECT_NE(tray_data.menu[7].cb, nullptr);
     EXPECT_STREQ(tray_data.menu[8].text, "Quit");
     EXPECT_NE(tray_data.menu[8].cb, nullptr);
     EXPECT_EQ(tray_data.menu[9].text, nullptr);
-    #else
-    EXPECT_STREQ(tray_data.menu[6].text, "Restart");
-    EXPECT_NE(tray_data.menu[6].cb, nullptr);
-    EXPECT_STREQ(tray_data.menu[7].text, "Quit");
-    EXPECT_NE(tray_data.menu[7].cb, nullptr);
-    EXPECT_EQ(tray_data.menu[8].text, nullptr);
     #endif
   #else
     EXPECT_STREQ(tray_data.menu[2].text, "Donate");
@@ -181,11 +186,13 @@ namespace {
     EXPECT_STREQ(tray_data.menu[2].submenu[2].text, "PayPal");
     EXPECT_EQ(tray_data.menu[2].submenu[3].text, nullptr);
     EXPECT_STREQ(tray_data.menu[3].text, "-");
-    EXPECT_STREQ(tray_data.menu[4].text, "Restart");
+    EXPECT_STREQ(tray_data.menu[4].text, "Check for Updates");
     EXPECT_NE(tray_data.menu[4].cb, nullptr);
-    EXPECT_STREQ(tray_data.menu[5].text, "Quit");
+    EXPECT_STREQ(tray_data.menu[5].text, "Restart");
     EXPECT_NE(tray_data.menu[5].cb, nullptr);
-    EXPECT_EQ(tray_data.menu[6].text, nullptr);
+    EXPECT_STREQ(tray_data.menu[6].text, "Quit");
+    EXPECT_NE(tray_data.menu[6].cb, nullptr);
+    EXPECT_EQ(tray_data.menu[7].text, nullptr);
   #endif
   }
 
@@ -251,6 +258,13 @@ namespace {
 
     system_tray::update_tray_playing("Moonlight");
     verify_state(2, "Streaming started for Moonlight", "Stream Started", "Streaming started for Moonlight", 2, false);
+
+    system_tray::show_update_result({updates::status_e::available, "v2026.101.10"});
+    verify_state(2, "Streaming started for Moonlight", "Sunshine Updates", "Sunshine v2026.101.10 is available. Click to view release notes.", 0, true);
+    system_tray::show_update_result({updates::status_e::current, {}});
+    verify_state(2, "Streaming started for Moonlight", "Sunshine Updates", "Sunshine is up to date.", 0, false);
+    system_tray::show_update_result({updates::status_e::failed, {}});
+    verify_state(2, "Streaming started for Moonlight", "Sunshine Updates", "Could not check for updates. Try again later.", 0, false);
 
     system_tray::update_tray_pausing("Moonlight");
     verify_state(3, "Streaming paused for Moonlight", "Stream Paused", "Streaming paused for Moonlight", 3, false);
