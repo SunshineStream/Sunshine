@@ -545,7 +545,7 @@ TEST_F(ConfigPersistenceTest, ParsesWebUiBasePathOption) {
 TEST_F(ConfigPersistenceTest, ReadsUpdateCheckSettings) {
   const auto original_interval = config::sunshine.update_check_interval;
   const auto original_command = config::sunshine.update_command;
-  const auto restore = util::fail_guard([&]() {
+  const auto restore = util::fail_guard([original_interval, original_command]() {
     config::sunshine.update_check_interval = original_interval;
     config::sunshine.update_command = original_command;
   });

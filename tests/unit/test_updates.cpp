@@ -85,7 +85,7 @@ TEST(UpdateCheck, SupportsManualRequestsAndTimedWakeups) {
   EXPECT_FALSE(monitor.wait({}, 1ms));
   std::promise<bool> observed;
   auto result = observed.get_future();
-  std::jthread worker([&](std::stop_token stop) {
+  std::jthread worker([&monitor, &observed](std::stop_token stop) {
     observed.set_value(monitor.wait(stop, 0ms));
   });
   monitor.request();
@@ -100,8 +100,33 @@ TEST(UpdateCheck, ShutdownDoesNotWaitForTheNextCheck) {
   updates::monitor_t monitor;
   std::stop_source shutdown;
   shutdown.request_stop();
+  monitor.request();
   EXPECT_FALSE(monitor.wait(shutdown.get_token(), 0ms));
   EXPECT_FALSE(monitor.wait(shutdown.get_token(), 24h));
+}
+
+/**
+ * @brief A stop request wakes an active worker without simulating a tray click.
+ */
+TEST(UpdateCheck, CancelsManualAndScheduledWaits) {
+  for (const auto delay : {0min, 1min}) {
+    updates::monitor_t monitor;
+    std::promise<void> started;
+    std::promise<bool> observed;
+    auto result = observed.get_future();
+    std::jthread worker([&monitor, &started, &observed, delay](std::stop_token stop) {
+      started.set_value();
+      observed.set_value(monitor.wait(stop, delay));
+    });
+    started.get_future().wait();
+    worker.request_stop();
+    if (result.wait_for(2s) != std::future_status::ready) {
+      monitor.request();
+      FAIL() << "Cancellation did not wake the update worker";
+    }
+    EXPECT_FALSE(result.get());
+    EXPECT_FALSE(monitor.wait({}, 1ms));
+  }
 }
 
 /**
@@ -110,7 +135,7 @@ TEST(UpdateCheck, ShutdownDoesNotWaitForTheNextCheck) {
 TEST(UpdateCheck, StartsOnlyWithAnActiveDestination) {
   const auto interval = config::sunshine.update_check_interval;
   const auto command = config::sunshine.update_command;
-  const auto restore = util::fail_guard([&]() {
+  const auto restore = util::fail_guard([interval, command]() {
     config::sunshine.update_check_interval = interval;
     config::sunshine.update_command = command;
   });
