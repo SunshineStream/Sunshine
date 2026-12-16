@@ -6,11 +6,32 @@
 
 // standard includes
 #include <algorithm>
+#include <utility>
 
 // local includes
 #include "src/platform/common.h"
 
 namespace platf {
+  /**
+   * @brief Choose the preferred PipeWire frame size for a portal monitor.
+   *
+   * The portal describes the desktop in compositor coordinates. A producer that
+   * accepts that size verbatim can crop a scaled output. Request the active
+   * pixel mode in desktop orientation and let PipeWire negotiate the final size.
+   *
+   * @param viewport Wayland output matching the portal position and logical size.
+   * @return Preferred width and height, falling back to the portal size without a current mode.
+   */
+  inline std::pair<int, int> portal_capture_size(const touch_port_t &viewport) {
+    if (viewport.width <= 0 || viewport.height <= 0) {
+      return {viewport.logical_width, viewport.logical_height};
+    }
+    if (viewport.transform % 2 == 1) {
+      return {viewport.height, viewport.width};
+    }
+    return {viewport.width, viewport.height};
+  }
+
   /**
    * @brief Accumulate monitor extents while preserving a negative desktop origin.
    *
