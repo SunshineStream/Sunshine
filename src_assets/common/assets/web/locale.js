@@ -1,6 +1,8 @@
 import {createI18n} from "vue-i18n";
 import {createParser, defaultOnError} from "@intlify/message-compiler";
 
+import { loginRequired } from './fetch_utils'
+
 // Import only the fallback language files
 import en from './public/assets/locale/en.json'
 
@@ -103,6 +105,7 @@ export async function loadLocaleMessages(
  */
 export default async function createSunshineI18n() {
     const localeConfig = await (await fetch("./api/configLocale")).json();
+    loginRequired.value = localeConfig.login_required === true;
     const configuredLocale = resolveLocale(localeConfig.locale);
     const { locale, messages } = await loadLocaleMessages(configuredLocale);
 

@@ -575,7 +575,13 @@
     "toggle_theme": "Theme",
     "troubleshoot": "Troubleshooting"
   },
+  "login": {
+    "failed": "Could not sign in. Check the connection to Sunshine and try again.",
+    "invalid": "Incorrect username or password.",
+    "title": "Sign in to Sunshine"
+  },
   "logout": {
+    "failed": "Sunshine could not confirm that you signed out. Please try again.",
     "logged_out": "Logged Out",
     "logged_out_desc": "You have successfully logged out.",
     "login": "Log In"
@@ -587,7 +593,7 @@
     "new_username_desc": "If not specified, the username will not change",
     "password_change": "Password Change",
     "password_change_desc": "Update the username and password used to sign in to the Sunshine web UI. You'll need to sign in again after changing them.",
-    "success_msg": "Password has been changed successfully! This page will reload soon, your browser will ask you for the new credentials."
+    "success_msg": "Password changed. Sign in again with your new credentials when the page reloads."
   },
   "pin": {
     "cancel_failure": "The pairing request could not be cancelled",
@@ -794,6 +800,6 @@
     "create_creds_alert": "The credentials below are needed to access Sunshine's Web UI. Keep them safe, since you will never see them again!",
     "greeting": "Welcome to Sunshine!",
     "login": "Login",
-    "welcome_success": "This page will reload soon, your browser will ask you for the new credentials"
+    "welcome_success": "The page will reload shortly. Sign in with your new credentials."
   }
 }

@@ -205,6 +205,7 @@ function navigationContext(type = 'file') {
 }
 
 describe('fileBrowserNavigate', () => {
+  beforeEach(() => { apiFetch.mockImplementation((...args) => fetch(...args)) })
   it.each(['file', 'directory'])('loads a listing and updates the %s selection', async type => {
     const ctx = navigationContext(type)
     const entries = [{ name: 'cover.png', path: '/covers/cover.png', type: 'file' }]
