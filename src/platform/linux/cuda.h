@@ -624,6 +624,12 @@ namespace cuda {
 
   class tex_t {
   public:
+    /**
+     * @brief Allocate a uchar4 CUDA array and its sampling textures.
+     * @param height Number of pixel rows; must be positive.
+     * @param pitch Row size in bytes; must be positive and divisible by sizeof(uchar4).
+     * @return The owning texture, or std::nullopt for invalid dimensions or a CUDA allocation failure.
+     */
     static std::optional<tex_t> make(int height, int pitch);
 
     tex_t();
@@ -695,6 +701,14 @@ namespace cuda {
      * @return True when at least one CUDA device can be used.
      */
     bool has_device();
+
+    /**
+     * @brief Allocate a production texture and query its actual CUDA array extent.
+     * @param height Number of pixel rows.
+     * @param pitch Row size in bytes.
+     * @return Width in elements and height in rows, or std::nullopt on failure.
+     */
+    std::optional<std::array<std::size_t, 2>> texture_extent(int height, int pitch);
 
     /**
      * @brief Convert a BGRA frame to NV12 with the production NV12 kernel.

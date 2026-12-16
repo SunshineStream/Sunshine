@@ -407,6 +407,17 @@ namespace cuda {
       return cudaGetDeviceCount(&count) == cudaSuccess && count > 0;
     }
 
+    std::optional<std::array<std::size_t, 2>> texture_extent(int height, int pitch) {
+      auto tex = tex_t::make(height, pitch);
+      if (!tex) {
+        return std::nullopt;
+      }
+
+      cudaExtent extent {};
+      CU_CHECK_OPT(cudaArrayGetInfo(nullptr, &extent, nullptr, tex->array), "Couldn't query CUDA array extent");
+      return std::array {extent.width, extent.height};
+    }
+
     std::optional<nv12_planes_t> convert_to_nv12(const std::vector<std::uint8_t> &bgra, int width, int height, const video::sunshine_colorspace_t &colorspace) {
       const int pitch = width * 4;
       if (width <= 0 || height <= 0 || width % 2 != 0 || height % 2 != 0 || bgra.size() != static_cast<std::size_t>(pitch) * height) {
