@@ -80,7 +80,8 @@
       "wan_encryption_mode": 1,
       "ping_timeout": 10000,
       "packetsize": 0,
-      "dscp_tagging": "enabled"
+      "dscp_tagging": "enabled",
+      "xr_telemetry_port": 0
     }
   },
   {

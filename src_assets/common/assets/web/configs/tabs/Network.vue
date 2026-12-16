@@ -44,6 +44,14 @@ const effectivePort = computed(() => Number(config.value?.port ?? defaultMoonlig
       <div class="form-text">{{ $t('config.bind_address_desc') }}</div>
     </div>
 
+    <!-- XR telemetry port -->
+    <div class="mb-3">
+      <label for="xr_telemetry_port" class="form-label">{{ $t('config.xr_telemetry_port') }}</label>
+      <input type="number" min="0" max="65535" class="form-control" id="xr_telemetry_port" placeholder="0"
+             v-model="config.xr_telemetry_port" />
+      <div class="form-text">{{ $t('config.xr_telemetry_port_desc') }}</div>
+    </div>
+
     <!-- Port family -->
     <div class="mb-3">
       <label for="port" class="form-label">{{ $t('config.port') }}</label>

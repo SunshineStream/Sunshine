@@ -890,6 +890,7 @@ namespace config {
     {},  // prep commands
     {},  // csrf_allowed_origins
     {},  // web_ui_base_path
+    0,  // xr_telemetry_port
   };
 
   /**
@@ -2000,6 +2001,7 @@ namespace config {
 
     string_restricted_f(vars, "address_family", sunshine.address_family, {"ipv4"sv, "both"sv});
     string_f(vars, "bind_address", sunshine.bind_address);
+    int_between_f(vars, "xr_telemetry_port", sunshine.xr_telemetry_port, {0, 65535});
 
     bool upnp = false;
     bool_f(vars, "upnp"s, upnp);

@@ -37,6 +37,9 @@ curl -u user:pass -H "X-CSRF-Token: your_token_here" \
 ## GET /api/csrf-token
 @copydoc confighttp::getCSRFToken()
 
+## GET /api/xr/telemetry
+@copydoc confighttp::getXRTelemetryStatus()
+
 ## GET /api/apps
 @copydoc confighttp::getApps()
 
