@@ -9,6 +9,7 @@
 // standard includes
 #include <algorithm>
 #include <array>
+#include <utility>
 
 // local includes
 #include "src/platform/linux/display_geometry.h"
@@ -139,6 +140,34 @@ TEST(KmsDisplayEnumerationTest, BuildsTheDesktopFromKmsOutputsWithoutACompositor
   EXPECT_EQ(bounds.height, 1440);
   EXPECT_EQ(bounds.logical_width, 1280);
   EXPECT_EQ(bounds.logical_height, 720);
+}
+
+TEST(LinuxDisplayGeometryTest, PortalPrefersModePixelsForFractionalScaling) {
+  const platf::touch_port_t monitor {.width = 2560, .height = 1440, .logical_width = 2048, .logical_height = 1152};
+  const auto [width, height] = platf::portal_capture_size(monitor);
+  EXPECT_EQ(width, 2560);
+  EXPECT_EQ(height, 1440);
+  EXPECT_FLOAT_EQ(video::touch_port_scale(width, height, monitor.logical_width, monitor.logical_height, 0), 1.25F);
+}
+
+TEST(LinuxDisplayGeometryTest, PortalRequestsPixelsInDesktopOrientation) {
+  platf::touch_port_t monitor {.width = 1920, .height = 1080, .logical_width = 720, .logical_height = 1280};
+  for (const int transform : {1, 3, 5, 7}) {
+    monitor.transform = transform;
+    EXPECT_EQ(platf::portal_capture_size(monitor), (std::pair {1080, 1920}));
+  }
+  monitor.transform = 2;
+  monitor.logical_width = 1280;
+  monitor.logical_height = 720;
+  EXPECT_EQ(platf::portal_capture_size(monitor), (std::pair {1920, 1080}));
+}
+
+TEST(LinuxDisplayGeometryTest, PortalKeepsTheReportedSizeWithoutACompleteMode) {
+  platf::touch_port_t monitor {.width = 0, .height = 1440, .logical_width = 2048, .logical_height = 1152};
+  EXPECT_EQ(platf::portal_capture_size(monitor), (std::pair {2048, 1152}));
+  monitor.width = 2560;
+  monitor.height = 0;
+  EXPECT_EQ(platf::portal_capture_size(monitor), (std::pair {2048, 1152}));
 }
 
 TEST(LinuxDisplayGeometryTest, EmptyAndInvalidMonitorsDoNotCreateAnInputDesktop) {

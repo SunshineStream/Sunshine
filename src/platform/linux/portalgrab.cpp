@@ -6,11 +6,14 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <optional>
+#include <utility>
 
 // lib includes
 #include <lizardbyte/common/env.h>
 
 // local includes
+#include "display_geometry.h"
 #include "pipewire.cpp"
 #include "src/globals.h"
 
@@ -316,16 +319,17 @@ namespace portal {
 #endif
 
   /**
-   * @brief PipeWire stream node and negotiated capture size.
+   * @brief PipeWire node, portal coordinates and preferred capture size.
    */
   struct pipewire_streaminfo_t {
     uint32_t pipewire_node = PW_ID_ANY;  ///< PipeWire node ID selected by the portal.
     uint64_t pipewire_object_serial = SPA_ID_INVALID;  ///< PipeWire object serial selected by the portal.
-    int width = 0;  ///< Stream width in pixels.
-    int height = 0;  ///< Stream height in pixels.
+    int width = 0;  ///< Width reported by the portal in compositor coordinates.
+    int height = 0;  ///< Height reported by the portal in compositor coordinates.
     int pos_x = 0;  ///< Output X position reported by the portal.
     int pos_y = 0;  ///< Output Y position reported by the portal.
     std::string monitor_name;  ///< Monitor name.
+    std::optional<std::pair<int, int>> capture_size;  ///< Preferred frame dimensions before PipeWire negotiation.
 
     /**
      * @brief Convert to display name.
@@ -852,8 +856,8 @@ namespace portal {
 
         int out_pos_x;
         int out_pos_y;
-        result = g_variant_lookup(value, "position", "(ii)", &out_pos_x, &out_pos_y, nullptr);
-        if (!result) {
+        const bool has_position = g_variant_lookup(value, "position", "(ii)", &out_pos_x, &out_pos_y, nullptr);
+        if (!has_position) {
           BOOST_LOG(warning) << "[portalgrab] Falling back to position 0x0 for stream with resolution "sv << out_width << "x"sv << out_height << "on pipewire node "sv << out_pipewire_node;
           out_pos_x = 0;
           out_pos_y = 0;
@@ -879,6 +883,9 @@ namespace portal {
         for (const auto &monitor : wl_monitors) {
           if (monitor->viewport.offset_x == out_pos_x && monitor->viewport.offset_y == out_pos_y && monitor->viewport.logical_width == out_width && monitor->viewport.logical_height == out_height) {
             stream.monitor_name = monitor->name;
+            if (has_position) {
+              stream.capture_size = platf::portal_capture_size(monitor->viewport);
+            }
             break;
           }
         }
@@ -1165,10 +1172,11 @@ namespace portal {
       this->output_name = stream.monitor_name;
       this->offset_x = stream.pos_x;
       this->offset_y = stream.pos_y;
-      this->width = stream.width;
-      this->height = stream.height;
-      this->logical_width = 0;  // Explicitly mark for pipewire_display_t to try to figure this out.
-      this->logical_height = 0;  // Explicitly Mark for pipewire_display_t to try to figure this out.
+      const auto [capture_width, capture_height] = stream.capture_size.value_or(std::pair {stream.width, stream.height});
+      this->width = capture_width;
+      this->height = capture_height;
+      this->logical_width = stream.capture_size ? stream.width : 0;
+      this->logical_height = stream.capture_size ? stream.height : 0;
       // Flag successful setup
       return 0;
     }
