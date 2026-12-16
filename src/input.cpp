@@ -2578,8 +2578,7 @@ namespace input {
     {
       auto &state = retained_input_state();
       std::lock_guard lock {state.mutex};
-      const auto iter = state.inputs.find(session_id);
-      if (iter != state.inputs.end()) {
+      if (const auto iter = state.inputs.find(session_id); iter != state.inputs.end()) {
         previous = iter->second;
         input = previous;
       } else {
