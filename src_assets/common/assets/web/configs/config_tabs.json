@@ -11,6 +11,7 @@
       "update_source": "github",
       "update_check_command": "",
       "update_check_interval": 0,
+      "update_command_enabled": "disabled",
       "update_command": "",
       "system_tray": "enabled"
     }

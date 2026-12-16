@@ -86,6 +86,7 @@
       <!-- General Tab -->
       <general
         v-if="currentTab === 'general'"
+        :update-defaults="updateDefaults"
         :config="config"
         :platform="platform">
       </general>
@@ -221,6 +222,7 @@
         saved: false,
         restarted: false,
         config: null,
+        updateDefaults: {},
         currentTab: "general",
         searchQuery: "",
         hashChangeHandler: null,
@@ -268,7 +270,15 @@
       fetch("./api/config")
         .then((r) => r.json())
         .then((r) => {
-          this.config = r;
+          // Compare saves against the native package defaults, including an explicit switch back to GitHub.
+          const { update_defaults: defaults, ...settings } = r;
+          if (defaults) {
+            this.updateDefaults = defaults;
+            const general = this.tabs.find(tab => tab.id === 'general').options;
+            general.update_source = defaults.source;
+            general.update_check_command = defaults.check_command;
+          }
+          this.config = settings;
           this.platform = this.config.platform;
 
           if (this.platform === "windows") {

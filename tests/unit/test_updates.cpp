@@ -41,6 +41,21 @@ TEST(UpdateCheck, AnnouncesEachNewVersionOncePerSession) {
 }
 
 /**
+ * @brief Use the exact available version for installers and reject unsafe or repeated results.
+ */
+TEST(UpdateCheck, PinsInstallerToTheValidatedRelease) {
+  constexpr auto installer = "msiexec.exe /i https://example.org/download/{tag}/Sunshine-Windows-ARM64-installer.msi /passive /norestart";
+  updates::monitor_t monitor;
+  const auto result = monitor.evaluate("2026.101.9", stable);
+  EXPECT_EQ(result.action_command(installer), "msiexec.exe /i https://example.org/download/v2026.101.10/Sunshine-Windows-ARM64-installer.msi /passive /norestart");
+  EXPECT_EQ(result.action_command("notify"), "notify");
+  EXPECT_TRUE(result.action_command("").empty());
+  EXPECT_TRUE(monitor.evaluate("2026.101.9", stable).action_command(installer).empty());
+  const updates::result_t malformed {status_e::available, "v2026.101.10 /extra"};
+  EXPECT_TRUE(malformed.action_command(installer).empty());
+}
+
+/**
  * @brief Only published pre-releases newer than both the stable and installed versions qualify.
  */
 TEST(UpdateCheck, SelectsNewestEligiblePreRelease) {
@@ -294,12 +309,15 @@ TEST(UpdateCheck, StartsOnlyWithAnActiveDestination) {
   const auto restore = util::fail_guard([original = config::sunshine.updates]() {
     config::sunshine.updates = original;
   });
-  config::sunshine.updates.interval = 0;
+  config::sunshine.updates = {};
+  config::sunshine.updates.source = config::sunshine.updates.source == "github" ? "homebrew" : "github";
   config::sunshine.updates.command = "notify";
   EXPECT_FALSE(updates::start(nullptr).joinable());
   EXPECT_TRUE(updates::start([](const updates::result_t &) {
               }).joinable());
   config::sunshine.updates.interval = 24;
+  EXPECT_FALSE(updates::start(nullptr).joinable());
+  config::sunshine.updates.command_enabled = true;
   EXPECT_TRUE(updates::start(nullptr).joinable());
   config::sunshine.updates.command.clear();
   EXPECT_FALSE(updates::start(nullptr).joinable());

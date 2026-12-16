@@ -134,6 +134,8 @@ namespace confighttp {
   void getFallbackPage(const resp_https_t &response, const req_https_t &request);
   void getAsset(const resp_https_t &response, const req_https_t &request);
   void browseDirectory(const resp_https_t &response, const req_https_t &request);
+  void getConfig(const resp_https_t &response, const req_https_t &request);
+  void saveConfig(const resp_https_t &response, const req_https_t &request);
   void getLocale(const resp_https_t &response, const req_https_t &request);
   void getCSRFToken(const resp_https_t &response, const req_https_t &request);
 

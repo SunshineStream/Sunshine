@@ -31,6 +31,30 @@ the system libva headers so its compatibility shims match the installed API. Bun
 are excluded from the build. The system provides libdrm, the GPU's VA-API driver, and libva's driver configuration.
 AppImages use the same system libraries at runtime; they do not bundle libva.
 
+#### Update defaults for packages
+
+Publishers can pass the following CMake cache settings. These defaults apply when the user has no override.
+The same Web UI assets work with every package.
+
+| CMake setting | Purpose |
+|:---|:---|
+| <code>SUNSHINE_DEFAULT_UPDATE_SOURCE</code> | Select a preset from the configuration guide. Defaults to <code>github</code>. |
+| <code>SUNSHINE_DEFAULT_UPDATE_CHECK_COMMAND</code> | Supply the local version probe required by the <code>custom</code> source. |
+| <code>SUNSHINE_DEFAULT_UPDATE_COMMAND</code> | Supply a command to upgrade this package. It applies only to the matching source. |
+
+For example, a package with a local helper can use these options.
+
+```sh
+cmake -S . -B build \
+  -DSUNSHINE_DEFAULT_UPDATE_SOURCE=custom \
+  "-DSUNSHINE_DEFAULT_UPDATE_CHECK_COMMAND=/usr/bin/package-helper latest sunshine" \
+  "-DSUNSHINE_DEFAULT_UPDATE_COMMAND=/usr/bin/package-helper upgrade sunshine"
+```
+
+The probe must print one version and exit successfully within ten seconds. Use single-line commands
+without credentials. The binary and authenticated configuration API expose both defaults.
+Background checks and the upgrade action are independently disabled until the user enables them.
+
 #### Prebuilt Web UI
 
 Sunshine releases publish the platform-independent Web UI as the `@lizardbyte/sunshine` package to npm and GitHub

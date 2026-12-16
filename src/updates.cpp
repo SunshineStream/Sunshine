@@ -5,6 +5,7 @@
 
 // standard includes
 #include <array>
+#include <bit>
 #include <cstdio>
 #include <format>
 #include <memory>
@@ -15,7 +16,7 @@
 #ifdef _WIN32
   #include <fcntl.h>
   #include <io.h>
-  #include <windows.h>
+  #include <Windows.h>
 #endif
 
 // local includes
@@ -93,17 +94,18 @@ namespace updates {
 
     /**
      * @brief Pass validated release metadata separately from the user's command line.
+     * @param command Enabled action for the selected package source.
      * @param tag New Sunshine release tag.
      */
-    void run_command(const std::string &tag) {
+    void run_command(const std::string &command, const std::string &tag) {
       boost::process::v1::environment env = boost::this_process::environment();
       env["SUNSHINE_UPDATE_VERSION"] = tag;
       env["SUNSHINE_UPDATE_URL"] = std::format("https://github.com/SunshineStream/Sunshine/releases/tag/{}", tag);
       boost::filesystem::path working_dir;
       std::error_code ec;
-      auto child = platf::run_command(false, false, config::sunshine.updates.command, working_dir, env, nullptr, ec, nullptr);
+      auto child = platf::run_command(false, false, command, working_dir, env, nullptr, ec, nullptr);
       if (ec) {
-        BOOST_LOG(warning) << "Could not start update notification command: " << ec.message();
+        BOOST_LOG(warning) << "Could not start update command: " << ec.message();
       } else {
         child.detach();
       }
@@ -153,8 +155,9 @@ namespace updates {
      * @param stop Cancellation token for shutdown.
      * @param manual Whether the user requested feedback even if no new release is available.
      * @param notify Optional tray callback.
+     * @param command Enabled update action, or empty to only notify.
      */
-    void check_and_notify(std::stop_token stop, bool manual, const notification_cb_t &notify) noexcept {
+    void check_and_notify(std::stop_token stop, bool manual, const notification_cb_t &notify, const std::string &command) noexcept {
       using enum status_e;
       try {
         const auto result = check(stop);
@@ -170,8 +173,8 @@ namespace updates {
         if (notify && (manual || result.status == available || !result.upstream.empty())) {
           notify(result);
         }
-        if (result.status == available && !config::sunshine.updates.command.empty()) {
-          run_command(result.tag);
+        if (const auto action = result.action_command(command); !action.empty()) {
+          run_command(action, result.tag);
         }
       } catch (const std::exception &ex) {
         BOOST_LOG(warning) << "Update check failed: " << ex.what();
@@ -211,7 +214,7 @@ namespace updates {
     }
     // Peek once after exit. A descendant keeping the pipe open must not block shutdown.
     DWORD count = 0;
-    if (!PeekNamedPipe(reinterpret_cast<HANDLE>(_get_osfhandle(descriptors[0])), buffer.data(), buffer.size(), &count, nullptr, nullptr) || count == buffer.size()) {
+    if (!PeekNamedPipe(std::bit_cast<HANDLE>(_get_osfhandle(descriptors[0])), buffer.data(), buffer.size(), &count, nullptr, nullptr) || count == buffer.size()) {
       return {};
     }
 #else
@@ -268,11 +271,12 @@ namespace updates {
 
   std::jthread start(notification_cb_t notify) {
     const auto interval = std::chrono::hours(config::sunshine.updates.interval);
-    if (!notify && (interval == 0h || config::sunshine.updates.command.empty())) {
+    auto command = config::sunshine.updates.enabled_command();
+    if (!notify && (interval == 0h || command.empty())) {
       return {};
     }
 
-    return std::jthread([interval, notify = std::move(notify)](std::stop_token stop) {
+    return std::jthread([interval, notify = std::move(notify), command = std::move(command)](std::stop_token stop) {
       platf::set_thread_name("update_checker");
       auto delay = interval == 0h ? 0min : 1min;
       while (!stop.stop_requested()) {
@@ -280,7 +284,7 @@ namespace updates {
         if (stop.stop_requested()) {
           return;
         }
-        check_and_notify(stop, manual, notify);
+        check_and_notify(stop, manual, notify, command);
         delay = interval;
       }
     });

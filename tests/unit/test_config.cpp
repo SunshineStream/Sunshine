@@ -17,6 +17,7 @@
 #include <src/config.h>
 #include <src/file_handler.h>
 #include <src/utility.h>
+#include <sunshine/update_defaults.h>
 
 using namespace std::literals;
 
@@ -540,14 +541,25 @@ TEST_F(ConfigPersistenceTest, ParsesWebUiBasePathOption) {
 }
 
 /**
- * @brief New installations use GitHub without polling or executing commands by default.
+ * @brief Package defaults can select a probe but cannot enable polling or upgrades.
  */
-TEST(UpdateSettings, DefaultsToManualGitHubChecks) {
-  const config::sunshine_t::updates_t defaults;
-  EXPECT_EQ(defaults.source, "github");
-  EXPECT_EQ(defaults.interval, 0);
-  EXPECT_TRUE(defaults.check_command.empty());
-  EXPECT_TRUE(defaults.command.empty());
+TEST(UpdateSettings, RequiresOptInForThePackageCommand) {
+  config::sunshine_t::updates_t settings;
+  EXPECT_EQ(settings.source, config::update_defaults::source);
+  EXPECT_EQ(settings.check_command, config::update_defaults::check_command);
+  EXPECT_EQ(settings.interval, 0);
+  EXPECT_FALSE(settings.command_enabled);
+  EXPECT_TRUE(settings.command.empty());
+  EXPECT_TRUE(settings.enabled_command().empty());
+
+  settings.command_enabled = true;
+  EXPECT_EQ(settings.enabled_command(), config::update_defaults::command);
+  settings.source = settings.source == "github" ? "homebrew" : "github";
+  EXPECT_TRUE(settings.enabled_command().empty());
+  settings.command = "local-notifier";
+  EXPECT_EQ(settings.enabled_command(), "local-notifier");
+  settings.command_enabled = false;
+  EXPECT_TRUE(settings.enabled_command().empty());
 }
 
 /**
@@ -567,6 +579,11 @@ TEST_F(ConfigPersistenceTest, ReadsUpdateCheckSettings) {
   config::apply_config_for_test("update_check_interval = 24\nupdate_command = notify --channel sunshine\n");
   EXPECT_EQ(config::sunshine.updates.interval, 24);
   EXPECT_EQ(config::sunshine.updates.command, "notify --channel sunshine");
+  EXPECT_TRUE(config::sunshine.updates.enabled_command().empty());
+  config::apply_config_for_test("update_command_enabled = enabled\n");
+  EXPECT_EQ(config::sunshine.updates.enabled_command(), "notify --channel sunshine");
+  config::apply_config_for_test("update_command_enabled = disabled\n");
+  EXPECT_TRUE(config::sunshine.updates.enabled_command().empty());
   config::apply_config_for_test("update_check_interval = 8761\n");
   EXPECT_EQ(config::sunshine.updates.interval, 24);
   config::apply_config_for_test("update_check_interval = 0\n");

@@ -389,10 +389,12 @@ class Sunshine < Formula
       -DOPENSSL_ROOT_DIR=#{formula_opt_prefix("openssl@4")}
       -DSUNSHINE_ASSETS_DIR=sunshine/assets
       -DSUNSHINE_BUILD_HOMEBREW=ON
+      -DSUNSHINE_DEFAULT_UPDATE_SOURCE=homebrew
       -DSUNSHINE_PUBLISHER_NAME='LizardByte'
       -DSUNSHINE_PUBLISHER_WEBSITE='https://app.lizardbyte.dev'
       -DSUNSHINE_PUBLISHER_ISSUE_URL='https://app.lizardbyte.dev/support'
     ]
+    args << "-DSUNSHINE_DEFAULT_UPDATE_COMMAND=#{HOMEBREW_PREFIX}/bin/brew upgrade lizardbyte/homebrew/#{name}"
     if OS.linux?
       # GCC treats Homebrew's lib directory as implicit, so CMake omits its automatic rpath.
       # Keep curl's indirect dependencies ahead of incompatible system libraries when linking and running.
