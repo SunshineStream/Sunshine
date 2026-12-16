@@ -27,6 +27,7 @@
 #include "cuda.h"
 #include "graphics.h"
 #include "kms_display.h"
+#include "kms_hdr.h"
 #include "kms_plane.h"
 #include "kms_vblank.h"
 #include "kms_vblank_wait.h"
@@ -1197,6 +1198,13 @@ namespace platf {
 
             auto connector_props = card.connector_props(*connector_id);
             hdr_metadata_blob_id = card.prop_value_by_name(connector_props, "HDR_OUTPUT_METADATA"sv);
+            hdr_metadata_blob.reset();
+            if (hdr_metadata_blob_id.value_or(0)) {
+              hdr_metadata_blob.reset(drmModeGetPropertyBlob(card.fd.el, *hdr_metadata_blob_id));
+              if (!hdr_metadata_blob) {
+                BOOST_LOG(warning) << "Unable to get HDR metadata blob: "sv << strerror(errno);
+              }
+            }
           }
         }
 
@@ -1432,13 +1440,7 @@ namespace platf {
        * @return True when the active display mode is HDR.
        */
       bool is_hdr() override {
-        if (!hdr_metadata_blob_id.has_value() || *hdr_metadata_blob_id == 0) {
-          return false;
-        }
-
-        prop_blob_t hdr_metadata_blob {drmModeGetPropertyBlob(card.fd.el, *hdr_metadata_blob_id)};
-        if (hdr_metadata_blob == nullptr) {
-          BOOST_LOG(error) << "Unable to get HDR metadata blob: "sv << strerror(errno);
+        if (!hdr_metadata_blob) {
           return false;
         }
 
@@ -1447,7 +1449,7 @@ namespace platf {
           return false;
         }
 
-        auto raw_metadata = (hdr_output_metadata *) hdr_metadata_blob->data;
+        const auto *raw_metadata = static_cast<const hdr_output_metadata *>(hdr_metadata_blob->data);
         if (raw_metadata->metadata_type != 0) {  // HDMI_STATIC_METADATA_TYPE1
           BOOST_LOG(error) << "Unknown HDMI_STATIC_METADATA_TYPE value: "sv << raw_metadata->metadata_type;
           return false;
@@ -1489,13 +1491,7 @@ namespace platf {
           return false;
         }
 
-        prop_blob_t hdr_metadata_blob {drmModeGetPropertyBlob(card.fd.el, *hdr_metadata_blob_id)};
-        if (hdr_metadata_blob == nullptr) {
-          BOOST_LOG(error) << "Unable to get HDR metadata blob: "sv << strerror(errno);
-          return false;
-        }
-
-        auto raw_metadata = (hdr_output_metadata *) hdr_metadata_blob->data;
+        const auto *raw_metadata = static_cast<const hdr_output_metadata *>(hdr_metadata_blob->data);
 
         for (int i = 0; i < 3; i++) {
           metadata.displayPrimaries[i].x = raw_metadata->hdmi_metadata_type1.display_primaries[i].x;
@@ -1722,7 +1718,10 @@ namespace platf {
         // Check for a change in HDR metadata
         if (connector_id.has_value()) {
           auto connector_props = card.connector_props(*connector_id);
-          if (hdr_metadata_blob_id != card.prop_value_by_name(connector_props, "HDR_OUTPUT_METADATA"sv)) {
+          const auto id = card.prop_value_by_name(connector_props, "HDR_OUTPUT_METADATA"sv);
+          if (hdr_metadata_changed(hdr_metadata_blob_id, hdr_metadata_blob.get(), id, [this](std::uint64_t blob_id) {
+                return prop_blob_t {drmModeGetPropertyBlob(card.fd.el, blob_id)};
+              })) {
             BOOST_LOG(info) << "Reinitializing capture after HDR metadata change"sv;
             return capture_e::reinit;
           }
@@ -1830,7 +1829,8 @@ namespace platf {
       int crtc_index;  ///< Crtc index.
 
       std::optional<uint32_t> connector_id;  ///< Connector ID.
-      std::optional<uint64_t> hdr_metadata_blob_id;  ///< HDR metadata blob ID.
+      std::optional<uint64_t> hdr_metadata_blob_id;  ///< Last matching HDR blob ID, tracked by the capture thread.
+      prop_blob_t hdr_metadata_blob;  ///< Immutable HDR metadata shared by capture and encoder setup.
 
       int cursor_plane_id;  ///< Cursor plane ID.
       kms::cursor_prop_ids_t cursor_prop_ids {};  ///< IDs of the cursor plane properties that show a cursor change.
