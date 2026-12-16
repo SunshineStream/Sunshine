@@ -505,7 +505,8 @@ jobs:
           $installer = 'Sunshine-Windows-installer.exe'
           .\.wix\wix.exe burn reattach bundle.exe -engine engine.exe -o $installer
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          .\.wix\wix.exe burn extract $installer -o extracted
+          # WiX needs the bootstrapper manifest to restore the original MSI filenames.
+          .\.wix\wix.exe burn extract $installer -o extracted -oba bootstrapper
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           foreach ($arch in 'AMD64', 'ARM64') {
             $name = "Sunshine-Windows-$arch-installer.msi"
