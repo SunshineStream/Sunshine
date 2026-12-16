@@ -861,6 +861,7 @@ namespace config {
 
     true,  // keyboard enabled
     false,  // key_rightalt_to_key_win
+    false,  // display_switch_number_keys
     true,  // mouse enabled
     true,  // controller enabled
     true,  // always send scancodes
@@ -1936,6 +1937,8 @@ namespace config {
     if (input.key_rightalt_to_key_win) {
       input.keybindings.emplace(0xA5, 0x5B);
     }
+
+    bool_f(vars, "display_switch_number_keys", input.display_switch_number_keys);
 
     to = std::numeric_limits<int>::min();
     int_f(vars, "back_button_timeout", to);

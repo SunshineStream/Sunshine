@@ -259,3 +259,36 @@ describe('gamepad input configuration', () => {
     expect(wrapper.get('#gamepad').element.value).toBe('auto')
   })
 })
+
+describe('display switch number keys configuration', () => {
+  function mountInputs(keyboard) {
+    return mount(Inputs, {
+      props: {
+        platform: 'windows',
+        config: {
+          controller: 'disabled',
+          gamepad: 'auto',
+          gamepad_driver: 'none',
+          keybindings: '[]',
+          keyboard,
+          always_send_scancodes: 'enabled',
+          key_rightalt_to_key_win: 'disabled',
+          display_switch_number_keys: 'disabled',
+          mouse: 'disabled',
+        },
+      },
+      global: {
+        mocks: { $t: key => key },
+        stubs: { Checkbox: true, VirtualKeyCodeSelect: true },
+      },
+    })
+  }
+
+  it('offers number keys for switching displays when keyboard input is enabled', () => {
+    expect(mountInputs('enabled').find('#display_switch_number_keys').exists()).toBe(true)
+  })
+
+  it('hides the number keys option when keyboard input is disabled', () => {
+    expect(mountInputs('disabled').find('#display_switch_number_keys').exists()).toBe(false)
+  })
+})

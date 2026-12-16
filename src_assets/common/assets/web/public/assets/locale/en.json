@@ -239,6 +239,8 @@
     "dd_wa_hdr_toggle_delay_desc_2": "If the value is set to 0, the workaround is disabled (default). If the value is between 0 and 3000 milliseconds, Sunshine will turn off HDR, wait for the specified amount of time and then turn HDR on again. The recommended delay time is around 500 milliseconds in most cases.",
     "dd_wa_hdr_toggle_delay_desc_3": "DO NOT use this workaround unless you actually have issues with HDR as it directly impacts stream start time!",
     "dd_wa_hdr_toggle_delay": "High-contrast workaround for HDR",
+    "display_switch_number_keys": "Switch Displays with Number Keys",
+    "display_switch_number_keys_desc": "Also switch the streamed display with Ctrl+Alt+Shift+1 to 9, for keyboards without function keys such as tablet keyboards. Ctrl+Alt+Shift+F1 to F12 keep working. While enabled, those number key combinations no longer reach the host.",
     "ds4_back_as_touchpad_click": "Map Back/Select to Touchpad Click",
     "ds4_back_as_touchpad_click_desc": "When using PlayStation-style gamepad emulation, map Back/Select to Touchpad Click",
     "dscp_tagging": "DSCP Tagging",

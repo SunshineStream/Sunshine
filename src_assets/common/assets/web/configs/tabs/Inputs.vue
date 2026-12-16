@@ -260,6 +260,15 @@ watch(
               default="false"
     ></Checkbox>
 
+    <!-- Switch the streamed display with number keys -->
+    <Checkbox v-if="config.keyboard === 'enabled'"
+              class="mb-3"
+              id="display_switch_number_keys"
+              locale-prefix="config"
+              v-model="config.display_switch_number_keys"
+              default="false"
+    ></Checkbox>
+
     <!-- Custom key mappings -->
     <div id="keybindings" class="mb-3" v-if="config.keyboard === 'enabled'">
       <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">

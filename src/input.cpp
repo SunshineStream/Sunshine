@@ -457,6 +457,8 @@ namespace input {
    * @return 0 if no shortcut applied, > 0 if shortcut applied.
    */
   inline int apply_shortcut(short keyCode) {
+    constexpr auto VK_1 = 0x31;
+    constexpr auto VK_9 = 0x39;
     constexpr auto VK_F1 = 0x70;
     constexpr auto VK_F13 = 0x7C;
 
@@ -464,6 +466,12 @@ namespace input {
 
     if (keyCode >= VK_F1 && keyCode <= VK_F13) {
       mail::man->event<int>(mail::switch_display)->raise(keyCode - VK_F1);
+      return 1;
+    }
+
+    // Keyboards without a function row, such as tablet keyboards, can only reach displays through the number row.
+    if (config::input.display_switch_number_keys && keyCode >= VK_1 && keyCode <= VK_9) {
+      mail::man->event<int>(mail::switch_display)->raise(keyCode - VK_1);
       return 1;
     }
 

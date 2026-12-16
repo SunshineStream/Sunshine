@@ -63,6 +63,10 @@ TEST(ConfigDefaultsTest, UsesAutomaticGamepadSelection) {
   EXPECT_EQ(config::input.gamepad, "auto");
 }
 
+TEST(ConfigDefaultsTest, KeepsNumberKeysForTheHost) {
+  EXPECT_FALSE(config::input.display_switch_number_keys);
+}
+
 TEST(ConfigDefaultsTest, TreatsFp16SdrCapturesAsLinear) {
   EXPECT_FALSE(config::video.fp16_sdr_gamma_encoded);
 }
@@ -256,6 +260,26 @@ TEST_F(ConfigPersistenceTest, ParsesDscpTaggingOption) {
 
   config::apply_config_for_test("dscp_tagging = enabled\n");
   EXPECT_TRUE(config::stream.dscp_tagging);
+}
+
+/**
+ * @brief Verify display_switch_number_keys parses enabled and disabled values.
+ */
+TEST_F(ConfigPersistenceTest, ParsesDisplaySwitchNumberKeysOption) {
+  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
+  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
+  config::stream.file_apps = apps_file.string();
+
+  const auto original = config::input.display_switch_number_keys;
+  auto restore = util::fail_guard([original]() {
+    config::input.display_switch_number_keys = original;
+  });
+
+  config::apply_config_for_test("display_switch_number_keys = enabled\n");
+  EXPECT_TRUE(config::input.display_switch_number_keys);
+
+  config::apply_config_for_test("display_switch_number_keys = disabled\n");
+  EXPECT_FALSE(config::input.display_switch_number_keys);
 }
 
 /**

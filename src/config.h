@@ -317,6 +317,7 @@ namespace config {
 
     bool keyboard;  ///< Enable keyboard input from clients.
     bool key_rightalt_to_key_win;  ///< Map the client Right Alt key to the Windows key.
+    bool display_switch_number_keys;  ///< Also switch displays with Ctrl+Alt+Shift+1..9 for keyboards without a function row.
     bool mouse;  ///< Enable mouse input from clients.
     bool controller;  ///< Enable controller input from clients.
 

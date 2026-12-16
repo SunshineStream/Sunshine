@@ -28,6 +28,7 @@
       "key_repeat_frequency": 24.9,
       "always_send_scancodes": "enabled",
       "key_rightalt_to_key_win": "disabled",
+      "display_switch_number_keys": "disabled",
       "mouse": "enabled",
       "high_resolution_scrolling": "enabled",
       "native_pen_touch": "enabled",

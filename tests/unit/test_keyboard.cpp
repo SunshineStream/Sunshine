@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <format>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -62,6 +63,9 @@ namespace {
   constexpr std::uint16_t VKEY_MENU = 0x12;
   constexpr std::uint16_t VKEY_ESCAPE = 0x1B;
   constexpr std::uint16_t VKEY_SPACE = 0x20;
+  constexpr std::uint16_t VKEY_0 = 0x30;
+  constexpr std::uint16_t VKEY_1 = 0x31;
+  constexpr std::uint16_t VKEY_9 = 0x39;
   constexpr std::uint16_t VKEY_A = 0x41;
   constexpr std::uint16_t VKEY_B = 0x42;
   constexpr std::uint16_t VKEY_N = 0x4E;
@@ -947,6 +951,65 @@ TEST_F(KeyboardPassthroughTest, SwallowsDisplaySwitchShortcutWhileAllModifiersAr
   release(VKEY_A, all);
   EXPECT_EQ(taken(), (std::vector<std::string> {pressed(VKEY_A), released(VKEY_A)}));
 }
+
+/**
+ * @brief Expected outcome of one display-switch key under a display_switch_number_keys setting.
+ */
+struct display_switch_case_t {
+  bool number_keys;  ///< Value of the display_switch_number_keys option.
+  std::uint16_t key_code;  ///< Key pressed while Ctrl+Alt+Shift are held.
+  std::optional<int> display;  ///< Display index requested, or nullopt when the key reaches the host.
+};
+
+/**
+ * @brief Keyboard fixture parameterized over display-switch key settings.
+ */
+class DisplaySwitchKeysTest: public KeyboardPassthroughTest, public ::testing::WithParamInterface<display_switch_case_t> {};
+
+TEST_P(DisplaySwitchKeysTest, SwitchesDisplayOnlyForEnabledKeys) {
+  const auto &[number_keys, key_code, display] = GetParam();
+  config::input.display_switch_number_keys = number_keys;
+
+  auto switch_display = mail::man->event<int>(mail::switch_display);
+  switch_display->try_pop();
+
+  const std::uint8_t all = MODIFIER_CTRL | MODIFIER_ALT | MODIFIER_SHIFT;
+  press(VKEY_LCONTROL, MODIFIER_CTRL);
+  press(VKEY_LMENU, MODIFIER_CTRL | MODIFIER_ALT);
+  press(VKEY_LSHIFT, all);
+  taken();
+
+  press(key_code, all);
+  release(key_code, all);
+
+  const auto requested = switch_display->try_pop();
+  if (display) {
+    ASSERT_TRUE(requested);
+    EXPECT_EQ(*requested, *display);
+    EXPECT_TRUE(taken().empty());
+  } else {
+    EXPECT_FALSE(requested);
+    EXPECT_EQ(taken(), (std::vector<std::string> {pressed(key_code), released(key_code)}));
+  }
+
+  release(VKEY_LSHIFT, MODIFIER_CTRL | MODIFIER_ALT);
+  release(VKEY_LMENU, MODIFIER_CTRL);
+  release(VKEY_LCONTROL);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+  KeyRows,
+  DisplaySwitchKeysTest,
+  ::testing::Values(
+    display_switch_case_t {false, VKEY_F1, 0},
+    display_switch_case_t {false, VKEY_F1 + 2, 2},
+    display_switch_case_t {false, VKEY_1, std::nullopt},
+    display_switch_case_t {true, VKEY_F1 + 1, 1},
+    display_switch_case_t {true, VKEY_1, 0},
+    display_switch_case_t {true, VKEY_9, 8},
+    display_switch_case_t {true, VKEY_0, std::nullopt}
+  )
+);
 
 TEST_F(KeyboardPassthroughTest, DeliversKeysThroughTheVirtualKeyboard) {
   // Drop the recorder so the events travel the real path into libvirtualhid's fake backend.

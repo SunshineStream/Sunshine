@@ -681,6 +681,32 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
 </table>
 
+### display_switch_number_keys
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Also switch the streamed display with `Ctrl+Alt+Shift+1` to `9`, for keyboards without function keys such
+            as tablet keyboards. `Ctrl+Alt+Shift+F1` to `F12` keep working.
+            @note{While enabled, `Ctrl+Alt+Shift` with a number key no longer reaches the host. On layouts where
+            `AltGr+Shift` with a number key types a character, that character can no longer be typed.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            display_switch_number_keys = enabled
+            @endcode</td>
+    </tr>
+</table>
+
 ### mouse
 
 <table>
