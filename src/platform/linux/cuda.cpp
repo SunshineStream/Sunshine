@@ -211,6 +211,51 @@ namespace cuda {
   }
 
   /**
+   * @brief Reset the bound primary context through the CUDA runtime.
+   * @return Zero on success, nonzero on failure.
+   */
+  int reset_startup_runtime_context();
+
+  bool release_startup_context(const CudaFunctions *functions, const std::function<int()> &reset) {
+    if (!functions) {
+      return false;
+    }
+
+    int count = 0;
+    CUdevice device;
+    unsigned int flags = 0;
+    int active = 0;
+    CUcontext current = nullptr;
+    if (functions->cuDeviceGetCount(&count) != CUDA_SUCCESS || count != 1 || functions->cuDeviceGet(&device, 0) != CUDA_SUCCESS || functions->cuDevicePrimaryCtxGetState(device, &flags, &active) != CUDA_SUCCESS || !active || functions->cuCtxGetCurrent(&current) != CUDA_SUCCESS) {
+      return false;
+    }
+
+    CUcontext primary = nullptr;
+    if (functions->cuDevicePrimaryCtxRetain(&primary, device) != CUDA_SUCCESS) {
+      return false;
+    }
+
+    // Balance our retain even if the context cannot be bound. Never reset a
+    // different context, or let the runtime choose a context implicitly.
+    if ((current && current != primary) || functions->cuCtxPushCurrent(primary) != CUDA_SUCCESS) {
+      functions->cuDevicePrimaryCtxRelease(device);
+      return false;
+    }
+
+    const auto status = reset();
+    CUcontext popped = nullptr;
+    const auto pop = functions->cuCtxPopCurrent(&popped);
+    const auto release = functions->cuDevicePrimaryCtxRelease(device);
+    return status == 0 && pop == CUDA_SUCCESS && release == CUDA_SUCCESS;
+  }
+
+  void release_startup_context() {
+    if (release_startup_context(cdf.get(), reset_startup_runtime_context)) {
+      BOOST_LOG(debug) << "Released CUDA context retained by startup probing";
+    }
+  }
+
+  /**
    * @brief CUDA encode device that imports captured frames into CUDA memory.
    */
   class cuda_t: public platf::avcodec_encode_device_t {

@@ -466,6 +466,10 @@ int main(int argc, char *argv[]) {
     BOOST_LOG(error) << "Video failed to find working encoder"sv;
   }
 
+#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
+  platf::release_startup_capture_resources();
+#endif
+
   if (http::init()) {
     BOOST_LOG(fatal) << "HTTP interface failed to initialize"sv;
 

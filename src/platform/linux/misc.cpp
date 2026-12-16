@@ -58,6 +58,9 @@
 #endif
 
 // local includes
+#ifdef SUNSHINE_BUILD_CUDA
+  #include "cuda.h"
+#endif
 #include "graphics.h"
 #include "misc.h"
 #include "src/compat/boost_process.h"
@@ -1178,6 +1181,21 @@ namespace platf {
   }  // namespace source
 
   static std::bitset<source::MAX_FLAGS> sources;
+
+#ifdef SUNSHINE_BUILD_CUDA
+  void release_startup_capture_resources() {
+    // Restrict cleanup to the capture backends whose probe resources are
+    // entirely temporary. Other backends may retain interop resources.
+    auto other_sources = sources;
+    other_sources.reset(source::NVFBC);
+  #ifdef SUNSHINE_BUILD_X11
+    other_sources.reset(source::X11);
+  #endif
+    if (window_system == window_system_e::X11 && sources.any() && other_sources.none()) {
+      cuda::release_startup_context();
+    }
+  }
+#endif
 
   /**
    * @brief Replacement for the KMS display check in choose_kms_capture_if_none(), set by tests.
