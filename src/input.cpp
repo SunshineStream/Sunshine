@@ -368,7 +368,7 @@ namespace input {
    */
   struct retained_input_state_t {
     std::mutex mutex;  ///< Synchronizes retained session access across transport threads.
-    retained_input_map_t inputs;  ///< Paused input sessions keyed by paired-client identity.
+    retained_input_map_t inputs;  ///< Active and paused input sessions keyed by paired-client identity.
   };
 
   /**
@@ -2504,29 +2504,39 @@ namespace input {
   /**
    * @brief Allocate and initialize platform input state for a stream.
    */
-  std::shared_ptr<input_t> alloc(safe::mail_t mail, std::string session_id) {
+  std::shared_ptr<input_t> alloc(safe::mail_t mail, std::string session_id, bool first_session) {
     std::shared_ptr<input_t> input;
-    bool resumed = false;
+    std::shared_ptr<input_t> previous;
     {
       auto &state = retained_input_state();
       std::lock_guard lock {state.mutex};
       const auto iter = state.inputs.find(session_id);
       if (iter != state.inputs.end()) {
-        input = iter->second;
-        resumed = true;
+        previous = iter->second;
+        input = previous;
       } else {
         input = std::make_shared<input_t>(
           mail->event<input::touch_port_t>(mail::touch_port),
           mail->queue<platf::gamepad_feedback_msg_t>(mail::gamepad_feedback)
         );
+        // With several retained clients there is no unambiguous controller owner.
+        if (first_session && state.inputs.size() == 1) {
+          previous = std::move(state.inputs.begin()->second);
+          state.inputs.clear();
+        }
         state.inputs.try_emplace(std::move(session_id), input);
       }
-    }
 
-    if (resumed) {
-      dispatch_input_task([input, mail = std::move(mail)]() {
-        rebind_input(input, mail);
-      });
+      if (previous) {
+        // Queue the handoff after the disconnect reset and before any termination
+        // can remove the new owner. Keep non-controller input private to each client.
+        dispatch_input_task([input, previous = std::move(previous), mail = std::move(mail)]() {
+          if (previous != input) {
+            input->gamepads.swap(previous->gamepads);
+          }
+          rebind_input(input, mail);
+        });
+      }
     }
 
     // Workaround to ensure new frames will be captured when a client connects
