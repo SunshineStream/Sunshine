@@ -11,7 +11,9 @@
 #include <cstdint>
 #include <future>
 #include <memory>
+#include <thread>
 #include <type_traits>
+#include <utility>
 
 // local includes
 #include "src/thread_safe.h"
@@ -88,9 +90,11 @@ TEST(ThreadSafeQueue, TryPopReturnsEmptyWhenAnotherConsumerTookTheLastItem) {
   ASSERT_TRUE(queue->peek());
   ASSERT_EQ(other->pop(), 42);
 
-  auto result = std::async(std::launch::async, [queue] {
+  std::packaged_task read_task {[queue] {
     return queue->try_pop();
-  });
+  }};
+  auto result = read_task.get_future();
+  std::jthread worker {std::move(read_task)};
   const auto status = result.wait_for(2s);
   queue->stop();  // Release the worker even if the regression returns.
   EXPECT_EQ(status, std::future_status::ready);
