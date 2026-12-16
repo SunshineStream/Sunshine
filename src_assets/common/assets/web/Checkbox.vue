@@ -1,4 +1,6 @@
 <script setup>
+import { parseBooleanSetting } from './configs/boolean.js'
+
 const model = defineModel({
   type: [Boolean, Number, String],
   required: true,
@@ -44,41 +46,12 @@ const extendedClassStr = (() => {
   return values.join(" ");
 })();
 
-// Map the value to boolean representation if possible, otherwise return null.
-const mapToBoolRepresentation = (value) => {
-  // Try literal values first
-  if (value === true || value === false) {
-    return { possibleValues: [true, false], value: value };
-  }
-  if (value === 1 || value === 0) {
-    return { possibleValues: [1, 0], value: value };
-  }
-
-  const stringPairs = [
-    ["true", "false"],
-    ["1", "0"],
-    ["enabled", "disabled"],
-    ["enable", "disable"],
-    ["yes", "no"],
-    ["on", "off"]
-  ];
-
-  value = `${value}`.toLowerCase().trim();
-  for (const pair of stringPairs) {
-    if (value === pair[0] || value === pair[1]) {
-      return { possibleValues: pair, value: value };
-    }
-  }
-
-  return null;
-}
-
 // Determine the true/false values for the checkbox
 const checkboxValues = (() => {
   const mappedValues = (() => {
-    const boolValues = mapToBoolRepresentation(model.value);
+    const boolValues = parseBooleanSetting(model.value);
     if (boolValues !== null) {
-      return boolValues.possibleValues;
+      return boolValues.values;
     }
 
     // Return fallback if nothing matches
@@ -90,15 +63,7 @@ const checkboxValues = (() => {
   const falsyIndex = props.inverseValues ? 0 : 1;
   return { truthy: mappedValues[truthyIndex], falsy: mappedValues[falsyIndex] };
 })();
-const parsedDefaultPropValue = (() => {
-  const boolValues = mapToBoolRepresentation(props.default);
-  if (boolValues !== null) {
-    // Convert truthy to true/false.
-    return boolValues.value === boolValues.possibleValues[0];
-  }
-
-  return null;
-})();
+const parsedDefaultPropValue = parseBooleanSetting(props.default)?.enabled ?? null;
 
 const labelField = props.label ?? `${props.localePrefix}.${props.id}`;
 const descField = props.desc ?? `${props.localePrefix}.${props.id}_desc`;
