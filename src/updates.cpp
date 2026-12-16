@@ -4,6 +4,7 @@
  */
 
 // standard includes
+#include <array>
 #include <cstdio>
 #include <format>
 #include <memory>
@@ -12,7 +13,9 @@
 // lib includes
 #include <curl/curl.h>
 #ifdef _WIN32
-  #include <boost/filesystem/operations.hpp>
+  #include <fcntl.h>
+  #include <io.h>
+  #include <windows.h>
 #endif
 
 // local includes
@@ -98,26 +101,12 @@ namespace updates {
       env["SUNSHINE_UPDATE_URL"] = std::format("https://github.com/SunshineStream/Sunshine/releases/tag/{}", tag);
       boost::filesystem::path working_dir;
       std::error_code ec;
-      auto child = platf::run_command(false, false, config::sunshine.update_command, working_dir, env, nullptr, ec, nullptr);
+      auto child = platf::run_command(false, false, config::sunshine.updates.command, working_dir, env, nullptr, ec, nullptr);
       if (ec) {
         BOOST_LOG(warning) << "Could not start update notification command: " << ec.message();
       } else {
         child.detach();
       }
-    }
-
-    /**
-     * @brief Capture a local probe's output in a private file that closes with the worker.
-     * @return Temporary stream or nullptr on failure.
-     */
-    std::FILE *probe_output() {
-#ifdef _WIN32
-      // The Windows CRT's tmpfile uses the drive root, which is usually not writable.
-      const auto path = boost::filesystem::temp_directory_path() / boost::filesystem::unique_path();
-      return _wfopen(path.c_str(), L"w+bxD");
-#else
-      return std::tmpfile();
-#endif
     }
 
     /**
@@ -146,7 +135,7 @@ namespace updates {
      */
     result_t check(std::stop_token stop) {
       const auto preview = config::sunshine.notify_pre_releases;
-      const auto &source = config::sunshine.update_source;
+      const auto &source = config::sunshine.updates.source;
       const auto stable = fetch("https://api.github.com/repos/SunshineStream/Sunshine/releases/latest");
       std::optional<std::string> releases;
       if (!stable.empty() && preview && !stop.stop_requested()) {
@@ -154,7 +143,7 @@ namespace updates {
       }
       std::optional<std::string> package;
       if (source != "github" && !stop.stop_requested()) {
-        package = source == "custom" ? custom_version(config::sunshine.update_check_command, preview, stop) : package_version(source, preview, &fetch);
+        package = source == "custom" ? custom_version(config::sunshine.updates.check_command, preview, stop) : package_version(source, preview, &fetch);
       }
       return session_monitor().evaluate(PROJECT_VERSION, stable, releases, package);
     }
@@ -181,7 +170,7 @@ namespace updates {
         if (notify && (manual || result.status == available || !result.upstream.empty())) {
           notify(result);
         }
-        if (result.status == available && !config::sunshine.update_command.empty()) {
+        if (result.status == available && !config::sunshine.updates.command.empty()) {
           run_command(result.tag);
         }
       } catch (const std::exception &ex) {
@@ -194,28 +183,52 @@ namespace updates {
     if (command.empty() || stop.stop_requested()) {
       return {};
     }
-    util::safe_ptr_v2<std::FILE, int, &std::fclose> output {probe_output()};
-    if (!output) {
-      return {};
-    }
     boost::process::v1::environment env = boost::this_process::environment();
     env["SUNSHINE_UPDATE_CHANNEL"] = preview ? "beta" : "stable";
     env["SUNSHINE_CURRENT_VERSION"] = PROJECT_VERSION;
-    boost::filesystem::path working_dir;
     std::error_code ec;
-    auto child = platf::run_command(false, false, command, working_dir, env, output.get(), ec, nullptr);
+    std::array<char, 64> buffer {};
+    constexpr auto close_file = [](std::FILE *file) {
+      std::fclose(file);
+    };
+#ifdef _WIN32
+    // A short version string fits in an anonymous pipe. No temporary pathname is needed.
+    std::array<int, 2> descriptors {};
+    if (_pipe(descriptors.data(), 4096, _O_BINARY) != 0) {
+      return {};
+    }
+    const auto close_reader = util::fail_guard([reader = descriptors[0]]() {
+      _close(reader);
+    });
+    std::unique_ptr<std::FILE, decltype(close_file)> output {_fdopen(descriptors[1], "wb"), close_file};
+    if (!output) {
+      _close(descriptors[1]);
+      return {};
+    }
+    auto child = platf::run_command_in_job(command, env, output.get(), ec);
     if (ec || !probe_succeeded(child, stop)) {
       return {};
     }
-
-    if (std::fseek(output.get(), 0, SEEK_SET) != 0) {
+    // Peek once after exit. A descendant keeping the pipe open must not block shutdown.
+    DWORD count = 0;
+    if (!PeekNamedPipe(reinterpret_cast<HANDLE>(_get_osfhandle(descriptors[0])), buffer.data(), buffer.size(), &count, nullptr, nullptr) || count == buffer.size()) {
       return {};
     }
-    std::array<char, 64> buffer {};
+#else
+    std::unique_ptr<std::FILE, decltype(close_file)> output {std::tmpfile(), close_file};
+    if (!output) {
+      return {};
+    }
+    boost::filesystem::path working_dir;
+    auto child = platf::run_command(false, false, command, working_dir, env, output.get(), ec, nullptr);
+    if (ec || !probe_succeeded(child, stop) || std::fseek(output.get(), 0, SEEK_SET) != 0) {
+      return {};
+    }
     const auto count = std::fread(buffer.data(), 1, buffer.size(), output.get());
     if (count == buffer.size() || std::ferror(output.get())) {
       return {};
     }
+#endif
     std::string version(buffer.data(), count);
     version.erase(version.find_last_not_of("\r\n") + 1);
     return version;
@@ -254,8 +267,8 @@ namespace updates {
   }
 
   std::jthread start(notification_cb_t notify) {
-    const auto interval = std::chrono::hours(config::sunshine.update_check_interval);
-    if (!notify && (interval == 0h || config::sunshine.update_command.empty())) {
+    const auto interval = std::chrono::hours(config::sunshine.updates.interval);
+    if (!notify && (interval == 0h || config::sunshine.updates.command.empty())) {
       return {};
     }
 

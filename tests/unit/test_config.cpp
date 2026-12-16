@@ -540,31 +540,35 @@ TEST_F(ConfigPersistenceTest, ParsesWebUiBasePathOption) {
 }
 
 /**
+ * @brief New installations use GitHub without polling or executing commands by default.
+ */
+TEST(UpdateSettings, DefaultsToManualGitHubChecks) {
+  const config::sunshine_t::updates_t defaults;
+  EXPECT_EQ(defaults.source, "github");
+  EXPECT_EQ(defaults.interval, 0);
+  EXPECT_TRUE(defaults.check_command.empty());
+  EXPECT_TRUE(defaults.command.empty());
+}
+
+/**
  * @brief Parse the update command verbatim and reject intervals outside the supported range.
  */
 TEST_F(ConfigPersistenceTest, ReadsUpdateCheckSettings) {
-  const auto original_source = config::sunshine.update_source;
-  const auto original_probe = config::sunshine.update_check_command;
-  const auto original_interval = config::sunshine.update_check_interval;
-  const auto original_command = config::sunshine.update_command;
-  const auto restore = util::fail_guard([original_source, original_probe, original_interval, original_command]() {
-    config::sunshine.update_source = original_source;
-    config::sunshine.update_check_command = original_probe;
-    config::sunshine.update_check_interval = original_interval;
-    config::sunshine.update_command = original_command;
+  const auto restore = util::fail_guard([original = config::sunshine.updates]() {
+    config::sunshine.updates = original;
   });
   const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
   ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
   config::stream.file_apps = apps_file.string();
 
   config::apply_config_for_test("update_source = custom\nupdate_check_command = probe --version\n");
-  EXPECT_EQ(config::sunshine.update_source, "custom");
-  EXPECT_EQ(config::sunshine.update_check_command, "probe --version");
+  EXPECT_EQ(config::sunshine.updates.source, "custom");
+  EXPECT_EQ(config::sunshine.updates.check_command, "probe --version");
   config::apply_config_for_test("update_check_interval = 24\nupdate_command = notify --channel sunshine\n");
-  EXPECT_EQ(config::sunshine.update_check_interval, 24);
-  EXPECT_EQ(config::sunshine.update_command, "notify --channel sunshine");
+  EXPECT_EQ(config::sunshine.updates.interval, 24);
+  EXPECT_EQ(config::sunshine.updates.command, "notify --channel sunshine");
   config::apply_config_for_test("update_check_interval = 8761\n");
-  EXPECT_EQ(config::sunshine.update_check_interval, 24);
+  EXPECT_EQ(config::sunshine.updates.interval, 24);
   config::apply_config_for_test("update_check_interval = 0\n");
-  EXPECT_EQ(config::sunshine.update_check_interval, 0);
+  EXPECT_EQ(config::sunshine.updates.interval, 0);
 }

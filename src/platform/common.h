@@ -1072,6 +1072,18 @@ namespace platf {
    */
   boost::process::v1::child run_command(bool elevated, bool interactive, const std::string &cmd, boost::filesystem::path &working_dir, const boost::process::v1::environment &env, FILE *file, std::error_code &ec, boost::process::v1::group *group);
 
+#ifdef _WIN32
+  /**
+   * @brief Run a non-interactive probe inside Sunshine's Windows job, with the current user's privileges.
+   * @param cmd Command line for the probe.
+   * @param env Child environment.
+   * @param file Capture stream for standard output and error.
+   * @param ec Launch error, if any.
+   * @return Child process monitored by the caller.
+   */
+  boost::process::v1::child run_command_in_job(const std::string &cmd, const boost::process::v1::environment &env, FILE *file, std::error_code &ec);
+#endif
+
   /**
    * @brief Enumerates supported thread priority options.
    */

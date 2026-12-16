@@ -886,10 +886,7 @@ namespace config {
     {},  // Bind address
     platf::appdata().string() + "/sunshine.log",  // log file
     false,  // notify_pre_releases
-    "github",  // update_source
-    {},  // update_check_command
-    0,  // update_check_interval
-    {},  // update_command
+    {},  // updates
     true,  // system_tray
     {},  // prep commands
     {},  // csrf_allowed_origins
@@ -1989,10 +1986,10 @@ namespace config {
     bool_f(vars, "native_pen_touch", input.native_pen_touch);
 
     bool_f(vars, "notify_pre_releases", sunshine.notify_pre_releases);
-    string_f(vars, "update_source", sunshine.update_source);
-    string_f(vars, "update_check_command", sunshine.update_check_command);
-    int_between_f(vars, "update_check_interval", sunshine.update_check_interval, {0, 8760});
-    string_f(vars, "update_command", sunshine.update_command);
+    string_f(vars, "update_source", sunshine.updates.source);
+    string_f(vars, "update_check_command", sunshine.updates.check_command);
+    int_between_f(vars, "update_check_interval", sunshine.updates.interval, {0, 8760});
+    string_f(vars, "update_command", sunshine.updates.command);
     bool_f(vars, "system_tray", sunshine.system_tray);
 
     int port = sunshine.port;
