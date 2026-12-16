@@ -1519,10 +1519,52 @@ namespace platf {
     return cmbuflen;
   }
 
+  /**
+   * @brief Send UDP data with the control connection's source address when Windows accepts it.
+   *
+   * @param socket Bound UDP socket.
+   * @param msg Destination and buffers for the send.
+   * @param source_address Preferred source, or an unspecified address before the control connection is ready.
+   * @param segment_size Bytes per datagram for UDP segmentation offload, or zero for a single datagram.
+   * @return True if Winsock accepted the message.
+   */
+  static bool send_udp_message(SOCKET socket, WSAMSG msg, const boost::asio::ip::address &source_address, DWORD segment_size = 0) {
+    alignas(WSACMSGHDR) std::array<char, WSA_CMSG_SPACE(sizeof(DWORD)) + std::max(WSA_CMSG_SPACE(sizeof(IN6_PKTINFO)), WSA_CMSG_SPACE(sizeof(IN_PKTINFO)))> cmbuf = {};
+    msg.Control.buf = cmbuf.data();
+    msg.Control.len = cmbuf.size();
+    const auto pktinfo_size = populate_source_pktinfo(msg, source_address);
+    msg.Control.len = pktinfo_size;
+
+    if (segment_size != 0) {
+      msg.Control.len += WSA_CMSG_SPACE(sizeof(DWORD));
+      auto cm = WSA_CMSG_NXTHDR(&msg, WSA_CMSG_FIRSTHDR(&msg));
+      cm->cmsg_level = IPPROTO_UDP;
+      cm->cmsg_type = UDP_SEND_MSG_SIZE;
+      cm->cmsg_len = WSA_CMSG_LEN(sizeof(DWORD));
+      memcpy(WSA_CMSG_DATA(cm), &segment_size, sizeof(segment_size));
+    }
+
+    DWORD bytes_sent;
+    if (!source_address.is_unspecified()) {
+      if (WSASendMsg(socket, &msg, 0, &bytes_sent, nullptr, nullptr) != SOCKET_ERROR) {
+        return true;
+      }
+      if (WSAGetLastError() != WSAEINVAL) {
+        return false;
+      }
+    }
+
+    // Winsock rejects unspecified or unavailable sources with WSAEINVAL. Let it choose
+    // the source, keeping UDP_SEND_MSG_SIZE so a batch still produces separate datagrams.
+    msg.Control.len -= pktinfo_size;
+    msg.Control.buf = msg.Control.len ? cmbuf.data() + pktinfo_size : nullptr;
+    return WSASendMsg(socket, &msg, 0, &bytes_sent, nullptr, nullptr) != SOCKET_ERROR;
+  }
+
   // Use UDP segmentation offload if it is supported by the OS. If the NIC is capable, this will use
   // hardware acceleration to reduce CPU usage. Support for USO was introduced in Windows 10 20H1.
   bool send_batch(const batched_send_info_t &send_info) {
-    WSAMSG msg;
+    WSAMSG msg {};
 
     // Convert the target address into a SOCKADDR
     SOCKADDR_IN taddr_v4;
@@ -1571,32 +1613,13 @@ namespace platf {
     msg.dwBufferCount = bufcount;
     msg.dwFlags = 0;
 
-    // At most, one DWORD option and one PKTINFO option
-    std::array<char, WSA_CMSG_SPACE(sizeof(DWORD)) + std::max(WSA_CMSG_SPACE(sizeof(IN6_PKTINFO)), WSA_CMSG_SPACE(sizeof(IN_PKTINFO)))> cmbuf = {};
-    msg.Control.buf = cmbuf.data();
-    msg.Control.len = cmbuf.size();
-
-    auto cmbuflen = populate_source_pktinfo(msg, send_info.source_address);
-
-    if (send_info.block_count > 1) {
-      cmbuflen += WSA_CMSG_SPACE(sizeof(DWORD));
-
-      auto cm = WSA_CMSG_NXTHDR(&msg, WSA_CMSG_FIRSTHDR(&msg));
-      cm->cmsg_level = IPPROTO_UDP;
-      cm->cmsg_type = UDP_SEND_MSG_SIZE;
-      cm->cmsg_len = WSA_CMSG_LEN(sizeof(DWORD));
-      *((DWORD *) WSA_CMSG_DATA(cm)) = send_info.header_size + send_info.payload_size;
-    }
-
-    msg.Control.len = cmbuflen;
-
     // If USO is not supported, this will fail and the caller will fall back to unbatched sends.
-    DWORD bytes_sent;
-    return WSASendMsg((SOCKET) send_info.native_socket, &msg, 0, &bytes_sent, nullptr, nullptr) != SOCKET_ERROR;
+    const auto segment_size = send_info.block_count > 1 ? send_info.header_size + send_info.payload_size : 0;
+    return send_udp_message(send_info.native_socket, msg, send_info.source_address, segment_size);
   }
 
   bool send(send_info_t &send_info) {
-    WSAMSG msg;
+    WSAMSG msg {};
 
     // Convert the target address into a SOCKADDR
     SOCKADDR_IN taddr_v4;
@@ -1628,16 +1651,7 @@ namespace platf {
     msg.dwBufferCount = bufcount;
     msg.dwFlags = 0;
 
-    std::array<char, std::max(WSA_CMSG_SPACE(sizeof(IN6_PKTINFO)), WSA_CMSG_SPACE(sizeof(IN_PKTINFO)))> cmbuf = {};
-    msg.Control.buf = cmbuf.data();
-    msg.Control.len = cmbuf.size();
-
-    auto cmbuflen = populate_source_pktinfo(msg, send_info.source_address);
-
-    msg.Control.len = cmbuflen;
-
-    DWORD bytes_sent;
-    if (WSASendMsg((SOCKET) send_info.native_socket, &msg, 0, &bytes_sent, nullptr, nullptr) == SOCKET_ERROR) {
+    if (!send_udp_message(send_info.native_socket, msg, send_info.source_address)) {
       auto winerr = WSAGetLastError();
       BOOST_LOG(warning) << "WSASendMsg() failed: "sv << winerr;
       return false;
