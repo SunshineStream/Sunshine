@@ -216,7 +216,6 @@ dependencies=(
 if [[ "${MSYSTEM}" == "UCRT64" ]]; then
   dependencies+=(
     "mingw-w64-${TOOLCHAIN}-MinHook"
-    "mingw-w64-${TOOLCHAIN}-nsis"
   )
 fi
 pacman -S "${dependencies[@]}"
@@ -277,10 +276,7 @@ ninja -C build
       ```}
   }}
   @tab{Windows |:| @tabs{
-    @tab{NSIS Installer |:| ```bash
-      cpack -G NSIS --config ./build/CPackConfig.cmake
-      ```}
-    @tab{WiX Installer |:| ```bash
+    @tab{WiX MSI |:| ```bash
       cpack -G WIX --config ./build/CPackConfig.cmake
       ```}
     @tab{Portable |:| ```bash
@@ -288,6 +284,23 @@ ninja -C build
       ```}
   }}
 }
+
+#### Unified Windows installer
+
+Build the WiX MSI separately on AMD64 and ARM64 from the same revision and version. The
+[Windows workflow](https://github.com/SunshineStream/Sunshine/blob/master/.github/workflows/ci-windows.yml)
+combines both packages into one offline executable with WiX Burn. For a local unsigned build, place the two MSIs
+in `packages/` at the repository root as `Sunshine-Windows-AMD64-installer.msi` and
+`Sunshine-Windows-ARM64-installer.msi`. From the AMD64 checkout, run the following in PowerShell.
+
+```powershell
+dotnet tool install --tool-path build/burn wix --version 4.0.6
+./build/burn/wix.exe extension add WixToolset.Bal.wixext/4.0.6
+./build/burn/wix.exe build -arch x86 -ext WixToolset.Bal.wixext `
+  build/wix_packaging/sunshine-bundle.wxs -o build/Sunshine-Windows-installer.exe
+```
+
+The x86 bootstrapper runs on both systems. It selects the native MSI and uses that package's setup screens.
 
 ### Remote Build
 It may be beneficial to build remotely in some cases. This will enable easier building on different operating systems.

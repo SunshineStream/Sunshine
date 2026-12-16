@@ -115,7 +115,6 @@ jobs:
           if [[ "${MATRIX_MSYSTEM}" == "ucrt64" ]]; then
             dependencies+=(
               "mingw-w64-${TOOLCHAIN}-MinHook"
-              "mingw-w64-${TOOLCHAIN}-nsis"
             )
           fi
 
@@ -334,7 +333,10 @@ jobs:
             rm -r unstripped
           fi
 
-          # move
+          # Both jobs configure the same bundle. Only upload one copy.
+          if [[ "${{ matrix.name }}" == "Windows-AMD64" ]]; then
+            cp ./wix_packaging/sunshine-bundle.wxs ../packages/
+          fi
           mv ./cpack_artifacts/Sunshine.msi ../packages/Sunshine-${{ matrix.name }}-installer.msi
           mv ./cpack_artifacts/Sunshine.zip ../artifacts/Sunshine-${{ matrix.name }}-lite.zip
 
@@ -437,7 +439,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: msi-${{ matrix.name }}
-          path: packages/*.msi
+          path: packages/
           if-no-files-found: error
 
       - name: Upload Artifacts
@@ -457,6 +459,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
+      - name: Setup dotnet
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
+        with:
+          dotnet-version: '11.x'
+
       - name: Download both Windows packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
@@ -464,20 +471,46 @@ jobs:
           merge-multiple: true
           path: packages
 
+      - name: Set up WiX Burn
+        shell: pwsh
+        env:
+          WIX_VERSION: '4.0.6'
+        run: |
+          dotnet tool install --tool-path .wix wix --version $env:WIX_VERSION
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\.wix\wix.exe extension add "WixToolset.Bal.wixext/$env:WIX_VERSION"
+
       - name: Bundle both architectures
         shell: pwsh
         run: |
-          # Use the runner's x86 NSIS launcher, including on ARM64 systems without x64 emulation.
-          & "${env:ProgramFiles(x86)}\NSIS\makensis.exe" /WX /NOCD packaging/windows/installer.nsi
+          .\.wix\wix.exe build -arch x86 -ext WixToolset.Bal.wixext packages/sunshine-bundle.wxs -o bundle.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\.wix\wix.exe burn detach bundle.exe -engine engine.exe
 
-      - name: Verify embedded installers
+      - name: Sign cached Burn engine
+        if: inputs.publish_release == 'true' && inputs.azure_signing_account != ''
+        uses: azure/trusted-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82  # v2.0.0
+        with:
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          certificate-profile-name: ${{ inputs.azure_signing_cert_profile }}
+          endpoint: ${{ inputs.azure_signing_endpoint }}
+          files: ${{ github.workspace }}/engine.exe
+          signing-account-name: ${{ inputs.azure_signing_account }}
+
+      - name: Reattach engine and verify both embedded installers
         shell: pwsh
         run: |
-          7z e Sunshine-Windows-installer.exe -oextracted -r '*.msi'
+          $installer = 'Sunshine-Windows-installer.exe'
+          .\.wix\wix.exe burn reattach bundle.exe -engine engine.exe -o $installer
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\.wix\wix.exe burn extract $installer -o extracted
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           foreach ($arch in 'AMD64', 'ARM64') {
             $name = "Sunshine-Windows-$arch-installer.msi"
-            if ((Get-FileHash "packages/$name").Hash -ne (Get-FileHash "extracted/$name").Hash) {
+            $embedded = Get-FileHash "extracted/WixAttachedContainer/$name"
+            if ((Get-FileHash "packages/$name").Hash -ne $embedded.Hash) {
               throw "Embedded $name differs from the original package"
             }
           }
@@ -493,6 +526,16 @@ jobs:
           endpoint: ${{ inputs.azure_signing_endpoint }}
           files: ${{ github.workspace }}/Sunshine-Windows-installer.exe
           signing-account-name: ${{ inputs.azure_signing_account }}
+
+      - name: Test offline layout without installing Sunshine
+        shell: pwsh
+        run: |
+          $process = Start-Process -FilePath .\Sunshine-Windows-installer.exe -Wait -PassThru -WindowStyle Hidden `
+            -ArgumentList '-quiet', '-layout', 'layout', '-log', 'layout.log'
+          if ($process.ExitCode) {
+            Get-Content layout.log
+            exit $process.ExitCode
+          }
 
       - name: Upload unified Windows installer
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2

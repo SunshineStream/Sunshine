@@ -80,6 +80,14 @@ message(STATUS "cpack package directory: ${CPACK_PACKAGE_DIRECTORY}")
 file(COPY "${CMAKE_CURRENT_LIST_DIR}/wix_resources/"
         DESTINATION "${WIX_BUILD_PARENT_DIRECTORY}/")
 
+# Burn's executable needs the same four 16-bit version fields as sunshine.exe.
+# The final CI job combines the two native packages using this bundle definition.
+configure_file(
+        "${CMAKE_CURRENT_LIST_DIR}/wix_resources/sunshine-bundle.wxs.in"
+        "${WIX_BUILD_PARENT_DIRECTORY}/sunshine-bundle.wxs"
+        @ONLY
+)
+
 set(CPACK_WIX_EXTRA_SOURCES
         "${WIX_BUILD_PARENT_DIRECTORY}/sunshine-installer.wxs"
 )

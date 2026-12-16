@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
+    <Bundle Name="@CPACK_PACKAGE_NAME@"
+            Manufacturer="@CPACK_PACKAGE_VENDOR@"
+            Version="@PROJECT_VERSION_MAJOR@.@PROJECT_VERSION_MINOR@.@RC_VERSION_BUILD@.@RC_VERSION_REVISION@"
+            UpgradeCode="863ACB3E-6886-44FD-81B7-CBEEDB93B3C1"
+            IconSourceFile="sunshine.ico"
+            Compressed="yes">
+        <BootstrapperApplication>
+            <bal:WixInternalUIBootstrapperApplication />
+        </BootstrapperApplication>
+
+        <!-- Limit the default package to AMD64. The internal UI bootstrapper
+             selects the ARM64 MSI on native ARM64, even under emulation. -->
+        <bal:Condition Condition="NativeMachine = 34404 OR NativeMachine = 43620"
+                       Message="Sunshine requires AMD64 or ARM64 Windows." />
+        <Chain>
+            <MsiPackage Id="SunshineAMD64" bal:PrimaryPackageType="default"
+                        SourceFile="packages\Sunshine-Windows-AMD64-installer.msi" />
+            <MsiPackage Id="SunshineARM64" bal:PrimaryPackageType="arm64"
+                        SourceFile="packages\Sunshine-Windows-ARM64-installer.msi" />
+        </Chain>
+    </Bundle>
+</Wix>
