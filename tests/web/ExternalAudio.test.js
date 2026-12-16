@@ -1,4 +1,4 @@
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 
@@ -29,8 +29,76 @@ function mountAudioVideo(platform) {
 }
 
 afterEach(() => {
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
   document.body.innerHTML = ''
+})
+
+describe('audio sink suggestions', () => {
+  it('lists friendly names but writes distinct Windows endpoint IDs', async () => {
+    const sinks = { '{id-1}': 'Speakers', '{id-2}': 'Speakers' }
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ sinks })))
+    const { wrapper, config } = mountAudioVideo('windows')
+    await flushPromises()
+    expect(fetch).toHaveBeenCalledWith('./api/audio-sinks')
+    const input = wrapper.get('#audio_sink')
+    const choices = wrapper.findAll('datalist option')
+    expect(input.attributes('list')).toBe(wrapper.get('datalist').attributes('id'))
+    expect(choices.map(option => option.element.label)).toEqual(['Speakers', 'Speakers'])
+    expect(choices.map(option => option.element.value)).toEqual(Object.keys(sinks))
+    expect(config.audio_sink).toBe('')
+    await input.setValue(choices[1].element.value)
+    expect(config.audio_sink).toBe('{id-2}')
+    expect(wrapper.get('#audio_sink_hint').text()).toBe('Speakers')
+    wrapper.unmount()
+  })
+
+  it.each(['linux', 'freebsd', 'macos'])('keeps custom names editable on %s as discovery finishes', async platform => {
+    const sink = platform === 'macos' ? 'BlackHole 2ch' : 'alsa_output.usb-1'
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ sinks: { [sink]: sink } })))
+    const { wrapper, config } = mountAudioVideo(platform)
+    const input = wrapper.get('#audio_sink')
+    await input.setValue('My Offline Sink')
+    await flushPromises()
+    expect(config.audio_sink).toBe('My Offline Sink')
+    expect(input.element.validity.valid).toBe(true)
+    expect(wrapper.get('#audio_sink_hint').text()).toBe('config.audio_sink_not_detected')
+    await input.setValue(wrapper.get('datalist option').element.value)
+    expect(config.audio_sink).toBe(sink)
+    expect(wrapper.find('#audio_sink_hint').exists()).toBe(false)
+    await input.setValue('')
+    expect(wrapper.find('#audio_sink_hint').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('recognizes a manually entered Windows friendly name without replacing it with an ID', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ sinks: { '{id}': 'Speakers' } })))
+    const { wrapper, config } = mountAudioVideo('windows')
+    await flushPromises()
+    await wrapper.get('#audio_sink').setValue('Speakers')
+    expect(config.audio_sink).toBe('Speakers')
+    expect(wrapper.find('#audio_sink_hint').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it.each([{}, { status: false }])('skips the missing device hint when the server cannot list sinks', async body => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(body)))
+    const { wrapper } = mountAudioVideo('linux')
+    await flushPromises()
+    await wrapper.get('#audio_sink').setValue('manual')
+    expect(wrapper.find('#audio_sink_hint').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps manual entry available when discovery fails', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')))
+    const { wrapper, config } = mountAudioVideo('windows')
+    await flushPromises()
+    await wrapper.get('#audio_sink').setValue('{manual-id}')
+    expect(config.audio_sink).toBe('{manual-id}')
+    expect(wrapper.find('#audio_sink_hint').exists()).toBe(false)
+    wrapper.unmount()
+  })
 })
 
 describe('externally managed audio configuration', () => {

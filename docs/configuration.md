@@ -1077,7 +1077,11 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>Description</td>
         <td colspan="2">
-            The name of the audio sink used for audio loopback.
+            Select a detected device in the Audio Sink field or enter a value manually.
+            Sunshine lists PulseAudio or PipeWire sink names on Linux and FreeBSD, input names on macOS,
+            and active playback endpoints on Windows. Selecting a Windows endpoint saves its device ID.
+            You can enter a device that is currently disconnected or created only when a stream starts.
+            Reopen the Audio/Video tab to refresh the list.
             @tip{To find the name of the audio sink follow these instructions.
             <br>
             <br>
@@ -1100,8 +1104,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
             <br>
             **macOS:**
             <br>
-            Sunshine can only access microphones on macOS due to system limitations.
-            To stream system audio use
+            Leave this field blank for built-in system audio capture. To capture from a virtual input, use
             [Soundflower](https://github.com/mattingalls/Soundflower) or
             [BlackHole](https://github.com/ExistentialAudio/BlackHole).
             <br>
