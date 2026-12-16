@@ -316,7 +316,7 @@ jobs:
           SIGNED_EXECUTABLES: ${{ steps.sign-executables.outcome == 'success' }}
         run: |
           set -euo pipefail
-          mkdir -p artifacts
+          mkdir -p artifacts packages
           cd build
 
           cpack_args=()
@@ -335,7 +335,7 @@ jobs:
           fi
 
           # move
-          mv ./cpack_artifacts/Sunshine.msi ../artifacts/Sunshine-${{ matrix.name }}-installer.msi
+          mv ./cpack_artifacts/Sunshine.msi ../packages/Sunshine-${{ matrix.name }}-installer.msi
           mv ./cpack_artifacts/Sunshine.zip ../artifacts/Sunshine-${{ matrix.name }}-lite.zip
 
       - name: Sign Windows installers
@@ -348,7 +348,7 @@ jobs:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           certificate-profile-name: ${{ inputs.azure_signing_cert_profile }}
           endpoint: ${{ inputs.azure_signing_endpoint }}
-          files-folder: artifacts
+          files-folder: packages
           files-folder-filter: msi
           files-folder-recurse: false
           signing-account-name: ${{ inputs.azure_signing_account }}
@@ -431,6 +431,15 @@ jobs:
             "-xr!cpack_artifacts" `
             a "../artifacts/Sunshine-${{ matrix.name }}-debuginfo.7z" "*.dbg"
 
+      # Only build-* artifacts are published to users. Keep the native
+      # MSIs separate from the portable builds and debug symbols.
+      - name: Upload MSI for the unified installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: msi-${{ matrix.name }}
+          path: packages/*.msi
+          if-no-files-found: error
+
       - name: Upload Artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
@@ -451,7 +460,7 @@ jobs:
       - name: Download both Windows packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          pattern: build-Windows-{AMD64,ARM64}
+          pattern: msi-Windows-*
           merge-multiple: true
           path: packages
 
@@ -485,16 +494,9 @@ jobs:
           files: ${{ github.workspace }}/Sunshine-Windows-installer.exe
           signing-account-name: ${{ inputs.azure_signing_account }}
 
-      # WinGet consumes the two standalone MSIs. Keep the launcher out of
-      # its installer pattern so it isn't mistaken for a third architecture.
-      - name: Archive unified Windows installer
-        shell: pwsh
-        run: |
-          Compress-Archive -LiteralPath Sunshine-Windows-installer.exe -DestinationPath Sunshine-Windows-installer.zip
-
       - name: Upload unified Windows installer
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: build-Windows-installer
-          path: Sunshine-Windows-installer.zip
+          path: Sunshine-Windows-installer.exe
           if-no-files-found: error

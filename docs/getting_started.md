@@ -438,9 +438,8 @@ brew uninstall sunshine
 
 #### Installer (recommended)
 
-1. Download [Sunshine-Windows-installer.zip](https://github.com/SunshineStream/Sunshine/releases/latest/download/Sunshine-Windows-installer.zip).
-2. Extract the archive and run `Sunshine-Windows-installer.exe`. It automatically opens the AMD64 or ARM64 MSI
-   for your PC. Both packages are included, so the installer works offline.
+Download and run [Sunshine-Windows-installer.exe](https://github.com/SunshineStream/Sunshine/releases/latest/download/Sunshine-Windows-installer.exe).
+It automatically opens the AMD64 or ARM64 MSI for your PC. Both packages are included, so the installer works offline.
 
 > [!CAUTION]
 > If you installed Sunshine with the old NSIS installer, uninstall it before switching to the MSI.
