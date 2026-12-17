@@ -51,7 +51,7 @@ namespace input {
   /**
    * @brief Queue a raw input message for platform passthrough.
    */
-  void passthrough(std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&input_data);
+  void passthrough(std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&input_data, std::uint64_t focus_session = 0);
 
   /**
    * @brief Initialize global input resources and platform backends.
@@ -250,6 +250,10 @@ namespace input {
 
     int env_logical_width;  ///< Width of the full capture environment after display scaling.
     int env_logical_height;  ///< Height of the full capture environment after display scaling.
+    int capture_left {};  ///< Left display edge in desktop pixels.
+    int capture_top {};  ///< Top display edge in desktop pixels.
+    int capture_width {};  ///< Captured display width in pixels.
+    int capture_height {};  ///< Captured display height in pixels.
 
     /**
      * @brief Check whether the touch-port bounds are initialized.
