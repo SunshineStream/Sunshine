@@ -64,8 +64,7 @@ namespace app_config {
    */
   inline bool apply(settings_t &settings, std::string_view key, std::string_view value) {
     if (key == "gamepad") {
-      const auto profiles = gamepads();
-      if (std::ranges::find(profiles, value) == profiles.end()) {
+      if (const auto profiles = gamepads(); std::ranges::find(profiles, value) == profiles.end()) {
         return false;
       }
       settings.gamepad = value;

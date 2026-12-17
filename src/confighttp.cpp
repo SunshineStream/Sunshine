@@ -1150,6 +1150,19 @@ namespace confighttp {
   }
 
   /**
+   * @brief Describe the settings that applications can override without restarting the host.
+   * @return Supported profiles and switch values for the application editor.
+   */
+  nlohmann::json app_config_options() {
+    nlohmann::json options = nlohmann::json::object();
+    options["gamepad"] = app_config::gamepads();
+    for (const auto &option : app_config::switches) {
+      options[option.name] = {true, false};
+    }
+    return options;
+  }
+
+  /**
    * @brief Get the list of available applications and supported per-app values in `config-options`.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
@@ -1202,14 +1215,7 @@ namespace confighttp {
         }
       }
 
-      // Describe only options that can change without restarting the host.
-      auto &options = file_tree["config-options"];
-      options = nlohmann::json::object();
-      options["gamepad"] = app_config::gamepads();
-      for (const auto &option : app_config::switches) {
-        options[option.name] = {true, false};
-      }
-
+      file_tree["config-options"] = app_config_options();
       send_response(response, file_tree);
     } catch (std::exception &e) {
       BOOST_LOG(warning) << "GetApps: "sv << e.what();

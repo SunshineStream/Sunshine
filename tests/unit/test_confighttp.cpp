@@ -345,6 +345,7 @@ protected:
     server->resource["^/pairing-test$"]["GET"] = confighttp::getPendingPairings;
     server->resource["^/pairing-test$"]["POST"] = confighttp::savePin;
     server->resource["^/portal-token-reset-test$"]["POST"] = confighttp::resetPortalToken;
+    server->resource["^/api/apps$"]["GET"] = confighttp::getApps;
     server->resource["^/api/apps$"]["POST"] = confighttp::saveApp;
     server->default_resource["GET"] = confighttp::getFallbackPage;
 
@@ -2515,6 +2516,7 @@ TEST_F(ConfigHttpTest, AppConfigValidatesOverridesBeforeSaving) {
   const auto data = json::parse(response->content.string());
   ASSERT_EQ(data.at("apps").size(), 1U);
   EXPECT_EQ(data.at("apps").at(0).at("config"), app.at("config"));
+  EXPECT_EQ(data.at("config-options").at("gamepad"), json(app_config::gamepads()));
   EXPECT_EQ(data.at("config-options").at("stream_audio"), json::array({true, false}));
   EXPECT_FALSE(data.at("config-options").contains("port"));
   std::ifstream file(config::stream.file_apps);

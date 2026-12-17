@@ -46,13 +46,25 @@
 #endif
 
 namespace {
-  std::mutex app_config_mutex;  ///< Guards the launch snapshot shared with input and audio workers.
+  /**
+   * @brief Get the lock shared by launch, termination and the input and audio workers.
+   * @return Mutex protecting the active application settings.
+   */
+  std::mutex &app_config_mutex() {
+    static std::mutex mutex;
+    return mutex;
+  }
 }  // namespace
 
 app_config::settings_t app_config::current() {
-  std::lock_guard lock {app_config_mutex};
-  const auto &active = proc::proc._active_config;
-  return active ? *active : settings_t {};
+  {
+    std::lock_guard lock {app_config_mutex()};
+    if (const auto &active = proc::proc._active_config) {
+      return *active;
+    }
+  }
+  // Read host defaults only when there is no launch snapshot.
+  return {};
 }
 
 namespace proc {
@@ -224,7 +236,7 @@ namespace proc {
   }
 
   void proc_t::set_active_config(std::optional<app_config::settings_t> settings) {
-    std::lock_guard lock {app_config_mutex};
+    std::lock_guard lock {app_config_mutex()};
     _active_config = std::move(settings);
   }
 

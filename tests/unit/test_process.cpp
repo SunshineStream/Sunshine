@@ -13,6 +13,7 @@
 #include <optional>
 #include <system_error>
 #include <thread>
+#include <utility>
 
 // lib includes
 #include <boost/process/v1.hpp>
@@ -726,6 +727,12 @@ TEST_F(ProcessRefreshTest, Refresh_SkipsUnchangedFile) {
 }
 
 TEST_F(ProcessRefreshTest, AppConfigSurvivesRefreshUntilTermination) {
+  const auto saved_gamepad = std::exchange(config::input.gamepad, "auto");
+  const auto saved_audio = std::exchange(config::audio.stream, true);
+  auto restore_host = util::fail_guard([&]() {
+    config::input.gamepad = saved_gamepad;
+    config::audio.stream = saved_audio;
+  });
   const auto file = test_dir / "app_settings.json";
   std::ofstream(file) << R"({"env": {}, "apps": [
     {"name": "Emulator", "config": {"gamepad": "ds4", "stream_audio": false, "high_resolution_scrolling": true}},
@@ -733,8 +740,6 @@ TEST_F(ProcessRefreshTest, AppConfigSurvivesRefreshUntilTermination) {
   ]})";
   auto parsed = proc::parse(file.string());
   ASSERT_TRUE(parsed);
-  const auto host_gamepad = config::input.gamepad;
-  const auto host_audio = config::audio.stream;
   auto saved = std::move(proc::proc);
   proc::proc = std::move(*parsed);
   auto restore = util::fail_guard([&saved]() {
@@ -749,17 +754,17 @@ TEST_F(ProcessRefreshTest, AppConfigSurvivesRefreshUntilTermination) {
   EXPECT_FALSE(app_config::current().stream_audio);
   EXPECT_TRUE(app_config::current().high_resolution_scrolling);
   EXPECT_EQ(app_config::current().motion_as_ds4, config::input.motion_as_ds4);
-  EXPECT_EQ(config::input.gamepad, host_gamepad);
-  EXPECT_EQ(config::audio.stream, host_audio);
+  EXPECT_EQ(config::input.gamepad, "auto");
+  EXPECT_TRUE(config::audio.stream);
 
   writeAppsJson(file, {"Emulator", "Desktop"});
   proc::refresh(file.string());
   EXPECT_EQ(app_config::current().gamepad, "ds4");
   proc::proc.terminate();
-  EXPECT_EQ(app_config::current().gamepad, host_gamepad);
-  EXPECT_EQ(app_config::current().stream_audio, host_audio);
+  EXPECT_EQ(app_config::current().gamepad, "auto");
+  EXPECT_TRUE(app_config::current().stream_audio);
   ASSERT_EQ(proc::proc.execute(id, launch), 0);
-  EXPECT_EQ(app_config::current().gamepad, host_gamepad);
+  EXPECT_EQ(app_config::current().gamepad, "auto");
 }
 
 TEST_F(ProcessRefreshTest, InvalidAppSettingsDoNotDiscardValidOverridesOrOtherApps) {
