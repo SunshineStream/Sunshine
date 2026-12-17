@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <bitset>
+#include <chrono>
 #include <sstream>
 #include <thread>
 
@@ -710,7 +711,73 @@ namespace platf {
         }
       }
     };
+
+    /**
+     * @brief Record a PulseAudio sink by the name used to look up its monitor.
+     * @param sinks Suggestions indexed by the exact configuration value.
+     * @param sink Playback sink reported by PulseAudio or PipeWire.
+     */
+    void add_sink(audio_sink_map_t &sinks, const pa_sink_info &sink) {
+      if (sink.name && *sink.name) {
+        sinks.try_emplace(sink.name, sink.description && *sink.description ? sink.description : sink.name);
+      }
+    }
   }  // namespace pa
+
+  std::optional<audio_sink_map_t> audio_sinks() {
+    // Use a separate read-only connection. The capture controller can create
+    // null sinks and change routing, neither of which belongs on a settings page.
+    pa::loop_t loop {pa_mainloop_new()};
+    if (!loop) {
+      return std::nullopt;
+    }
+    pa::ctx_t ctx {pa_context_new(pa_mainloop_get_api(loop.get()), "sunshine")};
+    if (!ctx || pa_context_connect(ctx.get(), nullptr, PA_CONTEXT_NOAUTOSPAWN, nullptr) < 0) {
+      return std::nullopt;
+    }
+
+    audio_sink_map_t sinks;
+    bool complete = false;
+    pa::cb_t<pa_sink_info *> collect = [&sinks, &complete](pa_context *, const pa_sink_info *sink, int eol) {
+      if (sink) {
+        pa::add_sink(sinks, *sink);
+      }
+      complete = eol > 0;
+    };
+    const auto disconnect = util::fail_guard([&ctx]() {
+      pa_context_disconnect(ctx.get());
+    });
+
+    // Bound both connection and enumeration when the sound server is unresponsive.
+    const auto deadline = std::chrono::steady_clock::now() + 1s;
+    const auto iterate = [&]() {
+      return std::chrono::steady_clock::now() < deadline &&
+             PA_CONTEXT_IS_GOOD(pa_context_get_state(ctx.get())) &&
+             pa_mainloop_prepare(loop.get(), 50 * PA_USEC_PER_MSEC) >= 0 &&
+             pa_mainloop_poll(loop.get()) >= 0 &&
+             pa_mainloop_dispatch(loop.get()) >= 0;
+    };
+    while (pa_context_get_state(ctx.get()) != PA_CONTEXT_READY) {
+      if (!iterate()) {
+        return std::nullopt;
+      }
+    }
+
+    pa::op_t op {pa_context_get_sink_info_list(ctx.get(), pa::cb<pa_sink_info *>, &collect)};
+    if (!op) {
+      return std::nullopt;
+    }
+    while (pa_operation_get_state(op.get()) == PA_OPERATION_RUNNING) {
+      if (!iterate()) {
+        pa_operation_cancel(op.get());
+        return std::nullopt;
+      }
+    }
+    if (!complete) {
+      return std::nullopt;
+    }
+    return sinks;
+  }
 
   /**
    * @brief Create the platform audio controller.

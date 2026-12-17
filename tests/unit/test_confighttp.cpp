@@ -1522,6 +1522,26 @@ TEST_F(WebUiProductionRoutesTest, NoBasePathKeepsDirectRoutes) {
   expect_page("/proxy/config/api/apps", "/");
 }
 
+// Audio endpoint names must only be exposed to authenticated users.
+TEST_F(WebUiProductionRoutesTest, AudioSinkDiscoveryRequiresAuthenticationAndSupportsBasePaths) {
+  ASSERT_NO_FATAL_FAILURE(start_production_server("/proxy/config"));
+  EXPECT_EQ(get("/api/audio-sinks", false)->status_code, "401 Unauthorized");
+  EXPECT_EQ(get("/proxy/config/api/audio-sinks", false)->status_code, "401 Unauthorized");
+
+  const auto response = get("/proxy/config/api/audio-sinks");
+  ASSERT_EQ(response->status_code, "200 OK");
+  const auto body = nlohmann::json::parse(response->content.string());
+  ASSERT_TRUE(body.at("status").is_boolean());
+  EXPECT_EQ(body.contains("sinks"), body.at("status").get<bool>());
+  if (body.contains("sinks")) {
+    ASSERT_TRUE(body.at("sinks").is_object());
+    for (const auto &[id, name] : body.at("sinks").items()) {
+      EXPECT_FALSE(id.empty());
+      EXPECT_TRUE(name.is_string());
+    }
+  }
+}
+
 // Test: confighttp::getLocale() returns locale JSON
 TEST_F(ConfigHttpTest, GetLocaleReturnsJson) {
   const auto response = client->request("GET", "/locale-test");

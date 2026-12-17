@@ -1,5 +1,5 @@
 <script setup>
-import {ref} from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import {$tp} from '../../platform-i18n'
 import PlatformLayout from '../../PlatformLayout.vue'
 import AdapterNameSelector from './audiovideo/AdapterNameSelector.vue'
@@ -14,6 +14,26 @@ const props = defineProps({
 })
 
 const config = ref(props.config)
+const sinks = ref(null)
+const selectedName = computed(() => {
+  const value = config.value.audio_sink
+  if (!value || !sinks.value) return null
+  if (Object.hasOwn(sinks.value, value)) return sinks.value[value]
+  // Windows accepts endpoint names as well as IDs. Preserve existing names.
+  return props.platform === 'windows' && Object.values(sinks.value).includes(value) ? value : null
+})
+const showSinkHint = computed(() => sinks.value && config.value.audio_sink && selectedName.value !== config.value.audio_sink)
+
+onMounted(async () => {
+  try {
+    const response = await fetch('./api/audio-sinks')
+    if (response.ok) {
+      sinks.value = (await response.json()).sinks ?? null
+    }
+  } catch {
+    // The text field remains usable when discovery is unavailable.
+  }
+})
 </script>
 
 <template>
@@ -23,7 +43,14 @@ const config = ref(props.config)
       <label for="audio_sink" class="form-label">{{ $t('config.audio_sink') }}</label>
       <input type="text" class="form-control" id="audio_sink"
              :placeholder="$tp('config.audio_sink_placeholder', 'alsa_output.pci-0000_09_00.3.analog-stereo')"
+             list="audio_sink_options" :aria-describedby="showSinkHint ? 'audio_sink_hint' : undefined"
              v-model="config.audio_sink" />
+      <datalist id="audio_sink_options">
+        <option v-for="(name, id) in sinks" :key="id" :value="id" :label="name"></option>
+      </datalist>
+      <output v-if="showSinkHint" id="audio_sink_hint" for="audio_sink" class="form-text d-block">
+        {{ selectedName || $t('config.audio_sink_not_detected') }}
+      </output>
       <div class="form-text">
         {{ $tp('config.audio_sink_desc') }}<br>
         <PlatformLayout :platform="platform">

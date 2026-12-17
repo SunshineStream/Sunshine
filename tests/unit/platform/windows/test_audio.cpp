@@ -24,6 +24,10 @@
   #include "src/config.h"
   #include "src/platform/common.h"
 
+namespace platf::audio {
+  std::optional<audio_sink_map_t> enumerate_sinks(IMMDeviceEnumerator &enumerator);
+}  // namespace platf::audio
+
 namespace platf::audio::tests {
   std::vector<WAVEFORMATEXTENSIBLE> virtual_sink_waveformats(WORD channel_count);
   int initialize_audio_control(const std::function<std::remove_pointer_t<decltype(&CoCreateInstance)>> &create_instance);
@@ -204,7 +208,9 @@ namespace {
       return 1;
     }
 
-    HRESULT STDMETHODCALLTYPE EnumAudioEndpoints(EDataFlow, DWORD, IMMDeviceCollection **devices) override {
+    HRESULT STDMETHODCALLTYPE EnumAudioEndpoints(EDataFlow flow, DWORD states, IMMDeviceCollection **devices) override {
+      EXPECT_EQ(flow, eRender);
+      EXPECT_EQ(states, DEVICE_STATE_ACTIVE);
       if (FAILED(enumeration_status)) {
         return enumeration_status;
       }
@@ -511,6 +517,31 @@ TEST(WindowsAudioTest, ResolvesVirtualSinkDescriptorToActiveEndpoint) {
   EXPECT_TRUE(platf::audio::tests::sink_device_available("virtual-Stereoendpoint-id", &enumerator));
   EXPECT_EQ(enumerator.get_device_calls, 1);
   EXPECT_EQ(enumerator.last_requested_id, L"endpoint-id");
+}
+
+TEST(WindowsAudioTest, ListsPlaybackIdsWithoutOpeningOrChangingTheDefaultDevice) {
+  fake_device_enumerator_t enumerator {L"{device-id}", L"Haut-parleurs"};
+  const auto sinks = platf::audio::enumerate_sinks(enumerator);
+  ASSERT_TRUE(sinks);
+  EXPECT_EQ(sinks->at("{device-id}"), "Haut-parleurs");
+  EXPECT_EQ(enumerator.get_default_device_calls, 0);
+  EXPECT_EQ(enumerator.get_device_calls, 0);
+}
+
+TEST(WindowsAudioTest, ListsTheIdWhenAnEndpointHasNoFriendlyName) {
+  fake_device_enumerator_t enumerator {L"{device-id}"};
+  const auto sinks = platf::audio::enumerate_sinks(enumerator);
+  ASSERT_TRUE(sinks);
+  EXPECT_EQ(sinks->at("{device-id}"), "{device-id}");
+}
+
+TEST(WindowsAudioTest, DistinguishesAnEmptyDeviceListFromFailedDiscovery) {
+  fake_device_enumerator_t enumerator {L""};
+  const auto sinks = platf::audio::enumerate_sinks(enumerator);
+  ASSERT_TRUE(sinks);
+  EXPECT_TRUE(sinks->empty());
+  enumerator.enumeration_status = E_FAIL;
+  EXPECT_FALSE(platf::audio::enumerate_sinks(enumerator));
 }
 
 TEST(WindowsAudioTest, ResolvesDeviceIdentifiersAndFriendlyNames) {
