@@ -1383,8 +1383,8 @@ namespace cuda {
     }
 
     if (needs_cpu_conversion(*cdf, vram, SUNSHINE_CUDA_MIN_ARCH)) {
-      BOOST_LOG(warning) << "GPU is below this build's minimum CUDA kernel architecture (sm_"sv
-                         << SUNSHINE_CUDA_MIN_ARCH << "). Using CPU color conversion and upload for NVENC."sv;
+      BOOST_LOG(warning) << "GPU is below this build's minimum CUDA kernel architecture (sm_"
+                         << SUNSHINE_CUDA_MIN_ARCH << "). Using CPU color conversion and upload for NVENC.";
       return std::make_unique<platf::avcodec_encode_device_t>();
     }
 
