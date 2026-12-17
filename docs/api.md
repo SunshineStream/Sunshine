@@ -89,6 +89,12 @@ An empty map means no devices were detected. When discovery fails, `status` is f
 ## GET /api/logs
 @copydoc confighttp::getLogs()
 
+## GET /api/displays
+@copydoc confighttp::getDisplays()
+
+Returns a `displays` object mapping each suggested `output_name` value to a label.
+An empty object means no outputs were detected. If enumeration fails, `status` is false.
+
 ## POST /api/password
 @copydoc confighttp::savePassword()
 

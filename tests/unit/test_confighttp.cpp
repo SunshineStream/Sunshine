@@ -1464,6 +1464,19 @@ TEST_F(WebUiProductionRoutesTest, WelcomeBasePathRedirectsToPrefixedWelcomeWitho
   expect_redirect("/pin", "/welcome", false);
 }
 
+// Only authenticated users may view display names, including behind a reverse proxy.
+TEST_F(WebUiProductionRoutesTest, DisplayOptionsRespectAuthenticationAndBasePaths) {
+  ASSERT_NO_FATAL_FAILURE(start_production_server("/proxy/config"));
+  EXPECT_EQ(get("/api/displays", false)->status_code, "401 Unauthorized");
+  EXPECT_EQ(get("/proxy/config/api/displays", false)->status_code, "401 Unauthorized");
+
+  const auto response = get("/proxy/config/api/displays");
+  ASSERT_EQ(response->status_code, "200 OK");
+  const auto body = nlohmann::json::parse(response->content.string());
+  EXPECT_EQ(body.at("status"), true);
+  EXPECT_TRUE(body.at("displays").is_object());
+}
+
 // Test: base paths equal to page routes dispatch requests under them relative to the base path
 TEST_F(WebUiProductionRoutesTest, BasePathsEqualToPageRoutesDispatchRelativeToTheBasePath) {
   for (const std::string base_path : {"/apps", "/pin", "/config", "/troubleshooting", "/proxy/config"}) {
