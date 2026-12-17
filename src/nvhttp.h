@@ -25,6 +25,14 @@
 // local includes
 #include "crypto.h"
 
+namespace display_device {
+  struct EnumeratedDevice;
+}
+
+namespace video {
+  class display_switch_state_t;
+}
+
 /**
  * @brief Contains all the functions and variables related to the nvhttp (GameStream) server.
  */
@@ -387,23 +395,41 @@ namespace nvhttp {
    */
   uint32_t get_codec_mode_flags();
 
+  /**
+   * @brief Describe live capture outputs, including desktop coordinates when available.
+   * @param switches State shared by the active capture workers.
+   * @param devices Desktop devices used to enrich matching capture selectors.
+   * @return GameStream display list or status 503 while capture is unavailable.
+   */
+  boost::property_tree::ptree display_list(const video::display_switch_state_t &switches, const std::vector<display_device::EnumeratedDevice> &devices);
+
+  /**
+   * @brief Validate a single display selector and queue a capture change.
+   * @param switches State shared by the active capture workers.
+   * @param args Decoded query parameters from the streaming client.
+   * @return GameStream response indicating whether capture accepted the request.
+   */
+  boost::property_tree::ptree switch_display(video::display_switch_state_t &switches, const SimpleWeb::CaseInsensitiveMultimap &args);
+
 #ifdef SUNSHINE_TESTS
   /**
    * @brief Test-only accessors for paired-client authorization state.
    */
   namespace test_support {
     /**
-     * @brief Create the production HTTPS server with its app asset endpoint and expose its callback lifetime guard.
+     * @brief Create the HTTPS server with app asset and display endpoints and expose its callback lifetime guard.
      *
      * @param certificate_file Path to the server certificate PEM file.
      * @param private_key_file Path to the matching private key PEM file.
      * @param handler_scope Receives the scope runner that prevents destruction during callbacks.
+     * @param verify_clients Enable paired-client verification and the test session-owner probe.
      * @return HTTPS server ready for test endpoint configuration.
      */
     std::unique_ptr<SimpleWeb::ServerBase<SunshineHTTPS>> make_https_server(
       const std::string &certificate_file,
       const std::string &private_key_file,
-      std::shared_ptr<SimpleWeb::ScopeRunner> &handler_scope
+      std::shared_ptr<SimpleWeb::ScopeRunner> &handler_scope,
+      bool verify_clients = false
     );
 
     /**

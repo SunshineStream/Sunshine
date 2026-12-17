@@ -779,17 +779,12 @@ namespace video {
    */
   void end_capture_async(capture_thread_async_ctx_t &ctx);
 
-  namespace {
-    /**
-     * @brief Access the monitor switch requests shared by the capture workers.
-     *
-     * @return Monitor switch state for active capture groups.
-     */
-    display_switch_state_t &capture_display_switches() {
-      static display_switch_state_t switches;
-      return switches;
-    }
+  display_switch_state_t &capture_display_switches() {
+    static display_switch_state_t switches;
+    return switches;
+  }
 
+  namespace {
     /**
      * @brief Access the pool whose references keep each encoder's capture worker alive.
      *
@@ -1825,11 +1820,15 @@ namespace video {
     std::vector<std::string> display_names;
     int display_p = -1;
     refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
-    capture_display_switches().poll(switch_display_event).apply(display_p, display_names.size(), applied_display_generation);
+    capture_display_switches().poll(switch_display_event).apply(display_p, display_names, applied_display_generation);
     auto disp = platf::display(encoder.platform_formats->dev_type, display_names[display_p], capture_ctxs.front().config);
     if (!disp) {
       return;
     }
+    capture_display_switches().publish(encoder, display_names, display_p);
+    auto withdraw = util::fail_guard([&encoder]() {
+      capture_display_switches().withdraw(encoder);
+    });
     display_wp = disp;
 
     constexpr auto capture_buffer_size = 12;
@@ -1978,6 +1977,7 @@ namespace video {
       switch (status) {
         case platf::capture_e::reinit:
           {
+            capture_display_switches().withdraw(encoder);
             reinit_event.raise(true);
 
             // Some classes of images contain references to the display --> display won't delete unless img is deleted
@@ -2017,7 +2017,7 @@ namespace video {
               refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
 
               // Process any pending display switch with the new list of displays
-              capture_display_switches().poll(switch_display_event).apply(display_p, display_names.size(), applied_display_generation);
+              capture_display_switches().poll(switch_display_event).apply(display_p, display_names, applied_display_generation);
 
               // reset_display() will sleep between retries
               reset_display(disp, encoder.platform_formats->dev_type, display_names[display_p], capture_ctxs.front().config);
@@ -2029,6 +2029,7 @@ namespace video {
               return;
             }
 
+            capture_display_switches().publish(encoder, display_names, display_p);
             display_wp = disp;
 
             reinit_event.reset();
@@ -3043,7 +3044,7 @@ namespace video {
       refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
 
       // Process any pending display switch with the new list of displays
-      capture_display_switches().poll(switch_display_event).apply(display_p, display_names.size(), applied_display_generation);
+      capture_display_switches().poll(switch_display_event).apply(display_p, display_names, applied_display_generation);
 
       // reset_display() will sleep between retries
       reset_display(disp, encoder.platform_formats->dev_type, display_names[display_p], synced_session_ctxs.front()->config);
@@ -3056,6 +3057,10 @@ namespace video {
       return encode_e::capture_error;
     }
 
+    capture_display_switches().publish(encoder, display_names, display_p);
+    auto withdraw = util::fail_guard([&encoder]() {
+      capture_display_switches().withdraw(encoder);
+    });
     auto img = disp->alloc_img();
     if (!img || disp->dummy_img(img.get())) {
       return encode_e::capture_error;
