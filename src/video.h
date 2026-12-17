@@ -849,6 +849,19 @@ namespace video {
    */
   void record_encoder_probe_results(const encoder_t &encoder);
 
+  inline constexpr int encoder_device_failed = -2;  ///< The shared input device could not be created for an SDR codec probe.
+
+  /**
+   * @brief Probe HEVC, AV1 and optional profiles after validating H.264.
+   *
+   * @param encoder Encoder with the H.264 reference frame result already set.
+   * @param test_hevc Whether to probe HEVC.
+   * @param test_av1 Whether to probe AV1.
+   * @param probe Validate a configuration and return packet flags, -1 for an unsupported mode,
+   *              or encoder_device_failed if the shared device is unavailable.
+   */
+  void probe_optional_formats(encoder_t &encoder, bool test_hevc, bool test_av1, const std::function<int(const config_t &)> &probe);
+
   /**
    * @brief Capture and encode video for a streaming session.
    *
