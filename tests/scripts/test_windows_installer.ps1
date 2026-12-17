@@ -68,8 +68,22 @@ foreach ($source in 'msi', 'exe') {
     Assert-SunshineInstalled -ExpectedVersion $version
 
     # A second setup must stop before detection, even when the same bundle is installed.
-    $guard = [Threading.Mutex]::new($false, 'Global\SunshineSetup-863ACB3E-6886-44FD-81B7-CBEEDB93B3C1')
+    $guardName = 'Global\SunshineSetup-863ACB3E-6886-44FD-81B7-CBEEDB93B3C1'
+    $created = $false
+    if ($source -eq 'exe') {
+        # Simulate another account's guard. CreateMutexW requests full access to an existing mutex.
+        $security = [Security.AccessControl.MutexSecurity]::new()
+        $security.AddAccessRule([Security.AccessControl.MutexAccessRule]::new(
+            [Security.Principal.WindowsIdentity]::GetCurrent().User, 'Synchronize', 'Allow'
+        ))
+        $guard = [Threading.MutexAcl]::Create($false, $guardName, [ref]$created, $security)
+    } else {
+        $guard = [Threading.Mutex]::new($false, $guardName, [ref]$created)
+    }
     try {
+        if (-not $created) {
+            throw 'An existing setup mutex prevented the test from creating its guard'
+        }
         Invoke-Setup -File $installer -Arguments @('-quiet', '-log', 'overlap.log') -Log 'overlap.log' -ExpectedExitCode 1618
         if (Select-String -Path overlap.log -SimpleMatch 'Detect begin') {
             throw 'The second setup reached detection'

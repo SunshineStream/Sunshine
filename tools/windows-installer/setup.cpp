@@ -80,7 +80,7 @@ extern "C" HRESULT WINAPI SunshineSetupEvent(BA_FUNCTIONS_MESSAGE message, LPVOI
  * @brief Reject overlapping setup sessions before Burn detects installed packages.
  * @param args Bootstrapper initialization arguments.
  * @param results Event handler and session context returned to WiX.
- * @return S_OK after choosing the session callback or a failure if the guard cannot be opened.
+ * @return S_OK after choosing the session callback or a failure on an unexpected mutex error.
  */
 extern "C" HRESULT WINAPI BAFunctionsCreate(const BA_FUNCTIONS_CREATE_ARGS *args, BA_FUNCTIONS_CREATE_RESULTS *results) {
   auto *command = args->pBootstrapperCreateArgs->pCommand;
@@ -88,11 +88,14 @@ extern "C" HRESULT WINAPI BAFunctionsCreate(const BA_FUNCTIONS_CREATE_ARGS *args
   if (command->relationType == BOOTSTRAPPER_RELATION_NONE) {
     const auto guard = CreateMutexW(nullptr, FALSE, L"Global\\SunshineSetup-863ACB3E-6886-44FD-81B7-CBEEDB93B3C1");
     const auto error = GetLastError();
-    if (!guard) {
+    if (!guard && error != ERROR_ACCESS_DENIED) {
       return HRESULT_FROM_WIN32(error);
     }
-    if (error == ERROR_ALREADY_EXISTS) {
-      CloseHandle(guard);
+    // Another account's setup can hold the global mutex without granting us full access.
+    if (!guard || error == ERROR_ALREADY_EXISTS) {
+      if (guard) {
+        CloseHandle(guard);
+      }
       results->pfnBAFunctionsProc = RejectOverlappingSetup;
       results->pvBAFunctionsProcContext = nullptr;
       return S_OK;
