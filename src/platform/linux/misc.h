@@ -124,6 +124,14 @@ namespace portal {
 #endif
 
 namespace platf {
+#ifdef SUNSHINE_BUILD_CUDA
+  /**
+   * @brief Release temporary CUDA state after startup probing on tested X11 capture paths.
+   * @warning Must be called before request handlers and streaming workers start.
+   */
+  void release_startup_capture_resources();
+#endif
+
   /**
    * @brief Remove environment variables that can load untrusted GUI modules.
    *
