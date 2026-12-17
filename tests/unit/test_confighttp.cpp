@@ -1482,7 +1482,7 @@ TEST_F(WebUiProductionRoutesTest, DisplayOptionsRespectAuthenticationAndBasePath
   EXPECT_EQ(body.at("displays").at("DP-1"), "DP-1");
 
   // A backend can supply a name that is not valid UTF-8.
-  display_device::set_capture_outputs({"\xff"});
+  display_device::set_capture_outputs({"\x{FF}"});
   const auto invalid = get("/api/displays");
   ASSERT_EQ(invalid->status_code, "200 OK");
   const auto fallback = nlohmann::json::parse(invalid->content.string());
