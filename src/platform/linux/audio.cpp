@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <bitset>
+#include <span>
 #include <sstream>
 #include <thread>
 
@@ -319,6 +320,88 @@ namespace platf {
     }
 
     /**
+     * @brief Module index of each of Sunshine's virtual sinks, in `null_sinks` order.
+     */
+    using null_modules_t = std::array<std::uint32_t, 3>;
+
+    /**
+     * @brief Whether each of Sunshine's virtual sinks is in the sink list, in `null_sinks` order.
+     */
+    using null_found_t = std::array<bool, 3>;
+
+    /**
+     * @brief Loads a virtual sink from its name and channel mapping.
+     *
+     * Returns the module index of the new sink, or PA_INVALID_INDEX on failure.
+     */
+    using null_loader_t = std::function<std::uint32_t(const char *name, std::span<const std::uint8_t> channel_mapping)>;
+
+    /**
+     * @brief Name and channel mapping of one of Sunshine's virtual sinks.
+     */
+    struct null_sink_t {
+      const char *name;  ///< Sink name.
+      std::span<const std::uint8_t> channel_mapping;  ///< Speaker order of the sink's channels.
+    };
+
+    /**
+     * @brief Sunshine's virtual sinks: stereo, 5.1 and 7.1.
+     */
+    constexpr std::array<null_sink_t, 3> null_sinks {{
+      {"sink-sunshine-stereo", speaker::map_stereo},
+      {"sink-sunshine-surround51", speaker::map_surround51},
+      {"sink-sunshine-surround71", speaker::map_surround71},
+    }};
+
+    /**
+     * @brief Record a listed sink if it is one of Sunshine's virtual sinks.
+     *
+     * A sink defined natively in PipeWire (e.g. a `support.null-audio-sink` in pipewire.conf.d)
+     * has no owner module, so it is listed with PA_INVALID_INDEX as its module. `found` is what
+     * tells that it exists.
+     *
+     * @param listed Sink from the server's sink list.
+     * @param modules Set to the sink's owner module when it matches.
+     * @param found Set when the sink matches.
+     */
+    void match_null_sink(const pa_sink_info &listed, null_modules_t &modules, null_found_t &found) {
+      for (std::size_t i = 0; i < null_sinks.size(); ++i) {
+        if (!std::strcmp(listed.name, null_sinks[i].name)) {
+          modules[i] = listed.owner_module;
+          found[i] = true;
+          return;
+        }
+      }
+    }
+
+    /**
+     * @brief Load the virtual sinks that aren't listed.
+     *
+     * A listed sink is used as it is, even without an owner module: loading another sink with
+     * the same name would leave two of them.
+     *
+     * @param found Whether each virtual sink is in the sink list.
+     * @param modules Set to the new module of each sink loaded here.
+     * @param load Loads a sink.
+     * @return Names of the virtual sinks when all of them exist afterwards.
+     */
+    std::optional<sink_t::null_t> ensure_null_sinks(const null_found_t &found, null_modules_t &modules, const null_loader_t &load) {  // NOSONAR(cpp:S5213): Not a template so the unit tests can declare and call it.
+      bool all_exist = true;
+      for (std::size_t i = 0; i < null_sinks.size(); ++i) {
+        if (!found[i]) {
+          modules[i] = load(null_sinks[i].name, null_sinks[i].channel_mapping);
+          all_exist = all_exist && modules[i] != PA_INVALID_INDEX;
+        }
+      }
+
+      if (!all_exist) {
+        return std::nullopt;
+      }
+
+      return sink_t::null_t {null_sinks[0].name, null_sinks[1].name, null_sinks[2].name};
+    }
+
+    /**
      * @brief PulseAudio server controller that creates and removes Sunshine sinks.
      */
     class server_t: public audio_control_t {
@@ -333,11 +416,7 @@ namespace platf {
       ctx_t ctx;  ///< PulseAudio threaded mainloop context.
       std::string requested_sink;  ///< Requested sink.
 
-      struct {
-        std::uint32_t stereo = PA_INVALID_INDEX;  ///< PulseAudio module index for the stereo null sink.
-        std::uint32_t surround51 = PA_INVALID_INDEX;  ///< PulseAudio module index for the 5.1 null sink.
-        std::uint32_t surround71 = PA_INVALID_INDEX;  ///< PulseAudio module index for the 7.1 null sink.
-      } index;  ///< PulseAudio module indexes for Sunshine-created null sinks.
+      null_modules_t index {PA_INVALID_INDEX, PA_INVALID_INDEX, PA_INVALID_INDEX};  ///< PulseAudio module indexes for Sunshine-created null sinks.
 
       std::unique_ptr<safe::event_t<ctx_event_e>> events;  ///< Event queue receiving PulseAudio context state changes.
       std::unique_ptr<std::function<void(ctx_t::pointer)>> events_cb;  ///< Callback that translates PulseAudio context updates into events.
@@ -464,16 +543,12 @@ namespace platf {
        * @return Host and virtual sink names when the backend can report them.
        */
       std::optional<sink_t> sink_info() override {
-        constexpr auto stereo = "sink-sunshine-stereo";
-        constexpr auto surround51 = "sink-sunshine-surround51";
-        constexpr auto surround71 = "sink-sunshine-surround71";
-
         auto alarm = safe::make_alarm<int>();
 
         sink_t sink;
 
-        // Count of all virtual sinks that are created by us
-        int nullcount = 0;
+        // The owner module alone can't tell whether a sink exists: native PipeWire sinks have none
+        null_found_t found {};
 
         cb_t<pa_sink_info *> f = [&](ctx_t::pointer callback_ctx, const pa_sink_info *sink_info, int eol) {
           if (!sink_info) {
@@ -488,19 +563,7 @@ namespace platf {
           }
 
           // Ensure Sunshine won't create a sink that already exists.
-          if (!std::strcmp(sink_info->name, stereo)) {
-            index.stereo = sink_info->owner_module;
-
-            ++nullcount;
-          } else if (!std::strcmp(sink_info->name, surround51)) {
-            index.surround51 = sink_info->owner_module;
-
-            ++nullcount;
-          } else if (!std::strcmp(sink_info->name, surround71)) {
-            index.surround71 = sink_info->owner_module;
-
-            ++nullcount;
-          }
+          match_null_sink(*sink_info, index, found);
         };
 
         op_t op {pa_context_get_sink_info_list(ctx.get(), cb<pa_sink_info *>, &f)};
@@ -520,39 +583,16 @@ namespace platf {
         auto sink_name = get_default_sink_name();
         sink.host = sink_name;
 
-        if (index.stereo == PA_INVALID_INDEX) {
-          index.stereo = load_null(stereo, speaker::map_stereo.data(), static_cast<int>(speaker::map_stereo.size()));
-          if (index.stereo == PA_INVALID_INDEX) {
-            BOOST_LOG(warning) << "Couldn't create virtual sink for stereo: "sv << pa_strerror(pa_context_errno(ctx.get()));
-          } else {
-            ++nullcount;
+        sink.null = ensure_null_sinks(found, index, [this](const char *name, std::span<const std::uint8_t> channel_mapping) {
+          auto module_index = static_cast<std::uint32_t>(load_null(name, channel_mapping.data(), static_cast<int>(channel_mapping.size())));
+          if (module_index == PA_INVALID_INDEX) {
+            BOOST_LOG(warning) << "Couldn't create virtual sink "sv << name << ": "sv << pa_strerror(pa_context_errno(ctx.get()));
           }
-        }
-
-        if (index.surround51 == PA_INVALID_INDEX) {
-          index.surround51 = load_null(surround51, speaker::map_surround51.data(), static_cast<int>(speaker::map_surround51.size()));
-          if (index.surround51 == PA_INVALID_INDEX) {
-            BOOST_LOG(warning) << "Couldn't create virtual sink for surround-51: "sv << pa_strerror(pa_context_errno(ctx.get()));
-          } else {
-            ++nullcount;
-          }
-        }
-
-        if (index.surround71 == PA_INVALID_INDEX) {
-          index.surround71 = load_null(surround71, speaker::map_surround71.data(), static_cast<int>(speaker::map_surround71.size()));
-          if (index.surround71 == PA_INVALID_INDEX) {
-            BOOST_LOG(warning) << "Couldn't create virtual sink for surround-71: "sv << pa_strerror(pa_context_errno(ctx.get()));
-          } else {
-            ++nullcount;
-          }
-        }
+          return module_index;
+        });
 
         if (sink_name.empty()) {
           BOOST_LOG(warning) << "Couldn't find an active default sink. Continuing with virtual audio only."sv;
-        }
-
-        if (nullcount == 3) {
-          sink.null = std::make_optional(sink_t::null_t {stereo, surround51, surround71});
         }
 
         return std::make_optional(std::move(sink));
@@ -694,9 +734,9 @@ namespace platf {
       }
 
       ~server_t() override {
-        unload_null(index.stereo);
-        unload_null(index.surround51);
-        unload_null(index.surround71);
+        for (auto module_index : index) {
+          unload_null(module_index);  // NOSONAR(cpp:S1048): unload_null logs failures instead of throwing.
+        }
 
         if (worker.joinable()) {
           pa_context_disconnect(ctx.get());
