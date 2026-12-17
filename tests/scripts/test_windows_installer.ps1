@@ -74,6 +74,10 @@ foreach ($source in 'msi', 'exe') {
         if (Select-String -Path overlap.log -SimpleMatch 'Detect begin') {
             throw 'The second setup reached detection'
         }
+        # Burn can run detection again during elevated cleanup. i014 confirms the explicit opt-out.
+        if (-not (Select-String -Path overlap.log -SimpleMatch 'i014:')) {
+            throw 'The second setup did not skip automatic bundle cleanup'
+        }
     } finally {
         $guard.Dispose()
     }

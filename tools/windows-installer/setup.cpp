@@ -28,6 +28,31 @@ namespace {
 }  // namespace
 
 /**
+ * @brief Stop a competing setup before the standard bootstrapper starts detection.
+ * @details Failing BAFunctionsCreate unloads this extension before shutdown. Burn can then run
+ *          detection and remove the active setup's registration during elevated cleanup.
+ * @param message Event forwarded by the standard bootstrapper.
+ * @param args Window message arguments for the standard bootstrapper.
+ * @param results Window procedure result or shutdown action to return to WiX.
+ * @return S_OK for handled messages or E_NOTIMPL for the default behavior.
+ */
+extern "C" HRESULT WINAPI RejectOverlappingSetup(BA_FUNCTIONS_MESSAGE message, LPVOID args, LPVOID results, LPVOID) {
+  if (message == BA_FUNCTIONS_MESSAGE_WNDPROC && static_cast<const BA_FUNCTIONS_WNDPROC_ARGS *>(args)->uMsg == WM_NCCREATE) {
+    // Veto creation of the setup window, including the hidden window used by quiet installs.
+    auto &window = *static_cast<BA_FUNCTIONS_WNDPROC_RESULTS *>(results);
+    window.fProcessed = TRUE;
+    window.lResult = FALSE;
+    SetLastError(ERROR_INSTALL_ALREADY_RUNNING);
+    return S_OK;
+  }
+  if (message == BA_FUNCTIONS_MESSAGE_ONSHUTDOWN) {
+    static_cast<BA_ONSHUTDOWN_RESULTS *>(results)->action = BOOTSTRAPPER_SHUTDOWN_ACTION_SKIP_CLEANUP;
+    return S_OK;
+  }
+  return E_NOTIMPL;
+}
+
+/**
  * @brief Allow a requested build to replace a newer related Sunshine bundle.
  * @details WiX's PFN_BA_FUNCTIONS_PROC uses C linkage and message-specific argument and result types.
  * @param message Event forwarded by the standard bootstrapper.
@@ -55,7 +80,7 @@ extern "C" HRESULT WINAPI SunshineSetupEvent(BA_FUNCTIONS_MESSAGE message, LPVOI
  * @brief Reject overlapping setup sessions before Burn detects installed packages.
  * @param args Bootstrapper initialization arguments.
  * @param results Event handler and session context returned to WiX.
- * @return A Windows Installer busy error if another independent setup is running.
+ * @return S_OK after choosing the session callback or a failure if the guard cannot be opened.
  */
 extern "C" HRESULT WINAPI BAFunctionsCreate(const BA_FUNCTIONS_CREATE_ARGS *args, BA_FUNCTIONS_CREATE_RESULTS *results) {
   auto *command = args->pBootstrapperCreateArgs->pCommand;
@@ -68,7 +93,9 @@ extern "C" HRESULT WINAPI BAFunctionsCreate(const BA_FUNCTIONS_CREATE_ARGS *args
     }
     if (error == ERROR_ALREADY_EXISTS) {
       CloseHandle(guard);
-      return HRESULT_FROM_WIN32(ERROR_INSTALL_ALREADY_RUNNING);
+      results->pfnBAFunctionsProc = RejectOverlappingSetup;
+      results->pvBAFunctionsProcContext = nullptr;
+      return S_OK;
     }
     set_setup_mutex(guard);
   }
