@@ -701,17 +701,17 @@ namespace input {
     auto header = payload;
 
     switch (util::endian::little(header->magic)) {
-      case MOUSE_MOVE_REL_MAGIC_GEN5:
+      case MOUSE_MOVE_REL_MAGIC:
         print((PNV_REL_MOUSE_MOVE_PACKET) payload);
         break;
       case MOUSE_MOVE_ABS_MAGIC:
         print((PNV_ABS_MOUSE_MOVE_PACKET) payload);
         break;
-      case MOUSE_BUTTON_DOWN_EVENT_MAGIC_GEN5:
-      case MOUSE_BUTTON_UP_EVENT_MAGIC_GEN5:
+      case MOUSE_BUTTON_DOWN_EVENT_MAGIC:
+      case MOUSE_BUTTON_UP_EVENT_MAGIC:
         print((PNV_MOUSE_BUTTON_PACKET) payload);
         break;
-      case SCROLL_MAGIC_GEN5:
+      case SCROLL_MAGIC:
         print((PNV_SCROLL_PACKET) payload);
         break;
       case SS_HSCROLL_MAGIC:
@@ -724,7 +724,7 @@ namespace input {
       case UTF8_TEXT_EVENT_MAGIC:
         print((PNV_UNICODE_PACKET) payload);
         break;
-      case MULTI_CONTROLLER_MAGIC_GEN5:
+      case MULTI_CONTROLLER_MAGIC:
         print((PNV_MULTI_CONTROLLER_PACKET) payload);
         break;
       case SS_TOUCH_MAGIC:
@@ -967,7 +967,7 @@ namespace input {
       return;
     }
 
-    auto release = util::endian::little(packet->header.magic) == MOUSE_BUTTON_UP_EVENT_MAGIC_GEN5;
+    auto release = util::endian::little(packet->header.magic) == MOUSE_BUTTON_UP_EVENT_MAGIC;
     auto button = util::endian::big(packet->button);
     if (button > 0 && button < mouse_press.size()) {
       if (mouse_press[button] != release) {
@@ -1616,6 +1616,7 @@ namespace input {
       from_clamped_netfloat(packet->x, 0.0f, 1.0f),
       from_clamped_netfloat(packet->y, 0.0f, 1.0f),
       from_clamped_netfloat(packet->pressure, 0.0f, 1.0f),
+      packet->touchpadIndex,
     };
 
     platf::gamepad_touch(platf_input, touch);
@@ -1831,14 +1832,14 @@ namespace input {
     }
 
     switch (util::endian::little(header.magic)) {
-      case MOUSE_MOVE_REL_MAGIC_GEN5:
+      case MOUSE_MOVE_REL_MAGIC:
         return validate_fixed_input_packet<NV_REL_MOUSE_MOVE_PACKET>(packet, declared_size);
       case MOUSE_MOVE_ABS_MAGIC:
         return validate_fixed_input_packet<NV_ABS_MOUSE_MOVE_PACKET>(packet, declared_size);
-      case MOUSE_BUTTON_DOWN_EVENT_MAGIC_GEN5:
-      case MOUSE_BUTTON_UP_EVENT_MAGIC_GEN5:
+      case MOUSE_BUTTON_DOWN_EVENT_MAGIC:
+      case MOUSE_BUTTON_UP_EVENT_MAGIC:
         return validate_fixed_input_packet<NV_MOUSE_BUTTON_PACKET>(packet, declared_size);
-      case SCROLL_MAGIC_GEN5:
+      case SCROLL_MAGIC:
         return validate_fixed_input_packet<NV_SCROLL_PACKET>(packet, declared_size);
       case SS_HSCROLL_MAGIC:
         return validate_fixed_input_packet<SS_HSCROLL_PACKET>(packet, declared_size);
@@ -1847,7 +1848,7 @@ namespace input {
         return validate_fixed_input_packet<NV_KEYBOARD_PACKET>(packet, declared_size);
       case UTF8_TEXT_EVENT_MAGIC:
         return declared_size - sizeof(header.magic) <= UTF8_TEXT_EVENT_MAX_COUNT;
-      case MULTI_CONTROLLER_MAGIC_GEN5:
+      case MULTI_CONTROLLER_MAGIC:
         return validate_fixed_input_packet<NV_MULTI_CONTROLLER_PACKET>(packet, declared_size);
       case SS_TOUCH_MAGIC:
         return validate_fixed_input_packet<SS_TOUCH_PACKET>(packet, declared_size);
@@ -2128,15 +2129,15 @@ namespace input {
 
     // We can only batch certain message types
     switch (util::endian::little(dest->magic)) {
-      case MOUSE_MOVE_REL_MAGIC_GEN5:
+      case MOUSE_MOVE_REL_MAGIC:
         return batch((PNV_REL_MOUSE_MOVE_PACKET) dest, (PNV_REL_MOUSE_MOVE_PACKET) src);
       case MOUSE_MOVE_ABS_MAGIC:
         return batch((PNV_ABS_MOUSE_MOVE_PACKET) dest, (PNV_ABS_MOUSE_MOVE_PACKET) src);
-      case SCROLL_MAGIC_GEN5:
+      case SCROLL_MAGIC:
         return batch((PNV_SCROLL_PACKET) dest, (PNV_SCROLL_PACKET) src);
       case SS_HSCROLL_MAGIC:
         return batch((PSS_HSCROLL_PACKET) dest, (PSS_HSCROLL_PACKET) src);
-      case MULTI_CONTROLLER_MAGIC_GEN5:
+      case MULTI_CONTROLLER_MAGIC:
         return batch((PNV_MULTI_CONTROLLER_PACKET) dest, (PNV_MULTI_CONTROLLER_PACKET) src);
       case SS_TOUCH_MAGIC:
         return batch((PSS_TOUCH_PACKET) dest, (PSS_TOUCH_PACKET) src);
@@ -2233,17 +2234,17 @@ namespace input {
 
     // Send the batched input to the OS
     switch (util::endian::little(payload->magic)) {
-      case MOUSE_MOVE_REL_MAGIC_GEN5:
+      case MOUSE_MOVE_REL_MAGIC:
         passthrough(input, (PNV_REL_MOUSE_MOVE_PACKET) payload);
         break;
       case MOUSE_MOVE_ABS_MAGIC:
         passthrough(input, (PNV_ABS_MOUSE_MOVE_PACKET) payload);
         break;
-      case MOUSE_BUTTON_DOWN_EVENT_MAGIC_GEN5:
-      case MOUSE_BUTTON_UP_EVENT_MAGIC_GEN5:
+      case MOUSE_BUTTON_DOWN_EVENT_MAGIC:
+      case MOUSE_BUTTON_UP_EVENT_MAGIC:
         passthrough(input, (PNV_MOUSE_BUTTON_PACKET) payload);
         break;
-      case SCROLL_MAGIC_GEN5:
+      case SCROLL_MAGIC:
         passthrough(input, (PNV_SCROLL_PACKET) payload);
         break;
       case SS_HSCROLL_MAGIC:
@@ -2256,7 +2257,7 @@ namespace input {
       case UTF8_TEXT_EVENT_MAGIC:
         passthrough(static_cast<const NV_UNICODE_PACKET *>(static_cast<const void *>(payload)));
         break;
-      case MULTI_CONTROLLER_MAGIC_GEN5:
+      case MULTI_CONTROLLER_MAGIC:
         passthrough(input, (PNV_MULTI_CONTROLLER_PACKET) payload);
         break;
       case SS_TOUCH_MAGIC:
@@ -2595,7 +2596,7 @@ namespace input {
     void send_relative_mouse_packet(std::shared_ptr<input_t> &input, std::int16_t delta_x, std::int16_t delta_y) {
       NV_REL_MOUSE_MOVE_PACKET packet {};
       packet.header.size = util::endian::big<std::uint32_t>(sizeof(packet) - sizeof(packet.header.size));
-      packet.header.magic = util::endian::little<std::uint32_t>(MOUSE_MOVE_REL_MAGIC_GEN5);
+      packet.header.magic = util::endian::little<std::uint32_t>(MOUSE_MOVE_REL_MAGIC);
       packet.deltaX = util::endian::big(delta_x);
       packet.deltaY = util::endian::big(delta_y);
 
@@ -2614,6 +2615,28 @@ namespace input {
       ::input::passthrough(input, &packet);
     }
 
+    void send_controller_touch_packet(
+      std::shared_ptr<input_t> &input,
+      std::uint8_t controller_number,
+      std::uint8_t event_type,
+      std::uint8_t touchpad_index,
+      std::uint32_t pointer_id,
+      float x,
+      float y,
+      float pressure
+    ) {
+      SS_CONTROLLER_TOUCH_PACKET packet {};
+      packet.controllerNumber = controller_number;
+      packet.eventType = event_type;
+      packet.touchpadIndex = touchpad_index;
+      packet.pointerId = util::endian::little(pointer_id);
+      boost::endian::endian_store<float, sizeof(float), boost::endian::order::little>(packet.x, x);
+      boost::endian::endian_store<float, sizeof(float), boost::endian::order::little>(packet.y, y);
+      boost::endian::endian_store<float, sizeof(float), boost::endian::order::little>(packet.pressure, pressure);
+
+      ::input::passthrough(input, &packet);
+    }
+
     void reset_keyboard_state() {
       task_pool.cancel(key_press_repeat_id);
       key_press_repeat_id = nullptr;
@@ -2627,7 +2650,7 @@ namespace input {
     void send_mouse_button_packet(std::shared_ptr<input_t> &input, std::uint8_t button, bool release) {
       NV_MOUSE_BUTTON_PACKET packet {};
       packet.header.size = util::endian::big<std::uint32_t>(sizeof(packet) - sizeof(packet.header.size));
-      packet.header.magic = util::endian::little<std::uint32_t>(release ? MOUSE_BUTTON_UP_EVENT_MAGIC_GEN5 : MOUSE_BUTTON_DOWN_EVENT_MAGIC_GEN5);
+      packet.header.magic = util::endian::little<std::uint32_t>(release ? MOUSE_BUTTON_UP_EVENT_MAGIC : MOUSE_BUTTON_DOWN_EVENT_MAGIC);
       packet.button = button;
 
       ::input::passthrough(input, &packet);

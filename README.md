@@ -106,6 +106,13 @@ LizardByte has the full documentation hosted on [Read the Docs](https://docs.liz
         <td>✅<sup>3</sup></td>
     </tr>
     <tr>
+        <td>Steam Controller (2nd generation)</td>
+        <td>🟡<sup>1</sup></td>
+        <td>✅</td>
+        <td>✅<sup>2,4</sup></td>
+        <td>✅<sup>3,4</sup></td>
+    </tr>
+    <tr>
         <td>Xbox 360</td>
         <td>🟡<sup>1</sup></td>
         <td>✅</td>
@@ -132,6 +139,7 @@ LizardByte has the full documentation hosted on [Read the Docs](https://docs.liz
 > <sup>1</sup> Missing motion, touchpad input, battery state, RGB LEDs, adaptive triggers, and raw HID output reports.
 > <sup>2</sup> Requires the separately installed and licensed Virtual HID Broker.
 > <sup>3</sup> All profiles are available through the separately installed and licensed Virtual HID Broker. Xbox 360 and DualShock 4 can also use ViGEmBus.
+> <sup>4</sup> Steam Controller emulation requires a Virtual HID Broker package that includes this profile.
 
 <table>
     <caption id="encoding_api">Encoding API</caption>
