@@ -68,6 +68,8 @@ namespace cuda {
 
   std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_encode_device(int width, int height, bool vram);
 
+  bool needs_cpu_conversion(const CudaFunctions &functions, bool vram, int min_arch);
+
   /**
    * @brief Create a GL->CUDA encoding device for consuming captured dmabufs.
    * @param in_width Width of captured frames.
