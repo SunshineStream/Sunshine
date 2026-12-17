@@ -278,6 +278,9 @@
             general.update_source = defaults.source;
             general.update_check_command = defaults.check_command;
           }
+          if (typeof settings.update_command_enabled === 'string') {
+            settings.update_command_enabled = settings.update_command_enabled.trim().toLowerCase();
+          }
           this.config = settings;
           this.platform = this.config.platform;
 

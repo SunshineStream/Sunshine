@@ -29,7 +29,7 @@ namespace lvh {
  */
 namespace system_tray {
   /**
-   * @brief Display a release check result without changing the current streaming icon.
+   * @brief Display a release check result, deferring the latest notice until tray initialization.
    * @param result Result from the update worker.
    */
   void show_update_result(const updates::result_t &result);

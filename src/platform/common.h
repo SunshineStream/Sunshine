@@ -1057,12 +1057,24 @@ namespace platf {
    */
   bool needs_encoder_reenumeration();
 
+#ifndef _WIN32
+  /**
+   * @brief Serialize the general POSIX reaper with probes that need their own exit status.
+   * @return Mutex held from probe creation through collection of the child status.
+   */
+  inline std::mutex &child_reaper_mutex() {
+    static std::mutex mutex;
+    return mutex;
+  }
+#endif
+
   /**
    * @brief Optional process settings for application and helper commands.
    */
   struct launch_options_t {
     bool elevated = false;  ///< Request the user's elevated token when available on Windows.
     bool interactive = false;  ///< Give the process its own console on Windows.
+    bool redact_command = false;  ///< Hide the command and its arguments in launch logs.
     boost::process::v1::group *group = nullptr;  ///< Optional process group to join on creation.
 #ifdef _WIN32
     bool inherit_job = false;  ///< Keep short-lived probes in Sunshine's job when breakaway is prohibited.

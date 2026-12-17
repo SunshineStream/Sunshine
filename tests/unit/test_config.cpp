@@ -580,10 +580,14 @@ TEST_F(ConfigPersistenceTest, ReadsUpdateCheckSettings) {
   EXPECT_EQ(config::sunshine.updates.interval, 24);
   EXPECT_EQ(config::sunshine.updates.command, "notify --channel sunshine");
   EXPECT_TRUE(config::sunshine.updates.enabled_command().empty());
-  config::apply_config_for_test("update_command_enabled = enabled\n");
-  EXPECT_EQ(config::sunshine.updates.enabled_command(), "notify --channel sunshine");
-  config::apply_config_for_test("update_command_enabled = disabled\n");
-  EXPECT_TRUE(config::sunshine.updates.enabled_command().empty());
+  for (const auto *value : {"1", "TRUE", "yes", "ON", "enable", "Enabled \t"}) {
+    config::apply_config_for_test(std::format("update_command_enabled = {}\n", value));
+    EXPECT_EQ(config::sunshine.updates.enabled_command(), "notify --channel sunshine") << value;
+  }
+  for (const auto *value : {"-1", "10", "off1", "disabled", "true1", "01"}) {
+    config::apply_config_for_test(std::format("update_command_enabled = {}\n", value));
+    EXPECT_TRUE(config::sunshine.updates.enabled_command().empty()) << value;
+  }
   config::apply_config_for_test("update_check_interval = 8761\n");
   EXPECT_EQ(config::sunshine.updates.interval, 24);
   config::apply_config_for_test("update_check_interval = 0\n");

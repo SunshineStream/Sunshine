@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <filesystem>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
@@ -340,7 +341,11 @@ namespace proc {
     // calls to bp::wait() and platf::process_group_running() which both
     // invoke waitpid() under the hood.
     auto reaper = util::fail_guard([]() {
-      while (waitpid(-1, nullptr, WNOHANG) > 0);
+      // Defer cleanup to the next poll while a version probe owns its exit status.
+      const std::unique_lock lock(platf::child_reaper_mutex(), std::try_to_lock);
+      if (lock) {
+        while (waitpid(-1, nullptr, WNOHANG) > 0);
+      }
     });
 #endif
 

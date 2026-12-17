@@ -123,6 +123,15 @@ namespace system_tray {
     }
 
     /**
+     * @brief Store the latest notice until the desktop is ready.
+     * @return Pending notification protected by tray_state_mutex().
+     */
+    std::optional<updates::result_t> &pending_update() {
+      static std::optional<updates::result_t> result;
+      return result;
+    }
+
+    /**
      * @brief Access the owned tray worker thread.
      *
      * @return Worker thread used by the threaded tray lifecycle.
@@ -746,6 +755,12 @@ namespace system_tray {
   #endif
 
   /**
+   * @brief Deliver one update notification while holding the tray state mutex.
+   * @param result Update check to display without changing the streaming state.
+   */
+  static void display_update_notification(const updates::result_t &result);
+
+  /**
    * @brief Initialize the tray, optionally observing an owning thread's stop request.
    *
    * @param stop_token Stop token supplied by the managed tray worker, or an empty token for direct initialization.
@@ -838,6 +853,11 @@ namespace system_tray {
         return 1;
       }
 
+      // Publish readiness only after the pending notice so a newer result cannot overtake it.
+      if (auto &notice = pending_update(); notice) {
+        display_update_notification(*notice);
+        notice.reset();
+      }
       tray_initialized_state().store(true);
     }
 
@@ -876,6 +896,7 @@ namespace system_tray {
 
     {
       const std::scoped_lock lock(tray_state_mutex());
+      pending_update().reset();
       if (tray_initialized_state().exchange(false)) {
         tray_exit();
       }
@@ -897,9 +918,14 @@ namespace system_tray {
 
     const std::scoped_lock lock(tray_state_mutex());
     if (!tray_initialized_state().load()) {
+      pending_update() = result;
       return;
     }
+    display_update_notification(result);
+  }
 
+  static void display_update_notification(const updates::result_t &result) {
+    using enum updates::status_e;
     static std::string message;
     tray.notification_title = "Sunshine Updates";
     tray.notification_cb = nullptr;

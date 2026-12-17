@@ -90,6 +90,21 @@ describe('package update defaults', () => {
     wrapper.unmount()
   })
 
+  it.each([
+    ['TRUE', 'true', { update_command_enabled: 'false' }],
+    ['Enabled', 'enabled', {}],
+    [' ON ', 'on', { update_command_enabled: 'off' }],
+  ])('shows the active update command for %s', async (value, normalized, disabled) => {
+    const { wrapper, save } = await mountConfig({ update_command_enabled: value })
+    const enabled = wrapper.get('#update_command_enabled')
+    expect(enabled.element.checked).toBe(true)
+    expect(await save()).toEqual({ update_command_enabled: normalized })
+    await enabled.setValue(false)
+    expect(enabled.element.checked).toBe(false)
+    expect(await save()).toEqual(disabled)
+    wrapper.unmount()
+  })
+
   it('preserves explicit source and command overrides across unrelated saves', async () => {
     const settings = {
       update_source: 'github',
