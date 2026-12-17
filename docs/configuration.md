@@ -1035,7 +1035,11 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
         <td>Description</td>
         <td colspan="2">
             Select the display you want to stream.
-            @tip{To find the appropriate values follow these instructions.
+            In the Web UI, choose a suggestion in the Display Id field or enter a value manually.
+            Clear the field to use the default display. Windows and macOS suggestions save the device ID,
+            even when the menu also shows a friendly name. Linux and FreeBSD suggest the output names from
+            the most recent capture backend probe. An unplugged display can still be configured manually.
+            @tip{If a display is missing from the suggestions, check the Sunshine log.
             <br>
             <br>
             **FreeBSD/Linux:**
@@ -1064,7 +1068,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
             Info: Detected display: Monitor-0 (id: 3) connected: true
             Info: Detected display: Monitor-1 (id: 2) connected: true
             @endcode
-            You need to use the id value inside the parenthesis, e.g. `3`.
+            You can also enter a numeric display ID manually, e.g. `3`.
             <br>
             <br>
             **Windows:**
