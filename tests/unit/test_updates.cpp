@@ -9,15 +9,8 @@
 // standard includes
 #include <chrono>
 #include <future>
+#include <string>
 #include <thread>
-
-// local includes
-#ifdef _WIN32
-  #include <src/compat/boost_process.h>
-#endif
-#include <src/config.h>
-#include <src/updates.h>
-#include <src/utility.h>
 
 #ifdef _WIN32
   // standard includes
@@ -26,12 +19,21 @@
   // lib includes
   #include <boost/make_shared.hpp>
 
+  // local includes
+  // Boost.Process must bring in Winsock2 before Windows.h.
+  #include <src/compat/boost_process.h>
+
   // platform includes
   #include <Windows.h>
 #else
   // local includes
   #include <src/process.h>
 #endif
+
+// local includes
+#include <src/config.h>
+#include <src/updates.h>
+#include <src/utility.h>
 
 using namespace std::chrono_literals;
 
@@ -283,15 +285,17 @@ TEST(UpdateCheck, PreservesPathAcrossConcurrentLaunches) {
   const auto original = search_path();
   ASSERT_FALSE(original.empty());
   const boost::process::v1::environment env = boost::this_process::environment();
-  auto probe = std::async(std::launch::async, []() {
-    return updates::custom_version("cmd.exe /d /c echo 1.2.3", false, {});
+  std::string version;
+  std::jthread probe([&version]() {
+    version = updates::custom_version("cmd.exe /d /c echo 1.2.3", false, {});
   });
   std::error_code ec;
   auto app = platf::run_command("cmd.exe /d /c exit 0", ".", env, nullptr, ec, {.inherit_job = true});
   ASSERT_FALSE(ec) << ec.message();
   app.wait();
   EXPECT_EQ(app.exit_code(), 0);
-  EXPECT_EQ(probe.get(), "1.2.3");
+  probe.join();
+  EXPECT_EQ(version, "1.2.3");
   EXPECT_TRUE(search_path() == original);
 }
 
