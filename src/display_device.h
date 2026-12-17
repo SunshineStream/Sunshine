@@ -7,6 +7,7 @@
 // standard includes
 #include <chrono>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -162,7 +163,7 @@ namespace display_device {
    * @brief List output_name suggestions without starting capture or changing display settings.
    * @return Configuration values mapped to labels for the Web UI.
    */
-  [[nodiscard]] std::map<std::string, std::string> output_options();
+  [[nodiscard]] std::map<std::string, std::string, std::less<>> output_options();
 
   /**
    * @brief A tag structure indicating that configuration parsing has failed.

@@ -1040,8 +1040,8 @@ namespace display_device {
     return std::format("{} ({})", device.m_friendly_name, device.m_display_name);
   }
 
-  std::map<std::string, std::string> output_options() {
-    std::map<std::string, std::string> options;
+  std::map<std::string, std::string, std::less<>> output_options() {
+    std::map<std::string, std::string, std::less<>> options;
     const auto devices {enumerate_devices()};
     if (devices.empty()) {
       std::lock_guard lock {DD_DATA.mutex};
