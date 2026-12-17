@@ -366,6 +366,114 @@ struct EncoderProbeResultsTest: testing::Test {
   }
 };
 
+TEST_F(EncoderProbeResultsTest, FailedHevcDeviceStopsProbingUntilTheNextPass) {
+  video::encoder_t encoder {"amdvce"sv, {}, {}, {}, {}, {}, {}, 0};
+  encoder.h264.capabilities.set();
+  encoder.hevc.capabilities.set();
+  encoder.av1.capabilities.set();
+
+  int calls = 0;
+  video::probe_optional_formats(encoder, true, true, [&](const video::config_t &config) {
+    ++calls;
+    EXPECT_EQ(config.videoFormat, video::format_hevc);
+    EXPECT_EQ(config.dynamicRange, 0);
+    EXPECT_EQ(config.chromaSamplingType, 0);
+    return video::encoder_device_failed;
+  });
+
+  EXPECT_EQ(calls, 1);
+  EXPECT_TRUE(encoder.h264[video::encoder_t::PASSED]);
+  EXPECT_TRUE(encoder.h264[video::encoder_t::REF_FRAMES_RESTRICT]);
+  EXPECT_FALSE(encoder.h264[video::encoder_t::YUV444]);
+  EXPECT_FALSE(encoder.h264[video::encoder_t::DYNAMIC_RANGE]);
+  EXPECT_FALSE(encoder.h264[video::encoder_t::DYNAMIC_RANGE_YUV444]);
+  EXPECT_TRUE(encoder.hevc.capabilities.none());
+  EXPECT_TRUE(encoder.av1.capabilities.none());
+
+  video::probe_optional_formats(encoder, true, true, [](const video::config_t &) {
+    return 0;
+  });
+  EXPECT_TRUE(encoder.hevc[video::encoder_t::PASSED]);
+  EXPECT_TRUE(encoder.av1[video::encoder_t::PASSED]);
+}
+
+TEST_F(EncoderProbeResultsTest, FailedAv1DeviceRetainsValidatedHevcWithoutProbingHdr) {
+  video::encoder_t encoder {"test"sv, {}, {}, {}, {}, {}, {}, 0};
+  encoder.h264[video::encoder_t::PASSED] = true;
+  std::vector<int> formats;
+  video::probe_optional_formats(encoder, true, true, [&](const video::config_t &config) {
+    formats.push_back(config.videoFormat);
+    return config.videoFormat == video::format_hevc ? 0 : video::encoder_device_failed;
+  });
+
+  EXPECT_EQ(formats, (std::vector {video::format_hevc, video::format_av1}));
+  EXPECT_TRUE(encoder.hevc[video::encoder_t::PASSED]);
+  EXPECT_FALSE(encoder.hevc[video::encoder_t::DYNAMIC_RANGE]);
+  EXPECT_TRUE(encoder.av1.capabilities.none());
+}
+
+TEST_F(EncoderProbeResultsTest, UnsupportedHevcStillProbesAv1AndSkipsUnavailableProfiles) {
+  video::encoder_t encoder {"test"sv, {}, {}, {}, {}, {}, {}, 0};
+  encoder.h264[video::encoder_t::PASSED] = true;
+  encoder.h264[video::encoder_t::REF_FRAMES_RESTRICT] = true;
+  std::vector<std::pair<int, int>> probes;
+  video::probe_optional_formats(encoder, true, true, [&](const video::config_t &config) {
+    EXPECT_EQ(config.chromaSamplingType, 0);
+    probes.emplace_back(config.videoFormat, config.dynamicRange);
+    return config.videoFormat == video::format_hevc ? -1 : 0;
+  });
+
+  EXPECT_EQ(probes, (std::vector<std::pair<int, int>> {{video::format_hevc, 0}, {video::format_av1, 0}, {video::format_av1, 1}}));
+  EXPECT_TRUE(encoder.hevc.capabilities.none());
+  EXPECT_TRUE(encoder.av1[video::encoder_t::DYNAMIC_RANGE]);
+}
+
+TEST_F(EncoderProbeResultsTest, ReferenceFallbackAndProfileChecksRemainIndependent) {
+  constexpr uint32_t yuv444_support = 1 << 10;  // Mirrors YUV444_SUPPORT in video.cpp.
+  video::encoder_t encoder {"test"sv, {}, {}, {}, {}, {}, {}, yuv444_support};
+  encoder.h264[video::encoder_t::PASSED] = true;
+  encoder.av1.capabilities.set();
+  std::vector<int> references;
+  video::probe_optional_formats(encoder, true, false, [&](const video::config_t &config) {
+    EXPECT_NE(config.videoFormat, video::format_av1);
+    const auto &codec = encoder.codec_from_config(config);
+    EXPECT_TRUE(codec[video::encoder_t::PASSED]);
+    if (!config.dynamicRange && !config.chromaSamplingType) {
+      references.push_back(config.numRefFrames);
+      return config.numRefFrames ? -1 : 1;
+    }
+    if (config.chromaSamplingType) {
+      EXPECT_TRUE(codec[video::encoder_t::YUV444]);
+    }
+    return config.dynamicRange && !config.chromaSamplingType ? -1 : 0;
+  });
+
+  EXPECT_EQ(references, (std::vector {1, 0}));
+  EXPECT_TRUE(encoder.h264[video::encoder_t::YUV444]);
+  EXPECT_TRUE(encoder.hevc[video::encoder_t::PASSED]);
+  EXPECT_FALSE(encoder.hevc[video::encoder_t::REF_FRAMES_RESTRICT]);
+  EXPECT_TRUE(encoder.hevc[video::encoder_t::VUI_PARAMETERS]);
+  EXPECT_TRUE(encoder.hevc[video::encoder_t::YUV444]);
+  EXPECT_FALSE(encoder.hevc[video::encoder_t::DYNAMIC_RANGE]);
+  EXPECT_TRUE(encoder.hevc[video::encoder_t::DYNAMIC_RANGE_YUV444]);
+  EXPECT_TRUE(encoder.av1.capabilities.none());
+}
+
+TEST_F(EncoderProbeResultsTest, DeviceFailureDuringReferenceFallbackSkipsAv1) {
+  video::encoder_t encoder {"test"sv, {}, {}, {}, {}, {}, {}, 0};
+  encoder.h264[video::encoder_t::PASSED] = true;
+  std::vector<int> references;
+  video::probe_optional_formats(encoder, true, true, [&](const video::config_t &config) {
+    EXPECT_EQ(config.videoFormat, video::format_hevc);
+    references.push_back(config.numRefFrames);
+    return config.numRefFrames ? -1 : video::encoder_device_failed;
+  });
+
+  EXPECT_EQ(references, (std::vector {1, 0}));
+  EXPECT_TRUE(encoder.hevc.capabilities.none());
+  EXPECT_TRUE(encoder.av1.capabilities.none());
+}
+
 TEST_F(EncoderProbeResultsTest, FailedCodecProbeDoesNotPublishCapabilities) {
   video::encoder_t encoder {"test"sv, {}, {}, {}, {}, {}, {}, 0};
   for (auto *codec : {&encoder.h264, &encoder.hevc, &encoder.av1}) {
