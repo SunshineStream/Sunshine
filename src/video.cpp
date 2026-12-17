@@ -1955,8 +1955,8 @@ namespace video {
           return false;
         }
 
-        while (capture_ctx_queue->peek()) {
-          capture_ctxs.emplace_back(std::move(*capture_ctx_queue->pop()));
+        while (auto pending_ctx = capture_ctx_queue->try_pop()) {
+          capture_ctxs.emplace_back(std::move(*pending_ctx));
         }
 
         if (capture_display_switches().poll(switch_display_event).generation != applied_display_generation) {
@@ -2794,19 +2794,11 @@ namespace video {
     }
 
     while (true) {
-      bool requested_idr_frame = false;
-
-      while (invalidate_ref_frames_events->peek()) {
-        if (auto frames = invalidate_ref_frames_events->pop(0ms)) {
-          session->invalidate_ref_frames(frames->first, frames->second);
-        }
+      while (const auto frames = invalidate_ref_frames_events->try_pop()) {
+        session->invalidate_ref_frames(frames->first, frames->second);
       }
 
-      if (idr_events->peek()) {
-        requested_idr_frame = true;
-        idr_events->pop();
-      }
-
+      const bool requested_idr_frame = idr_events->try_pop();
       if (requested_idr_frame) {
         session->request_idr_frame();
       }
@@ -2814,16 +2806,14 @@ namespace video {
       std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
 
       // Encode at a minimum FPS to avoid image quality issues with static content
-      if (!requested_idr_frame || images->peek()) {
-        if (auto img = images->pop(max_frametime)) {
-          frame_timestamp = img->frame_timestamp;
-          if (session->convert(*img)) {
-            BOOST_LOG(error) << "Could not convert image"sv;
-            return;
-          }
-        } else if (!images->running()) {
-          break;
+      if (auto img = requested_idr_frame ? images->try_pop() : images->pop(max_frametime)) {
+        frame_timestamp = img->frame_timestamp;
+        if (session->convert(*img)) {
+          BOOST_LOG(error) << "Could not convert image"sv;
+          return;
         }
+      } else if (!images->running()) {
+        break;
       }
 
       // Break out of the encoding loop if any of the following are true:
@@ -3074,12 +3064,7 @@ namespace video {
     auto ec = platf::capture_e::ok;
     while (encode_session_ctx_queue.running()) {
       auto push_captured_image_callback = [&](std::shared_ptr<platf::img_t> &&captured_image, bool frame_captured) {
-        while (encode_session_ctx_queue.peek()) {
-          auto encode_session_ctx = encode_session_ctx_queue.pop();
-          if (!encode_session_ctx) {
-            return false;
-          }
-
+        while (auto encode_session_ctx = encode_session_ctx_queue.try_pop()) {
           synced_session_ctxs.emplace_back(std::make_unique<sync_session_ctx_t>(std::move(*encode_session_ctx)));
 
           auto encode_session = make_synced_session(disp.get(), encoder, *captured_image, *synced_session_ctxs.back());
@@ -3089,6 +3074,10 @@ namespace video {
           }
 
           synced_sessions.emplace_back(std::move(*encode_session));
+        }
+
+        if (!encode_session_ctx_queue.running()) {
+          return false;
         }
 
         KITTY_WHILE_LOOP(auto pos = std::begin(synced_sessions), pos != std::end(synced_sessions), {
@@ -3109,9 +3098,8 @@ namespace video {
             continue;
           }
 
-          if (ctx->idr_events->peek()) {
+          if (ctx->idr_events->try_pop()) {
             pos->session->request_idr_frame();
-            ctx->idr_events->pop();
           }
 
           if (frame_captured && pos->session->convert(*captured_image)) {
@@ -3374,14 +3362,16 @@ namespace video {
 
     session->request_idr_frame();
 
-    auto packets = mail::man->queue<packet_t>(mail::video_packets);
-    while (!packets->peek()) {
+    // Keep probe packets private so the stream sender cannot consume the first frame.
+    auto packets = std::make_shared<safe::mail_raw_t>()->queue<packet_t>(mail::video_packets);
+    packet_t packet;
+    do {
       if (encode(1, *session, packets, nullptr, {})) {
         return -1;
       }
-    }
+      packet = packets->try_pop();
+    } while (!packet);
 
-    auto packet = packets->pop();
     if (!packet->is_idr()) {
       BOOST_LOG(error) << "First packet type is not an IDR frame"sv;
 
