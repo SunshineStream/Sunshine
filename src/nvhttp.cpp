@@ -69,7 +69,7 @@ namespace nvhttp {
    * @param ssl Connection that presented the certificate.
    * @return The peer certificate, or an empty handle if none was sent.
    */
-  crypto::x509_t peer_certificate(SSL *ssl) {
+  crypto::x509_t peer_certificate(const SSL *ssl) {
 #if OPENSSL_VERSION_MAJOR >= 3
     return crypto::x509_t {SSL_get1_peer_certificate(ssl)};
 #else
@@ -115,7 +115,7 @@ namespace SimpleWeb {
     std::function<int(SSL *)> verify;  ///< Callback that validates a client's TLS certificate after handshake.
     std::function<void(std::shared_ptr<Response>, std::shared_ptr<Request>)> on_verify_failed;  ///< Handler used to return the pairing challenge when client verification fails.
 
-  protected:
+  private:
     boost::asio::ssl::context context {boost::asio::ssl::context::tls_server};  ///< TLS server context configured with Sunshine's certificate and protocol policy.
 
     /**
