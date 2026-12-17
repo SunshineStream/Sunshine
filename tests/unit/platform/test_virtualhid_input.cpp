@@ -557,6 +557,32 @@ TEST_F(VirtualHidDeviceTest, AllocatesManualProfileAndTranslatesFullState) {
   platf::virtualhid::gamepad_update(*context(), 1, input_state);
 }
 
+TEST_F(VirtualHidDeviceTest, ForwardsRearPaddlesOnlyToProfilesThatExposeThem) {
+  const std::uint32_t paddle_flags = platf::PADDLE1 | platf::PADDLE2 | platf::PADDLE3 | platf::PADDLE4;
+  using enum lvh::GamepadButton;
+
+  auto *generic = allocate_gamepad("generic"sv, LI_CTYPE_UNKNOWN, 0, 1);
+  ASSERT_NE(generic, nullptr);
+  EXPECT_EQ(generic->support().supported_rear_paddle_count, 4U);
+  platf::virtualhid::gamepad_update(*context(), 1, {paddle_flags, 0, 0, 0, 0, 0, 0});
+  for (const auto button : {paddle1, paddle2, paddle3, paddle4}) {
+    EXPECT_TRUE(generic->state().buttons.test(button));
+  }
+  platf::virtualhid::gamepad_update(*context(), 1, {platf::PADDLE3, 0, 0, 0, 0, 0, 0});
+  EXPECT_FALSE(generic->state().buttons.test(paddle1));
+  EXPECT_TRUE(generic->state().buttons.test(paddle3));
+  platf::virtualhid::free_gamepad(*context(), 1);
+
+  auto *dualsense = allocate_gamepad("ds5"sv, LI_CTYPE_PS, 0, 2);
+  ASSERT_NE(dualsense, nullptr);
+  EXPECT_EQ(dualsense->support().supported_rear_paddle_count, 0U);
+  platf::virtualhid::gamepad_update(*context(), 2, {paddle_flags, 0, 0, 0, 0, 0, 0});
+  for (const auto button : {paddle1, paddle2, paddle3, paddle4}) {
+    EXPECT_FALSE(dualsense->state().buttons.test(button));
+  }
+  platf::virtualhid::free_gamepad(*context(), 2);
+}
+
 TEST_P(VirtualHidAutoProfileTest, SelectsProfileFromClientMetadata) {
   const auto &test_case = GetParam();
   auto *adapter = allocate_gamepad("auto"sv, test_case.type, test_case.capabilities);
