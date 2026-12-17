@@ -261,7 +261,7 @@
     "file_state": "State File",
     "file_state_desc": "The file where current state of Sunshine is stored",
     "fp16_sdr_gamma_encoded": "Treat FP16 SDR captures as gamma-encoded",
-    "fp16_sdr_gamma_encoded_desc": "Enable this if the stream looks washed out or its highlights are blown out while the display is in SDR mode and the desktop is captured in FP16 format (the log shows DXGI_FORMAT_R16G16B16A16_FLOAT as the desktop format). Sunshine will then skip the sRGB curve for FP16 SDR captures. Leave this disabled otherwise, because it darkens the stream when the FP16 capture is linear. It has no effect when the display is in HDR mode.",
+    "fp16_sdr_gamma_encoded_desc": "If colors look washed out and the session log says “Applying the sRGB curve to FP16 SDR capture”, try enabling this setting to skip the curve. Turn it off again if the image becomes too dark. It has no effect on HDR displays or other capture formats.",
     "gamepad": "Emulated Gamepad Type",
     "gamepad_auto": "Automatic selection options",
     "gamepad_desc": "Choose which type of gamepad to emulate on the host",

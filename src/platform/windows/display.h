@@ -4,6 +4,9 @@
  */
 #pragma once
 
+// standard includes
+#include <string_view>
+
 // platform includes
 #include <d3d11.h>
 #include <d3d11_4.h>
@@ -209,6 +212,32 @@ namespace platf::dxgi {
    * @return Transfer handling for the FP16 conversion shaders.
    */
   fp16_transfer_e select_fp16_transfer(DXGI_FORMAT format, bool hdr, bool gamma_encoded_sdr);
+
+  /**
+   * @brief Report the SDR transfer once the encoder receives a real FP16 texture.
+   */
+  class fp16_sdr_diagnostic_t {
+  public:
+    fp16_sdr_diagnostic_t() = default;
+
+    /**
+     * @brief Prepare the message for a newly configured encoder output.
+     * @param hdr Whether the captured display is in HDR mode.
+     * @param transfer Shader selected for FP16 input.
+     */
+    fp16_sdr_diagnostic_t(bool hdr, fp16_transfer_e transfer);
+
+    /**
+     * @brief Consume the diagnostic on the first matching capture.
+     * @param format Input texture format, independent of the encoder output format.
+     * @param dummy Whether the texture is a placeholder before desktop capture starts.
+     * @return The transfer message, or an empty view when there is nothing to report.
+     */
+    std::string_view take(DXGI_FORMAT format, bool dummy);
+
+  private:
+    std::string_view message;  ///< Pending message for this encoder output.
+  };
 
   class hwdevice_t;
 
