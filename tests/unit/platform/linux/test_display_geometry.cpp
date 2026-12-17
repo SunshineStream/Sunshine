@@ -9,6 +9,9 @@
 // standard includes
 #include <algorithm>
 #include <array>
+#include <string>
+#include <utility>
+#include <vector>
 
 // local includes
 #include "src/platform/linux/display_geometry.h"
@@ -16,6 +19,14 @@
 #include "src/video.h"
 
 namespace {
+  /**
+   * @brief Wayland output metadata without a live compositor.
+   */
+  struct portal_monitor_t {
+    std::string name;  ///< Connector name.
+    platf::touch_port_t viewport;  ///< Mode and logical desktop bounds.
+  };
+
   /**
    * @brief Geometry-only capture display, without installed graphics devices.
    */
@@ -139,6 +150,82 @@ TEST(KmsDisplayEnumerationTest, BuildsTheDesktopFromKmsOutputsWithoutACompositor
   EXPECT_EQ(bounds.height, 1440);
   EXPECT_EQ(bounds.logical_width, 1280);
   EXPECT_EQ(bounds.logical_height, 720);
+}
+
+TEST(LinuxDisplayGeometryTest, PortalSelectsTheFirstExactLogicalMonitorAndAppliesItsMode) {
+  const portal_monitor_t target {"DP-1", {.offset_x = -2048, .offset_y = 30, .width = 2560, .height = 1440, .logical_width = 2048, .logical_height = 1152}};
+  auto other_x = target;
+  auto other_y = target;
+  auto other_width = target;
+  auto other_height = target;
+  other_x.viewport.offset_x = 0;
+  other_y.viewport.offset_y = 0;
+  other_width.viewport.logical_width = 2047;
+  other_height.viewport.logical_height = 1151;
+  const std::vector<const portal_monitor_t *> mismatches {&other_x, &other_y, &other_width, &other_height};
+  const portal_monitor_t mirror {"DP-2", target.viewport};
+
+  platf::portal_geometry_t stream {.width = 2048, .height = 1152, .pos_x = -2048, .pos_y = 30};
+  geometry_display_t display;
+  stream.match_monitor(std::vector {&target, &mirror}, true);
+  stream.apply(display);
+  EXPECT_EQ(display.output_name, "DP-1");
+  EXPECT_EQ(display.offset_x, -2048);
+  EXPECT_EQ(display.offset_y, 30);
+  EXPECT_EQ(display.width, 2560);
+  EXPECT_EQ(display.height, 1440);
+  EXPECT_EQ(display.logical_width, 2048);
+  EXPECT_EQ(display.logical_height, 1152);
+
+  // On reconnect, a stale match must not survive a change to the monitor layout.
+  stream.match_monitor(mismatches, true);
+  stream.apply(display);
+  EXPECT_TRUE(display.output_name.empty());
+  EXPECT_EQ(display.width, 2048);
+  EXPECT_EQ(display.height, 1152);
+  EXPECT_EQ(display.logical_width, 0);
+  EXPECT_EQ(display.logical_height, 0);
+}
+
+TEST(LinuxDisplayGeometryTest, PortalWithoutPositionCanNameTheOutputButCannotAssumeItsMode) {
+  const portal_monitor_t monitor {"DP-1", {.width = 2560, .height = 1440, .logical_width = 2048, .logical_height = 1152}};
+  platf::portal_geometry_t stream {.width = 2048, .height = 1152};
+  stream.match_monitor(std::vector {&monitor}, false);
+  geometry_display_t display;
+  stream.apply(display);
+  EXPECT_EQ(display.output_name, "DP-1");
+  EXPECT_EQ(display.width, 2048);
+  EXPECT_EQ(display.height, 1152);
+  EXPECT_EQ(display.logical_width, 0);
+  EXPECT_EQ(display.logical_height, 0);
+}
+
+TEST(LinuxDisplayGeometryTest, PortalPrefersModePixelsForFractionalScaling) {
+  const platf::touch_port_t monitor {.width = 2560, .height = 1440, .logical_width = 2048, .logical_height = 1152};
+  const auto [width, height] = platf::portal_capture_size(monitor);
+  EXPECT_EQ(width, 2560);
+  EXPECT_EQ(height, 1440);
+  EXPECT_FLOAT_EQ(video::touch_port_scale(width, height, monitor.logical_width, monitor.logical_height, 0), 1.25F);
+}
+
+TEST(LinuxDisplayGeometryTest, PortalRequestsPixelsInDesktopOrientation) {
+  platf::touch_port_t monitor {.width = 1920, .height = 1080, .logical_width = 720, .logical_height = 1280};
+  for (const int transform : {1, 3, 5, 7}) {
+    monitor.transform = transform;
+    EXPECT_EQ(platf::portal_capture_size(monitor), (std::pair {1080, 1920}));
+  }
+  monitor.transform = 2;
+  monitor.logical_width = 1280;
+  monitor.logical_height = 720;
+  EXPECT_EQ(platf::portal_capture_size(monitor), (std::pair {1920, 1080}));
+}
+
+TEST(LinuxDisplayGeometryTest, PortalKeepsTheReportedSizeWithoutACompleteMode) {
+  platf::touch_port_t monitor {.width = 0, .height = 1440, .logical_width = 2048, .logical_height = 1152};
+  EXPECT_EQ(platf::portal_capture_size(monitor), (std::pair {2048, 1152}));
+  monitor.width = 2560;
+  monitor.height = 0;
+  EXPECT_EQ(platf::portal_capture_size(monitor), (std::pair {2048, 1152}));
 }
 
 TEST(LinuxDisplayGeometryTest, EmptyAndInvalidMonitorsDoNotCreateAnInputDesktop) {
