@@ -2098,6 +2098,27 @@ namespace confighttp {
   }
 
   /**
+   * @brief List detected display selectors and their labels for the output_name setting.
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * @api_examples{/api/displays|:| GET|:| null}
+   */
+  void getDisplays(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+    try {
+      send_response(response, {{"status", true}, {"displays", display_device::output_options()}});
+    } catch (const nlohmann::json::type_error &e) {
+      BOOST_LOG(warning) << "Could not encode display names: "sv << e.what();
+      send_response(response, {{"status", false}});
+    }
+  }
+
+  /**
    * @brief Reset the display device persistence.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
@@ -2657,6 +2678,7 @@ namespace confighttp {
     server.resource[web_ui_route("^/api/covers/([0-9]+)$")]["GET"] = getCover;
     server.resource[web_ui_route("^/api/covers/upload$")]["POST"] = uploadCover;
     server.resource[web_ui_route("^/api/csrf-token$")]["GET"] = getCSRFToken;
+    server.resource[web_ui_route("^/api/displays$")]["GET"] = getDisplays;
     server.resource[web_ui_route("^/api/password$")]["POST"] = savePassword;
     server.resource[web_ui_route("^/api/pin$")]["DELETE"] = cancelPairing;
     server.resource[web_ui_route("^/api/pin$")]["GET"] = getPendingPairings;

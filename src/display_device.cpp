@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <format>
 #include <mutex>
 #include <optional>
 #include <regex>
@@ -116,6 +117,7 @@ namespace display_device {
     struct {
       std::mutex mutex {};
       std::chrono::milliseconds config_revert_delay {0};
+      std::vector<std::string> capture_outputs;  ///< Last output names from a backend without a settings manager.
       std::unique_ptr<RetryScheduler<SettingsManagerInterface>> sm_instance {nullptr};
       std::shared_ptr<watched_settings_persistence_t> persistence_watch {};  ///< Observes whether revert left settings stored.
 #ifdef SUNSHINE_TESTS
@@ -1018,6 +1020,47 @@ namespace display_device {
     });
   }
 
+  void set_capture_outputs(const std::vector<std::string> &names) {
+    std::lock_guard lock {DD_DATA.mutex};
+    DD_DATA.capture_outputs = names;
+  }
+
+  /**
+   * @brief Distinguish identical monitor models by including the active display name.
+   * @param device Enumerated display, which may be inactive or unnamed.
+   * @return A readable label, falling back to the device ID.
+   */
+  static std::string output_label(const EnumeratedDevice &device) {
+    if (device.m_friendly_name.empty()) {
+      return device.m_display_name.empty() ? device.m_device_id : device.m_display_name;
+    }
+    if (device.m_display_name.empty() || device.m_display_name == device.m_friendly_name) {
+      return device.m_friendly_name;
+    }
+    return std::format("{} ({})", device.m_friendly_name, device.m_display_name);
+  }
+
+  std::map<std::string, std::string, std::less<>> output_options() {
+    std::map<std::string, std::string, std::less<>> options;
+    const auto devices {enumerate_devices()};
+    if (devices.empty()) {
+      std::lock_guard lock {DD_DATA.mutex};
+      for (const auto &name : DD_DATA.capture_outputs) {
+        if (!name.empty()) {
+          options.emplace(name, name);
+        }
+      }
+      return options;
+    }
+
+    for (const auto &device : devices) {
+      if (!device.m_device_id.empty()) {
+        options.emplace(device.m_device_id, output_label(device));
+      }
+    }
+    return options;
+  }
+
   EnumeratedDeviceList enumerate_devices() {
     std::lock_guard lock {DD_DATA.mutex};
     if (!DD_DATA.sm_instance) {
@@ -1141,6 +1184,7 @@ namespace display_device {
     DD_DATA.sm_instance.reset();
     DD_DATA.persistence_watch.reset();
     DD_DATA.test_retry_interval.reset();
+    DD_DATA.capture_outputs.clear();
   }
 #endif
 }  // namespace display_device
