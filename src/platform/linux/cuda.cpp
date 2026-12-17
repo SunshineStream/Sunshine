@@ -26,6 +26,7 @@
 
 extern "C" {
 #include <libavcodec/avcodec.h>
+#include <libavutil/common.h>
 #include <libavutil/hwcontext_cuda.h>
 #include <libavutil/imgutils.h>
 }
@@ -1119,8 +1120,11 @@ namespace cuda {
         cpy.dstMemoryType = CU_MEMORYTYPE_DEVICE;
         cpy.dstDevice = (CUdeviceptr) copy.frame.data[plane];
         cpy.dstPitch = copy.frame.linesize[plane];
-        cpy.WidthInBytes = (copy.frame.width * copy.fmt_desc.comp[plane].step) >> (plane ? copy.fmt_desc.log2_chroma_w : 0);
-        cpy.Height = copy.frame.height >> (plane ? copy.fmt_desc.log2_chroma_h : 0);
+        // An odd-sized frame has ceil(size / 2) chroma pixels, as FFmpeg and the plane textures count them.
+        const int shift_w = plane ? copy.fmt_desc.log2_chroma_w : 0;
+        const int shift_h = plane ? copy.fmt_desc.log2_chroma_h : 0;
+        cpy.WidthInBytes = static_cast<std::size_t>(AV_CEIL_RSHIFT(copy.frame.width, shift_w)) * copy.fmt_desc.comp[plane].step;
+        cpy.Height = AV_CEIL_RSHIFT(copy.frame.height, shift_h);
 
         check(copy.cu, copy.cu.cuMemcpy2DAsync(&cpy, copy.stream), "Couldn't copy texture to CUDA frame: "sv);
         return 0;
