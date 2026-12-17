@@ -6,9 +6,42 @@
 
 // standard includes
 #include <chrono>
+#include <cstdint>
 #include <optional>
 
+#ifdef SUNSHINE_BUILD_DRM
+  // platform includes
+  #include <xf86drmMode.h>
+#endif
+
 namespace platf::kms {
+#ifdef SUNSHINE_BUILD_DRM
+  /**
+   * @brief Check whether a plane represents a display for KMS capture.
+   *
+   * Compositors can add and remove overlay planes for individual windows. Counting them as
+   * displays changes monitor indices and can select a window instead of the desktop.
+   *
+   * @param plane Plane reported by DRM.
+   * @param card Card to query for the immutable plane type.
+   * @return True for an active primary plane with a framebuffer.
+   */
+  inline bool is_display_plane(const drmModePlane &plane, auto &card) {
+    return plane.fb_id != 0 && plane.crtc_id != 0 && card.get_plane_type(plane.plane_id) == DRM_PLANE_TYPE_PRIMARY;
+  }
+
+  /**
+   * @brief Check that a plane still has a framebuffer on the selected display.
+   *
+   * @param plane Current state of the selected plane, or null if the lookup failed.
+   * @param crtc_id CRTC selected during enumeration.
+   * @return True when the framebuffer belongs to the selected CRTC.
+   */
+  inline bool has_framebuffer(const drmModePlane *plane, std::uint32_t crtc_id) {
+    return plane && plane->fb_id != 0 && plane->crtc_id == crtc_id;
+  }
+#endif
+
   /**
    * @brief Decides when a captured plane that has lost its framebuffer should be picked again.
    *

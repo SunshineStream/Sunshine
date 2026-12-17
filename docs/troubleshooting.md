@@ -271,17 +271,23 @@ KMS screencasting requires elevated privileges which are not allowed for Flatpak
 This means that you must install Sunshine using the native package format of your distribution, if available.
 KMS capture will soon be phased out in favour of XDG Portal Capture (which works with all package types).
 
-### KMS Streaming; some windows flicker/disappear on KDE Plasma 6.5+
-KWin's overlay support interferes with KMS capture. As of KWin 6.5 this is not yet set by default, but
-for future versions that enables this by default, you may be able to disable again via a special
-[environment variable](https://invent.kde.org/plasma/kwin/-/wikis/Environment-Variables#kwin_use_overlays):
+### Windows flicker or disappear with KMS capture on KDE Plasma
+KMS capture reads the primary plane of the selected display. KWin can put individual windows on
+separate hardware overlay planes. Those windows may be missing from the stream even when the
+desktop and cursor look correct.
+
+On KDE Plasma Wayland, try `capture = kwin` or `capture = portal` so the compositor supplies the image.
+If you need KMS, set the
+[KWin environment variable](https://invent.kde.org/plasma/kwin/-/wikis/Environment-Variables#kwin_use_overlays)
+below in your Plasma session before KWin starts, then log out and back in.
 
 ```bash
 export KWIN_USE_OVERLAYS=0
 ```
 
 > [!NOTE]
-> Disabling overlays will reduce KWin's rendering efficiency. Consider using XDG Portal Capture instead.
+> Disabling overlays can reduce rendering efficiency. Remove the setting and start a new Plasma session
+> to restore KWin's default behavior.
 
 ### KMS streaming fails on Nvidia GPUs
 If KMS screen capture results in a black screen being streamed, you may need to

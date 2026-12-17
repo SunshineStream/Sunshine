@@ -780,24 +780,13 @@ namespace platf {
       }
 
       /**
-       * @brief Check whether cursor.
+       * @brief Read the immutable DRM plane type.
        *
        * @param plane_id Plane ID.
-       * @return True when the DRM plane is a cursor plane.
+       * @return Primary, overlay or cursor type, or no value if the property is unavailable.
        */
-      bool is_cursor(std::uint32_t plane_id) {
-        auto props = plane_props(plane_id);
-        for (auto &[prop, val] : props) {
-          if (prop->name == "type"sv) {
-            if (val == DRM_PLANE_TYPE_CURSOR) {
-              return true;
-            } else {
-              return false;
-            }
-          }
-        }
-
-        return false;
+      std::optional<std::uint64_t> get_plane_type(std::uint32_t plane_id) {
+        return prop_value_by_name(plane_props(plane_id), "type"sv);
       }
 
       /**
@@ -809,7 +798,7 @@ namespace platf {
        */
       std::optional<std::uint64_t> prop_value_by_name(const std::vector<std::pair<prop_t, std::uint64_t>> &props, std::string_view name) {
         for (auto &[prop, val] : props) {
-          if (prop->name == name) {
+          if (prop && prop->name == name) {
             return val;
           }
         }
@@ -1121,7 +1110,7 @@ namespace platf {
         }
 
         plane_t plane {drmModeGetPlane(card.fd.el, output.plane_id)};
-        if (!plane || !plane->fb_id || plane->crtc_id != output.crtc_id) {
+        if (!kms::has_framebuffer(plane.get(), output.crtc_id)) {
           BOOST_LOG(warning) << "KMS output changed during capture initialization: "sv << output.name;
           return -1;
         }
@@ -1204,7 +1193,7 @@ namespace platf {
         cursor_plane_id = -1;
         auto end = std::end(card);
         for (auto cursor_plane = std::begin(card); cursor_plane != end; ++cursor_plane) {
-          if (!card.is_cursor(cursor_plane->plane_id)) {
+          if (card.get_plane_type(cursor_plane->plane_id) != DRM_PLANE_TYPE_CURSOR) {
             continue;
           }
 
@@ -1317,7 +1306,7 @@ namespace platf {
        */
       kms::plane_state_t plane_state() const {
         kms::plane_state_t state {};
-        if (plane_t plane {drmModeGetPlane(card.fd.el, plane_id)}) {
+        if (plane_t plane {drmModeGetPlane(card.fd.el, plane_id)}; kms::has_framebuffer(plane.get(), crtc_id)) {
           state.fb_id = plane->fb_id;
         }
         if (cursor_plane_id >= 0) {
@@ -1738,12 +1727,15 @@ namespace platf {
         }
         vblank_capture.last_frame_timestamp = frame_timestamp;
 
-        // A plane that stays without a framebuffer will not get the picture back by itself:
-        // the compositor has moved it to another plane, or restarted. Pick a plane again.
-        if (const auto now = std::chrono::steady_clock::now(); empty_plane_timer.update(plane->fb_id != 0, now)) {
-          BOOST_LOG(info) << "Reinitializing capture: plane ["sv << plane_id << "] has had no framebuffer for "sv
+        // Never import a framebuffer from a different display, even during a brief modeset.
+        const bool available = kms::has_framebuffer(plane.get(), crtc_id);
+        if (const auto now = std::chrono::steady_clock::now(); empty_plane_timer.update(available, now)) {
+          BOOST_LOG(info) << "Reinitializing capture: plane ["sv << plane_id << "] has had no framebuffer on CRTC ["sv << crtc_id << "] for "sv
                           << std::chrono::duration_cast<std::chrono::milliseconds>(empty_plane_timer.empty_for(now)).count() << "ms"sv;
           return capture_e::reinit;
+        }
+        if (!available) {
+          return capture_e::timeout;
         }
 
         auto fb = card.fb(plane.get());
@@ -1826,7 +1818,7 @@ namespace platf {
       vblank_capture_t vblank_capture;  ///< Vblank pacing state.
 
       int plane_id;  ///< Plane ID.
-      int crtc_id;  ///< Crtc ID.
+      std::uint32_t crtc_id;  ///< CRTC selected for capture.
       int crtc_index;  ///< Crtc index.
 
       std::optional<uint32_t> connector_id;  ///< Connector ID.
@@ -2332,12 +2324,7 @@ namespace platf {
 
       auto end = std::end(card);
       for (auto plane = std::begin(card); plane != end; ++plane) {
-        // Skip unused planes
-        if (!plane->fb_id) {
-          continue;
-        }
-
-        if (card.is_cursor(plane->plane_id)) {
+        if (!kms::is_display_plane(*plane, card)) {
           continue;
         }
 
