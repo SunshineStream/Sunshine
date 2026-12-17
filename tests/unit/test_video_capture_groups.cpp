@@ -9,6 +9,8 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <string>
+#include <string_view>
 #include <vector>
 
 // local includes
@@ -22,6 +24,24 @@ namespace {
   struct capture_context_t {
     int backend = 0;  ///< Identity assigned by the capture backend.
     std::vector<int> pending_frames;  ///< Frames waiting only for this group's clients.
+  };
+
+  /**
+   * @brief Display that can open a capture session but supports only one hardware codec.
+   */
+  struct capture_adapter_t {
+    std::string_view codec;  ///< Codec accepted by this adapter.
+
+    /**
+     * @brief Check the codec requested by an active stream.
+     *
+     * @param name Encoder-specific codec name.
+     * @param config Client stream settings, limited to SDR on this adapter.
+     * @return Whether the adapter can encode this stream.
+     */
+    bool is_codec_supported(std::string_view name, const video::config_t &config) const {
+      return name == codec && !config.dynamicRange;
+    }
   };
 
   /**
@@ -146,6 +166,69 @@ TEST(VideoCaptureMonitorTest, EachWorkerAppliesARequestOnlyOnce) {
   EXPECT_GT(hardware_generation, software_generation);
   state.stop_worker();
   state.stop_worker();
+}
+
+/**
+ * @brief A temporary AMD-only topology must not redirect an NVENC stream away from its returning output.
+ */
+TEST(VideoCaptureMonitorTest, KeepsLastWorkingDisplayUntilItsEncoderIsSupported) {
+  video::encoder_t encoder {};
+  encoder.hevc.name = "hevc_nvenc";
+  const video::config_t config {.videoFormat = video::format_hevc};
+  std::vector<std::string> names {"DISPLAY5", "DISPLAY1"};
+  int index = 1;
+  const auto fallback = [](auto &outputs, int &selected, const auto &) {
+    outputs = {"DISPLAY5"};
+    selected = 0;
+    return std::make_shared<capture_adapter_t>("hevc_amf");
+  };
+
+  EXPECT_FALSE(video::reopen_capture_display(names, index, encoder, config, fallback));
+  ASSERT_EQ(names, (std::vector<std::string> {"DISPLAY5", "DISPLAY1"}));
+  EXPECT_EQ(index, 1);
+
+  const auto recovered = video::reopen_capture_display(names, index, encoder, config, [](auto &outputs, int &selected, const auto &) {
+    EXPECT_EQ(outputs.at(selected), "DISPLAY1");
+    outputs = {"DISPLAY1", "DISPLAY5"};
+    selected = 0;
+    return std::make_shared<capture_adapter_t>("hevc_nvenc");
+  });
+  ASSERT_TRUE(recovered);
+  EXPECT_EQ(index, 0);
+  EXPECT_EQ(names.at(index), "DISPLAY1");
+}
+
+/**
+ * @brief A compatible replacement can take over immediately, subject to the actual stream settings.
+ */
+TEST(VideoCaptureMonitorTest, ChecksStreamRequirementsBeforeAcceptingAReplacement) {
+  video::encoder_t encoder {};
+  encoder.h264.name = "h264_qsv";
+  std::vector<std::string> names {"first"};
+  int index = 0;
+  const auto open = [](auto &outputs, int &, const auto &) {
+    outputs = {"second"};
+    return std::make_shared<capture_adapter_t>("h264_qsv");
+  };
+  EXPECT_FALSE(video::reopen_capture_display(names, index, encoder, {.dynamicRange = 1}, open));
+  EXPECT_EQ(names.front(), "first");
+  EXPECT_TRUE(video::reopen_capture_display(names, index, encoder, {}, open));
+  EXPECT_EQ(names.front(), "second");
+}
+
+/**
+ * @brief A failed platform open does not commit a provisional monitor selection.
+ */
+TEST(VideoCaptureMonitorTest, PreservesSelectionWhenDisplayOpenFails) {
+  std::vector<std::string> names {"original"};
+  int index = 0;
+  EXPECT_FALSE(video::reopen_capture_display(names, index, {}, {}, [](auto &outputs, int &selected, const auto &) {
+    outputs.clear();
+    selected = -1;
+    return std::shared_ptr<capture_adapter_t> {};
+  }));
+  EXPECT_EQ(index, 0);
+  EXPECT_EQ(names, std::vector<std::string> {"original"});
 }
 
 /**

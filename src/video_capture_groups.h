@@ -12,13 +12,41 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <utility>
+#include <vector>
 
 // local includes
 #include "thread_safe.h"
+#include "video.h"
 
 namespace video {
-  struct encoder_t;
+  /**
+   * @brief Keep the last working monitor selection until a replacement supports the capture group's encoder.
+   * @details A temporary DXGI topology can expose only an adapter incompatible with the running encoder.
+   *          Remembering that fallback would prevent the original output from being reselected by name.
+   *
+   * @tparam Reopen Callable that refreshes the monitor list and opens the selected display.
+   * @param names Last usable display names, updated only on success.
+   * @param index Selected index in the last usable list.
+   * @param encoder Encoder shared by the capture group.
+   * @param config Stream configuration used to open the replacement.
+   * @param reopen Refresh and open a candidate using a provisional selection.
+   * @return Compatible display, or an empty handle if capture must retry.
+   */
+  template<class Reopen>
+  auto reopen_capture_display(std::vector<std::string> &names, int &index, const encoder_t &encoder, const config_t &config, const Reopen &reopen) {
+    auto candidates = names;
+    auto selected = index;
+    auto display = reopen(candidates, selected, config);
+    if (!display || !display->is_codec_supported(encoder.codec_from_config(config).name, config)) {
+      return decltype(display) {};
+    }
+
+    names = std::move(candidates);
+    index = selected;
+    return display;
+  }
 
   /**
    * @brief Broadcast the latest monitor request to every active capture group.
