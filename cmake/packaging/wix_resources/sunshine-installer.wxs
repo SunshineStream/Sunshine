@@ -60,6 +60,11 @@
     <CustomAction Id="CA_SunshineUninstall" Directory="INSTALL_ROOT" ExeCommand="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;[INSTALL_ROOT]scripts\sunshine-setup.ps1&quot; -Action uninstall" Execute="deferred" Return="ignore" Impersonate="no" />
     <CustomAction Id="CA_SunshineUninstallSilent" Directory="INSTALL_ROOT" ExeCommand="powershell.exe -WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File &quot;[INSTALL_ROOT]scripts\sunshine-setup.ps1&quot; -Action uninstall -Silent" Execute="deferred" Return="ignore" Impersonate="no" />
 
+    <!-- Burn supplies its own REINSTALLMODE. Restore the package policy before file costing
+         so replacing a release with an older build still installs sunshine.exe. -->
+    <SetProperty Id="REINSTALLMODE" Value="amus" Before="CostInitialize"
+                 Sequence="both" Condition="WIX_UPGRADE_DETECTED AND NOT Installed" />
+
     <InstallExecuteSequence>
         <!-- Run installation script after files are installed -->
         <!-- UILevel > 3 means Full UI (interactive), UILevel <= 3 means Silent/Basic UI -->
