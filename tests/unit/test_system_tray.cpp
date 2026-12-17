@@ -382,11 +382,40 @@ TEST_F(SystemTrayTest, DeliversPendingReleaseAfterInitialization) {
   system_tray::show_update_result(first);
   EXPECT_EQ(system_tray::tray_data_for_testing().notification_text, nullptr);
 
-  if (const int result = initialize_tray(); result != 0) {
+  const auto check_notice = [this]() {
+    const int result = initialize_tray();
+    if (result == 0) {
+      verify_state(0, PROJECT_NAME, "Sunshine Updates", "Sunshine v2026.101.10 is available. Click to view release notes.", 0, true);
+    }
+    return result;
+  };
+  #ifdef _WIN32
+  // Qt retains the application on its original thread. Give the later screenshot test a fresh process state.
+  bool unavailable = false;
+  ASSERT_EXIT(
+    {
+      const int result = check_notice();
+      EXPECT_EQ(system_tray::end_tray(), 0);
+      if (HasFailure()) {
+        std::_Exit(1);
+      }
+      std::_Exit(result == 0 ? 0 : 77);
+    },
+    [&unavailable](int code) {
+      unavailable = code == 77;
+      return code == 0 || unavailable;
+    },
+    ""
+  );
+  if (unavailable) {
+    GTEST_SKIP() << "System tray is unavailable in this environment";
+  }
+  #else
+  if (const int result = check_notice(); result != 0) {
     GTEST_SKIP() << "System tray is unavailable in this environment (code " << result << ")";
   }
+  #endif
 
-  verify_state(0, PROJECT_NAME, "Sunshine Updates", "Sunshine v2026.101.10 is available. Click to view release notes.", 0, true);
   const auto repeat = monitor.evaluate("2026.101.9", release);
   EXPECT_EQ(repeat.status, updates::status_e::reported);
   EXPECT_TRUE(repeat.action_command("upgrade").empty());

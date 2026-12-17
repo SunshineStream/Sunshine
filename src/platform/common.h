@@ -1069,6 +1069,18 @@ namespace platf {
 #endif
 
   /**
+   * @brief Copy the child environment outside any temporary Windows launch path changes.
+   * @return A private snapshot that the caller may customize.
+   */
+#ifdef _WIN32
+  boost::process::v1::environment command_environment();
+#else
+  inline boost::process::v1::environment command_environment() {
+    return boost::this_process::environment();
+  }
+#endif
+
+  /**
    * @brief Optional process settings for application and helper commands.
    */
   struct launch_options_t {
