@@ -12,6 +12,9 @@
 #include <thread>
 
 // local includes
+#ifdef _WIN32
+  #include <src/compat/boost_process.h>
+#endif
 #include <src/config.h>
 #include <src/updates.h>
 #include <src/utility.h>
@@ -22,6 +25,9 @@
 
   // lib includes
   #include <boost/make_shared.hpp>
+
+  // platform includes
+  #include <Windows.h>
 #else
   // local includes
   #include <src/process.h>
@@ -263,6 +269,30 @@ TEST(UpdateCheck, RedactsWindowsProbeArguments) {
   EXPECT_EQ(updates::custom_version("cmd.exe /d /c echo private-probe-marker", false, {}), "private-probe-marker");
   EXPECT_TRUE(output->str().contains("[redacted] running with PID"));
   EXPECT_FALSE(output->str().contains("private-probe-marker"));
+}
+
+/**
+ * @brief Concurrent probes and application launches must restore Sunshine's process search path.
+ */
+TEST(UpdateCheck, PreservesPathAcrossConcurrentLaunches) {
+  const auto search_path = []() {
+    std::wstring path(GetEnvironmentVariableW(L"PATH", nullptr, 0), L'\0');
+    path.resize(GetEnvironmentVariableW(L"PATH", path.data(), static_cast<DWORD>(path.size())));
+    return path;
+  };
+  const auto original = search_path();
+  ASSERT_FALSE(original.empty());
+  const boost::process::v1::environment env = boost::this_process::environment();
+  auto probe = std::async(std::launch::async, []() {
+    return updates::custom_version("cmd.exe /d /c echo 1.2.3", false, {});
+  });
+  std::error_code ec;
+  auto app = platf::run_command("cmd.exe /d /c exit 0", ".", env, nullptr, ec, {.inherit_job = true});
+  ASSERT_FALSE(ec) << ec.message();
+  app.wait();
+  EXPECT_EQ(app.exit_code(), 0);
+  EXPECT_EQ(probe.get(), "1.2.3");
+  EXPECT_TRUE(search_path() == original);
 }
 
 /**

@@ -99,7 +99,7 @@ namespace updates {
      * @param tag New Sunshine release tag.
      */
     void run_command(const std::string &command, const std::string &tag) {
-      boost::process::v1::environment env = boost::this_process::environment();
+      auto env = platf::command_environment();
       env["SUNSHINE_UPDATE_VERSION"] = tag;
       env["SUNSHINE_UPDATE_URL"] = std::format("https://github.com/SunshineStream/Sunshine/releases/tag/{}", tag);
       std::error_code ec;
@@ -186,7 +186,7 @@ namespace updates {
     if (command.empty() || stop.stop_requested()) {
       return {};
     }
-    boost::process::v1::environment env = boost::this_process::environment();
+    auto env = platf::command_environment();
     env["SUNSHINE_UPDATE_CHANNEL"] = preview ? "beta" : "stable";
     env["SUNSHINE_CURRENT_VERSION"] = PROJECT_VERSION;
     std::error_code ec;
