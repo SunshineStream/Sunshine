@@ -31,6 +31,7 @@
 #include <src/config.h>
 #include <src/confighttp.h>
 #include <src/crypto.h>
+#include <src/display_device.h>
 #include <src/httpcommon.h>
 #include <src/network.h>
 #include <src/nvhttp.h>
@@ -1466,11 +1467,23 @@ TEST_F(WebUiProductionRoutesTest, DisplayOptionsRespectAuthenticationAndBasePath
   EXPECT_EQ(get("/api/displays", false)->status_code, "401 Unauthorized");
   EXPECT_EQ(get("/proxy/config/api/displays", false)->status_code, "401 Unauthorized");
 
+  const auto clear_outputs = util::fail_guard([]() {
+    display_device::set_capture_outputs({});
+  });
+  display_device::set_capture_outputs({"DP-1"});
   const auto response = get("/proxy/config/api/displays");
   ASSERT_EQ(response->status_code, "200 OK");
   const auto body = nlohmann::json::parse(response->content.string());
   EXPECT_EQ(body.at("status"), true);
-  EXPECT_TRUE(body.at("displays").is_object());
+  EXPECT_EQ(body.at("displays").at("DP-1"), "DP-1");
+
+  // A backend can supply a name that is not valid UTF-8.
+  display_device::set_capture_outputs({"\xff"});
+  const auto invalid = get("/api/displays");
+  ASSERT_EQ(invalid->status_code, "200 OK");
+  const auto fallback = nlohmann::json::parse(invalid->content.string());
+  EXPECT_EQ(fallback.at("status"), false);
+  EXPECT_FALSE(fallback.contains("displays"));
 }
 
 // Test: base paths equal to page routes dispatch requests under them relative to the base path

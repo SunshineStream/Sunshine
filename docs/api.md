@@ -86,7 +86,7 @@ curl -u user:pass -H "X-CSRF-Token: your_token_here" \
 @copydoc confighttp::getDisplays()
 
 Returns a `displays` object mapping each suggested `output_name` value to a label.
-An empty object means no outputs were detected. If enumeration fails, `status` is false.
+An empty object means no outputs were detected. If a name cannot be encoded as JSON, `status` is false.
 
 ## POST /api/password
 @copydoc confighttp::savePassword()

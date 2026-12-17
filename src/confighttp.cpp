@@ -2112,8 +2112,8 @@ namespace confighttp {
     print_req(request);
     try {
       send_response(response, {{"status", true}, {"displays", display_device::output_options()}});
-    } catch (const std::exception &e) {
-      BOOST_LOG(warning) << "Could not list displays: "sv << e.what();
+    } catch (const nlohmann::json::type_error &e) {
+      BOOST_LOG(warning) << "Could not encode display names: "sv << e.what();
       send_response(response, {{"status", false}});
     }
   }
