@@ -10,6 +10,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <bit>
 #include <cstring>
 #include <string>
 #include <thread>
@@ -69,7 +70,7 @@ namespace {
    */
   void put_f32(std::vector<std::uint8_t> &out, float value) {
     std::uint32_t bits = 0;
-    std::memcpy(&bits, &value, sizeof(bits));
+    bits = std::bit_cast<std::uint32_t>(value);
     put_u32(out, bits);
   }
 
@@ -416,7 +417,7 @@ TEST(XRTelemetryReceiverTests, ClockPingGetsPongWithEchoedTimestamp) {
   udp::endpoint from;
   std::size_t received = 0;
   bool got_reply = false;
-  sock.async_receive_from(boost::asio::buffer(reply), from, [&](const boost::system::error_code &ec, std::size_t length) {
+  sock.async_receive_from(boost::asio::buffer(reply), from, [&reply, &from, &received, &got_reply](const boost::system::error_code &ec, std::size_t length) {
     if (!ec) {
       received = length;
       got_reply = true;

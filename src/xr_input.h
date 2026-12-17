@@ -79,6 +79,30 @@ namespace xr_input {
   /**
    * @brief Latest 6DoF controller pose/state sample.
    */
+  struct pose_position_t {
+    float px = 0.0F;  ///< Position x in metres.
+    float py = 0.0F;  ///< Position y in metres.
+    float pz = 0.0F;  ///< Position z in metres.
+  };
+  struct pose_orientation_t {
+    float qx = 0.0F;  ///< Orientation quaternion x.
+    float qy = 0.0F;  ///< Orientation quaternion y.
+    float qz = 0.0F;  ///< Orientation quaternion z.
+    float qw = 0.0F;  ///< Orientation quaternion w.
+  };
+  struct pose_velocity_t {
+    float avx = 0.0F;  ///< Angular velocity x in radians per second.
+    float avy = 0.0F;  ///< Angular velocity y in radians per second.
+    float avz = 0.0F;  ///< Angular velocity z in radians per second.
+    float lvx = 0.0F;  ///< Linear velocity x in metres per second.
+    float lvy = 0.0F;  ///< Linear velocity y in metres per second.
+    float lvz = 0.0F;  ///< Linear velocity z in metres per second.
+  };
+  struct pose_touchpad_t {
+    float x = 0.0F;  ///< Touchpad x position.
+    float y = 0.0F;  ///< Touchpad y position.
+    bool pressed = false;  ///< Touchpad click state.
+  };
   struct controller_pose_t {
     std::uint64_t time_ns = 0;  ///< Device monotonic timestamp.
     std::uint8_t flags = 0;  ///< Wire flags.
@@ -86,25 +110,13 @@ namespace xr_input {
     std::int32_t device_id = 0;  ///< Android input device id.
     std::uint8_t controller_id = 0;  ///< Sender-selected controller index.
     std::uint8_t validity = 0;  ///< Bitmask of fields present (see xr_input pose flags).
-    float px = 0.0F;  ///< Position x in metres.
-    float py = 0.0F;  ///< Position y in metres.
-    float pz = 0.0F;  ///< Position z in metres.
-    float qx = 0.0F;  ///< Orientation quaternion x.
-    float qy = 0.0F;  ///< Orientation quaternion y.
-    float qz = 0.0F;  ///< Orientation quaternion z.
-    float qw = 0.0F;  ///< Orientation quaternion w.
-    float avx = 0.0F;  ///< Angular velocity x in radians per second.
-    float avy = 0.0F;  ///< Angular velocity y in radians per second.
-    float avz = 0.0F;  ///< Angular velocity z in radians per second.
-    float lvx = 0.0F;  ///< Linear velocity x in metres per second.
-    float lvy = 0.0F;  ///< Linear velocity y in metres per second.
-    float lvz = 0.0F;  ///< Linear velocity z in metres per second.
+    pose_position_t position {};  ///< Position in metres.
+    pose_orientation_t orientation {};  ///< Orientation quaternion.
+    pose_velocity_t velocity {};  ///< Angular + linear velocity.
     float grip = 0.0F;  ///< Grip value.
     float trigger = 0.0F;  ///< Trigger value.
     std::uint32_t buttons = 0;  ///< Button bitmask.
-    float touchpad_x = 0.0F;  ///< Touchpad x position.
-    float touchpad_y = 0.0F;  ///< Touchpad y position.
-    bool touchpad_pressed = false;  ///< Touchpad click state.
+    pose_touchpad_t touchpad {};  ///< Touchpad state.
   };
 
   /**

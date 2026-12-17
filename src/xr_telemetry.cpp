@@ -9,6 +9,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <bit>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -27,6 +28,7 @@
 // local includes
 #include "logging.h"
 #include "xr_input.h"
+#include "xr_wire.h"
 #include "xr_telemetry.h"
 
 using namespace std::literals;
@@ -79,56 +81,6 @@ namespace xr_telemetry {
      */
     std::uint16_t read_u16_be(const std::uint8_t *p) {
       return static_cast<std::uint16_t>((static_cast<std::uint16_t>(p[0]) << 8) | p[1]);
-    }
-
-    /**
-     * @brief Read a big-endian 32-bit unsigned integer.
-     *
-     * @param p Pointer to four bytes.
-     * @return Host-order value.
-     */
-    std::uint32_t read_u32_be(const std::uint8_t *p) {
-      return (static_cast<std::uint32_t>(p[0]) << 24) |
-             (static_cast<std::uint32_t>(p[1]) << 16) |
-             (static_cast<std::uint32_t>(p[2]) << 8) |
-             static_cast<std::uint32_t>(p[3]);
-    }
-
-    /**
-     * @brief Read a big-endian 64-bit unsigned integer.
-     *
-     * @param p Pointer to eight bytes.
-     * @return Host-order value.
-     */
-    std::uint64_t read_u64_be(const std::uint8_t *p) {
-      std::uint64_t value = 0;
-      for (int i = 0; i < 8; ++i) {
-        value = (value << 8) | p[i];
-      }
-      return value;
-    }
-
-    /**
-     * @brief Read a big-endian 64-bit signed integer.
-     *
-     * @param p Pointer to eight bytes.
-     * @return Host-order value.
-     */
-    std::int64_t read_i64_be(const std::uint8_t *p) {
-      return static_cast<std::int64_t>(read_u64_be(p));
-    }
-
-    /**
-     * @brief Read a big-endian IEEE-754 single-precision float.
-     *
-     * @param p Pointer to four bytes.
-     * @return Decoded float.
-     */
-    float read_f32_be(const std::uint8_t *p) {
-      const std::uint32_t bits = read_u32_be(p);
-      float value = 0.0F;
-      std::memcpy(&value, &bits, sizeof(value));
-      return value;
     }
 
     /**
@@ -467,10 +419,10 @@ namespace xr_telemetry {
               return false;
             }
             const vector_sample_t sample {
-              .time_ns = read_u64_be(p),
-              .x = read_f32_be(p + 8),
-              .y = read_f32_be(p + 12),
-              .z = read_f32_be(p + 16),
+              .time_ns = xr_wire::read_u64_be(p),
+              .x = xr_wire::read_f32_be(p + 8),
+              .y = xr_wire::read_f32_be(p + 12),
+              .z = xr_wire::read_f32_be(p + 16),
             };
             if (type == k_gyro) {
               state.gyro = sample;
@@ -486,11 +438,11 @@ namespace xr_telemetry {
               return false;
             }
             state.rotation = rotation_sample_t {
-              .time_ns = read_u64_be(p),
-              .x = read_f32_be(p + 8),
-              .y = read_f32_be(p + 12),
-              .z = read_f32_be(p + 16),
-              .w = read_f32_be(p + 20),
+              .time_ns = xr_wire::read_u64_be(p),
+              .x = xr_wire::read_f32_be(p + 8),
+              .y = xr_wire::read_f32_be(p + 12),
+              .z = xr_wire::read_f32_be(p + 16),
+              .w = xr_wire::read_f32_be(p + 20),
             };
             return true;
           }
@@ -500,7 +452,7 @@ namespace xr_telemetry {
             if (size < 8) {
               return false;
             }
-            const std::uint64_t t1 = read_u64_be(p);
+            const std::uint64_t t1 = xr_wire::read_u64_be(p);
             const std::uint64_t t2 = now;
             const std::uint64_t t3 = now;
             std::array<std::uint8_t, 34> reply {};
@@ -524,10 +476,10 @@ namespace xr_telemetry {
               return false;
             }
             state.stats = client_stats_t {
-              .sent = read_u64_be(p),
-              .dropped = read_u64_be(p + 8),
-              .clock_offset_ns = read_i64_be(p + 16),
-              .rtt_ns = read_u64_be(p + 24),
+              .sent = xr_wire::read_u64_be(p),
+              .dropped = xr_wire::read_u64_be(p + 8),
+              .clock_offset_ns = xr_wire::read_i64_be(p + 16),
+              .rtt_ns = xr_wire::read_u64_be(p + 24),
             };
             return true;
           }
@@ -538,14 +490,14 @@ namespace xr_telemetry {
               return false;
             }
             state.head_pose = head_pose_sample_t {
-              .time_ns = read_u64_be(p),
-              .px = read_f32_be(p + 8),
-              .py = read_f32_be(p + 12),
-              .pz = read_f32_be(p + 16),
-              .qx = read_f32_be(p + 20),
-              .qy = read_f32_be(p + 24),
-              .qz = read_f32_be(p + 28),
-              .qw = read_f32_be(p + 32),
+              .time_ns = xr_wire::read_u64_be(p),
+              .px = xr_wire::read_f32_be(p + 8),
+              .py = xr_wire::read_f32_be(p + 12),
+              .pz = xr_wire::read_f32_be(p + 16),
+              .qx = xr_wire::read_f32_be(p + 20),
+              .qy = xr_wire::read_f32_be(p + 24),
+              .qz = xr_wire::read_f32_be(p + 28),
+              .qw = xr_wire::read_f32_be(p + 32),
             };
             return true;
           }
@@ -556,10 +508,10 @@ namespace xr_telemetry {
               return false;
             }
             state.display = display_sample_t {
-              .refresh_hz = read_f32_be(p),
-              .width = read_u32_be(p + 4),
-              .height = read_u32_be(p + 8),
-              .density_dpi = read_u32_be(p + 12),
+              .refresh_hz = xr_wire::read_f32_be(p),
+              .width = xr_wire::read_u32_be(p + 4),
+              .height = xr_wire::read_u32_be(p + 8),
+              .density_dpi = xr_wire::read_u32_be(p + 12),
             };
             return true;
           }
@@ -574,25 +526,24 @@ namespace xr_telemetry {
             if (hand_index > 1 || joint_count > 26) {
               return false;
             }
-            const std::size_t joints_bytes = static_cast<std::size_t>(joint_count) * 29;
-            if (size - 12 < joints_bytes) {
+            if (const std::size_t joints_bytes = static_cast<std::size_t>(joint_count) * 29; size - 12 < joints_bytes) {
               return false;
             }
             hand_state_t hand;
             hand.valid = true;
-            hand.time_ns = read_u64_be(p);
+            hand.time_ns = xr_wire::read_u64_be(p);
             hand.joints.reserve(joint_count);
             std::size_t offset = 12;
             for (std::uint8_t i = 0; i < joint_count; ++i, offset += 29) {
               hand.joints.push_back(hand_joint_t {
                 .joint = p[offset],
-                .px = read_f32_be(p + offset + 1),
-                .py = read_f32_be(p + offset + 5),
-                .pz = read_f32_be(p + offset + 9),
-                .qx = read_f32_be(p + offset + 13),
-                .qy = read_f32_be(p + offset + 17),
-                .qz = read_f32_be(p + offset + 21),
-                .qw = read_f32_be(p + offset + 25),
+                .px = xr_wire::read_f32_be(p + offset + 1),
+                .py = xr_wire::read_f32_be(p + offset + 5),
+                .pz = xr_wire::read_f32_be(p + offset + 9),
+                .qx = xr_wire::read_f32_be(p + offset + 13),
+                .qy = xr_wire::read_f32_be(p + offset + 17),
+                .qz = xr_wire::read_f32_be(p + offset + 21),
+                .qw = xr_wire::read_f32_be(p + offset + 25),
               });
             }
             state.hands[hand_index] = std::move(hand);
@@ -607,27 +558,23 @@ namespace xr_telemetry {
             if (size < 22) {
               return false;
             }
-            const std::uint32_t frame_id = read_u32_be(p);
+            const std::uint32_t frame_id = xr_wire::read_u32_be(p);
             const std::uint16_t chunk_index = read_u16_be(p + 4);
             const std::uint16_t chunk_count = read_u16_be(p + 6);
             const std::uint16_t width = read_u16_be(p + 8);
             const std::uint16_t height = read_u16_be(p + 10);
             const std::uint8_t view = p[12];
             const std::uint8_t flags = p[13];
-            const std::uint64_t time_ns = read_u64_be(p + 14);
+            const std::uint64_t time_ns = xr_wire::read_u64_be(p + 14);
             if (chunk_count == 0 || chunk_index >= chunk_count || chunk_count > 4096 ||
                 width == 0 || height == 0 || view >= state.depth_views.size()) {
               return false;
             }
 
             // Expire incomplete frames before deciding whether a new id fits.
-            for (auto it = state.pending_depth.begin(); it != state.pending_depth.end();) {
-              if (now - it->second.last_host_time_ns > k_pending_depth_ttl_ns) {
-                it = state.pending_depth.erase(it);
-              } else {
-                ++it;
-              }
-            }
+            std::erase_if(state.pending_depth, [now](const auto &entry) {
+              return now - entry.second.last_host_time_ns > k_pending_depth_ttl_ns;
+            });
 
             const auto key = std::make_pair(view, frame_id);
             auto pending_it = state.pending_depth.find(key);
@@ -639,7 +586,7 @@ namespace xr_telemetry {
               pending.chunk_count = chunk_count;
               pending.seen.assign(chunk_count, false);
               pending.last_host_time_ns = now;
-              pending_it = state.pending_depth.emplace(key, std::move(pending)).first;
+              pending_it = state.pending_depth.try_emplace(key, std::move(pending)).first;
               ++state.depth_views[view].frames_started;
             } else {
               if (pending_it->second.chunk_count != chunk_count) {
@@ -685,12 +632,12 @@ namespace xr_telemetry {
         return;
       }
       const std::uint8_t type = data[5];
-      if (read_u32_be(data.data()) != k_magic || data[4] != k_version ||
+      if (xr_wire::read_u32_be(data.data()) != k_magic || data[4] != k_version ||
           type < k_gyro || type > k_input) {
         note_malformed();
         return;
       }
-      const std::uint32_t sequence = read_u32_be(data.data() + 6);
+      const std::uint32_t sequence = xr_wire::read_u32_be(data.data() + 6);
       const auto payload = data.subspan(k_header_size);
       const std::uint64_t now = monotonic_ns();
       std::optional<std::array<std::uint8_t, 34>> pong;
@@ -795,7 +742,13 @@ namespace xr_telemetry {
   }
 
   receiver::~receiver() {
-    stop();
+    try {
+      stop();
+    } catch (...) {
+      // A destructor must not let exceptions escape (Sonar S1048): stop() joins
+      // the receive thread and closes the socket; a failure here is swallowed
+      // because there is no caller to handle it during teardown.
+    }
   }
 
   bool receiver::start(std::string_view bind_address, std::uint16_t port) {
@@ -847,7 +800,7 @@ namespace xr_telemetry {
 
   namespace {
     std::mutex global_mutex;  ///< Guards the process-wide receiver pointer.
-    std::unique_ptr<receiver> global_receiver;  ///< Receiver started by Sunshine's main loop.
+    receiver *global_receiver = nullptr;  ///< Receiver started by Sunshine's main loop (owned by main).
   }  // namespace
 
   bool start(std::string_view bind_address, std::uint16_t port) {
@@ -859,7 +812,7 @@ namespace xr_telemetry {
     if (!candidate->start(bind_address, port)) {
       return false;
     }
-    global_receiver = std::move(candidate);
+    global_receiver = candidate.release();
     return true;
   }
 
@@ -867,7 +820,8 @@ namespace xr_telemetry {
     std::unique_ptr<receiver> old;
     {
       std::lock_guard lock(global_mutex);
-      old = std::move(global_receiver);
+      old.reset(global_receiver);
+      global_receiver = nullptr;
     }
     if (old) {
       old->stop();
