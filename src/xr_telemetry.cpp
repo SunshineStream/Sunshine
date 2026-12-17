@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstdint>
 #include <bit>
+#include <cstdio>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -386,7 +387,7 @@ namespace xr_telemetry {
     std::atomic<bool> running {false};  ///< True while the receive loop runs.
     std::atomic<bool> ever_started {false};  ///< True after a successful bind.
     std::atomic<std::uint16_t> bound_port {0};  ///< Bound UDP port.
-    mutable std::mutex mutex;  ///< Guards telemetry_state.
+    std::mutex mutex;  ///< Guards telemetry_state (all accessors are non-const).
     telemetry_state_t state;  ///< Latest parsed telemetry and counters.
 
     /**
@@ -744,10 +745,15 @@ namespace xr_telemetry {
   receiver::~receiver() {
     try {
       stop();
-    } catch (...) {
+    } catch (const std::exception &e) {
       // A destructor must not let exceptions escape (Sonar S1048): stop() joins
       // the receive thread and closes the socket; a failure here is swallowed
-      // because there is no caller to handle it during teardown.
+      // because there is no caller to handle it during teardown. The message is
+      // kept in a best-effort stderr note (teardown logging must not throw).
+      std::fprintf(stderr, "xr_telemetry: receiver teardown suppressed: %s\n", e.what());
+    } catch (...) {
+      std::fputs("xr_telemetry: receiver teardown suppressed: unknown error\n", stderr);
+    }
     }
   }
 
@@ -799,12 +805,18 @@ namespace xr_telemetry {
   }
 
   namespace {
-    std::mutex global_mutex;  ///< Guards the process-wide receiver pointer.
     receiver *global_receiver = nullptr;  ///< Receiver started by Sunshine's main loop (owned by main).
+
+    /// Guards the process-wide receiver pointer (function-local static: no
+    /// non-const namespace-scope mutable state).
+    std::mutex &global_mutex() {
+      static std::mutex m;
+      return m;
+    }
   }  // namespace
 
   bool start(std::string_view bind_address, std::uint16_t port) {
-    std::lock_guard lock(global_mutex);
+    std::lock_guard lock(global_mutex());
     if (global_receiver && global_receiver->is_running()) {
       return true;
     }
@@ -819,7 +831,7 @@ namespace xr_telemetry {
   void stop() {
     std::unique_ptr<receiver> old;
     {
-      std::lock_guard lock(global_mutex);
+      std::lock_guard lock(global_mutex());
       old.reset(global_receiver);
       global_receiver = nullptr;
     }
@@ -829,7 +841,7 @@ namespace xr_telemetry {
   }
 
   nlohmann::json status_json() {
-    std::lock_guard lock(global_mutex);
+    std::lock_guard lock(global_mutex());
     if (!global_receiver) {
       receiver empty;
       return empty.status_json();
@@ -838,7 +850,7 @@ namespace xr_telemetry {
   }
 
   nlohmann::json input_status_json() {
-    std::lock_guard lock(global_mutex);
+    std::lock_guard lock(global_mutex());
     if (!global_receiver) {
       receiver empty;
       return empty.input_json();
