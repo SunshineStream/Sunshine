@@ -1381,6 +1381,19 @@ namespace platf {
     return sources.any();
   }
 
+  bool supports_display_indices() {
+#ifdef SUNSHINE_BUILD_WAYLAND
+    if (sources[source::WAYLAND]) {
+      return true;
+    }
+#endif
+#ifdef SUNSHINE_BUILD_DRM
+    return sources[source::KMS];
+#else
+    return false;
+#endif
+  }
+
   void set_kms_verifier_for_testing(std::function<bool()> verifier) {
     kms_verifier_for_testing() = std::move(verifier);
   }

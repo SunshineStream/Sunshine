@@ -1330,8 +1330,10 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
             @endcode
             It is recommended to use the stable display connector name (text right before the parenthesis, e.g. DP-0) for this value.
             With KMS (kmsgrab) or wlroots (wlgrab), use the exact connector name from the capture backend's monitor list
-            in the Sunshine log. If a numeric setting does not match an enumerated output, Sunshine selects the first
-            detected display instead. Replace the number with the connector name of the intended display.
+            in the Sunshine log. Both backends also accept a zero-based index. For example, if the backend lists
+            `HDMI-A-1` followed by `DP-2`, `output_name = 1` selects `DP-2`. The order can change between sessions,
+            so use `output_name = DP-2` to keep selecting that connector. An unknown name or an out-of-range index
+            selects the first detected display.
             With X11 (x11grab), the numeric id can also be used.
             <br>
             <br>
