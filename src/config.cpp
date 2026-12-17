@@ -1324,12 +1324,12 @@ namespace config {
   }
 
   /**
-   * @brief Convert common textual boolean forms to a boolean value.
+   * @brief Accept only a complete affirmative word or the single digit 1, ignoring case.
    *
    * @param boolean Configuration string to classify as enabled or disabled.
    * @return True when the tested parser condition is met.
    */
-  bool to_bool(std::string &boolean) {
+  bool is_explicitly_enabled(std::string &boolean) {
     std::transform(std::begin(boolean), std::end(boolean), std::begin(boolean), [](unsigned char ch) {
       return (char) std::tolower(ch);
     });
@@ -1339,7 +1339,7 @@ namespace config {
            boolean == "enable"sv ||
            boolean == "enabled"sv ||
            boolean == "on"sv ||
-           (std::find(std::begin(boolean), std::end(boolean), '1') != std::end(boolean));
+           boolean == "1"sv;
   }
 
   /**
@@ -1357,7 +1357,8 @@ namespace config {
       return;
     }
 
-    destination = to_bool(tmp);
+    // Preserve the legacy numeric shorthand for existing settings.
+    destination = tmp.contains('1') || is_explicitly_enabled(tmp);
   }
 
   /**
@@ -2005,7 +2006,10 @@ namespace config {
     string_f(vars, "update_source", sunshine.updates.source);
     string_f(vars, "update_check_command", sunshine.updates.check_command);
     int_between_f(vars, "update_check_interval", sunshine.updates.interval, {0, 8760});
-    bool_f(vars, "update_command_enabled", sunshine.updates.command_enabled);
+    generic_f(vars, "update_command_enabled", sunshine.updates.command_enabled, [](std::string &value) {
+      value.erase(value.find_last_not_of(" \t") + 1);
+      return is_explicitly_enabled(value);
+    });
     string_f(vars, "update_command", sunshine.updates.command);
     bool_f(vars, "system_tray", sunshine.system_tray);
 

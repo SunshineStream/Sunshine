@@ -140,6 +140,7 @@ TEST(CommandLaunch, DefaultsToUnprivilegedBackgroundExecution) {
   const platf::launch_options_t options;
   EXPECT_FALSE(options.elevated);
   EXPECT_FALSE(options.interactive);
+  EXPECT_FALSE(options.redact_command);
   EXPECT_EQ(options.group, nullptr);
 #ifdef _WIN32
   EXPECT_FALSE(options.inherit_job);

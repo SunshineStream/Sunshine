@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <format>
 #include <memory>
+#include <mutex>
 #include <utility>
 
 // lib includes
@@ -102,7 +103,7 @@ namespace updates {
       env["SUNSHINE_UPDATE_VERSION"] = tag;
       env["SUNSHINE_UPDATE_URL"] = std::format("https://github.com/SunshineStream/Sunshine/releases/tag/{}", tag);
       std::error_code ec;
-      auto child = platf::run_command(command, {}, env, nullptr, ec);
+      auto child = platf::run_command(command, {}, env, nullptr, ec, {.redact_command = true});
       if (ec) {
         BOOST_LOG(warning) << "Could not start update command: " << ec.message();
       } else {
@@ -207,7 +208,7 @@ namespace updates {
       _close(descriptors[1]);
       return {};
     }
-    auto child = platf::run_command(command, {}, env, output.get(), ec, {.inherit_job = true});
+    auto child = platf::run_command(command, {}, env, output.get(), ec, {.redact_command = true, .inherit_job = true});
     if (ec || !probe_succeeded(child, stop)) {
       return {};
     }
@@ -221,7 +222,9 @@ namespace updates {
     if (!output) {
       return {};
     }
-    auto child = platf::run_command(command, {}, env, output.get(), ec);
+    // waitpid(-1) must not collect this child before Boost.Process reads its status.
+    const std::scoped_lock lock(platf::child_reaper_mutex());
+    auto child = platf::run_command(command, {}, env, output.get(), ec, {.redact_command = true});
     if (ec || !probe_succeeded(child, stop) || std::fseek(output.get(), 0, SEEK_SET) != 0) {
       return {};
     }

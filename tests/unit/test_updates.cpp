@@ -16,6 +16,17 @@
 #include <src/updates.h>
 #include <src/utility.h>
 
+#ifdef _WIN32
+  // standard includes
+  #include <sstream>
+
+  // lib includes
+  #include <boost/make_shared.hpp>
+#else
+  // local includes
+  #include <src/process.h>
+#endif
+
 using namespace std::chrono_literals;
 
 namespace {
@@ -237,6 +248,24 @@ TEST(UpdateCheck, ReadsCustomCheckerOutputAndHonorsCancellation) {
 
 #ifdef _WIN32
 /**
+ * @brief The probe receives private arguments while launch logs retain only the process ID.
+ */
+TEST(UpdateCheck, RedactsWindowsProbeArguments) {
+  using sink_t = boost::log::sinks::synchronous_sink<boost::log::sinks::text_ostream_backend>;
+  const auto sink = boost::make_shared<sink_t>();
+  const auto output = boost::make_shared<std::ostringstream>();
+  sink->locked_backend()->add_stream(output);
+  boost::log::core::get()->add_sink(sink);
+  const auto cleanup = util::fail_guard([&sink]() {
+    boost::log::core::get()->remove_sink(sink);
+  });
+
+  EXPECT_EQ(updates::custom_version("cmd.exe /d /c echo private-probe-marker", false, {}), "private-probe-marker");
+  EXPECT_TRUE(output->str().contains("[redacted] running with PID"));
+  EXPECT_FALSE(output->str().contains("private-probe-marker"));
+}
+
+/**
  * @brief A probe must inherit the selected channel and complete even when no bytes are written.
  */
 TEST(UpdateCheck, CapturesTheWindowsProbeChannelAndEmptyOutput) {
@@ -244,6 +273,24 @@ TEST(UpdateCheck, CapturesTheWindowsProbeChannelAndEmptyOutput) {
   EXPECT_EQ(updates::custom_version(channel, false, {}), "stable");
   EXPECT_EQ(updates::custom_version(channel, true, {}), "beta");
   EXPECT_TRUE(updates::custom_version("cmd.exe /d /c exit 0", false, {}).empty());
+}
+#else
+/**
+ * @brief Stream polling must not turn a failed probe with plausible output into an upgrade.
+ */
+TEST(UpdateCheck, RetainsProbeExitStatusWhileReapingChildren) {
+  proc::proc_t process {};
+  auto probe = std::async(std::launch::async, []() {
+    return updates::custom_version(R"(/bin/sh -c "echo v2026.101.10; exit 2")", false, {});
+  });
+  while (probe.wait_for(1ms) != std::future_status::ready) {
+    process.running();
+  }
+
+  updates::monitor_t monitor;
+  const auto result = monitor.evaluate("2026.101.9", stable, std::nullopt, probe.get());
+  EXPECT_EQ(result.status, status_e::failed);
+  EXPECT_TRUE(result.action_command("upgrade").empty());
 }
 #endif
 

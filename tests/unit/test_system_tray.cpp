@@ -344,18 +344,23 @@ protected:
   }
 
   /**
-   * @brief Initialize the tray and process its initial events.
+   * @brief Initialize the tray on the platform's production execution path.
    *
-   * @return The result returned by system_tray::init_tray().
+   * @return Zero when initialization succeeds, or a nonzero error code.
    */
   int initialize_tray() const {
+  #ifdef _WIN32
+    if (const int result = system_tray::init_tray_threaded(); result != 0) {
+      return result;
+    }
+    return wait_for_tray_initialization(10s) ? 0 : 1;
+  #else
     const int result = system_tray::init_tray();
-  #ifndef _WIN32
     if (result == 0) {
       pump_tray_events();
     }
-  #endif
     return result;
+  #endif
   }
 
 private:
@@ -365,7 +370,29 @@ private:
   #endif
 };
 
-TEST_F(SystemTrayTest, UpdatesAreIgnoredBeforeInitialization) {
+/**
+ * @brief Deliver the latest early release once even though the next check suppresses duplicates.
+ */
+TEST_F(SystemTrayTest, DeliversPendingReleaseAfterInitialization) {
+  updates::monitor_t monitor;
+  constexpr auto release = R"({"tag_name":"v2026.101.10"})";
+  const auto first = monitor.evaluate("2026.101.9", release);
+  ASSERT_EQ(first.status, updates::status_e::available);
+  system_tray::show_update_result({updates::status_e::failed, {}});
+  system_tray::show_update_result(first);
+  EXPECT_EQ(system_tray::tray_data_for_testing().notification_text, nullptr);
+
+  if (const int result = initialize_tray(); result != 0) {
+    GTEST_SKIP() << "System tray is unavailable in this environment (code " << result << ")";
+  }
+
+  verify_state(0, PROJECT_NAME, "Sunshine Updates", "Sunshine v2026.101.10 is available. Click to view release notes.", 0, true);
+  const auto repeat = monitor.evaluate("2026.101.9", release);
+  EXPECT_EQ(repeat.status, updates::status_e::reported);
+  EXPECT_TRUE(repeat.action_command("upgrade").empty());
+}
+
+TEST_F(SystemTrayTest, StreamUpdatesAreIgnoredBeforeInitialization) {
   EXPECT_FALSE(system_tray::tray_initialized_for_testing());
   EXPECT_EQ(system_tray::process_tray_events(), 1);
 
@@ -864,22 +891,6 @@ protected:
     EXPECT_TRUE(screenshot::capture(name));
     waitForNativeNotificationTimeout();
   }
-
-  /**
-   * @brief Initialize the tray on the platform's production execution path.
-   *
-   * @return Zero when initialization succeeds; otherwise, a non-zero error code.
-   */
-  int initialize_visual_tray() const {
-    #ifdef _WIN32
-    if (const int result = system_tray::init_tray_threaded(); result != 0) {
-      return result;
-    }
-    return wait_for_tray_initialization(10s) ? 0 : 1;
-    #else
-    return initialize_tray();
-    #endif
-  }
 };
 
 TEST_F(SystemTrayVisualTest, CapturesIconTooltipNotificationsAndMenu) {
@@ -900,7 +911,7 @@ TEST_F(SystemTrayVisualTest, CapturesIconTooltipNotificationsAndMenu) {
       << "Missing system tray test icon: " << tray_data.allIconPaths[icon_index];
   }
 
-  if (const int result = initialize_visual_tray(); result != 0) {
+  if (const int result = initialize_tray(); result != 0) {
     GTEST_SKIP() << "System tray is unavailable in this environment (code " << result << ")";
   }
 
