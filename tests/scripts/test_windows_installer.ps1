@@ -16,7 +16,7 @@ function Invoke-Setup {
 
     $process = Start-Process -FilePath $File -ArgumentList $Arguments -Wait -PassThru -WindowStyle Hidden
     if ($process.ExitCode -ne $ExpectedExitCode) {
-        Get-Content $Log -Tail 100 -ErrorAction SilentlyContinue
+        Get-Content -Path $Log -Tail 100 -ErrorAction SilentlyContinue
         throw "$File returned $($process.ExitCode), expected $ExpectedExitCode"
     }
 }
@@ -41,7 +41,7 @@ function Assert-SunshineInstalled {
 
 # Use the same released AMD64 package first as a standalone MSI and then inside a newer bundle.
 $url = 'https://github.com/SunshineStream/Sunshine/releases/download/v2026.914.233613/Sunshine-Windows-AMD64-installer.msi'
-Invoke-WebRequest $url -OutFile release.msi
+Invoke-WebRequest -Uri $url -OutFile release.msi
 if ((Get-FileHash release.msi).Hash -ne '1D7FED8BEECD5889DC7FF14CF9F42D6D38F37C3066C13C6C2A5F4E91847E0CCF') {
     throw 'Unexpected release MSI hash'
 }
@@ -55,31 +55,31 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 foreach ($source in 'msi', 'exe') {
     if ($source -eq 'msi') {
-        Invoke-Setup msiexec.exe @('/i', 'release.msi', '/qn', '/norestart', '/l*v', 'msi.log') msi.log
+        Invoke-Setup -File msiexec.exe -Arguments @('/i', 'release.msi', '/qn', '/norestart', '/l*v', 'msi.log') -Log 'msi.log'
     } else {
-        Invoke-Setup .\release.exe @('-quiet', '-norestart', '-log', 'release.log') release.log
-        Assert-SunshineInstalled $bundle.Wix.Bundle.Version
+        Invoke-Setup -File .\release.exe -Arguments @('-quiet', '-norestart', '-log', 'release.log') -Log 'release.log'
+        Assert-SunshineInstalled -ExpectedVersion $bundle.Wix.Bundle.Version
     }
     if ((Get-Item $installed).VersionInfo.FileVersionRaw -le $version) {
         throw 'The release executable must be newer than the PR build'
     }
 
-    Invoke-Setup $installer @('-quiet', '-norestart', '-log', 'install.log') install.log
-    Assert-SunshineInstalled $version
+    Invoke-Setup -File $installer -Arguments @('-quiet', '-norestart', '-log', 'install.log') -Log 'install.log'
+    Assert-SunshineInstalled -ExpectedVersion $version
 
     # A second setup must stop before detection, even when the same bundle is installed.
     $guard = [Threading.Mutex]::new($false, 'Global\SunshineSetup-863ACB3E-6886-44FD-81B7-CBEEDB93B3C1')
     try {
-        Invoke-Setup $installer @('-quiet', '-log', 'overlap.log') overlap.log 1618
+        Invoke-Setup -File $installer -Arguments @('-quiet', '-log', 'overlap.log') -Log 'overlap.log' -ExpectedExitCode 1618
         if (Select-String -Path overlap.log -SimpleMatch 'Detect begin') {
             throw 'The second setup reached detection'
         }
     } finally {
         $guard.Dispose()
     }
-    Assert-SunshineInstalled $version
+    Assert-SunshineInstalled -ExpectedVersion $version
 
-    Invoke-Setup $installer @('-quiet', '-uninstall', '-norestart', '-log', 'uninstall.log') uninstall.log
+    Invoke-Setup -File $installer -Arguments @('-quiet', '-uninstall', '-norestart', '-log', 'uninstall.log') -Log 'uninstall.log'
     if ((Test-Path $installed) -or (Get-SunshineRegistration)) {
         throw 'Uninstall left the Sunshine executable or a visible registration behind'
     }
