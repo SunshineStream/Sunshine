@@ -158,6 +158,16 @@ Warning: EGL: context priority set to HIGH but CAP_SYS_NICE capability is missin
 > | GNOME / other       | Yes               | Any                               | `portal` capture with `vulkan` encoding                  |
 > | GNOME / other       | No                | Non-Sandboxed                     | `portal` capture with `vaapi`/`nvenc` encoding           |
 
+### Vulkan capture fails on a multi-GPU Wayland desktop
+
+With `kwin` or `portal` capture, the desktop GPU and the Vulkan encoder must agree on a pixel format
+and a DMA-BUF modifier (the layout of pixels in memory). A layout used by one GPU may be unreadable
+on another. Sunshine offers only combinations supported by both devices.
+
+If the log says `No common DMA-BUF modifier between the compositor and Vulkan encoder`, check
+[`adapter_name`](configuration.md#adapter_name). Try the render node of the GPU running the desktop
+if it supports Vulkan video encoding, or select another supported encoder such as VA-API.
+
 ### Hardware Encoding fails
 Due to legal concerns, Mesa has disabled hardware decoding and encoding by default.
 
