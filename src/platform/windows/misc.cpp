@@ -801,15 +801,7 @@ namespace platf {
     return arguments;
   }
 
-  /**
-   * @brief Expand Windows shell placeholders once, leaving argument contents untouched.
-   * @param cmd_string Registered command template.
-   * @param raw_cmd_parts Split command line including the target.
-   * @param working_dir Search directory for the target.
-   * @param needs_cmd_escaping Whether cmd.exe will parse the arguments.
-   * @return Expanded command line for CreateProcess().
-   */
-  static std::wstring expand_shell_command(std::wstring cmd_string, const std::vector<std::wstring> &raw_cmd_parts, const std::wstring &working_dir, bool needs_cmd_escaping) {
+  std::wstring expand_shell_command(std::wstring cmd_string, const std::vector<std::wstring> &raw_cmd_parts, const std::wstring &working_dir, bool needs_cmd_escaping) {
     const auto &raw_target = raw_cmd_parts.front();
     size_t match_pos = 0;
     while ((match_pos = cmd_string.find_first_of(L'%', match_pos)) != std::wstring::npos) {
@@ -1022,11 +1014,18 @@ namespace platf {
   }
 
   namespace {
-    std::mutex launch_path_mutex;  ///< Protect temporary PATH changes and snapshots used by concurrent launches.
-  }
+    /**
+     * @brief Serialize environment snapshots with temporary changes to the process search path.
+     * @return A guard held until the snapshot is complete or PATH has been restored.
+     */
+    std::scoped_lock<std::mutex> lock_launch_path() {
+      static std::mutex launch_path_mutex;
+      return std::scoped_lock {launch_path_mutex};
+    }
+  }  // namespace
 
   bp::environment command_environment() {
-    const std::scoped_lock lock(launch_path_mutex);
+    const auto lock = lock_launch_path();
     return boost::this_process::environment();
   }
 
@@ -1060,7 +1059,7 @@ namespace platf {
     creation_flags |= options.interactive ? CREATE_NEW_CONSOLE : CREATE_NO_WINDOW;
 
     // Keep the lock until restore_path has put back the original process search path.
-    const std::scoped_lock path_lock(launch_path_mutex);
+    const auto path_lock = lock_launch_path();
 
     // Find the PATH variable in our environment block using a case-insensitive search
     auto sunshine_wenv = boost::this_process::wenvironment();
