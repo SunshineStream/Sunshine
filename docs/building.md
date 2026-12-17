@@ -235,13 +235,27 @@ To build the frontend, install native [Node.js](https://nodejs.org/en/download) 
 MSYS2 Node.js package is not supported because its shared runtime cannot load the native binding required by Rolldown.
 
 ### Clone
-Ensure [git](https://git-scm.com) is installed on your system, then clone the repository using the following command:
+Install [Git](https://git-scm.com) and clone the default branch with its submodules.
 
 ```bash
-git clone https://github.com/SunshineStream/Sunshine.git --recurse-submodules
+git clone --single-branch --recurse-submodules https://github.com/SunshineStream/Sunshine.git sunshine
 cd sunshine
 mkdir build
 ```
+
+`--single-branch` keeps the full history of `master` for `git bisect` and skips unrelated branches, including
+the large `screenshots` branch used for CI comparisons. Future fetches track only `master` by default.
+Omit `--single-branch` if you need to track all branches.
+
+If your existing clone tracks all branches, run this command once inside it to skip only `screenshots`
+on future fetches from `origin`.
+
+```bash
+git config --local --add remote.origin.fetch "^refs/heads/screenshots"
+```
+
+This leaves previously downloaded objects and the existing `origin/screenshots` reference in place.
+To omit that branch from the history view, use `git log --exclude=refs/remotes/origin/screenshots --all`.
 
 ### Build
 
