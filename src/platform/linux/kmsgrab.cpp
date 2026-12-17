@@ -25,6 +25,7 @@
 // local includes
 #include "capture_loop.h"
 #include "cuda.h"
+#include "drm_pci.h"
 #include "graphics.h"
 #include "kms_display.h"
 #include "kms_plane.h"
@@ -778,6 +779,24 @@ namespace platf {
         version_t ver {drmGetVersion(fd.el)};
         return ver && ver->name && strncmp(ver->name, "nvidia-drm", 10) == 0;
       }
+
+#ifdef SUNSHINE_BUILD_CUDA
+      /**
+       * @brief Compare the active KMS card with the first visible CUDA device used by NVENC.
+       *
+       * @return True when the display and encoder share a GPU.
+       */
+      bool matches_cuda_device() const {
+        drmDevicePtr device {};
+        if (drmGetDevice2(fd.el, 0, &device) != 0) {
+          return false;
+        }
+        const auto release = util::fail_guard([&device] {
+          drmFreeDevice(&device);
+        });
+        return can_import_cuda_frame(device, cuda::device_pci_bus_id(0));
+      }
+#endif
 
       /**
        * @brief Check whether cursor.
@@ -2193,7 +2212,13 @@ namespace platf {
         }
 #endif
 
-#ifndef SUNSHINE_BUILD_CUDA
+#ifdef SUNSHINE_BUILD_CUDA
+        if (mem_type == mem_type_e::cuda && !card.matches_cuda_device()) {
+          BOOST_LOG(warning) << "Cannot match the KMS display to CUDA device 0. Copying frames through RAM. "sv
+                             << "Set CUDA_VISIBLE_DEVICES to the display GPU to enable direct capture."sv;
+          return -1;
+        }
+#else
         if (mem_type == mem_type_e::cuda) {
           BOOST_LOG(warning) << "Attempting to use NVENC without CUDA support. Reverting back to GPU -> RAM -> GPU"sv;
           return -1;
