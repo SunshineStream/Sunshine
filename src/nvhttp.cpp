@@ -1359,7 +1359,7 @@ namespace nvhttp {
 
     apps.put("<xmlattr>.status_code", 200);
 
-    for (auto &proc : proc::proc.get_apps()) {
+    for (const auto &proc : proc::proc.catalog()->apps) {
       pt::ptree app;
 
       app.put("IsHdrSupported"s, video::active_hevc_mode >= 3 ? 1 : 0);
@@ -1609,12 +1609,10 @@ namespace nvhttp {
 
     rtsp_stream::terminate_sessions();
 
-    if (proc::proc.running() > 0) {
-      proc::proc.terminate();
-    }
-
-    // The config needs to be reverted regardless of whether "proc::proc.terminate()" was called or not.
-    display_device::revert_configuration();
+    // Serialize the display revert against launches inside the process
+    // lifecycle: terminate(true) reverts even when no session is active, so
+    // the config is always reverted exactly once, under the same gate.
+    proc::proc.terminate(true);
   }
 
   /**
