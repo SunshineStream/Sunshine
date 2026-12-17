@@ -31,6 +31,7 @@ namespace stream {
   bool test_receive_ping_endpoints(bool session_id_pings);
   std::optional<std::pair<std::uint32_t, std::uint32_t>> test_accepted_peer_timeout();
   int test_recv_ping(bool send_ping, std::chrono::milliseconds timeout, std::optional<std::chrono::milliseconds> stop_after, std::chrono::milliseconds &elapsed);
+  std::optional<std::chrono::steady_clock::time_point> test_ping_deadline_at_publication(std::chrono::steady_clock::time_point now, std::chrono::milliseconds timeout);
 
   namespace fec {
     /**
@@ -112,6 +113,14 @@ TEST(StreamControlTests, ConfiguresPeerTimeoutOnConnect) {
     EXPECT_EQ(timeout->first, minimum);
     EXPECT_EQ(timeout->second, maximum);
   }
+}
+
+TEST(StreamControlTests, InitializesPingDeadlineBeforePublishingSession) {
+  using namespace std::chrono_literals;
+  const auto now = std::chrono::steady_clock::time_point {1s};
+  const auto deadline = stream::test_ping_deadline_at_publication(now, 300ms);
+  ASSERT_TRUE(deadline.has_value());
+  EXPECT_EQ(*deadline, now + 300ms);
 }
 
 TEST(StreamPingTests, InitialPingWaitEndsWhenTheSessionStops) {

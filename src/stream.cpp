@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <optional>
 #include <queue>
@@ -2459,6 +2460,21 @@ namespace stream {
     }
 
     /**
+     * @brief Set a session's ping deadline, then make the session visible to the control thread.
+     *
+     * @details An unset deadline is already past, so the control thread would stop a session published without one
+     *          as timed out.
+     * @param session Session to publish.
+     * @param now Time the ping timeout counts from.
+     * @param timeout How long the client has to ping.
+     * @param publish Registers the session with the control server.
+     */
+    void publish_session(session_t &session, std::chrono::steady_clock::time_point now, std::chrono::milliseconds timeout, const std::function<void(session_t &)> &publish) {
+      session.pingTimeout = now + timeout;
+      publish(session);
+    }
+
+    /**
      * @brief Start the audio, video, and control workers for a streaming session.
      */
     int start(session_t &session, const std::string &addr_string) {
@@ -2472,15 +2488,12 @@ namespace stream {
       session.control.expected_peer_address = addr_string;
       BOOST_LOG(debug) << "Expecting incoming session connections from "sv << addr_string;
 
-      // Set the deadline before the control thread can see the session: an unset deadline is already past, and the
-      // control thread would stop the session as timed out.
-      session.pingTimeout = std::chrono::steady_clock::now() + config::stream.ping_timeout;
-
       // Insert this session into the session list
-      {
-        auto lg = session.broadcast_ref->control_server._sessions.lock();
-        session.broadcast_ref->control_server._sessions->push_back(&session);
-      }
+      publish_session(session, std::chrono::steady_clock::now(), config::stream.ping_timeout, [](session_t &published) {
+        auto &sessions = published.broadcast_ref->control_server._sessions;
+        auto lg = sessions.lock();
+        sessions->push_back(&published);
+      });
 
       auto addr = boost::asio::ip::make_address(addr_string);
       session.video.peer.address(addr);
@@ -2582,4 +2595,21 @@ namespace stream {
       return session;
     }
   }  // namespace session
+
+#ifdef SUNSHINE_TESTS
+  /**
+   * @brief Read a session's ping deadline at the moment session::start()'s helper publishes it.
+   * @param now Time the ping timeout counts from.
+   * @param timeout How long the client has to ping.
+   * @return The deadline the control thread would first see, or empty if the session was never published.
+   */
+  std::optional<std::chrono::steady_clock::time_point> test_ping_deadline_at_publication(std::chrono::steady_clock::time_point now, std::chrono::milliseconds timeout) {
+    session_t session;
+    std::optional<std::chrono::steady_clock::time_point> deadline;
+    session::publish_session(session, now, timeout, [&deadline](const session_t &published) {
+      deadline = published.pingTimeout;
+    });
+    return deadline;
+  }
+#endif
 }  // namespace stream
