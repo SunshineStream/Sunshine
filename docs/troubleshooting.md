@@ -295,6 +295,21 @@ nvidia_drm.modeset=1
 Consult your distribution's documentation for details on how to do this. (Most
 often grub is used to load the kernel and set its command line.)
 
+### KMS and NVENC on different GPUs
+Sunshine uses the first visible CUDA device for NVENC. If Sunshine cannot match its PCI address to the
+GPU driving the selected display, it copies frames through system memory. This avoids importing a frame
+on the wrong GPU, which can cause repeated `Couldn't import RGB Image: 00003003` errors.
+
+The copy adds overhead and supports only 8-bit video. To use direct capture on a multi-GPU host, make
+the NVIDIA GPU driving the display the first visible CUDA device. Changing `adapter_name` alone does
+not change CUDA's device order.
+
+1. Find the DRM card for the display in `/sys/class/drm/`. For example, `card2-DP-1` belongs to `card2`.
+2. Run `readlink -f /sys/class/drm/card2/device`, substituting your card. Match the PCI address at the
+   end of the path to the output of `nvidia-smi --query-gpu=pci.bus_id,uuid --format=csv`.
+3. Set [`CUDA_VISIBLE_DEVICES`](https://docs.nvidia.com/deploy/topics/topic_5_2_1.html) to the matching
+   GPU's UUID in Sunshine's environment and restart Sunshine.
+
 ### AMD encoding latency issues
 If you notice unexpectedly high encoding latencies (e.g., in Moonlight's
 performance overlay) or strong fluctuations thereof, your system's Mesa

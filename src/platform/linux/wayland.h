@@ -13,7 +13,6 @@
 #include <map>
 #include <optional>
 #include <string>
-#include <string_view>
 #include <vector>
 
 #ifdef SUNSHINE_BUILD_WAYLAND
@@ -39,22 +38,6 @@ struct gbm_device;
 struct _drmDevice;
 
 namespace wl {
-  /**
-   * @brief PCI bus address identifying one GPU.
-   */
-  struct pci_bus_id {
-    std::uint32_t domain {};  ///< PCI domain number.
-    std::uint8_t bus {};  ///< PCI bus number.
-    std::uint8_t device {};  ///< PCI device number.
-    std::uint8_t function {};  ///< PCI function number.
-
-    /**
-     * @brief Compare two PCI bus addresses for equality.
-     * @return True when domain, bus, device, and function all match.
-     */
-    bool operator==(const pci_bus_id &) const = default;
-  };
-
   /**
    * @brief Read the PCI bus id of a DRM render node, without parsing it.
    *
@@ -87,18 +70,6 @@ namespace wl {
    * @return Canonical device node path, or the input path verbatim when it cannot be resolved.
    */
   std::string resolve_drm_node_path(const std::string &path);
-
-  /**
-   * @brief Parse a PCI bus id in sysfs or CUDA form.
-   *
-   * Accepts both the sysfs rendering ("dddd:bb:dd.f") and the CUDA rendering
-   * ("dddddddd:BB:DD.F"); comparison is numeric so width and case differences
-   * do not matter.
-   *
-   * @param bus_id Bus id text to parse.
-   * @return Parsed address, or no value when the text is malformed.
-   */
-  std::optional<pci_bus_id> parse_pci_bus_id(std::string_view bus_id);
 
   /**
    * @brief Functions used to query the PCI identity of a DRM render node.
