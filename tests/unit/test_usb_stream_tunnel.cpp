@@ -11,12 +11,14 @@
   // standard includes
   #include <array>
   #include <atomic>
+  #include <cerrno>
   #include <chrono>
   #include <condition_variable>
   #include <cstdint>
   #include <deque>
   #include <filesystem>
   #include <format>
+  #include <functional>
   #include <future>
   #include <memory>
   #include <mutex>
@@ -26,6 +28,7 @@
   #include <string>
   #include <string_view>
   #include <thread>
+  #include <utility>
   #include <vector>
 
   // lib includes
@@ -34,6 +37,7 @@
   #include <boost/property_tree/ptree.hpp>
   #include <boost/property_tree/xml_parser.hpp>
   #include <nlohmann/json.hpp>
+  #include <poll.h>
 
   // local includes
   #include <src/config.h>
@@ -186,6 +190,41 @@ namespace {
   }
 
   /**
+   * @brief Wait for a peer-initiated close or error on a Unix stream socket within a bounded timeout.
+   *
+   * @param socket Connected Unix stream socket to poll.
+   * @param timeout Maximum duration to wait for close/EOF.
+   * @return `true` when EOF or a socket error was observed before `timeout`; `false` on timeout or unexpected data.
+   */
+  bool wait_for_socket_close(mux_socket &socket, std::chrono::milliseconds timeout = 2s) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    for (;;) {
+      const auto now = std::chrono::steady_clock::now();
+      if (now >= deadline) {
+        return false;
+      }
+      const auto remaining_ms = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+      pollfd pfd {};
+      pfd.fd = socket.native_handle();
+      pfd.events = POLLIN | POLLHUP | POLLERR;
+      const auto ready = ::poll(&pfd, 1, static_cast<int>(std::max<long long>(remaining_ms, 1)));
+      if (ready < 0) {
+        if (errno == EINTR) {
+          continue;
+        }
+        return false;
+      }
+      if (ready == 0) {
+        return false;
+      }
+      char byte {};
+      boost::system::error_code ec;
+      const auto count = socket.read_some(asio::buffer(&byte, 1), ec);
+      return count == 0 && static_cast<bool>(ec);
+    }
+  }
+
+  /**
    * @brief Minimal fake Linux `usbmuxd` daemon speaking the v1 XML plist protocol over a Unix socket.
    */
   class FakeUsbmuxd {
@@ -285,11 +324,51 @@ namespace {
     }
 
     /**
+     * @brief Pause the next valid `Connect` reply until `release_paused_connect()` or `stop()` is called.
+     */
+    void pause_next_connect() {
+      std::lock_guard lock {mutex_};
+      pause_next_connect_ = true;
+      connect_paused_ = false;
+    }
+
+    /**
+     * @brief Wait until a `Connect` request has reached the pause point.
+     *
+     * @param timeout Maximum duration to wait.
+     * @return `true` when a `Connect` request is paused.
+     */
+    bool wait_for_paused_connect(std::chrono::milliseconds timeout = 5s) {
+      std::unique_lock lock {mutex_};
+      return cv_.wait_for(lock, timeout, [this]() {
+        return connect_paused_ || stopped_.load();
+      }) && connect_paused_;
+    }
+
+    /**
+     * @brief Resume any `Connect` request paused by `pause_next_connect()`.
+     */
+    void release_paused_connect() {
+      std::lock_guard lock {mutex_};
+      pause_next_connect_ = false;
+      connect_paused_ = false;
+      ++connect_release_gen_;
+      cv_.notify_all();
+    }
+
+    /**
      * @brief Close the acceptor and all open client sockets and join the daemon thread.
      */
     void stop() {
       if (stopped_.exchange(true)) {
         return;
+      }
+      {
+        std::lock_guard lock {mutex_};
+        pause_next_connect_ = false;
+        connect_paused_ = false;
+        ++connect_release_gen_;
+        cv_.notify_all();
       }
       asio::post(io_, [this]() {
         boost::system::error_code ec;
@@ -375,6 +454,21 @@ namespace {
         }
         if (device == usb_device_id_ && wire_port == htons(usb_stream_tunnel::app_port)) {
           valid_connect_count_.fetch_add(1);
+          {
+            std::unique_lock lock {mutex_};
+            if (pause_next_connect_) {
+              pause_next_connect_ = false;
+              connect_paused_ = true;
+              const auto wait_gen = connect_release_gen_;
+              cv_.notify_all();
+              cv_.wait(lock, [this, wait_gen]() {
+                return connect_release_gen_ != wait_gen || stopped_.load();
+              });
+            }
+          }
+          if (stopped_.load()) {
+            return;
+          }
           if (write_mux_plist(*client, tag, "<key>MessageType</key><string>Result</string><key>Number</key><integer>0</integer>")) {
             std::lock_guard lock {mutex_};
             ipad_connections_.push_back(client);
@@ -396,6 +490,9 @@ namespace {
     std::condition_variable cv_;
     std::vector<std::shared_ptr<mux_socket>> listen_sockets_;
     std::deque<std::shared_ptr<mux_socket>> ipad_connections_;
+    bool pause_next_connect_ = false;
+    bool connect_paused_ = false;
+    std::uint64_t connect_release_gen_ = 0;
     std::atomic_uint network_connect_attempts_ {0};
     std::atomic_uint valid_connect_count_ {0};
     std::atomic_bool stopped_ {false};
@@ -406,10 +503,11 @@ namespace {
    * @brief Allocate seven distinct non-zero loopback ports avoiding VoidLink's listener and Sunshine's live ports.
    *
    * @param tcp_port Ephemeral port for service 0 (HTTP).
-   * @param udp_port Ephemeral port for service 4 (ENet control UDP).
+   * @param control_udp_port Ephemeral port for service 4 (ENet control UDP).
+   * @param audio_udp_port Optional ephemeral port for service 5 (audio UDP); `0` picks a distinct unused port.
    * @return Seven-element port table satisfying VoidLink's offer validation constraints.
    */
-  usb_stream_tunnel::ports_t make_test_ports(std::uint16_t tcp_port, std::uint16_t udp_port) {
+  usb_stream_tunnel::ports_t make_test_ports(std::uint16_t tcp_port, std::uint16_t control_udp_port, std::uint16_t audio_udp_port = 0) {
     auto pick_distinct = [&](std::uint16_t start, const std::vector<std::uint16_t> &used) {
       std::uint16_t candidate = start;
       while (candidate == 0 || candidate == usb_stream_tunnel::app_port ||
@@ -418,17 +516,22 @@ namespace {
       }
       return candidate;
     };
-    std::vector<std::uint16_t> used {tcp_port, udp_port};
+    std::vector<std::uint16_t> used {tcp_port, control_udp_port};
+    if (audio_udp_port != 0) {
+      used.push_back(audio_udp_port);
+    }
     const auto p1 = pick_distinct(31001, used);
     used.push_back(p1);
     const auto p2 = pick_distinct(31002, used);
     used.push_back(p2);
     const auto p3 = pick_distinct(31003, used);
     used.push_back(p3);
-    const auto p5 = pick_distinct(31005, used);
-    used.push_back(p5);
+    const auto p5 = audio_udp_port != 0 ? audio_udp_port : pick_distinct(31005, used);
+    if (audio_udp_port == 0) {
+      used.push_back(p5);
+    }
     const auto p6 = pick_distinct(31006, used);
-    return {tcp_port, p1, p2, p3, udp_port, p5, p6};
+    return {tcp_port, p1, p2, p3, control_udp_port, p5, p6};
   }
 
   /**
@@ -532,7 +635,8 @@ namespace {
     EXPECT_EQ(read_ec, asio::error::eof);
     EXPECT_EQ(tcp_reply, "echo:" + tcp_payload);
 
-    // Open UDP service 4 and verify 2-byte big-endian length framing in both directions.
+    // Open UDP service 4 while a stream owns the port and verify 2-byte big-endian length framing in both directions.
+    auto stream_ports = usb_stream_tunnel::acquire_stream_ports();
     const std::string open_udp = "OPEN 2 4\n";
     asio::write(*control, asio::buffer(open_udp));
     auto udp_channel = mux.wait_for_ipad_connection();
@@ -1011,6 +1115,405 @@ namespace {
     std::this_thread::sleep_for(200ms);
     tunnel_worker.request_stop();
     EXPECT_EQ(done.wait_for(1s), std::future_status::ready);
+  }
+
+  /**
+   * @brief Verify control (4) and audio (5) OPEN requests relay only while a stream owns those ports.
+   */
+  TEST(UsbStreamTunnelTest, RelaysControlAndAudioOnlyWhileStreamOwnsPorts) {
+    ASSERT_FALSE(usb_stream_tunnel::test_support::stream_ports_active());
+    auto verify_inactive_exit = util::fail_guard([]() {
+      EXPECT_FALSE(usb_stream_tunnel::test_support::stream_ports_active());
+    });
+
+    FakeUsbmuxd mux {42, 0};
+
+    asio::io_context local_io;
+    tcp::acceptor tcp_server {local_io, {asio::ip::address_v4::loopback(), 0}};
+    udp::socket control_udp {local_io, {asio::ip::address_v4::loopback(), 0}};
+    udp::socket audio_udp {local_io, {asio::ip::address_v4::loopback(), 0}};
+    tcp_server.non_blocking(true);
+    control_udp.non_blocking(true);
+    audio_udp.non_blocking(true);
+
+    std::atomic_uint control_udp_packets {0};
+    std::atomic_uint audio_udp_packets {0};
+    std::atomic_bool stop_echo {false};
+
+    auto run_udp_echo = [&stop_echo](udp::socket &sock, std::string prefix, std::atomic_uint &counter) {
+      while (!stop_echo.load()) {
+        pollfd pfd {};
+        pfd.fd = sock.native_handle();
+        pfd.events = POLLIN;
+        const auto ready = ::poll(&pfd, 1, 50);
+        if (ready < 0) {
+          if (errno == EINTR) {
+            continue;
+          }
+          return;
+        }
+        if (ready == 0) {
+          continue;
+        }
+        std::array<char, 2048> buf {};
+        udp::endpoint sender;
+        boost::system::error_code ec;
+        const auto n = sock.receive_from(asio::buffer(buf), sender, 0, ec);
+        if (ec == asio::error::would_block || ec == asio::error::try_again) {
+          continue;
+        }
+        if (ec) {
+          return;
+        }
+        counter.fetch_add(1);
+        const std::string reply = prefix + std::string {buf.data(), n};
+        sock.send_to(asio::buffer(reply), sender, 0, ec);
+      }
+    };
+
+    std::jthread control_echo {run_udp_echo, std::ref(control_udp), "ctrl:", std::ref(control_udp_packets)};
+    std::jthread audio_echo {run_udp_echo, std::ref(audio_udp), "aud:", std::ref(audio_udp_packets)};
+
+    std::jthread tcp_echo {[&tcp_server, &stop_echo]() {
+      while (!stop_echo.load()) {
+        pollfd accept_pfd {};
+        accept_pfd.fd = tcp_server.native_handle();
+        accept_pfd.events = POLLIN;
+        const auto ready = ::poll(&accept_pfd, 1, 50);
+        if (ready < 0) {
+          if (errno == EINTR) {
+            continue;
+          }
+          return;
+        }
+        if (ready == 0) {
+          continue;
+        }
+        boost::system::error_code ec;
+        auto peer = tcp_server.accept(ec);
+        if (ec == asio::error::would_block || ec == asio::error::try_again) {
+          continue;
+        }
+        if (ec) {
+          return;
+        }
+        peer.non_blocking(true, ec);
+        while (!stop_echo.load()) {
+          pollfd peer_pfd {};
+          peer_pfd.fd = peer.native_handle();
+          peer_pfd.events = POLLIN;
+          const auto peer_ready = ::poll(&peer_pfd, 1, 50);
+          if (peer_ready < 0) {
+            if (errno == EINTR) {
+              continue;
+            }
+            return;
+          }
+          if (peer_ready == 0) {
+            continue;
+          }
+          std::array<char, 128> buf {};
+          const auto n = peer.read_some(asio::buffer(buf), ec);
+          if (ec == asio::error::would_block || ec == asio::error::try_again) {
+            continue;
+          }
+          if (ec || n == 0) {
+            return;
+          }
+          peer.non_blocking(false, ec);
+          asio::write(peer, asio::buffer(buf.data(), n), ec);
+          peer.non_blocking(true, ec);
+          if (ec) {
+            return;
+          }
+        }
+        return;
+      }
+    }};
+
+    const auto host_id = uuid_util::uuid_t::generate().string();
+    const auto ports = make_test_ports(
+      tcp_server.local_endpoint().port(),
+      control_udp.local_endpoint().port(),
+      audio_udp.local_endpoint().port()
+    );
+    std::jthread tunnel_worker {
+      usb_stream_tunnel::run,
+      host_id,
+      "StreamGateHost",
+      "127.0.0.1",
+      ports,
+      []() {
+        return uuid_util::uuid_t::generate().string();
+      },
+      mux.socket_path(),
+    };
+    auto stop_all = util::fail_guard([&]() {
+      stop_echo.store(true);
+      tunnel_worker.request_stop();
+      mux.stop();
+    });
+
+    auto control = mux.wait_for_ipad_connection();
+    ASSERT_TRUE(control);
+    nlohmann::json offer;
+    ASSERT_TRUE(read_tunnel_json(*control, offer));
+    const std::string session_id = offer.at("session").get<std::string>();
+
+    auto send_and_expect_framed_udp = [](mux_socket &sock, std::string_view payload, std::string_view expected_reply) {
+      std::vector<char> framed;
+      framed.push_back(static_cast<char>(payload.size() >> 8));
+      framed.push_back(static_cast<char>(payload.size() & 0xff));
+      framed.insert(framed.end(), payload.begin(), payload.end());
+      asio::write(sock, asio::buffer(framed));
+
+      std::array<unsigned char, 2> len_buf {};
+      asio::read(sock, asio::buffer(len_buf));
+      const auto len = (std::size_t(len_buf[0]) << 8) | len_buf[1];
+      std::string reply(len, '\0');
+      asio::read(sock, asio::buffer(reply));
+      EXPECT_EQ(reply, expected_reply);
+    };
+
+    auto open_both_udp_channels = [&](std::uint32_t ctrl_id, std::uint32_t audio_id) {
+      std::shared_ptr<mux_socket> ctrl_sock;
+      std::shared_ptr<mux_socket> aud_sock;
+      for (int i = 0; i < 2; ++i) {
+        auto sock = mux.wait_for_ipad_connection();
+        if (!sock) {
+          break;
+        }
+        nlohmann::json hdr;
+        if (!read_tunnel_json(*sock, hdr)) {
+          break;
+        }
+        EXPECT_EQ(hdr.at("type"), "channel");
+        EXPECT_EQ(hdr.at("session"), session_id);
+        const auto id = hdr.at("id").get<std::uint32_t>();
+        if (id == ctrl_id) {
+          ctrl_sock = std::move(sock);
+        } else if (id == audio_id) {
+          aud_sock = std::move(sock);
+        }
+      }
+      return std::pair {std::move(ctrl_sock), std::move(aud_sock)};
+    };
+
+    // Phase 1 (inactive): OPEN for services 4 and 5 must be ignored while leaving the control connection serving.
+    const std::string inactive_opens = "OPEN 1 4\nOPEN 2 5\nOPEN 3 0\n";
+    asio::write(*control, asio::buffer(inactive_opens));
+
+    auto persistent_tcp = mux.wait_for_ipad_connection();
+    ASSERT_TRUE(persistent_tcp);
+    nlohmann::json tcp_header;
+    ASSERT_TRUE(read_tunnel_json(*persistent_tcp, tcp_header));
+    EXPECT_EQ(tcp_header.at("type"), "channel");
+    EXPECT_EQ(tcp_header.at("id"), 3U);
+    EXPECT_FALSE(mux.wait_for_ipad_connection(250ms));
+    EXPECT_EQ(control_udp_packets.load(), 0U);
+    EXPECT_EQ(audio_udp_packets.load(), 0U);
+
+    // Phase 2 (active): acquiring a stream-ports lease allows services 4 and 5 (and still ignores unused 3 and 6).
+    auto lease1 = usb_stream_tunnel::acquire_stream_ports();
+    EXPECT_TRUE(usb_stream_tunnel::test_support::stream_ports_active());
+    const std::string active_opens = "OPEN 4 3\nOPEN 5 6\nOPEN 1 4\nOPEN 2 5\n";
+    asio::write(*control, asio::buffer(active_opens));
+
+    auto [ctrl_ch1, aud_ch1] = open_both_udp_channels(1, 2);
+    ASSERT_TRUE(ctrl_ch1);
+    ASSERT_TRUE(aud_ch1);
+    EXPECT_FALSE(mux.wait_for_ipad_connection(250ms));
+
+    send_and_expect_framed_udp(*ctrl_ch1, "enet-hello", "ctrl:enet-hello");
+    send_and_expect_framed_udp(*aud_ch1, "opus-frame", "aud:opus-frame");
+
+    // Phase 3 (overlapping leases): releasing one lease while another remains keeps both relays open.
+    auto lease2 = usb_stream_tunnel::acquire_stream_ports();
+    lease1.reset();
+    EXPECT_TRUE(usb_stream_tunnel::test_support::stream_ports_active());
+
+    send_and_expect_framed_udp(*ctrl_ch1, "enet-overlap", "ctrl:enet-overlap");
+    send_and_expect_framed_udp(*aud_ch1, "opus-overlap", "aud:opus-overlap");
+
+    // Phase 4 (ended): releasing the last lease closes both active UDP relays without affecting the open TCP channel.
+    const auto ctrl_count_before_end = control_udp_packets.load();
+    const auto aud_count_before_end = audio_udp_packets.load();
+    lease2.reset();
+    EXPECT_FALSE(usb_stream_tunnel::test_support::stream_ports_active());
+
+    EXPECT_TRUE(wait_for_socket_close(*ctrl_ch1, 2s));
+    EXPECT_TRUE(wait_for_socket_close(*aud_ch1, 2s));
+
+    const std::array<char, 6> post_close_frame {0x00, 0x04, 'l', 'a', 't', 'e'};
+    boost::system::error_code ignored_write;
+    asio::write(*ctrl_ch1, asio::buffer(post_close_frame), ignored_write);
+    asio::write(*aud_ch1, asio::buffer(post_close_frame), ignored_write);
+
+    // Already-open TCP channel 3 must stay alive across stream-ports teardown.
+    const std::string tcp_probe = "still-alive";
+    asio::write(*persistent_tcp, asio::buffer(tcp_probe));
+    std::string tcp_reply(tcp_probe.size(), '\0');
+    asio::read(*persistent_tcp, asio::buffer(tcp_reply));
+    EXPECT_EQ(tcp_reply, tcp_probe);
+
+    // Subsequent OPEN for services 4 and 5 after the stream ended must again relay nothing.
+    const std::string ended_opens = "OPEN 6 4\nOPEN 7 5\nOPEN 8 7\n";
+    asio::write(*control, asio::buffer(ended_opens));
+
+    auto video_barrier = mux.wait_for_ipad_connection();
+    ASSERT_TRUE(video_barrier);
+    nlohmann::json video_header;
+    ASSERT_TRUE(read_tunnel_json(*video_barrier, video_header));
+    EXPECT_EQ(video_header.at("type"), "video");
+    EXPECT_EQ(video_header.at("id"), 8U);
+    EXPECT_FALSE(mux.wait_for_ipad_connection(250ms));
+    EXPECT_EQ(control_udp_packets.load(), ctrl_count_before_end);
+    EXPECT_EQ(audio_udp_packets.load(), aud_count_before_end);
+
+    // Phase 5 (re-activated): a new stream lease accepts OPEN for services 4 and 5 (including reusing prior IDs).
+    auto lease3 = usb_stream_tunnel::acquire_stream_ports();
+    EXPECT_TRUE(usb_stream_tunnel::test_support::stream_ports_active());
+    const std::string reactivated_opens = "OPEN 1 4\nOPEN 2 5\n";
+    asio::write(*control, asio::buffer(reactivated_opens));
+
+    auto [ctrl_ch2, aud_ch2] = open_both_udp_channels(1, 2);
+    ASSERT_TRUE(ctrl_ch2);
+    ASSERT_TRUE(aud_ch2);
+
+    send_and_expect_framed_udp(*ctrl_ch2, "enet-second", "ctrl:enet-second");
+    send_and_expect_framed_udp(*aud_ch2, "opus-second", "aud:opus-second");
+
+    lease3.reset();
+    EXPECT_TRUE(wait_for_socket_close(*ctrl_ch2, 2s));
+    EXPECT_TRUE(wait_for_socket_close(*aud_ch2, 2s));
+  }
+
+  /**
+   * @brief Verify releasing the stream-ports lease cancels an in-flight service 4/5 usbmuxd Connect immediately.
+   */
+  TEST(UsbStreamTunnelTest, LeaseReleaseCancelsInFlightStreamChannelConnect) {
+    ASSERT_FALSE(usb_stream_tunnel::test_support::stream_ports_active());
+    auto verify_inactive_exit = util::fail_guard([]() {
+      EXPECT_FALSE(usb_stream_tunnel::test_support::stream_ports_active());
+    });
+
+    FakeUsbmuxd mux {42, 0};
+    asio::io_context local_io;
+    udp::socket control_udp {local_io, {asio::ip::address_v4::loopback(), 0}};
+    udp::socket audio_udp {local_io, {asio::ip::address_v4::loopback(), 0}};
+    control_udp.non_blocking(true);
+    audio_udp.non_blocking(true);
+
+    const auto ports = make_test_ports(31750, control_udp.local_endpoint().port(), audio_udp.local_endpoint().port());
+    std::jthread tunnel_worker {
+      usb_stream_tunnel::run,
+      uuid_util::uuid_t::generate().string(),
+      "MidConnectHost",
+      "127.0.0.1",
+      ports,
+      []() {
+        return uuid_util::uuid_t::generate().string();
+      },
+      mux.socket_path(),
+    };
+    auto stop_all = util::fail_guard([&]() {
+      mux.release_paused_connect();
+      tunnel_worker.request_stop();
+      boost::system::error_code ignored;
+      control_udp.close(ignored);
+      audio_udp.close(ignored);
+      mux.stop();
+    });
+
+    auto control = mux.wait_for_ipad_connection();
+    ASSERT_TRUE(control);
+    nlohmann::json offer;
+    ASSERT_TRUE(read_tunnel_json(*control, offer));
+
+    for (const auto [channel_id, service] : std::array<std::pair<unsigned, unsigned>, 2> {{{10, 4}, {11, 5}}}) {
+      auto lease = usb_stream_tunnel::acquire_stream_ports();
+      mux.pause_next_connect();
+
+      const auto open_cmd = std::format("OPEN {} {}\n", channel_id, service);
+      asio::write(*control, asio::buffer(open_cmd));
+      ASSERT_TRUE(mux.wait_for_paused_connect(2s));
+
+      // Releasing the lease while usbmuxd Connect is stalled must abort the worker well before the 3s timeout.
+      const auto release_started = std::chrono::steady_clock::now();
+      lease.reset();
+      const auto elapsed = std::chrono::steady_clock::now() - release_started;
+      EXPECT_LT(elapsed, 1s);
+
+      mux.release_paused_connect();
+      if (auto leftover = mux.wait_for_ipad_connection(200ms)) {
+        EXPECT_TRUE(wait_for_socket_close(*leftover, 1s));
+      }
+    }
+
+    std::array<char, 64> stray {};
+    udp::endpoint sender;
+    boost::system::error_code ec;
+    EXPECT_EQ(control_udp.receive_from(asio::buffer(stray), sender, 0, ec), 0U);
+    EXPECT_EQ(ec, asio::error::would_block);
+    ec.clear();
+    EXPECT_EQ(audio_udp.receive_from(asio::buffer(stray), sender, 0, ec), 0U);
+    EXPECT_EQ(ec, asio::error::would_block);
+  }
+
+  /**
+   * @brief Verify stream_ports_lease move semantics, idempotent reset, and overlapping refcounting.
+   */
+  TEST(UsbStreamTunnelTest, StreamPortsLeaseValueSemanticsAndRefcounting) {
+    ASSERT_FALSE(usb_stream_tunnel::test_support::stream_ports_active());
+    auto verify_inactive_exit = util::fail_guard([]() {
+      EXPECT_FALSE(usb_stream_tunnel::test_support::stream_ports_active());
+    });
+
+    // Default-constructed lease is inactive and safe to reset repeatedly.
+    usb_stream_tunnel::stream_ports_lease empty;
+    EXPECT_FALSE(static_cast<bool>(empty));
+    empty.reset();
+    EXPECT_FALSE(usb_stream_tunnel::test_support::stream_ports_active());
+
+    // Move construction transfers ownership without releasing.
+    auto lease_a = usb_stream_tunnel::acquire_stream_ports();
+    EXPECT_TRUE(static_cast<bool>(lease_a));
+    EXPECT_TRUE(usb_stream_tunnel::test_support::stream_ports_active());
+
+    usb_stream_tunnel::stream_ports_lease moved_ctor {std::move(lease_a)};
+    EXPECT_FALSE(static_cast<bool>(lease_a));
+    EXPECT_TRUE(static_cast<bool>(moved_ctor));
+    EXPECT_TRUE(usb_stream_tunnel::test_support::stream_ports_active());
+
+    // Move-assign active -> inactive transfers ownership.
+    usb_stream_tunnel::stream_ports_lease target;
+    target = std::move(moved_ctor);
+    EXPECT_FALSE(static_cast<bool>(moved_ctor));
+    EXPECT_TRUE(static_cast<bool>(target));
+    EXPECT_TRUE(usb_stream_tunnel::test_support::stream_ports_active());
+
+    // Self-move-assignment preserves ownership.
+    auto &self_ref = target;
+    target = std::move(self_ref);
+    EXPECT_TRUE(static_cast<bool>(target));
+    EXPECT_TRUE(usb_stream_tunnel::test_support::stream_ports_active());
+
+    // Move-assign active -> active releases the overwritten lease (net refcount drops from 2 to 1).
+    auto lease_b = usb_stream_tunnel::acquire_stream_ports();
+    EXPECT_TRUE(static_cast<bool>(lease_b));
+    target = std::move(lease_b);
+    EXPECT_FALSE(static_cast<bool>(lease_b));
+    EXPECT_TRUE(static_cast<bool>(target));
+    EXPECT_TRUE(usb_stream_tunnel::test_support::stream_ports_active());
+
+    // Move-assign inactive -> active releases the target lease (refcount drops from 1 to 0).
+    target = usb_stream_tunnel::stream_ports_lease {};
+    EXPECT_FALSE(static_cast<bool>(target));
+    EXPECT_FALSE(usb_stream_tunnel::test_support::stream_ports_active());
+
+    // Resetting an already-released lease is a safe no-op.
+    target.reset();
+    EXPECT_FALSE(usb_stream_tunnel::test_support::stream_ports_active());
   }
 }  // namespace
 

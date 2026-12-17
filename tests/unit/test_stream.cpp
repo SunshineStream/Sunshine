@@ -26,6 +26,9 @@ namespace stream {
   std::vector<uint8_t> concat_and_insert(uint64_t insert_size, uint64_t slice_size, const std::string_view &data1, const std::string_view &data2);
   std::optional<std::pair<std::uint16_t, std::string_view>> parse_control_packet(const ENetPacket &packet);
   bool test_receive_ping_endpoints(bool session_id_pings);
+#ifdef __linux__
+  bool test_broadcast_usb_stream_ports_lifecycle();
+#endif
 
   namespace fec {
     /**
@@ -138,3 +141,12 @@ TEST(ControlPacketTests, AcceptsTypeAndPayload) {
   EXPECT_EQ(message->first, 0x0206);
   EXPECT_EQ(message->second, "abc");
 }
+
+#ifdef __linux__
+/**
+ * @brief Verify broadcast socket bind/close wiring acquires and releases USB stream-port ownership cleanly.
+ */
+TEST(StreamBroadcastUsbPortsTests, AcquiresAndReleasesUsbStreamPortsWithBroadcastSockets) {
+  EXPECT_TRUE(stream::test_broadcast_usb_stream_ports_lifecycle());
+}
+#endif
