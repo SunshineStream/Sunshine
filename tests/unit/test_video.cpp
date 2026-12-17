@@ -373,7 +373,7 @@ TEST_F(EncoderProbeResultsTest, FailedHevcDeviceStopsProbingUntilTheNextPass) {
   encoder.av1.capabilities.set();
 
   int calls = 0;
-  video::probe_optional_formats(encoder, true, true, [&](const video::config_t &config) {
+  video::probe_optional_formats(encoder, true, true, [&calls](const video::config_t &config) {
     ++calls;
     EXPECT_EQ(config.videoFormat, video::format_hevc);
     EXPECT_EQ(config.dynamicRange, 0);
@@ -401,7 +401,7 @@ TEST_F(EncoderProbeResultsTest, FailedAv1DeviceRetainsValidatedHevcWithoutProbin
   video::encoder_t encoder {"test"sv, {}, {}, {}, {}, {}, {}, 0};
   encoder.h264[video::encoder_t::PASSED] = true;
   std::vector<int> formats;
-  video::probe_optional_formats(encoder, true, true, [&](const video::config_t &config) {
+  video::probe_optional_formats(encoder, true, true, [&formats](const video::config_t &config) {
     formats.push_back(config.videoFormat);
     return config.videoFormat == video::format_hevc ? 0 : video::encoder_device_failed;
   });
@@ -417,7 +417,7 @@ TEST_F(EncoderProbeResultsTest, UnsupportedHevcStillProbesAv1AndSkipsUnavailable
   encoder.h264[video::encoder_t::PASSED] = true;
   encoder.h264[video::encoder_t::REF_FRAMES_RESTRICT] = true;
   std::vector<std::pair<int, int>> probes;
-  video::probe_optional_formats(encoder, true, true, [&](const video::config_t &config) {
+  video::probe_optional_formats(encoder, true, true, [&probes](const video::config_t &config) {
     EXPECT_EQ(config.chromaSamplingType, 0);
     probes.emplace_back(config.videoFormat, config.dynamicRange);
     return config.videoFormat == video::format_hevc ? -1 : 0;
@@ -463,7 +463,7 @@ TEST_F(EncoderProbeResultsTest, DeviceFailureDuringReferenceFallbackSkipsAv1) {
   video::encoder_t encoder {"test"sv, {}, {}, {}, {}, {}, {}, 0};
   encoder.h264[video::encoder_t::PASSED] = true;
   std::vector<int> references;
-  video::probe_optional_formats(encoder, true, true, [&](const video::config_t &config) {
+  video::probe_optional_formats(encoder, true, true, [&references](const video::config_t &config) {
     EXPECT_EQ(config.videoFormat, video::format_hevc);
     references.push_back(config.numRefFrames);
     return config.numRefFrames ? -1 : video::encoder_device_failed;
