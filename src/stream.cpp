@@ -2250,11 +2250,11 @@ namespace stream {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
 
     const auto remaining = [&deadline]() {
-      return std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+      return deadline - std::chrono::steady_clock::now();
     };
 
     while (!session->shutdown_event->peek() && messages->running() && remaining() > 0ms) {
-      auto msg_opt = messages->pop(std::clamp<std::chrono::milliseconds>(remaining(), 0ms, stop_check_interval));
+      auto msg_opt = messages->pop(std::clamp<std::chrono::steady_clock::duration>(remaining(), 0ms, stop_check_interval));
       if (!msg_opt) {
         continue;
       }
