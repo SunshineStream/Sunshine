@@ -46,9 +46,11 @@ namespace va {
    * @param offset_x Offset x.
    * @param offset_y Offset y.
    * @param vram Whether the image should use GPU memory instead of system memory.
+   * @param rotation Quarter turns, counter-clockwise, that turn the capture upright (0-3); GPU
+   *        memory (vram) only. width and height are the capture's, before turning.
    * @return Constructed AVCodec encode device object.
    */
-  std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_encode_device(int width, int height, file_t &&card, int offset_x, int offset_y, bool vram);
+  std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_encode_device(int width, int height, file_t &&card, int offset_x, int offset_y, bool vram, int rotation = 0);
 
   // Ensure the render device pointed to by fd is capable of encoding h264 with the hevc_mode configured
   /**
