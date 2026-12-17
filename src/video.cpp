@@ -2008,8 +2008,6 @@ namespace video {
               std::this_thread::sleep_for(20ms);
             }
 
-            // Some backends only support one open display. Release it before re-enumerating.
-            disp.reset();
             const auto reopen = [type = encoder.platform_formats->dev_type, &switch_display_event, &applied_display_generation](auto &names, int &index, const config_t &config) {
               refresh_displays(type, names, index);
               capture_display_switches().poll(switch_display_event).apply(index, names.size(), applied_display_generation);
@@ -2017,15 +2015,7 @@ namespace video {
               reset_display(candidate, type, names[index], config);
               return candidate;
             };
-            while (capture_ctx_queue->running() && !capture_ctxs.empty()) {
-              disp = reopen_capture_display(display_names, display_p, encoder, capture_ctxs.front().config, reopen);
-              if (disp) {
-                break;
-              }
-
-              // A monitor may briefly disappear or move to another GPU during a mode change.
-              std::this_thread::sleep_for(200ms);
-            }
+            reopen_capture_display(disp, display_names, display_p, encoder, capture_ctxs, *capture_ctx_queue, reopen);
             if (!disp) {
               return;
             }

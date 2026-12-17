@@ -6,6 +6,7 @@
 
 // standard includes
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -13,6 +14,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -26,26 +28,40 @@ namespace video {
    * @details A temporary DXGI topology can expose only an adapter incompatible with the running encoder.
    *          Remembering that fallback would prevent the original output from being reselected by name.
    *
+   * @tparam Display Capture backend's display type.
+   * @tparam Context Capture session with a stream configuration.
    * @tparam Reopen Callable that refreshes the monitor list and opens the selected display.
+   * @param display Previous display, replaced on success or cleared on shutdown.
    * @param names Last usable display names, updated only on success.
    * @param index Selected index in the last usable list.
    * @param encoder Encoder shared by the capture group.
-   * @param config Stream configuration used to open the replacement.
+   * @param contexts Sessions left after draining the old display's images.
+   * @param queue Capture queue whose shutdown stops the retry loop.
    * @param reopen Refresh and open a candidate using a provisional selection.
-   * @return Compatible display, or an empty handle if capture must retry.
    */
-  template<class Reopen>
-  auto reopen_capture_display(std::vector<std::string> &names, int &index, const encoder_t &encoder, const config_t &config, const Reopen &reopen) {
-    auto candidates = names;
-    auto selected = index;
-    auto display = reopen(candidates, selected, config);
-    if (!display || !display->is_codec_supported(encoder.codec_from_config(config).name, config)) {
-      return decltype(display) {};
+  template<class Display, class Context, class Reopen>
+  void reopen_capture_display(std::shared_ptr<Display> &display, std::vector<std::string> &names, int &index, const encoder_t &encoder, const std::vector<Context> &contexts, const safe::queue_t<Context> &queue, const Reopen &reopen) {
+    // Some backends only support one open display. Release it before re-enumerating.
+    display.reset();
+    if (contexts.empty()) {
+      return;
     }
 
-    names = std::move(candidates);
-    index = selected;
-    return display;
+    const auto &config = contexts.front().config;
+    while (queue.running()) {
+      auto candidates = names;
+      auto selected = index;
+      display = reopen(candidates, selected, config);
+      if (display && display->is_codec_supported(encoder.codec_from_config(config).name, config)) {
+        names = std::move(candidates);
+        index = selected;
+        return;
+      }
+
+      // A monitor may briefly disappear or move to another GPU during a mode change.
+      display.reset();
+      std::this_thread::sleep_for(std::chrono::milliseconds {200});
+    }
   }
 
   /**
