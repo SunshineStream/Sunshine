@@ -355,6 +355,19 @@ namespace platf::virtualhid {
       };
     }
 
+    /**
+     * @brief Build a libvirtualhid keyboard event from a Moonlight key event.
+     *
+     * Moonlight sends the dedicated "/ ?" key of ABNT2 keyboards as VK_OEM_102 (0xE2) flagged with
+     * `SS_KBE_FLAG_NON_NORMALIZED`. Windows resolves that through the flag; on other platforms the
+     * flagged code is forwarded as VK_ABNT_C1 (0xC1) so it stays distinct from the unflagged "\ |" key.
+     *
+     * @param modcode Virtual-key code received from the client.
+     * @param release True when the key is released.
+     * @param flags Moonlight keyboard event flags.
+     * @param extended True when the key uses the extended scan-code prefix.
+     * @return The keyboard event to submit.
+     */
     lvh::KeyboardEvent keyboard_event(std::uint16_t modcode, bool release, std::uint8_t flags, bool extended) {
       lvh::KeyboardEvent event {
         .key_code = modcode,
@@ -362,11 +375,16 @@ namespace platf::virtualhid {
         .extended = extended,
       };
 
+      const bool non_normalized = (static_cast<std::byte>(flags) & static_cast<std::byte>(SS_KBE_FLAG_NON_NORMALIZED)) != std::byte {};
 #ifdef _WIN32
-      event.uses_normalized_key_code = (static_cast<std::byte>(flags) & static_cast<std::byte>(SS_KBE_FLAG_NON_NORMALIZED)) == std::byte {};
+      event.uses_normalized_key_code = !non_normalized;
       event.prefer_native_scan_code = config::input.always_send_scancodes;
 #else
-      (void) flags;
+      constexpr std::uint16_t vk_oem_102 = 0xE2;
+      constexpr std::uint16_t vk_abnt_c1 = 0xC1;
+      if (modcode == vk_oem_102 && non_normalized) {
+        event.key_code = vk_abnt_c1;
+      }
 #endif
       return event;
     }
