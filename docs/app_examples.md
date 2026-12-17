@@ -10,6 +10,24 @@ and applications to Sunshine.
 > When a working directory is not specified, it defaults to the folder where the target application resides.
 
 
+## Scan for installed games
+
+On the **Applications** page, choose **Scan for games** and select a folder on the Sunshine host.
+
+| Launcher | Folder to select | Files Sunshine reads |
+|----------|------------------|----------------------|
+| Steam | The `steamapps` folder in a Steam library | `appmanifest_*.acf` |
+| Epic Games | The launcher's `Manifests` folder | `.item` |
+| Epic Games | The `.egstore` folder inside an installed game | `.mancpn` |
+
+For example, on macOS you can enter `/Users/yourname/Library/Application Support/Steam/steamapps`.
+Scan each library separately. Sunshine reads only the selected folder and skips games with a matching
+command already configured.
+
+Choose a result to review its name and detached command. Edit these fields if needed and select **Save**.
+Scanning does not start a game or change your applications. The host needs a launcher that handles the
+game's URI. On Linux and FreeBSD, the suggested commands use `setsid steam` for Steam and `xdg-open` for Epic Games.
+
 ## Common Examples
 
 ### Desktop
