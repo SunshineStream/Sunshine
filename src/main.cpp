@@ -10,7 +10,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <mutex>
+#include <utility>
 
 // platform includes
 #ifdef __APPLE__
@@ -296,17 +298,28 @@ int main(int argc, char *argv[]) {
     BOOST_LOG(error) << "Display device session failed to initialize"sv;
   }
 
+  /**
+   * @brief Display restore state, shared because a forced shutdown can still be using it after main returns.
+   */
+  struct display_device_cleanup_t {
+    std::unique_ptr<platf::deinit_t> guard;  ///< Restores the display configuration when reset.
+    std::once_flag once;  ///< Ensures that only one caller resets the guard.
+  };
+
   // Restores the display configuration and releases a virtual display, once: at the end of main, after capture has
   // stopped, or from the forced shutdown if a hung session keeps main from getting there.
-  std::once_flag display_device_deinit_once;
-  const auto deinit_display_device = [&display_device_deinit_guard, &display_device_deinit_once]() {
-    std::call_once(display_device_deinit_once, [&display_device_deinit_guard]() {
-      display_device_deinit_guard = nullptr;
+  auto display_device_cleanup = std::make_shared<display_device_cleanup_t>();
+  display_device_cleanup->guard = std::move(display_device_deinit_guard);
+  const auto deinit_display_device = [display_device_cleanup]() {
+    std::call_once(display_device_cleanup->once, [&display_device_cleanup]() {
+      display_device_cleanup->guard.reset();
     });
   };
   lifetime::set_forced_shutdown_cleanup(deinit_display_device);
-  // The cleanup refers to locals of main, so a forced shutdown must not reach it once main returns.
-  auto clear_forced_shutdown_cleanup = util::fail_guard([]() {
+  // Restore on every return from main, or wait for a forced shutdown that is already restoring. Unregister only
+  // afterwards, so a forced shutdown meanwhile still waits for the restore.
+  auto display_device_cleanup_guard = util::fail_guard([deinit_display_device]() {
+    deinit_display_device();
     lifetime::set_forced_shutdown_cleanup({});
   });
 
