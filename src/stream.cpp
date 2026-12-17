@@ -495,6 +495,9 @@ namespace stream {
     udp::socket audio_sock {io_context};  ///< UDP socket bound for audio packet transmission.
 
     control_server_t control_server;  ///< ENet server for GameStream control packets.
+#ifdef __linux__
+    usb_stream_tunnel::stream_ports_lease usb_stream_ports;  ///< Allows USB control and audio relays while these sockets are bound.
+#endif
   };
 
   /**
@@ -2092,14 +2095,23 @@ namespace stream {
   }
 
   /**
-   * @brief Bind the GameStream UDP and control sockets used for a streaming session.
+   * @brief Bind the control, video, and audio UDP sockets for a broadcast context and publish USB port ownership.
+   *
+   * @param ctx Broadcast context whose sockets and ownership lease are initialized.
+   * @param address_family Effective address family to bind on.
+   * @param control_port UDP port for the ENet control server.
+   * @param video_port UDP port for the video stream socket.
+   * @param audio_port UDP port for the audio stream socket.
+   * @return 0 on success; -1 if any socket fails to open or bind.
    */
-  int start_broadcast(broadcast_ctx_t &ctx) {
-    auto address_family = net::get_effective_address_family(net::af_from_enum_string(config::sunshine.address_family));
+  int bind_broadcast_sockets(
+    broadcast_ctx_t &ctx,
+    net::af_e address_family,
+    std::uint16_t control_port,
+    std::uint16_t video_port,
+    std::uint16_t audio_port
+  ) {
     auto protocol = address_family == net::IPV4 ? udp::v4() : udp::v6();
-    auto control_port = net::map_port(CONTROL_PORT);
-    auto video_port = net::map_port(VIDEO_STREAM_PORT);
-    auto audio_port = net::map_port(AUDIO_STREAM_PORT);
 
     if (ctx.control_server.bind(address_family, control_port)) {
       BOOST_LOG(error) << "Couldn't bind Control server to port ["sv << control_port << "], likely another process already bound to the port"sv;
@@ -2150,6 +2162,39 @@ namespace stream {
       return -1;
     }
 
+#ifdef __linux__
+    ctx.usb_stream_ports = usb_stream_tunnel::acquire_stream_ports();
+#endif
+
+    return 0;
+  }
+
+  /**
+   * @brief Release USB stream-port ownership before closing the broadcast video and audio UDP sockets.
+   *
+   * @param ctx Broadcast context being torn down.
+   */
+  void close_broadcast_sockets(broadcast_ctx_t &ctx) {
+#ifdef __linux__
+    ctx.usb_stream_ports.reset();
+#endif
+    ctx.video_sock.close();
+    ctx.audio_sock.close();
+  }
+
+  /**
+   * @brief Bind the GameStream UDP and control sockets used for a streaming session.
+   */
+  int start_broadcast(broadcast_ctx_t &ctx) {
+    auto address_family = net::get_effective_address_family(net::af_from_enum_string(config::sunshine.address_family));
+    auto control_port = net::map_port(CONTROL_PORT);
+    auto video_port = net::map_port(VIDEO_STREAM_PORT);
+    auto audio_port = net::map_port(AUDIO_STREAM_PORT);
+
+    if (bind_broadcast_sockets(ctx, address_family, control_port, video_port, audio_port)) {
+      return -1;
+    }
+
     ctx.message_queue_queue = std::make_shared<message_queue_queue_t::element_type>(30);
 
     ctx.video_thread = std::jthread {videoBroadcastThread, std::ref(ctx.video_sock)};
@@ -2179,8 +2224,7 @@ namespace stream {
     ctx.message_queue_queue->stop();
     ctx.io_context.stop();
 
-    ctx.video_sock.close();
-    ctx.audio_sock.close();
+    close_broadcast_sockets(ctx);
 
     video_packets.reset();
     audio_packets.reset();
@@ -2197,6 +2241,79 @@ namespace stream {
 
     broadcast_shutdown_event->reset();
   }
+
+#if defined(SUNSHINE_TESTS) && defined(__linux__)
+  /**
+   * @brief Verify broadcast socket bind/close wiring for USB stream-port ownership without spawning capture threads.
+   *
+   * @return `true` when ownership activates on bind, persists across overlapping refs, releases before socket close,
+   *         and does not leak when audio socket binding fails after control and video succeed.
+   */
+  bool test_broadcast_usb_stream_ports_lifecycle() {
+    if (usb_stream_tunnel::test_support::stream_ports_active()) {
+      return false;
+    }
+
+    const auto original_bind_address = config::sunshine.bind_address;
+    config::sunshine.bind_address = "127.0.0.1";
+    auto restore_config = util::fail_guard([&]() {
+      config::sunshine.bind_address = original_bind_address;
+    });
+
+    bool released_before_control_close = false;
+    auto shared_broadcast = safe::make_shared<broadcast_ctx_t>(
+      [](broadcast_ctx_t &ctx) {
+        return bind_broadcast_sockets(ctx, net::IPV4, 0, 0, 0);
+      },
+      [&released_before_control_close](broadcast_ctx_t &ctx) {
+        const bool active_before = usb_stream_tunnel::test_support::stream_ports_active() &&
+                                   ctx.audio_sock.is_open() &&
+                                   static_cast<bool>(ctx.control_server._host);
+        close_broadcast_sockets(ctx);
+        released_before_control_close = active_before &&
+                                        !usb_stream_tunnel::test_support::stream_ports_active() &&
+                                        !ctx.audio_sock.is_open() &&
+                                        static_cast<bool>(ctx.control_server._host);
+      }
+    );
+
+    {
+      auto first = shared_broadcast.ref();
+      if (!first || !usb_stream_tunnel::test_support::stream_ports_active()) {
+        return false;
+      }
+      {
+        auto second = shared_broadcast.ref();
+        if (!second || !usb_stream_tunnel::test_support::stream_ports_active()) {
+          return false;
+        }
+        first.release();
+        if (!usb_stream_tunnel::test_support::stream_ports_active()) {
+          return false;
+        }
+      }
+    }
+
+    if (!released_before_control_close || usb_stream_tunnel::test_support::stream_ports_active()) {
+      return false;
+    }
+
+    // Occupy one loopback UDP port so control and video bind succeed while audio bind fails.
+    asio::io_context io;
+    udp::socket blocker {io, udp::endpoint {asio::ip::address_v4::loopback(), 0}};
+    const auto occupied_audio_port = blocker.local_endpoint().port();
+
+    auto failing_broadcast = safe::make_shared<broadcast_ctx_t>(
+      [occupied_audio_port](broadcast_ctx_t &ctx) {
+        return bind_broadcast_sockets(ctx, net::IPV4, 0, 0, occupied_audio_port);
+      },
+      close_broadcast_sockets
+    );
+
+    auto failed = failing_broadcast.ref();
+    return !failed && !usb_stream_tunnel::test_support::stream_ports_active();
+  }
+#endif
 
   /**
    * @brief Receive ping data.

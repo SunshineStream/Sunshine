@@ -33,6 +33,27 @@
 #include "usb_stream_tunnel.h"
 
 namespace usb_stream_tunnel {
+  namespace detail {
+    /**
+     * @brief Per-stream-period cancellation token and active relay counter for services 4 and 5.
+     */
+    struct stream_ports_generation_t {
+      std::shared_ptr<stream_ports_state_t> state;  ///< Keeps ownership state alive across static teardown.
+      std::stop_source stop_source;  ///< Stops active service 4 and 5 relays when this generation ends.
+      std::size_t active_relays = 0;  ///< Count of active service 4/5 relays guarded by `state->mutex`.
+    };
+
+    /**
+     * @brief Shared ownership state for Sunshine's control (4) and audio (5) stream UDP ports.
+     */
+    struct stream_ports_state_t {
+      std::mutex mutex;  ///< Serializes lease count, active generation, and generation relay counts.
+      std::condition_variable cv;  ///< Notified when a draining generation reaches zero active relays.
+      std::size_t lease_count = 0;  ///< Number of live `stream_ports_lease` holders.
+      std::shared_ptr<stream_ports_generation_t> current_generation;  ///< Current generation while `lease_count > 0`.
+    };
+  }  // namespace detail
+
   namespace {
     namespace asio = boost::asio;
     namespace pt = boost::property_tree;
@@ -48,6 +69,8 @@ namespace usb_stream_tunnel {
     constexpr std::size_t max_channels = 32;
     constexpr std::size_t max_devices = 8;
     constexpr unsigned legacy_video_service = 3;
+    constexpr unsigned control_service = 4;
+    constexpr unsigned audio_service = 5;
     constexpr unsigned mic_service = 6;
     constexpr unsigned direct_video_service = 7;
     constexpr std::size_t max_video_queue = 8 * 1024 * 1024;
@@ -71,6 +94,120 @@ namespace usb_stream_tunnel {
 
     std::mutex video_offers_mutex;
     std::unordered_map<std::string, video_offer_t> video_offers;
+
+    /**
+     * @brief Return the shared stream-ports ownership state, kept alive via `std::shared_ptr`.
+     * @return Shared pointer to the stream-ports ownership state.
+     */
+    std::shared_ptr<detail::stream_ports_state_t> stream_ports_state() {
+      static auto state = std::make_shared<detail::stream_ports_state_t>();
+      return state;
+    }
+
+    /**
+     * @brief Move-only RAII registration for one active service 4 or 5 USB relay within a stream generation.
+     */
+    class stream_relay_guard {
+    public:
+      /**
+       * @brief Construct an empty guard representing an unguarded (non-stream) service.
+       */
+      stream_relay_guard() noexcept = default;
+
+      /**
+       * @brief Construct a guard holding a counted relay slot on `generation`.
+       * @param generation Active stream generation whose `active_relays` has already been incremented.
+       */
+      explicit stream_relay_guard(std::shared_ptr<detail::stream_ports_generation_t> generation) noexcept:
+          generation_ {std::move(generation)} {
+      }
+
+      /**
+       * @brief Release the counted relay slot and wake any waiter draining the generation.
+       */
+      ~stream_relay_guard() {
+        reset();
+      }
+
+      /**
+       * @brief Transfer relay registration from `other`.
+       * @param other Source guard to move from.
+       */
+      stream_relay_guard(stream_relay_guard &&other) noexcept:
+          generation_ {std::exchange(other.generation_, {})} {
+      }
+
+      /**
+       * @brief Release any held registration and transfer from `other`.
+       * @param other Source guard to move from.
+       * @return Reference to `*this`.
+       */
+      stream_relay_guard &operator=(stream_relay_guard &&other) noexcept {
+        if (this != &other) {
+          reset();
+          generation_ = std::exchange(other.generation_, {});
+        }
+        return *this;
+      }
+
+      stream_relay_guard(const stream_relay_guard &) = delete;
+      stream_relay_guard &operator=(const stream_relay_guard &) = delete;
+
+      /**
+       * @brief Decrement `active_relays` on the guarded generation and wake waiters when it reaches zero.
+       */
+      void reset() noexcept {
+        auto generation = std::exchange(generation_, {});
+        if (!generation) {
+          return;
+        }
+        auto state = generation->state;
+        bool drained = false;
+        {
+          std::lock_guard lock {state->mutex};
+          if (generation->active_relays > 0) {
+            --generation->active_relays;
+          }
+          drained = generation->active_relays == 0;
+        }
+        if (drained) {
+          state->cv.notify_all();
+        }
+      }
+
+      /**
+       * @brief Return the stop token triggered when the guarded stream generation ends.
+       * @return Stop token for the guarded generation, or an empty stop token when inactive.
+       */
+      std::stop_token stop_token() const noexcept {
+        return generation_ ? generation_->stop_source.get_token() : std::stop_token {};
+      }
+
+      /**
+       * @brief Report whether this guard holds an active stream relay registration.
+       * @return `true` when guarding a stream relay.
+       */
+      explicit operator bool() const noexcept {
+        return static_cast<bool>(generation_);
+      }
+
+    private:
+      std::shared_ptr<detail::stream_ports_generation_t> generation_;  ///< Guarded stream generation.
+    };
+
+    /**
+     * @brief Atomically register a service 4/5 relay if a stream currently owns those ports.
+     * @return Active `stream_relay_guard` if a stream lease is held; empty guard otherwise.
+     */
+    stream_relay_guard acquire_stream_relay() {
+      auto state = stream_ports_state();
+      std::lock_guard lock {state->mutex};
+      if (!state->current_generation) {
+        return {};
+      }
+      ++state->current_generation->active_relays;
+      return stream_relay_guard {state->current_generation};
+    }
 
     /**
      * @brief Check whether an Asio error code indicates a non-blocking retryable condition.
@@ -208,7 +345,7 @@ namespace usb_stream_tunnel {
       io.restart();
       io.run();
       io.restart();
-      if (!result || *result) {
+      if (stop.stop_requested() || !result || *result) {
         throw std::runtime_error("Connect failed or timed out");
       }
     }
@@ -433,6 +570,9 @@ namespace usb_stream_tunnel {
      * @param stop Stop token aborting the relay.
      */
     void relay_udp(asio::io_context &io, mux_socket &usb, udp::socket &local, std::stop_token stop) {
+      if (stop.stop_requested()) {
+        return;
+      }
       std::array<unsigned char, 2> header {};
       std::array<char, max_datagram> to_local;
       std::array<char, max_datagram + 2> to_usb;
@@ -441,8 +581,12 @@ namespace usb_stream_tunnel {
       std::function<void()> receive_local;
 
       receive_usb = [&]() {
+        if (stop.stop_requested()) {
+          lifetime.close();
+          return;
+        }
         asio::async_read(usb, asio::buffer(header), [&](error_code error, std::size_t) {
-          if (error) {
+          if (error || stop.stop_requested()) {
             lifetime.close();
             return;
           }
@@ -452,12 +596,12 @@ namespace usb_stream_tunnel {
             return;
           }
           asio::async_read(usb, asio::buffer(to_local.data(), size), [&, size](error_code body_error, std::size_t) {
-            if (body_error) {
+            if (body_error || stop.stop_requested()) {
               lifetime.close();
               return;
             }
             local.async_send(asio::buffer(to_local.data(), size), [&](error_code send_error, std::size_t) {
-              if (send_error && !udp_target_unreachable(send_error)) {
+              if (stop.stop_requested() || (send_error && !udp_target_unreachable(send_error))) {
                 lifetime.close();
               } else {
                 receive_usb();
@@ -468,7 +612,15 @@ namespace usb_stream_tunnel {
       };
 
       receive_local = [&]() {
+        if (stop.stop_requested()) {
+          lifetime.close();
+          return;
+        }
         local.async_receive(asio::buffer(to_usb.data() + 2, max_datagram), [&](error_code error, std::size_t size) {
+          if (stop.stop_requested()) {
+            lifetime.close();
+            return;
+          }
           if (udp_target_unreachable(error)) {
             receive_local();
             return;
@@ -480,7 +632,7 @@ namespace usb_stream_tunnel {
           to_usb[0] = static_cast<char>(size >> 8);
           to_usb[1] = static_cast<char>(size);
           asio::async_write(usb, asio::buffer(to_usb.data(), size + 2), [&](error_code write_error, std::size_t) {
-            if (write_error) {
+            if (write_error || stop.stop_requested()) {
               lifetime.close();
             } else {
               receive_local();
@@ -586,6 +738,9 @@ namespace usb_stream_tunnel {
       const asio::ip::address &local,
       const ports_t &ports
     ) {
+      if (stop.stop_requested()) {
+        return;
+      }
       asio::io_context io;
       const nlohmann::json header {{"type", "channel"}, {"session", session}, {"id", channel}};
       if (service < 3) {
@@ -596,10 +751,13 @@ namespace usb_stream_tunnel {
         send_header(usb, header, stop);
         relay_tcp(io, usb, endpoint, stop);
       } else {
-        udp::socket endpoint {io};
-        endpoint.connect({local, ports[service]});
         auto usb = connect_device(io, mux_socket_path, device, stop);
         send_header(usb, header, stop);
+        if (stop.stop_requested()) {
+          return;
+        }
+        udp::socket endpoint {io};
+        endpoint.connect({local, ports[service]});
         relay_udp(io, usb, endpoint, stop);
       }
     }
@@ -622,13 +780,16 @@ namespace usb_stream_tunnel {
     private:
       worker_t(std::shared_ptr<std::atomic_bool> completion, auto work):
           done {completion},
-          thread {[completion = std::move(completion), work = std::move(work)](std::stop_token stop) {
+          thread {[completion = std::move(completion), work = std::optional {std::move(work)}](std::stop_token stop) mutable {
             try {
-              work(stop);
+              (*work)(stop);
             } catch (const std::exception &error) {
               BOOST_LOG(debug) << "VoidLink USB channel worker ended: " << error.what();
             }
+            // Mark completion before destroying captured guards (such as `stream_relay_guard`) so
+            // any caller unblocked by `stream_ports_lease::reset()` immediately sees this slot as reapable.
             completion->store(true);
+            work.reset();
           }} {
       }
     };
@@ -731,14 +892,35 @@ namespace usb_stream_tunnel {
               BOOST_LOG(debug) << "Ignoring OPEN " << id << " for unused service " << service << " on USB device " << device;
               continue;
             }
+            std::erase_if(channels, [](const auto &entry) {
+              return entry.second.done->load();
+            });
             if (channels.size() >= max_channels || channels.contains(id)) {
               BOOST_LOG(debug) << "Ignoring OPEN " << id << " service " << service << " on USB device " << device
                                << (channels.contains(id) ? ": duplicate channel id"sv : ": channel limit reached"sv);
               continue;
             }
-            channels.try_emplace(id, [&, id, service](std::stop_token channel_stop) {
+            stream_relay_guard stream_relay;
+            if (service == control_service || service == audio_service) {
+              stream_relay = acquire_stream_relay();
+              if (!stream_relay) {
+                // Sunshine binds the ENet control and audio UDP ports only while a stream is running,
+                // so relaying while idle would reach whatever other local process owns those ports.
+                BOOST_LOG(debug) << "Ignoring OPEN " << id << " for inactive stream service " << service << " on USB device " << device;
+                continue;
+              }
+            }
+            channels.try_emplace(id, [&, id, service, stream_relay = std::move(stream_relay)](std::stop_token channel_stop) {
               if (service == direct_video_service) {
                 run_video(channel_stop, mux_socket_path, device, session, id, make_session());
+              } else if (stream_relay) {
+                std::stop_source combined_stop;
+                const auto forward_stop = [&combined_stop]() {
+                  combined_stop.request_stop();
+                };
+                std::stop_callback on_channel_stop {channel_stop, forward_stop};
+                std::stop_callback on_stream_stop {stream_relay.stop_token(), forward_stop};
+                run_channel(combined_stop.get_token(), mux_socket_path, device, session, id, service, local, ports);
               } else {
                 run_channel(channel_stop, mux_socket_path, device, session, id, service, local, ports);
               }
@@ -819,6 +1001,65 @@ namespace usb_stream_tunnel {
     ready_.notify_all();
   }
 
+  stream_ports_lease::stream_ports_lease(std::shared_ptr<detail::stream_ports_state_t> state) noexcept:
+      state_ {std::move(state)} {
+  }
+
+  stream_ports_lease::~stream_ports_lease() {
+    reset();
+  }
+
+  stream_ports_lease::stream_ports_lease(stream_ports_lease &&other) noexcept:
+      state_ {std::exchange(other.state_, {})} {
+  }
+
+  stream_ports_lease &stream_ports_lease::operator=(stream_ports_lease &&other) noexcept {
+    if (this != &other) {
+      reset();
+      state_ = std::exchange(other.state_, {});
+    }
+    return *this;
+  }
+
+  void stream_ports_lease::reset() noexcept {
+    auto state = std::exchange(state_, {});
+    if (!state) {
+      return;
+    }
+    std::shared_ptr<detail::stream_ports_generation_t> expiring;
+    {
+      std::lock_guard lock {state->mutex};
+      if (state->lease_count > 0 && --state->lease_count == 0) {
+        expiring = std::move(state->current_generation);
+      }
+    }
+    if (expiring) {
+      expiring->stop_source.request_stop();
+      std::unique_lock lock {state->mutex};
+      state->cv.wait(lock, [&]() {
+        return expiring->active_relays == 0;
+      });
+    }
+  }
+
+  stream_ports_lease::operator bool() const noexcept {
+    return static_cast<bool>(state_);
+  }
+
+  stream_ports_lease acquire_stream_ports() {
+    auto state = stream_ports_state();
+    {
+      std::lock_guard lock {state->mutex};
+      if (state->lease_count == 0) {
+        auto generation = std::make_shared<detail::stream_ports_generation_t>();
+        generation->state = state;
+        state->current_generation = std::move(generation);
+      }
+      ++state->lease_count;
+    }
+    return stream_ports_lease {std::move(state)};
+  }
+
   std::shared_ptr<video_channel> claim_video(std::string_view token) {
     if (token.size() != 36) {
       return {};
@@ -843,6 +1084,12 @@ namespace usb_stream_tunnel {
     void offer_video(std::string token, std::shared_ptr<video_channel> channel, std::chrono::steady_clock::time_point expires) {
       std::lock_guard lock {video_offers_mutex};
       video_offers.insert_or_assign(std::move(token), video_offer_t {std::move(channel), expires});
+    }
+
+    bool stream_ports_active() {
+      auto state = stream_ports_state();
+      std::lock_guard lock {state->mutex};
+      return static_cast<bool>(state->current_generation);
     }
   }  // namespace test_support
 #endif

@@ -22,6 +22,10 @@
 #include <vector>
 
 namespace usb_stream_tunnel {
+  namespace detail {
+    struct stream_ports_state_t;
+  }  // namespace detail
+
   /**
    * @brief Ordered GameStream service ports advertised to VoidLink over USB.
    * @details Entries map zero-based service indices: 0 HTTP, 1 HTTPS, 2 RTSP,
@@ -98,6 +102,82 @@ namespace usb_stream_tunnel {
   };
 
   /**
+   * @brief Move-only RAII lease indicating that Sunshine currently owns the stream control and audio UDP sockets.
+   * @details While at least one lease is active, the USB tunnel accepts `OPEN` requests for services 4 (ENet control)
+   *          and 5 (audio). Releasing the final lease synchronously stops active control and audio relays and waits
+   *          until their local UDP sockets are closed before returning.
+   */
+  class stream_ports_lease {
+  public:
+    /**
+     * @brief Construct an empty, inactive lease.
+     */
+    stream_ports_lease() noexcept = default;
+
+    /**
+     * @brief Release ownership if this lease is active.
+     */
+    ~stream_ports_lease();
+
+    /**
+     * @brief Transfer lease ownership from `other`, leaving `other` inactive.
+     * @param other Source lease to move from.
+     */
+    stream_ports_lease(stream_ports_lease &&other) noexcept;
+
+    /**
+     * @brief Release any currently held lease and transfer ownership from `other`.
+     * @param other Source lease to move from.
+     * @return Reference to `*this`.
+     */
+    stream_ports_lease &operator=(stream_ports_lease &&other) noexcept;
+
+    /**
+     * @brief Copy construction is disabled.
+     */
+    stream_ports_lease(const stream_ports_lease &) = delete;
+
+    /**
+     * @brief Copy assignment is disabled.
+     */
+    stream_ports_lease &operator=(const stream_ports_lease &) = delete;
+
+    /**
+     * @brief Release this lease early; idempotent when already inactive.
+     * @details When releasing the last active lease, stops all active control and audio relays
+     *          and waits until their local sockets are closed.
+     */
+    void reset() noexcept;
+
+    /**
+     * @brief Report whether this handle currently owns an active stream-ports lease.
+     * @return `true` if active; `false` otherwise.
+     */
+    explicit operator bool() const noexcept;
+
+  private:
+    /**
+     * @brief Acquire a reference-counted lease marking Sunshine's control (4) and audio (5) UDP ports as active.
+     * @return RAII lease that keeps services 4 and 5 relayable until reset or destroyed.
+     */
+    friend stream_ports_lease acquire_stream_ports();
+
+    /**
+     * @brief Construct an active lease bound to the shared ownership state.
+     * @param state Shared stream-ports ownership state.
+     */
+    explicit stream_ports_lease(std::shared_ptr<detail::stream_ports_state_t> state) noexcept;
+
+    std::shared_ptr<detail::stream_ports_state_t> state_;  ///< Non-null while this lease owns a reference count.
+  };
+
+  /**
+   * @brief Acquire a reference-counted lease marking Sunshine's control (4) and audio (5) UDP ports as active.
+   * @return RAII lease that keeps services 4 and 5 relayable until reset or destroyed.
+   */
+  [[nodiscard]] stream_ports_lease acquire_stream_ports();
+
+  /**
    * @brief Consume a single-use direct-video token published by an active USB video connection.
    * @param token 36-character UUID token received in `X-SS-USB-Direct-Video`.
    * @return Claimed video channel on success, or an empty pointer if unknown, reused, or closed.
@@ -113,6 +193,12 @@ namespace usb_stream_tunnel {
      * @param expires Time after which the token cannot be claimed.
      */
     void offer_video(std::string token, std::shared_ptr<video_channel> channel, std::chrono::steady_clock::time_point expires);
+
+    /**
+     * @brief Report whether at least one `stream_ports_lease` is currently active.
+     * @return `true` when services 4 and 5 are currently open for USB relaying.
+     */
+    bool stream_ports_active();
   }  // namespace test_support
 #endif
 
