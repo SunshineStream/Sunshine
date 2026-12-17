@@ -27,30 +27,28 @@ namespace {
   }
 }  // namespace
 
-// Match the C callback type defined by WiX in BAFunctions.h.
-extern "C" {
-  /**
-   * @brief Allow a requested build to replace a newer related Sunshine bundle.
-   * @param message Event forwarded by the standard bootstrapper.
-   * @param results Burn's proposed response to the event.
-   * @param context Command owned by the bootstrapper for this session.
-   * @return S_OK for handled messages or E_NOTIMPL for the default behavior.
-   */
-  static HRESULT WINAPI setup_event(BA_FUNCTIONS_MESSAGE message, LPVOID, LPVOID results, LPVOID context) {
-    if (message == BA_FUNCTIONS_MESSAGE_ONPLANRELATEDBUNDLETYPE) {
-      const auto &command = *static_cast<const BOOTSTRAPPER_COMMAND *>(context);
-      auto &plan = *static_cast<BA_ONPLANRELATEDBUNDLETYPE_RESULTS *>(results);
-      // Sunshine's MSI allows switching in either direction between PR and release builds.
-      const bool installing = command.action == BOOTSTRAPPER_ACTION_INSTALL && command.relationType == BOOTSTRAPPER_RELATION_NONE;
-      if (installing && plan.requestedType == BOOTSTRAPPER_RELATED_BUNDLE_PLAN_TYPE_DOWNGRADE) {
-        plan.requestedType = BOOTSTRAPPER_RELATED_BUNDLE_PLAN_TYPE_UPGRADE;
-      }
-      return S_OK;
+/**
+ * @brief Allow a requested build to replace a newer related Sunshine bundle.
+ * @details WiX's PFN_BA_FUNCTIONS_PROC uses C linkage and message-specific argument and result types.
+ * @param message Event forwarded by the standard bootstrapper.
+ * @param results Burn's proposed response to the event.
+ * @param context Command owned by the bootstrapper for this session.
+ * @return S_OK for handled messages or E_NOTIMPL for the default behavior.
+ */
+extern "C" HRESULT WINAPI SunshineSetupEvent(BA_FUNCTIONS_MESSAGE message, LPVOID, LPVOID results, LPVOID context) {
+  if (message == BA_FUNCTIONS_MESSAGE_ONPLANRELATEDBUNDLETYPE) {
+    const auto &command = *static_cast<const BOOTSTRAPPER_COMMAND *>(context);
+    auto &plan = *static_cast<BA_ONPLANRELATEDBUNDLETYPE_RESULTS *>(results);
+    // Sunshine's MSI allows switching in either direction between PR and release builds.
+    const bool installing = command.action == BOOTSTRAPPER_ACTION_INSTALL && command.relationType == BOOTSTRAPPER_RELATION_NONE;
+    if (installing && plan.requestedType == BOOTSTRAPPER_RELATED_BUNDLE_PLAN_TYPE_DOWNGRADE) {
+      plan.requestedType = BOOTSTRAPPER_RELATED_BUNDLE_PLAN_TYPE_UPGRADE;
     }
-
-    // WiX requires success when loading the theme and handles unprocessed window messages itself.
-    return message == BA_FUNCTIONS_MESSAGE_ONTHEMELOADED ? S_OK : E_NOTIMPL;
+    return S_OK;
   }
+
+  // WiX requires success when loading the theme and handles unprocessed window messages itself.
+  return message == BA_FUNCTIONS_MESSAGE_ONTHEMELOADED ? S_OK : E_NOTIMPL;
 }
 
 /**
@@ -75,7 +73,7 @@ extern "C" HRESULT WINAPI BAFunctionsCreate(const BA_FUNCTIONS_CREATE_ARGS *args
     set_setup_mutex(guard);
   }
 
-  results->pfnBAFunctionsProc = setup_event;
+  results->pfnBAFunctionsProc = SunshineSetupEvent;
   results->pvBAFunctionsProcContext = command;
   return S_OK;
 }
