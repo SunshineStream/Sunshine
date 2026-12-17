@@ -30,8 +30,9 @@ namespace input {
    * @brief Reset stream input state after a client disconnect or shutdown.
    *
    * @param input Shared stream input state to reset.
+   * @param last_session True when no other streams are using shared input devices.
    */
-  void reset(std::shared_ptr<input_t> &input);
+  void reset(std::shared_ptr<input_t> &input, bool last_session);
 
   /**
    * @brief Destroy every retained virtual gamepad session.
@@ -68,7 +69,7 @@ namespace input {
   bool probe_gamepads();
 
   /**
-   * @brief Recreate shared libvirtualhid keyboard and mouse devices after a license-state change.
+   * @brief Refresh the shared keyboard and any requested mouse after a license-state change.
    *
    * The work is serialized with streamed input so both backends can switch
    * safely between the Windows HID and SendInput paths.

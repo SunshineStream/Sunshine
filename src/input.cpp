@@ -2396,9 +2396,17 @@ namespace input {
    * @brief Reset all pressed input state for a disconnected stream.
    *
    * @param input Retained stream input state to reset.
+   * @param last_session Whether the shared mouse can be released.
    */
-  void reset_input_state(const std::shared_ptr<input_t> &input) {
+  void reset_input_state(const std::shared_ptr<input_t> &input, bool last_session) {
     reset_mouse_buttons();
+#ifdef _WIN32
+    if (last_session && platf_input) {
+      platf::virtualhid::get_input_context(platf_input).release_mouse();
+    }
+#else
+    (void) last_session;
+#endif
     reset_keyboard_keys();
     reset_gamepads(input);
   }
@@ -2406,12 +2414,21 @@ namespace input {
   /**
    * @brief Reset the object to its initial empty state.
    */
-  void reset(std::shared_ptr<input_t> &input) {
+  void reset(std::shared_ptr<input_t> &input, bool last_session) {
     task_pool.cancel(key_press_repeat_id);
     task_pool.cancel(input->mouse_left_button_timeout);
 
-    // Ensure input is synchronous, by using the task_pool
-    task_pool.push(reset_input_state, input);
+#ifdef _WIN32
+    // Packet processing yields between batches. A queued follow-up batch must
+    // not recreate a device after the disconnected stream has been reset.
+    {
+      std::lock_guard lock {input->input_queue_lock};
+      input->input_queue.clear();
+    }
+#endif
+    dispatch_input_task([input, last_session]() {
+      reset_input_state(input, last_session);
+    });
   }
 
   void terminate_gamepads() {
@@ -2531,8 +2548,9 @@ namespace input {
 
     // Workaround to ensure new frames will be captured when a client connects
     task_pool.pushDelayed([]() {
-      platf::move_mouse(platf_input, 1, 1);
-      platf::move_mouse(platf_input, -1, -1);
+      if (platf_input) {
+        platf::virtualhid::get_input_context(platf_input).wake_display();
+      }
     },
                           100ms);
 

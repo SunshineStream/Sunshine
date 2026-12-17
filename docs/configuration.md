@@ -688,6 +688,9 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
         <td>Description</td>
         <td colspan="2">
             Whether to allow mouse input from the client.
+            On Windows, Sunshine creates its virtual mouse on the first mouse input and releases it
+            when the last client disconnects. Controller-only sessions can use virtual gamepads
+            without exposing an extra mouse to games and emulators.
         </td>
     </tr>
     <tr>
