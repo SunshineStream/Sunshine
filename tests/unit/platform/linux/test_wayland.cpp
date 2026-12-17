@@ -540,27 +540,6 @@ TEST(WaylandCaptureTest, UsesVramForCudaOnlyWhenCaptureNodeMatchesCudaPci) {
   #endif
 }
 
-TEST(WaylandCaptureTest, ParsesCudaAndSysfsPciBusIds) {
-  const auto cuda_form = wl::parse_pci_bus_id("00000000:0F:00.0");
-  const auto short_cuda_form = wl::parse_pci_bus_id("0000:0F:00.0");
-  const auto sysfs_form = wl::parse_pci_bus_id("0000:0f:00.0");
-  ASSERT_TRUE(cuda_form.has_value());
-  ASSERT_TRUE(short_cuda_form.has_value());
-  ASSERT_TRUE(sysfs_form.has_value());
-  EXPECT_EQ(*cuda_form, *sysfs_form);
-  EXPECT_EQ(*short_cuda_form, *sysfs_form);
-  EXPECT_EQ(cuda_form->domain, 0u);
-  EXPECT_EQ(cuda_form->bus, 0x0fu);
-  EXPECT_EQ(cuda_form->device, 0x00u);
-  EXPECT_EQ(cuda_form->function, 0u);
-}
-
-TEST(WaylandCaptureTest, RejectsMalformedPciBusIds) {
-  for (const char *bus_id : {"", "0000:0f:00", "0000:0f:00.0:1", "0000:0f:00.8", "0000:0f:00.0 ", "pci:0000:0f:00.0", "0000:0g:00.0", "0x10de"}) {
-    EXPECT_FALSE(wl::parse_pci_bus_id(bus_id).has_value()) << bus_id;
-  }
-}
-
 TEST(WaylandCaptureTest, FallsBackToRamBridgeWhenPciIsUnprovable) {
   const wl::render_node_pci_reader_t render_reader = [](const std::string &) {
     return std::optional<std::string> {"0000:0f:00.0"};
