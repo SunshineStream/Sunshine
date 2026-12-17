@@ -2490,11 +2490,10 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>Description</td>
         <td colspan="2">
-            Treat FP16 captures of SDR displays as already sRGB gamma-encoded and skip the sRGB curve when converting
-            them. Enable this if the stream looks washed out or its highlights are blown out while the display is in SDR
-            mode and the desktop is captured in FP16 format (the log shows `Desktop format [DXGI_FORMAT_R16G16B16A16_FLOAT]`).
-            Leave this disabled otherwise, because it darkens the stream when the FP16 capture is linear scRGB.
-            This option has no effect when the display is in HDR mode.
+            Skip the sRGB curve when the captured FP16 image already has it. If the stream looks washed out and the
+            session log shows `Applying the sRGB curve to FP16 SDR capture`, try enabling this option.
+            Disable it again if the image becomes too dark. Linear scRGB captures need the curve.
+            This option has no effect on HDR displays or on captures that use other pixel formats.
             @note{Applies to Windows only.}
         </td>
     </tr>

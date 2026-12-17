@@ -109,8 +109,30 @@ TEST(WindowsCursorTest, ProcessesEveryMaskedColorPixelAndPreservesTheInput) {
   EXPECT_TRUE(std::ranges::equal(input, bytes));
 }
 
+using platf::dxgi::fp16_sdr_diagnostic_t;
 using platf::dxgi::fp16_transfer_e;
 using platf::dxgi::select_fp16_transfer;
+
+TEST(Fp16SdrDiagnosticTest, ReportsTheOverrideOnceOnRealFp16Input) {
+  fp16_sdr_diagnostic_t diagnostic {false, select_fp16_transfer(DXGI_FORMAT_NV12, false, true)};
+  EXPECT_TRUE(diagnostic.take(DXGI_FORMAT_B8G8R8A8_UNORM, false).empty());
+  EXPECT_TRUE(diagnostic.take(DXGI_FORMAT_R16G16B16A16_FLOAT, true).empty());
+  EXPECT_TRUE(diagnostic.take(DXGI_FORMAT_R16G16B16A16_FLOAT, false).contains("gamma-encoded"));
+  EXPECT_TRUE(diagnostic.take(DXGI_FORMAT_R16G16B16A16_FLOAT, false).empty());
+}
+
+TEST(Fp16SdrDiagnosticTest, SuggestsTheSettingOnlyForLinearSdr) {
+  fp16_sdr_diagnostic_t diagnostic {false, select_fp16_transfer(DXGI_FORMAT_P010, false, false)};
+  EXPECT_TRUE(diagnostic.take(DXGI_FORMAT_R8G8B8A8_UNORM, false).empty());
+  EXPECT_TRUE(diagnostic.take(DXGI_FORMAT_R16G16B16A16_FLOAT, false).contains("try enabling fp16_sdr_gamma_encoded"));
+}
+
+TEST(Fp16SdrDiagnosticTest, IgnoresHdrEvenWhenTheOutputUsesTheLinearShader) {
+  for (const auto format : {DXGI_FORMAT_NV12, DXGI_FORMAT_P010}) {
+    fp16_sdr_diagnostic_t diagnostic {true, select_fp16_transfer(format, true, true)};
+    EXPECT_TRUE(diagnostic.take(DXGI_FORMAT_R16G16B16A16_FLOAT, false).empty());
+  }
+}
 
 /**
  * @brief Encoder output format, HDR state, option state, and expected FP16 transfer.
