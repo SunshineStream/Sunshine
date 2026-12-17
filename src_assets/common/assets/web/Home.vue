@@ -130,6 +130,7 @@
 
 <script>
   import { marked } from 'marked'
+  import { apiFetch } from './fetch_utils'
   import Navbar from './Navbar.vue'
   import ResourceCard from './ResourceCard.vue'
   import SunshineVersion from './sunshine_version'
@@ -189,14 +190,14 @@
     },
     async created() {
       try {
-        let config = await fetch("./api/config").then((r) => r.json());
+        let config = await apiFetch("./api/config").then((r) => r.json());
         this.notifyPreReleases = config.notify_pre_releases;
         this.platform = config.platform;
         this.controllerEnabled = parseBooleanSetting(config.controller)?.enabled ?? true;
         this.gamepadDriver = config.gamepad_driver || '';
         this.version = new SunshineVersion(null, config.version);
         try {
-          const response = await fetch('./api/permissions');
+          const response = await apiFetch('./api/permissions');
           this.permissions = (await response.json()).permissions || [];
         } catch (e) {
           console.error('Failed to fetch permission status:', e);
@@ -209,7 +210,7 @@
 
         if (this.gamepadsEnabled && (this.platform === 'windows' || this.platform === 'macos')) {
           try {
-            const virtualInputStatus = await fetch("./api/virtual-input/status").then((r) => r.json());
+            const virtualInputStatus = await apiFetch("./api/virtual-input/status").then((r) => r.json());
             this.virtualhid = virtualInputStatus.virtualhid;
             if (this.platform === 'windows') {
               this.vigembus = virtualInputStatus.vigembus;
@@ -218,7 +219,7 @@
             console.error("Failed to fetch virtual input driver status:", e);
           }
           try {
-            this.virtualhidLicense = await fetch("./api/virtual-input/license").then((r) => r.json());
+            this.virtualhidLicense = await apiFetch("./api/virtual-input/license").then((r) => r.json());
           } catch (e) {
             console.error("Failed to fetch Virtual HID Broker license status:", e);
           }
@@ -227,7 +228,7 @@
         console.error(e);
       }
       try {
-        this.logs = (await fetch("./api/logs").then(r => r.text()))
+        this.logs = (await apiFetch("./api/logs").then(r => r.text()))
       } catch (e) {
         console.error(e);
       }

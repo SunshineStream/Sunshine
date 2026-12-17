@@ -85,6 +85,8 @@ namespace confighttp {
    * @return The document with an HTML-escaped base element for the base path.
    */
   std::string web_ui_page_content(std::string content, std::string_view base_path);
+  void login(const resp_https_t &response, const req_https_t &request);
+  void logout(const resp_https_t &response, const req_https_t &request);
   bool authenticate(const resp_https_t &response, const req_https_t &request);
   void not_found(const resp_https_t &response, const std::string &error_message = "Not Found");
   void bad_request(const resp_https_t &response, const std::string &error_message = "Bad Request");
@@ -121,10 +123,10 @@ namespace confighttp {
    *
    * @param response HTTP response object to populate.
    * @param request HTTP request data from the client.
-   * @param require_auth Whether HTTP authentication is required.
+   * @param require_setup Whether unconfigured hosts should redirect to the welcome page.
    * @param redirect_if_username Whether configured users should be redirected to the authenticated home route.
    */
-  void getPage(const resp_https_t &response, const req_https_t &request, bool require_auth = true, bool redirect_if_username = false);
+  void getPage(const resp_https_t &response, const req_https_t &request, bool require_setup = true, bool redirect_if_username = false);
   /**
    * @brief Serve the SPA entry for browser routes and preserve 404 responses for server-owned route prefixes.
    *

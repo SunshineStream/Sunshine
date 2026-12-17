@@ -265,7 +265,7 @@
       }
     },
     created() {
-      fetch("./api/config")
+      apiFetch("./api/config")
         .then((r) => r.json())
         .then((r) => {
           this.config = r;
