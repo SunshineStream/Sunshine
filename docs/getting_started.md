@@ -73,6 +73,12 @@ or newer. [CUDA Toolkit 13 removed offline compilation support for Maxwell, Pasc
 These GPUs can still have an NVENC hardware encoder, but that does not make the CUDA kernels in these packages
 compatible with them. Installing a different CUDA Toolkit alongside a prebuilt package does not change those kernels.
 
+When capture provides frames in system memory (for example, X11), Sunshine can still use NVENC on a GPU below
+the build's minimum CUDA architecture. Sunshine converts the frames on the CPU and uploads them to the encoder.
+This can increase CPU usage. The driver and GPU must still support the requested NVENC codec. This fallback
+does not apply to NvFBC textures. For GPU conversion on Pascal, build Sunshine with a compatible CUDA 12 toolkit
+and check that the CMake `CUDA Architectures` list includes your GPU (for example, `61` for a GTX 1080 Ti).
+
 Use [NVIDIA's GPU list](https://developer.nvidia.com/cuda-gpus) to check your GPU's compute capability.
 Toolkit versions can vary by package. Use an NVIDIA driver compatible with the package's toolkit and your GPU;
 see [NVIDIA's CUDA compatibility guide](https://docs.nvidia.com/deploy/cuda-compatibility/).
