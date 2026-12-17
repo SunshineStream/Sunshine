@@ -729,7 +729,7 @@ TEST_F(ProcessRefreshTest, Refresh_SkipsUnchangedFile) {
 TEST_F(ProcessRefreshTest, AppConfigSurvivesRefreshUntilTermination) {
   const auto saved_gamepad = std::exchange(config::input.gamepad, "auto");
   const auto saved_audio = std::exchange(config::audio.stream, true);
-  auto restore_host = util::fail_guard([&]() {
+  auto restore_host = util::fail_guard([&saved_gamepad, saved_audio]() {
     config::input.gamepad = saved_gamepad;
     config::audio.stream = saved_audio;
   });
