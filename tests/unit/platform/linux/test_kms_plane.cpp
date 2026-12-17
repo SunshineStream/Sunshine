@@ -13,6 +13,7 @@
   #include <chrono>
   #include <cstdint>
   #include <optional>
+  #include <utility>
   #include <vector>
 
   // local includes
@@ -38,13 +39,23 @@ namespace {
       std::nullopt
     };  ///< Plane types in ID order, starting at ID 1.
 
+    const drmModePropertyRes rotation {.name = "rotation"};  ///< Unrelated property.
+    const drmModePropertyRes type {.name = "type"};  ///< Immutable plane type.
+
     /**
-     * @brief Look up a simulated DRM plane type by ID.
+     * @brief Simulate a failed descriptor lookup before the plane's readable properties.
      * @param id Plane ID.
-     * @return Plane type if available.
+     * @return The descriptors and values reported for this plane.
      */
-    std::optional<std::uint64_t> get_plane_type(std::uint32_t id) const {
-      return types.at(id - 1);
+    std::vector<std::pair<const drmModePropertyRes *, std::uint64_t>> plane_props(std::uint32_t id) const {
+      std::vector<std::pair<const drmModePropertyRes *, std::uint64_t>> props {
+        {nullptr, DRM_PLANE_TYPE_PRIMARY},
+        {&rotation, DRM_MODE_ROTATE_0}
+      };
+      if (const auto value = types.at(id - 1)) {
+        props.emplace_back(&type, *value);
+      }
+      return props;
     }
   };
 }  // namespace
@@ -70,6 +81,19 @@ TEST(KmsDisplayPlaneTest, TogglingAnOverlayKeepsBothMonitorIndicesStable) {
   }
 }
 
+TEST(KmsDisplayPlaneTest, DistinguishesOverlayAndHiddenCursorFromMissingType) {
+  const test_card_t card;
+  drmModePlane plane {};
+  plane.plane_id = 1;
+  EXPECT_EQ(platf::kms::plane_type(plane, card), DRM_PLANE_TYPE_OVERLAY);
+  plane.plane_id = 4;
+  EXPECT_EQ(platf::kms::plane_type(plane, card), DRM_PLANE_TYPE_CURSOR);
+  EXPECT_FALSE(platf::kms::is_display_plane(plane, card));
+  plane.plane_id = 5;
+  EXPECT_EQ(platf::kms::plane_type(plane, card), std::nullopt);
+  EXPECT_EQ(platf::kms::prop_value_by_name(card.plane_props(5), "rotation"), DRM_MODE_ROTATE_0);
+}
+
 TEST(KmsDisplayPlaneTest, SkipsInactivePrimaryPlanes) {
   const test_card_t card;
   drmModePlane plane {};
@@ -82,14 +106,35 @@ TEST(KmsDisplayPlaneTest, SkipsInactivePrimaryPlanes) {
 }
 
 TEST(KmsDisplayPlaneTest, RejectsMissingEmptyAndReassignedPlanes) {
-  EXPECT_FALSE(platf::kms::has_framebuffer(nullptr, 10));
+  EXPECT_EQ(platf::kms::framebuffer_id(nullptr, 10), 0U);
   drmModePlane plane {};
   plane.crtc_id = 10;
-  EXPECT_FALSE(platf::kms::has_framebuffer(&plane, 10));
+  EXPECT_EQ(platf::kms::framebuffer_id(&plane, 10), 0U);
   plane.fb_id = 100;
-  EXPECT_TRUE(platf::kms::has_framebuffer(&plane, 10));
+  EXPECT_EQ(platf::kms::framebuffer_id(&plane, 10), 100U);
   plane.crtc_id = 20;
-  EXPECT_FALSE(platf::kms::has_framebuffer(&plane, 10));
+  EXPECT_EQ(platf::kms::framebuffer_id(&plane, 10), 0U);
+}
+
+TEST(KmsDisplayPlaneTest, RestoringTheSelectedDisplayRestartsTheGracePeriod) {
+  using platf::capture_e;
+  platf::kms::empty_plane_timer_t timer {250ms};
+  drmModePlane plane {};
+  plane.fb_id = 101;
+  plane.crtc_id = 20;
+  EXPECT_EQ(timer.check_framebuffer(&plane, 10, start), capture_e::timeout);
+  EXPECT_EQ(timer.check_framebuffer(nullptr, 10, start + 200ms), capture_e::timeout);
+  plane.crtc_id = 10;
+  EXPECT_EQ(timer.check_framebuffer(&plane, 10, start + 249ms), capture_e::ok);
+  EXPECT_EQ(timer.empty_for(start + 249ms), 0ms);
+
+  plane.fb_id = 0;
+  EXPECT_EQ(timer.check_framebuffer(&plane, 10, start + 300ms), capture_e::timeout);
+  plane.fb_id = 102;
+  plane.crtc_id = 20;
+  EXPECT_EQ(timer.check_framebuffer(&plane, 10, start + 549ms), capture_e::timeout);
+  EXPECT_EQ(timer.check_framebuffer(&plane, 10, start + 550ms), capture_e::reinit);
+  EXPECT_EQ(timer.empty_for(start + 550ms), 250ms);
 }
   #endif
 

@@ -8,14 +8,45 @@
 #include <chrono>
 #include <cstdint>
 #include <optional>
+#include <string_view>
 
 #ifdef SUNSHINE_BUILD_DRM
   // platform includes
   #include <xf86drmMode.h>
+
+  // local includes
+  #include "src/platform/common.h"
 #endif
 
 namespace platf::kms {
 #ifdef SUNSHINE_BUILD_DRM
+  /**
+   * @brief Find a DRM property, skipping descriptors that could not be read.
+   *
+   * @param props Property descriptors paired with current values.
+   * @param name Property name to find.
+   * @return The value if the property exists and its descriptor is readable.
+   */
+  inline std::optional<std::uint64_t> prop_value_by_name(const auto &props, std::string_view name) {
+    for (const auto &[prop, value] : props) {
+      if (prop && prop->name == name) {
+        return value;
+      }
+    }
+    return std::nullopt;
+  }
+
+  /**
+   * @brief Read the immutable plane type used for display and cursor discovery.
+   *
+   * @param plane Plane reported by DRM.
+   * @param card Card that owns the plane.
+   * @return Primary, overlay or cursor type, or no value if the type is unavailable.
+   */
+  inline std::optional<std::uint64_t> plane_type(const drmModePlane &plane, auto &card) {
+    return prop_value_by_name(card.plane_props(plane.plane_id), "type");
+  }
+
   /**
    * @brief Check whether a plane represents a display for KMS capture.
    *
@@ -27,18 +58,18 @@ namespace platf::kms {
    * @return True for an active primary plane with a framebuffer.
    */
   inline bool is_display_plane(const drmModePlane &plane, auto &card) {
-    return plane.fb_id != 0 && plane.crtc_id != 0 && card.get_plane_type(plane.plane_id) == DRM_PLANE_TYPE_PRIMARY;
+    return plane.fb_id != 0 && plane.crtc_id != 0 && plane_type(plane, card) == DRM_PLANE_TYPE_PRIMARY;
   }
 
   /**
-   * @brief Check that a plane still has a framebuffer on the selected display.
+   * @brief Read the active framebuffer only if the plane still belongs to the selected display.
    *
    * @param plane Current state of the selected plane, or null if the lookup failed.
    * @param crtc_id CRTC selected during enumeration.
-   * @return True when the framebuffer belongs to the selected CRTC.
+   * @return Framebuffer ID, or zero when the plane has no frame for this display.
    */
-  inline bool has_framebuffer(const drmModePlane *plane, std::uint32_t crtc_id) {
-    return plane && plane->fb_id != 0 && plane->crtc_id == crtc_id;
+  inline std::uint32_t framebuffer_id(const drmModePlane *plane, std::uint32_t crtc_id) {
+    return plane && plane->crtc_id == crtc_id ? plane->fb_id : 0;
   }
 #endif
 
@@ -78,6 +109,24 @@ namespace platf::kms {
       }
       return now - *empty_since_ >= delay_;
     }
+
+#ifdef SUNSHINE_BUILD_DRM
+    /**
+     * @brief Decide whether to import a frame, skip it or select a new plane.
+     *
+     * @param plane Current plane, or null when the DRM lookup failed.
+     * @param crtc_id CRTC selected at capture initialization.
+     * @param now Time of the lookup.
+     * @return The capture status for this frame.
+     */
+    capture_e check_framebuffer(const drmModePlane *plane, std::uint32_t crtc_id, std::chrono::steady_clock::time_point now) {
+      const bool available = framebuffer_id(plane, crtc_id) != 0;
+      if (update(available, now)) {
+        return capture_e::reinit;
+      }
+      return available ? capture_e::ok : capture_e::timeout;
+    }
+#endif
 
     /**
      * @brief How long the plane has had no framebuffer.

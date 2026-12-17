@@ -780,32 +780,6 @@ namespace platf {
       }
 
       /**
-       * @brief Read the immutable DRM plane type.
-       *
-       * @param plane_id Plane ID.
-       * @return Primary, overlay or cursor type, or no value if the property is unavailable.
-       */
-      std::optional<std::uint64_t> get_plane_type(std::uint32_t plane_id) {
-        return prop_value_by_name(plane_props(plane_id), "type"sv);
-      }
-
-      /**
-       * @brief Look up a DRM property value by property name.
-       *
-       * @param props DRM property collection to inspect.
-       * @param name DRM property name to search for.
-       * @return Property value when the property exists.
-       */
-      std::optional<std::uint64_t> prop_value_by_name(const std::vector<std::pair<prop_t, std::uint64_t>> &props, std::string_view name) {
-        for (auto &[prop, val] : props) {
-          if (prop && prop->name == name) {
-            return val;
-          }
-        }
-        return std::nullopt;
-      }
-
-      /**
        * @brief Get panel orientation.
        *
        * @param plane_id Plane ID.
@@ -813,7 +787,7 @@ namespace platf {
        */
       std::uint32_t get_panel_orientation(std::uint32_t plane_id) {
         auto props = plane_props(plane_id);
-        auto value = prop_value_by_name(props, "rotation"sv);
+        auto value = kms::prop_value_by_name(props, "rotation"sv);
         if (value.has_value()) {
           return *value;
         }
@@ -1110,7 +1084,7 @@ namespace platf {
         }
 
         plane_t plane {drmModeGetPlane(card.fd.el, output.plane_id)};
-        if (!kms::has_framebuffer(plane.get(), output.crtc_id)) {
+        if (kms::framebuffer_id(plane.get(), output.crtc_id) == 0) {
           BOOST_LOG(warning) << "KMS output changed during capture initialization: "sv << output.name;
           return -1;
         }
@@ -1185,7 +1159,7 @@ namespace platf {
             connector_id = connector.connector_id;
 
             auto connector_props = card.connector_props(*connector_id);
-            hdr_metadata_blob_id = card.prop_value_by_name(connector_props, "HDR_OUTPUT_METADATA"sv);
+            hdr_metadata_blob_id = kms::prop_value_by_name(connector_props, "HDR_OUTPUT_METADATA"sv);
           }
         }
 
@@ -1193,7 +1167,7 @@ namespace platf {
         cursor_plane_id = -1;
         auto end = std::end(card);
         for (auto cursor_plane = std::begin(card); cursor_plane != end; ++cursor_plane) {
-          if (card.get_plane_type(cursor_plane->plane_id) != DRM_PLANE_TYPE_CURSOR) {
+          if (kms::plane_type(*cursor_plane, card) != DRM_PLANE_TYPE_CURSOR) {
             continue;
           }
 
@@ -1306,9 +1280,8 @@ namespace platf {
        */
       kms::plane_state_t plane_state() const {
         kms::plane_state_t state {};
-        if (plane_t plane {drmModeGetPlane(card.fd.el, plane_id)}; kms::has_framebuffer(plane.get(), crtc_id)) {
-          state.fb_id = plane->fb_id;
-        }
+        plane_t plane {drmModeGetPlane(card.fd.el, plane_id)};
+        state.fb_id = kms::framebuffer_id(plane.get(), crtc_id);
         if (cursor_plane_id >= 0) {
           if (obj_prop_t cursor {drmModeObjectGetProperties(card.fd.el, cursor_plane_id, DRM_MODE_OBJECT_PLANE)}) {
             kms::read_cursor_state(cursor_prop_ids, {cursor->props, cursor->count_props}, {cursor->prop_values, cursor->count_props}, state);
@@ -1711,7 +1684,7 @@ namespace platf {
         // Check for a change in HDR metadata
         if (connector_id.has_value()) {
           auto connector_props = card.connector_props(*connector_id);
-          if (hdr_metadata_blob_id != card.prop_value_by_name(connector_props, "HDR_OUTPUT_METADATA"sv)) {
+          if (hdr_metadata_blob_id != kms::prop_value_by_name(connector_props, "HDR_OUTPUT_METADATA"sv)) {
             BOOST_LOG(info) << "Reinitializing capture after HDR metadata change"sv;
             return capture_e::reinit;
           }
@@ -1728,14 +1701,14 @@ namespace platf {
         vblank_capture.last_frame_timestamp = frame_timestamp;
 
         // Never import a framebuffer from a different display, even during a brief modeset.
-        const bool available = kms::has_framebuffer(plane.get(), crtc_id);
-        if (const auto now = std::chrono::steady_clock::now(); empty_plane_timer.update(available, now)) {
+        const auto now = std::chrono::steady_clock::now();
+        const auto status = empty_plane_timer.check_framebuffer(plane.get(), crtc_id, now);
+        if (status == capture_e::reinit) {
           BOOST_LOG(info) << "Reinitializing capture: plane ["sv << plane_id << "] has had no framebuffer on CRTC ["sv << crtc_id << "] for "sv
                           << std::chrono::duration_cast<std::chrono::milliseconds>(empty_plane_timer.empty_for(now)).count() << "ms"sv;
-          return capture_e::reinit;
         }
-        if (!available) {
-          return capture_e::timeout;
+        if (status != capture_e::ok) {
+          return status;
         }
 
         auto fb = card.fb(plane.get());
