@@ -13,6 +13,7 @@
 #include <optional>
 #include <system_error>
 #include <thread>
+#include <utility>
 
 // lib includes
 #include <boost/process/v1.hpp>
@@ -724,6 +725,98 @@ TEST_F(ProcessRefreshTest, Refresh_SkipsUnchangedFile) {
   // Cleanup
   proc::proc = std::move(saved);
 }
+
+TEST_F(ProcessRefreshTest, AppConfigSurvivesRefreshUntilTermination) {
+  const auto saved_gamepad = std::exchange(config::input.gamepad, "auto");
+  const auto saved_audio = std::exchange(config::audio.stream, true);
+  auto restore_host = util::fail_guard([&saved_gamepad, saved_audio]() {
+    config::input.gamepad = saved_gamepad;
+    config::audio.stream = saved_audio;
+  });
+  const auto file = test_dir / "app_settings.json";
+  std::ofstream(file) << R"({"env": {}, "apps": [
+    {"name": "Emulator", "config": {"gamepad": "ds4", "stream_audio": false, "high_resolution_scrolling": true}},
+    {"name": "Desktop"}
+  ]})";
+  auto parsed = proc::parse(file.string());
+  ASSERT_TRUE(parsed);
+  auto saved = std::move(proc::proc);
+  proc::proc = std::move(*parsed);
+  auto restore = util::fail_guard([&saved]() {
+    proc::proc.terminate();
+    proc::proc = std::move(saved);
+  });
+
+  const auto launch = std::make_shared<rtsp_stream::launch_session_t>();
+  const auto id = std::stoi(proc::proc.get_apps().at(0).id);
+  ASSERT_EQ(proc::proc.execute(id, launch), 0);
+  EXPECT_EQ(app_config::current().gamepad, "ds4");
+  EXPECT_FALSE(app_config::current().stream_audio);
+  EXPECT_TRUE(app_config::current().high_resolution_scrolling);
+  EXPECT_EQ(app_config::current().motion_as_ds4, config::input.motion_as_ds4);
+  EXPECT_EQ(config::input.gamepad, "auto");
+  EXPECT_TRUE(config::audio.stream);
+
+  writeAppsJson(file, {"Emulator", "Desktop"});
+  proc::refresh(file.string());
+  EXPECT_EQ(app_config::current().gamepad, "ds4");
+  proc::proc.terminate();
+  EXPECT_EQ(app_config::current().gamepad, "auto");
+  EXPECT_TRUE(app_config::current().stream_audio);
+  ASSERT_EQ(proc::proc.execute(id, launch), 0);
+  EXPECT_EQ(app_config::current().gamepad, "auto");
+}
+
+TEST_F(ProcessRefreshTest, InvalidAppSettingsDoNotDiscardValidOverridesOrOtherApps) {
+  const auto path = test_dir / "invalid_app_settings.json";
+  std::ofstream(path) << R"({"env": {}, "apps": [
+    {"name": "Game", "config": {"gamepad": "invalid", "stream_audio": 2, "port": 0,
+                                "motion_as_ds4": false, "touchpad_as_ds4": true, "keyboard": {"mouse": false}}},
+    {"name": "Desktop"}
+  ]})";
+  const auto parsed = proc::parse(path.string());
+  ASSERT_TRUE(parsed);
+  const auto &apps = parsed->get_apps();
+  ASSERT_EQ(apps.size(), 2U);
+  ASSERT_TRUE(apps[0].settings);
+  EXPECT_EQ(apps[0].settings->gamepad, config::input.gamepad);
+  EXPECT_EQ(apps[0].settings->stream_audio, config::audio.stream);
+  EXPECT_FALSE(apps[0].settings->motion_as_ds4);
+  EXPECT_TRUE(apps[0].settings->touchpad_as_ds4);
+  EXPECT_FALSE(apps[1].settings);
+}
+
+TEST(AppConfigTest, AllPublishedOptionsAreAccepted) {
+  app_config::settings_t settings;
+  for (const auto &option : app_config::switches) {
+    EXPECT_TRUE(app_config::apply(settings, option.name, "true"));
+    EXPECT_TRUE(settings.*(option.member));
+    EXPECT_TRUE(app_config::apply(settings, option.name, "false"));
+    EXPECT_FALSE(settings.*(option.member));
+  }
+  for (const auto profile : app_config::gamepads()) {
+    EXPECT_TRUE(app_config::apply(settings, "gamepad", profile));
+    EXPECT_EQ(settings.gamepad, profile);
+  }
+  EXPECT_FALSE(app_config::apply(settings, "gamepad_driver", "none"));
+  EXPECT_FALSE(app_config::apply(settings, "prep_cmd", "true"));
+}
+
+#ifdef _WIN32
+TEST(AppConfigTest, VigembusPolicyRestrictsApplicationProfiles) {
+  const auto saved = config::input.gamepad_driver;
+  auto restore = util::fail_guard([&saved]() {
+    config::input.gamepad_driver = saved;
+  });
+  config::input.gamepad_driver = config::GAMEPAD_DRIVER_VIGEMBUS;
+  app_config::settings_t settings;
+  EXPECT_TRUE(app_config::apply(settings, "gamepad", "auto"));
+  EXPECT_TRUE(app_config::apply(settings, "gamepad", "x360"));
+  EXPECT_TRUE(app_config::apply(settings, "gamepad", "ds4"));
+  EXPECT_FALSE(app_config::apply(settings, "gamepad", "ds5"));
+  EXPECT_EQ(settings.gamepad, "ds4");
+}
+#endif
 
 TEST_F(ProcessRefreshTest, Refresh_ReparseAfterFileModified) {
   const fs::path apps_file = test_dir / "apps_modified.json";
