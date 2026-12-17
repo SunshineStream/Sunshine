@@ -2414,7 +2414,7 @@ namespace input {
   /**
    * @brief Reset the object to its initial empty state.
    */
-  void reset(std::shared_ptr<input_t> &input, bool last_session) {
+  void reset(const std::shared_ptr<input_t> &input, bool last_session) {
     task_pool.cancel(key_press_repeat_id);
     task_pool.cancel(input->mouse_left_button_timeout);
 

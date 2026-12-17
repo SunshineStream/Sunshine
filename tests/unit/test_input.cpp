@@ -656,7 +656,7 @@ TEST_F(InputGamepadSessionTest, LeavesMouseAbsentUntilClientInput) {
  * @brief Keep a shared mouse during concurrent streams, then drop it without destroying retained gamepads.
  */
 TEST_F(InputGamepadSessionTest, ReleasesMouseAfterLastStreamAndDefersItOnResume) {
-  auto first = input::alloc(std::make_shared<safe::mail_raw_t>(), "first");
+  const auto first = input::alloc(std::make_shared<safe::mail_raw_t>(), "first");
   auto second = input::alloc(std::make_shared<safe::mail_raw_t>(), "second");
   const platf::gamepad_arrival_t metadata {LI_CTYPE_XBOX, 0, 0};
   const auto id = input::testing::alloc_gamepad(second, 0, metadata);

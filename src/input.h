@@ -29,10 +29,10 @@ namespace input {
   /**
    * @brief Reset stream input state after a client disconnect or shutdown.
    *
-   * @param input Shared stream input state to reset.
+   * @param input Stream state to reset without replacing the caller's shared pointer.
    * @param last_session True when no other streams are using shared input devices.
    */
-  void reset(std::shared_ptr<input_t> &input, bool last_session);
+  void reset(const std::shared_ptr<input_t> &input, bool last_session);
 
   /**
    * @brief Destroy every retained virtual gamepad session.
