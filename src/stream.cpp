@@ -2414,12 +2414,12 @@ namespace stream {
      * @brief Start the audio, video, and control workers for a streaming session.
      */
     int start(session_t &session, const std::string &addr_string) {
-      session.input = input::alloc(session.mail, session.input_session_id);
-
       session.broadcast_ref = broadcast.ref();
       if (!session.broadcast_ref) {
         return -1;
       }
+
+      session.input = input::alloc(session.mail, session.input_session_id, running_sessions == 0);
 
       session.control.expected_peer_address = addr_string;
       BOOST_LOG(debug) << "Expecting incoming session connections from "sv << addr_string;
