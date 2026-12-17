@@ -42,9 +42,25 @@ namespace platf::virtualhid {
     void refresh_keyboard();
 
     /**
-     * @brief Recreate the shared mouse using the runtime's current driver and license state.
+     * @brief Refresh a previously requested mouse after a driver or license change.
      */
     void refresh_mouse();
+
+    /**
+     * @brief Open the shared mouse on first use, without retrying failed creation on every packet.
+     * @return True when mouse input can be submitted.
+     */
+    bool ensure_mouse();
+
+    /**
+     * @brief Drop the Windows Raw Input device when the last client disconnects.
+     */
+    void release_mouse();
+
+    /**
+     * @brief Prompt a new capture frame without registering a mouse for a controller-only client.
+     */
+    void wake_display();
 
     /**
      * @brief Recreate the shared mouse for a virtual desktop and target viewport.
@@ -63,6 +79,7 @@ namespace platf::virtualhid {
 
     std::unique_ptr<lvh::Runtime> runtime;  ///< libvirtualhid runtime.
     std::unique_ptr<lvh::Keyboard> keyboard;  ///< Shared virtual keyboard.
+    bool mouse_requested = false;  ///< A client has requested a mouse, even if creation failed.
     std::unique_ptr<lvh::Mouse> mouse;  ///< Shared virtual mouse.
     lvh::PointerViewport mouse_desktop;  ///< Virtual-desktop bounds used to create the shared mouse.
     lvh::PointerViewport mouse_viewport;  ///< Streamed display bounds used to create the shared mouse.

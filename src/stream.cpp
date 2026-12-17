@@ -2385,10 +2385,11 @@ namespace stream {
       session.controlEnd.view();
       // Reset input on session stop to avoid stuck repeated keys
       BOOST_LOG(debug) << "Resetting Input..."sv;
-      input::reset(session.input);
+      const bool last_session = --running_sessions == 0;
+      input::reset(session.input, last_session);
 
       // If this is the last session, invoke the platform callbacks
-      if (--running_sessions == 0) {
+      if (last_session) {
         bool revert_display_config {config::video.dd.config_revert_on_disconnect};
         if (proc::proc.running()) {
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
