@@ -101,9 +101,8 @@ namespace updates {
       boost::process::v1::environment env = boost::this_process::environment();
       env["SUNSHINE_UPDATE_VERSION"] = tag;
       env["SUNSHINE_UPDATE_URL"] = std::format("https://github.com/SunshineStream/Sunshine/releases/tag/{}", tag);
-      boost::filesystem::path working_dir;
       std::error_code ec;
-      auto child = platf::run_command(false, false, command, working_dir, env, nullptr, ec, nullptr);
+      auto child = platf::run_command(command, {}, env, nullptr, ec);
       if (ec) {
         BOOST_LOG(warning) << "Could not start update command: " << ec.message();
       } else {
@@ -208,7 +207,7 @@ namespace updates {
       _close(descriptors[1]);
       return {};
     }
-    auto child = platf::run_command_in_job(command, env, output.get(), ec);
+    auto child = platf::run_command(command, {}, env, output.get(), ec, {.inherit_job = true});
     if (ec || !probe_succeeded(child, stop)) {
       return {};
     }
@@ -222,8 +221,7 @@ namespace updates {
     if (!output) {
       return {};
     }
-    boost::filesystem::path working_dir;
-    auto child = platf::run_command(false, false, command, working_dir, env, output.get(), ec, nullptr);
+    auto child = platf::run_command(command, {}, env, output.get(), ec);
     if (ec || !probe_succeeded(child, stop) || std::fseek(output.get(), 0, SEEK_SET) != 0) {
       return {};
     }
