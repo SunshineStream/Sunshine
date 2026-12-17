@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <bitset>
+#include <charconv>
 #include <cmath>
 #include <deque>
 #include <list>
@@ -38,6 +39,10 @@ extern "C" {
 #include "sync.h"
 #include "video.h"
 #include "video_capture_groups.h"
+
+#if defined(__linux__) || defined(__FreeBSD__)
+  #include "platform/linux/misc.h"
+#endif
 
 #ifdef _WIN32
 extern "C" {
@@ -1728,6 +1733,24 @@ namespace video {
     }
   }
 
+  int initial_display_index(std::span<const std::string> display_names, std::string_view output_name) {
+    if (const auto match = std::ranges::find(display_names, output_name); match != display_names.end()) {
+      return static_cast<int>(match - display_names.begin());
+    }
+
+#if defined(__linux__) || defined(__FreeBSD__)
+    if (!output_name.empty() && platf::supports_display_indices()) {
+      int index = 0;
+      const auto *end = output_name.data() + output_name.size();
+      const auto [ptr, ec] = std::from_chars(output_name.data(), end, index);
+      if (ec == std::errc {} && ptr == end && index >= 0 && std::cmp_less(index, display_names.size())) {
+        return index;
+      }
+    }
+#endif
+    return 0;
+  }
+
   /**
    * @brief Update the list of display names before or during a stream.
    * @details This will attempt to keep `current_display_index` pointing at the same display.
@@ -1773,12 +1796,8 @@ namespace video {
       // The old display was removed, so we'll start back at the first display again
       BOOST_LOG(warning) << "Previous active display ["sv << current_display_name << "] is no longer present"sv;
     } else {
-      for (int x = 0; x < display_names.size(); ++x) {
-        if (display_names[x] == output_name) {
-          current_display_index = x;
-          return;
-        }
-      }
+      // Resolve a legacy index only at startup. Refreshes follow the active connector by name.
+      current_display_index = initial_display_index(display_names, output_name);
     }
   }
 
