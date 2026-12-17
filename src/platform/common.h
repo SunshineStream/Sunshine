@@ -1058,31 +1058,29 @@ namespace platf {
   bool needs_encoder_reenumeration();
 
   /**
-   * @brief Launch a configured preparation or application command.
+   * @brief Optional process settings for application and helper commands.
+   */
+  struct launch_options_t {
+    bool elevated = false;  ///< Request the user's elevated token when available on Windows.
+    bool interactive = false;  ///< Give the process its own console on Windows.
+    boost::process::v1::group *group = nullptr;  ///< Optional process group to join on creation.
+#ifdef _WIN32
+    bool inherit_job = false;  ///< Keep short-lived probes in Sunshine's job when breakaway is prohibited.
+#endif
+  };
+
+  /**
+   * @brief Launch a configured command using the current user's profile and environment.
    *
-   * @param elevated Whether the command should run with elevated privileges.
-   * @param interactive Whether the command should run in an interactive session.
-   * @param cmd Command line to execute or inspect.
+   * @param cmd Command line to execute.
    * @param working_dir Working directory for the child process.
    * @param env Environment variables for the child process.
    * @param file Optional stdio file handle connected to the child process.
-   * @param ec Error code returned by the asynchronous operation.
-   * @param group Process group used when launching the command.
+   * @param ec Launch error, if any.
+   * @param options Optional elevation, console and process group settings.
    * @return Child process handle for the launched command.
    */
-  boost::process::v1::child run_command(bool elevated, bool interactive, const std::string &cmd, const boost::filesystem::path &working_dir, const boost::process::v1::environment &env, FILE *file, std::error_code &ec, boost::process::v1::group *group);
-
-#ifdef _WIN32
-  /**
-   * @brief Run a non-interactive probe inside Sunshine's Windows job, with the current user's privileges.
-   * @param cmd Command line for the probe.
-   * @param env Child environment.
-   * @param file Capture stream for standard output and error.
-   * @param ec Launch error, if any.
-   * @return Child process monitored by the caller.
-   */
-  boost::process::v1::child run_command_in_job(const std::string &cmd, const boost::process::v1::environment &env, FILE *file, std::error_code &ec);
-#endif
+  boost::process::v1::child run_command(const std::string &cmd, const boost::filesystem::path &working_dir, const boost::process::v1::environment &env, FILE *file, std::error_code &ec, const launch_options_t &options = {});
 
   /**
    * @brief Enumerates supported thread priority options.

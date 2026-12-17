@@ -21,11 +21,11 @@ if(SUNSHINE_DEFAULT_UPDATE_SOURCE STREQUAL "custom" AND SUNSHINE_DEFAULT_UPDATE_
 endif()
 
 # Keep quotes, backslashes and list separators out of compiler command-line definitions.
-foreach(_option IN ITEMS SUNSHINE_DEFAULT_UPDATE_CHECK_COMMAND SUNSHINE_DEFAULT_UPDATE_COMMAND)
-    if("${${_option}}" MATCHES "[\r\n]")
-        message(FATAL_ERROR "${_option} must be a single command line.")
+foreach(update_option IN ITEMS SUNSHINE_DEFAULT_UPDATE_CHECK_COMMAND SUNSHINE_DEFAULT_UPDATE_COMMAND)
+    if("${${update_option}}" MATCHES "[\r\n]")
+        message(FATAL_ERROR "${update_option} must be a single command line.")
     endif()
-    string(REPLACE "\\" "\\\\" ${_option}_ESCAPED "${${_option}}")
+    string(REPLACE "\\" "\\\\" ${update_option}_ESCAPED "${${update_option}}")
 endforeach()
 configure_file(cmake/prep/update_defaults.h.in generated/sunshine/update_defaults.h @ONLY ESCAPE_QUOTES)
 

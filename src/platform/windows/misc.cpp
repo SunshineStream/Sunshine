@@ -989,27 +989,7 @@ namespace platf {
     return cmd_string;
   }
 
-  /**
-   * @brief Windows process settings for an application, command or short-lived probe.
-   */
-  struct launch_options_t {
-    bool elevated = false;  ///< Request the user's elevated token when available.
-    bool interactive = false;  ///< Give the process its own console.
-    bp::group *group = nullptr;  ///< Optional job to join on creation.
-    DWORD flags = 0;  ///< Extra process creation flags.
-  };
-
-  /**
-   * @brief Launch a command with the current user's profile and environment.
-   * @param cmd Command line to launch.
-   * @param working_dir Optional working directory.
-   * @param env Environment overrides for the child process.
-   * @param file Optional output and error stream.
-   * @param ec Launch error, if any.
-   * @param options Console, elevation and job settings.
-   * @return Child process handle, or an empty handle if launch fails.
-   */
-  static bp::child launch_command(const std::string &cmd, const boost::filesystem::path &working_dir, const bp::environment &env, FILE *file, std::error_code &ec, const launch_options_t &options) {
+  bp::child run_command(const std::string &cmd, const boost::filesystem::path &working_dir, const bp::environment &env, FILE *file, std::error_code &ec, const launch_options_t &options) {
     std::wstring start_dir = utf_utils::from_utf8(working_dir.string());
     HANDLE job = options.group ? options.group->native_handle() : nullptr;
     STARTUPINFOEXW startup_info = create_startup_info(file, job ? &job : nullptr, ec);
@@ -1030,7 +1010,10 @@ namespace platf {
       free_proc_thread_attr_list(list);
     });
 
-    DWORD creation_flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | options.flags;
+    DWORD creation_flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT;
+    if (!options.inherit_job) {
+      creation_flags |= CREATE_BREAKAWAY_FROM_JOB;
+    }
 
     // Create a new console for interactive processes and use no console for non-interactive processes
     creation_flags |= options.interactive ? CREATE_NEW_CONSOLE : CREATE_NO_WINDOW;
@@ -1117,30 +1100,6 @@ namespace platf {
     return create_boost_child_from_results(ret, cmd, ec, process_info);
   }
 
-  /**
-   * @brief Run a command with the user's profile outside the parent job.
-   *
-   * Launches a child process as the user, using the current user's environment and a specific working directory.
-   *
-   * @param elevated Specify whether to elevate the process.
-   * @param interactive Specify whether this will run in a window or hidden.
-   * @param cmd The command to run.
-   * @param working_dir The working directory for the new process.
-   * @param env The environment variables to use for the new process.
-   * @param file A file object to redirect the child process's output to (may be `nullptr`).
-   * @param ec An error code, set to indicate any errors that occur during the launch process.
-   * @param group A pointer to a `bp::group` object to which the new process should belong (may be `nullptr`).
-   * @return A `bp::child` object representing the new process, or an empty `bp::child` object if the launch fails.
-   */
-  bp::child run_command(bool elevated, bool interactive, const std::string &cmd, const boost::filesystem::path &working_dir, const bp::environment &env, FILE *file, std::error_code &ec, bp::group *group) {
-    return launch_command(cmd, working_dir, env, file, ec, {elevated, interactive, group, CREATE_BREAKAWAY_FROM_JOB});
-  }
-
-  bp::child run_command_in_job(const std::string &cmd, const bp::environment &env, FILE *file, std::error_code &ec) {
-    // A short-lived probe belongs to the worker. Its parent job may forbid breakaway.
-    return launch_command(cmd, {}, env, file, ec, {});
-  }
-
   std::wstring make_url_launch_command(const std::wstring &command_processor, const std::wstring &url) {
     return std::format(LR"({} /d /v:off /c start "" {})", escape_argument(command_processor), escape_argument_for_cmd(escape_argument(url)));
   }
@@ -1163,7 +1122,7 @@ namespace platf {
     auto working_dir = boost::filesystem::path();
     std::error_code ec;
 
-    auto child = run_command(false, false, command, working_dir, _env, nullptr, ec, nullptr);
+    auto child = run_command(command, working_dir, _env, nullptr, ec);
     if (ec) {
       BOOST_LOG(warning) << "Couldn't open url ["sv << url << "]: System: "sv << ec.message();
     } else {
