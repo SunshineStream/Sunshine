@@ -645,14 +645,15 @@ TEST(PipeWireBufferTest, VulkanPreservesTenBitAndCompositorPreferenceOrder) {
 }
 
 TEST(PipeWireBufferTest, OtherConvertersRetainMemoryFallbackAndNativeLayouts) {
+  using enum platf::mem_type_e;
   const pipewire::modifier_map_t display {{DRM_FORMAT_XRGB8888, {I915_FORMAT_MOD_Y_TILED_CCS}}};
-  for (const auto type : {platf::mem_type_e::vaapi, platf::mem_type_e::cuda}) {
+  for (const auto type : {vaapi, cuda}) {
     const auto offers = pipewire::capture_formats(type, display, {}, true);
     ASSERT_EQ(offers.size(), pipewire::format_map.size() + 1);
     EXPECT_EQ(offers.front().modifiers, display.at(DRM_FORMAT_XRGB8888));
     EXPECT_TRUE(offers.back().modifiers.empty());
   }
-  for (const auto type : {platf::mem_type_e::system, platf::mem_type_e::cuda}) {
+  for (const auto type : {system, cuda}) {
     const auto offers = pipewire::capture_formats(type, display, {}, false);
     ASSERT_EQ(offers.size(), pipewire::format_map.size());
     for (const auto &offer : offers) {
