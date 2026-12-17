@@ -8,17 +8,22 @@
             IconSourceFile="sunshine.ico"
             Compressed="yes">
         <BootstrapperApplication>
-            <bal:WixInternalUIBootstrapperApplication />
+            <bal:WixStandardBootstrapperApplication Theme="hyperlinkLicense" LicenseUrl=""
+                    LogoFile="src_assets\common\assets\web\public\images\logo-sunshine-45.png"
+                    SuppressOptionsUI="yes" />
+            <Payload SourceFile="SunshineSetup.dll" bal:BAFunctions="yes" />
         </BootstrapperApplication>
 
-        <!-- Limit the default package to AMD64. The internal UI bootstrapper
-             selects the ARM64 MSI on native ARM64, even under emulation. -->
+        <!-- NativeMachine identifies the host even when this x86 bundle runs under emulation. -->
         <bal:Condition Condition="NativeMachine = 34404 OR NativeMachine = 43620"
                        Message="Sunshine requires AMD64 or ARM64 Windows." />
+        <!-- WixBundleAction 6 is install. Keep MSI dialogs out of Burn maintenance and removal. -->
         <Chain>
-            <MsiPackage Id="SunshineAMD64" bal:PrimaryPackageType="default"
+            <MsiPackage Id="SunshineAMD64" InstallCondition="NativeMachine = 34404"
+                        bal:DisplayInternalUICondition="WixBundleAction = 6"
                         SourceFile="packages\Sunshine-Windows-AMD64-installer.msi" />
-            <MsiPackage Id="SunshineARM64" bal:PrimaryPackageType="arm64"
+            <MsiPackage Id="SunshineARM64" InstallCondition="NativeMachine = 43620"
+                        bal:DisplayInternalUICondition="WixBundleAction = 6"
                         SourceFile="packages\Sunshine-Windows-ARM64-installer.msi" />
         </Chain>
     </Bundle>

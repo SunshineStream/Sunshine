@@ -1,0 +1,86 @@
+<#
+.SYNOPSIS
+    Verify Sunshine setup transitions on a disposable AMD64 GitHub-hosted runner.
+#>
+$ErrorActionPreference = 'Stop'
+if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_ARCH -ne 'X64') {
+    throw 'This test installs and removes Sunshine on a disposable x64 runner.'
+}
+
+$installer = '.\Sunshine-Windows-installer.exe'
+$installed = "$env:ProgramFiles\Sunshine\sunshine.exe"
+$version = (Get-Item $installer).VersionInfo.FileVersionRaw
+
+function Invoke-Setup {
+    param([string]$File, [string[]]$Arguments, [string]$Log, [int]$ExpectedExitCode = 0)
+
+    $process = Start-Process -FilePath $File -ArgumentList $Arguments -Wait -PassThru -WindowStyle Hidden
+    if ($process.ExitCode -ne $ExpectedExitCode) {
+        Get-Content $Log -Tail 100 -ErrorAction SilentlyContinue
+        throw "$File returned $($process.ExitCode), expected $ExpectedExitCode"
+    }
+}
+
+function Get-SunshineRegistration {
+    $uninstall = 'Microsoft\Windows\CurrentVersion\Uninstall\*'
+    Get-ItemProperty "HKLM:\SOFTWARE\$uninstall", "HKLM:\SOFTWARE\WOW6432Node\$uninstall" |
+        Where-Object { $_.DisplayName -eq 'Sunshine' -and $_.SystemComponent -ne 1 }
+}
+
+function Assert-SunshineInstalled {
+    param([version]$ExpectedVersion)
+
+    $entries = @(Get-SunshineRegistration)
+    if ($entries.Count -ne 1 -or $entries[0].DisplayVersion -ne $ExpectedVersion.ToString()) {
+        throw "Expected one visible Sunshine $ExpectedVersion registration, found $($entries.DisplayVersion)"
+    }
+    if ((Get-Item $installed).VersionInfo.FileVersionRaw -ne $ExpectedVersion) {
+        throw "The installed sunshine.exe does not match $ExpectedVersion"
+    }
+}
+
+# Use the same released AMD64 package first as a standalone MSI and then inside a newer bundle.
+$url = 'https://github.com/SunshineStream/Sunshine/releases/download/v2026.914.233613/Sunshine-Windows-AMD64-installer.msi'
+Invoke-WebRequest $url -OutFile release.msi
+if ((Get-FileHash release.msi).Hash -ne '1D7FED8BEECD5889DC7FF14CF9F42D6D38F37C3066C13C6C2A5F4E91847E0CCF') {
+    throw 'Unexpected release MSI hash'
+}
+[xml]$bundle = Get-Content packages/sunshine-bundle.wxs -Raw
+$bundle.Wix.Bundle.Version = '2026.914.2336.13'
+$amd64 = $bundle.Wix.Bundle.Chain.MsiPackage | Where-Object Id -eq 'SunshineAMD64'
+$amd64.SourceFile = 'release.msi'
+$bundle.Save("$PWD\release.wxs")
+.\.wix\wix.exe build -arch x86 -ext WixToolset.Bal.wixext -b cmake-build-setup/Release release.wxs -o release.exe
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+foreach ($source in 'msi', 'exe') {
+    if ($source -eq 'msi') {
+        Invoke-Setup msiexec.exe @('/i', 'release.msi', '/qn', '/norestart', '/l*v', 'msi.log') msi.log
+    } else {
+        Invoke-Setup .\release.exe @('-quiet', '-norestart', '-log', 'release.log') release.log
+        Assert-SunshineInstalled $bundle.Wix.Bundle.Version
+    }
+    if ((Get-Item $installed).VersionInfo.FileVersionRaw -le $version) {
+        throw 'The release executable must be newer than the PR build'
+    }
+
+    Invoke-Setup $installer @('-quiet', '-norestart', '-log', 'install.log') install.log
+    Assert-SunshineInstalled $version
+
+    # A second setup must stop before detection, even when the same bundle is installed.
+    $guard = [Threading.Mutex]::new($false, 'Global\SunshineSetup-863ACB3E-6886-44FD-81B7-CBEEDB93B3C1')
+    try {
+        Invoke-Setup $installer @('-quiet', '-log', 'overlap.log') overlap.log 1618
+        if (Select-String -Path overlap.log -SimpleMatch 'Detect begin') {
+            throw 'The second setup reached detection'
+        }
+    } finally {
+        $guard.Dispose()
+    }
+    Assert-SunshineInstalled $version
+
+    Invoke-Setup $installer @('-quiet', '-uninstall', '-norestart', '-log', 'uninstall.log') uninstall.log
+    if ((Test-Path $installed) -or (Get-SunshineRegistration)) {
+        throw 'Uninstall left the Sunshine executable or a visible registration behind'
+    }
+}

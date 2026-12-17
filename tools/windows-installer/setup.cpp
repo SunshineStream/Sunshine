@@ -1,0 +1,79 @@
+/**
+ * @file tools/windows-installer/setup.cpp
+ * @brief Installation policy for the Sunshine WiX standard bootstrapper.
+ */
+
+// WiX headers use Windows types and each preceding header's declarations.
+// clang-format off
+#include <windows.h>
+#include <commctrl.h>
+#include <msi.h>
+
+#include <BootstrapperEngine.h>
+#include <BootstrapperApplication.h>
+#include <BAFunctions.h>
+// clang-format on
+
+namespace {
+  HANDLE setup_mutex = nullptr;  ///< Keeps the machine-wide setup guard alive until shutdown.
+
+  /**
+   * @brief Allow a requested build to replace a newer related Sunshine bundle.
+   * @param message Event forwarded by the standard bootstrapper.
+   * @param results Burn's proposed response to the event.
+   * @param context Command owned by the bootstrapper for this session.
+   * @return S_OK for handled messages or E_NOTIMPL for the default behavior.
+   */
+  HRESULT WINAPI setup_event(BA_FUNCTIONS_MESSAGE message, LPVOID, LPVOID results, LPVOID context) {
+    if (message == BA_FUNCTIONS_MESSAGE_ONPLANRELATEDBUNDLETYPE) {
+      const auto &command = *static_cast<const BOOTSTRAPPER_COMMAND *>(context);
+      auto &plan = *static_cast<BA_ONPLANRELATEDBUNDLETYPE_RESULTS *>(results);
+      // Sunshine's MSI allows switching in either direction between PR and release builds.
+      const bool installing = command.action == BOOTSTRAPPER_ACTION_INSTALL && command.relationType == BOOTSTRAPPER_RELATION_NONE;
+      if (installing && plan.requestedType == BOOTSTRAPPER_RELATED_BUNDLE_PLAN_TYPE_DOWNGRADE) {
+        plan.requestedType = BOOTSTRAPPER_RELATED_BUNDLE_PLAN_TYPE_UPGRADE;
+      }
+      return S_OK;
+    }
+
+    // WiX requires success when loading the theme and handles unprocessed window messages itself.
+    return message == BA_FUNCTIONS_MESSAGE_ONTHEMELOADED ? S_OK : E_NOTIMPL;
+  }
+}  // namespace
+
+/**
+ * @brief Reject overlapping setup sessions before Burn detects installed packages.
+ * @param args Bootstrapper initialization arguments.
+ * @param results Event handler and session context returned to WiX.
+ * @return A Windows Installer busy error if another independent setup is running.
+ */
+extern "C" HRESULT WINAPI BAFunctionsCreate(const BA_FUNCTIONS_CREATE_ARGS *args, BA_FUNCTIONS_CREATE_RESULTS *results) {
+  auto *command = args->pBootstrapperCreateArgs->pCommand;
+  // Burn starts the previous bundle to remove it during an upgrade.
+  if (command->relationType == BOOTSTRAPPER_RELATION_NONE) {
+    const auto guard = CreateMutexW(nullptr, FALSE, L"Global\\SunshineSetup-863ACB3E-6886-44FD-81B7-CBEEDB93B3C1");
+    const auto error = GetLastError();
+    if (!guard) {
+      return HRESULT_FROM_WIN32(error);
+    }
+    if (error == ERROR_ALREADY_EXISTS) {
+      CloseHandle(guard);
+      return HRESULT_FROM_WIN32(ERROR_INSTALL_ALREADY_RUNNING);
+    }
+    setup_mutex = guard;
+  }
+
+  results->pfnBAFunctionsProc = setup_event;
+  results->pvBAFunctionsProcContext = command;
+  return S_OK;
+}
+
+/**
+ * @brief Release the setup guard after the bootstrapper finishes, including rollback.
+ */
+extern "C" void WINAPI BAFunctionsDestroy(const BA_FUNCTIONS_DESTROY_ARGS *, BA_FUNCTIONS_DESTROY_RESULTS *) {
+  if (setup_mutex) {
+    CloseHandle(setup_mutex);
+    setup_mutex = nullptr;
+  }
+}

@@ -291,16 +291,21 @@ Build the WiX MSI separately on AMD64 and ARM64 from the same revision and versi
 [Windows workflow](https://github.com/SunshineStream/Sunshine/blob/master/.github/workflows/ci-windows.yml)
 combines both packages into one offline executable with WiX Burn. For a local unsigned build, place the two MSIs
 in `packages/` at the repository root as `Sunshine-Windows-AMD64-installer.msi` and
-`Sunshine-Windows-ARM64-installer.msi`. From the AMD64 checkout, run the following in PowerShell.
+`Sunshine-Windows-ARM64-installer.msi`. Install the Visual Studio 2022 C++ build tools with x86 support.
+From the AMD64 checkout, run the following in PowerShell.
 
 ```powershell
+cmake -G "Visual Studio 17 2022" -A Win32 -S tools/windows-installer -B cmake-build-setup
+cmake --build cmake-build-setup --config Release
 dotnet tool install --tool-path build/burn wix --version 4.0.6
 ./build/burn/wix.exe extension add WixToolset.Bal.wixext/4.0.6
 ./build/burn/wix.exe build -arch x86 -ext WixToolset.Bal.wixext `
-  build/wix_packaging/sunshine-bundle.wxs -o build/Sunshine-Windows-installer.exe
+  -b cmake-build-setup/Release build/wix_packaging/sunshine-bundle.wxs -o build/Sunshine-Windows-installer.exe
 ```
 
-The x86 bootstrapper runs on both systems. It selects the native MSI and uses that package's setup screens.
+The x86 WiX standard bootstrapper selects the native MSI and displays its setup screens during interactive
+installation. Its SunshineSetup extension allows switching between release and PR builds. A second independent
+setup exits with Windows Installer error 1618 while the first is running.
 
 ### Remote Build
 It may be beneficial to build remotely in some cases. This will enable easier building on different operating systems.

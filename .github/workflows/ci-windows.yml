@@ -480,10 +480,18 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\.wix\wix.exe extension add "WixToolset.Bal.wixext/$env:WIX_VERSION"
 
+      - name: Build x86 setup extension
+        shell: pwsh
+        run: |
+          cmake -G "Visual Studio 17 2022" -A Win32 -S tools/windows-installer -B cmake-build-setup
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build cmake-build-setup --config Release
+
       - name: Bundle both architectures
         shell: pwsh
         run: |
-          .\.wix\wix.exe build -arch x86 -ext WixToolset.Bal.wixext packages/sunshine-bundle.wxs -o bundle.exe
+          .\.wix\wix.exe build -arch x86 -ext WixToolset.Bal.wixext -b cmake-build-setup/Release `
+            packages/sunshine-bundle.wxs -o bundle.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\.wix\wix.exe burn detach bundle.exe -engine engine.exe
 
@@ -537,6 +545,12 @@ jobs:
             Get-Content layout.log
             exit $process.ExitCode
           }
+
+      - name: Test release-to-PR installs and overlapping setup
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 10
+        shell: pwsh
+        run: ./tests/scripts/test_windows_installer.ps1
 
       - name: Upload unified Windows installer
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
