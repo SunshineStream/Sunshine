@@ -268,3 +268,33 @@ TEST_F(ForcedShutdownCleanupTest, ReportsCleanupThatThrowsUnknown) {
   EXPECT_FALSE(lifetime::run_forced_shutdown_cleanup());
   EXPECT_TRUE(log_checker::line_contains("test_sunshine.log", "Forced-shutdown cleanup failed with an unknown error"));
 }
+
+/**
+ * @brief Test that a graceful shutdown restores the display only after capture has stopped.
+ */
+TEST(GracefulShutdownTest, RestoresDisplayAfterCaptureStops) {
+  std::promise<void> join_entered;
+  std::promise<void> release_join;
+  auto entered = join_entered.get_future();
+  auto released = release_join.get_future();
+  std::atomic_int restores = 0;
+
+  auto shutdown = std::async(std::launch::async, [&]() {
+    lifetime::finish_shutdown(
+      [&]() {
+        join_entered.set_value();
+        released.wait_for(std::chrono::seconds(10));
+      },
+      [&restores]() {
+        ++restores;
+      }
+    );
+  });
+
+  EXPECT_EQ(entered.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+  EXPECT_EQ(restores, 0);
+
+  release_join.set_value();
+  EXPECT_EQ(shutdown.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+  EXPECT_EQ(restores, 1);
+}

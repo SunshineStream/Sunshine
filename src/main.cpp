@@ -580,11 +580,13 @@ int main(int argc, char *argv[]) {
 
   httpThread.join();
   configThread.join();
-  rtspThread.join();
-
-  // The RTSP thread stops and joins every session before it exits, so capture is over: only now restore the
-  // display configuration and release a virtual display.
-  deinit_display_device();
+  // The RTSP thread stops and joins every session before it exits, so capture is over once it's joined.
+  lifetime::finish_shutdown(
+    [&rtspThread]() {
+      rtspThread.join();
+    },
+    deinit_display_device
+  );
 
   task_pool.stop();
   task_pool.join();

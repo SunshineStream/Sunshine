@@ -132,6 +132,16 @@ namespace lifetime {
   void force_shutdown();
 
   /**
+   * @brief Finish a graceful shutdown: wait for capture to stop, then restore the display configuration.
+   *
+   * Restoring while a session is still capturing races with the capture, so the order matters.
+   *
+   * @param join_capture Waits until every session has stopped capturing.
+   * @param restore_display Restores the display configuration.
+   */
+  void finish_shutdown(const std::function<void()> &join_capture, const std::function<void()> &restore_display);
+
+  /**
    * @brief Get the argv array passed to main().
    *
    * @return Original argument vector captured from main().
