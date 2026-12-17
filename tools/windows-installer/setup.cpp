@@ -3,11 +3,13 @@
  * @brief Installation policy for the Sunshine WiX standard bootstrapper.
  */
 
+#include <memory>
+
 // WiX headers use Windows types and each preceding header's declarations.
 // clang-format off
-#include <windows.h>
-#include <commctrl.h>
-#include <msi.h>
+#include <Windows.h>
+#include <CommCtrl.h>
+#include <Msi.h>
 
 #include <BootstrapperEngine.h>
 #include <BootstrapperApplication.h>
@@ -15,8 +17,18 @@
 // clang-format on
 
 namespace {
-  HANDLE setup_mutex = nullptr;  ///< Keeps the machine-wide setup guard alive until shutdown.
+  /**
+   * @brief Retain the setup guard until shutdown, even if the DLL stays loaded.
+   * @param handle Newly acquired mutex, or nullptr to release the guard.
+   */
+  void set_setup_mutex(HANDLE handle) {
+    static std::unique_ptr<void, decltype(&CloseHandle)> guard {nullptr, &CloseHandle};
+    guard.reset(handle);
+  }
+}  // namespace
 
+// Match the C callback type defined by WiX in BAFunctions.h.
+extern "C" {
   /**
    * @brief Allow a requested build to replace a newer related Sunshine bundle.
    * @param message Event forwarded by the standard bootstrapper.
@@ -24,7 +36,7 @@ namespace {
    * @param context Command owned by the bootstrapper for this session.
    * @return S_OK for handled messages or E_NOTIMPL for the default behavior.
    */
-  HRESULT WINAPI setup_event(BA_FUNCTIONS_MESSAGE message, LPVOID, LPVOID results, LPVOID context) {
+  static HRESULT WINAPI setup_event(BA_FUNCTIONS_MESSAGE message, LPVOID, LPVOID results, LPVOID context) {
     if (message == BA_FUNCTIONS_MESSAGE_ONPLANRELATEDBUNDLETYPE) {
       const auto &command = *static_cast<const BOOTSTRAPPER_COMMAND *>(context);
       auto &plan = *static_cast<BA_ONPLANRELATEDBUNDLETYPE_RESULTS *>(results);
@@ -39,7 +51,7 @@ namespace {
     // WiX requires success when loading the theme and handles unprocessed window messages itself.
     return message == BA_FUNCTIONS_MESSAGE_ONTHEMELOADED ? S_OK : E_NOTIMPL;
   }
-}  // namespace
+}
 
 /**
  * @brief Reject overlapping setup sessions before Burn detects installed packages.
@@ -60,7 +72,7 @@ extern "C" HRESULT WINAPI BAFunctionsCreate(const BA_FUNCTIONS_CREATE_ARGS *args
       CloseHandle(guard);
       return HRESULT_FROM_WIN32(ERROR_INSTALL_ALREADY_RUNNING);
     }
-    setup_mutex = guard;
+    set_setup_mutex(guard);
   }
 
   results->pfnBAFunctionsProc = setup_event;
@@ -72,8 +84,5 @@ extern "C" HRESULT WINAPI BAFunctionsCreate(const BA_FUNCTIONS_CREATE_ARGS *args
  * @brief Release the setup guard after the bootstrapper finishes, including rollback.
  */
 extern "C" void WINAPI BAFunctionsDestroy(const BA_FUNCTIONS_DESTROY_ARGS *, BA_FUNCTIONS_DESTROY_RESULTS *) {
-  if (setup_mutex) {
-    CloseHandle(setup_mutex);
-    setup_mutex = nullptr;
-  }
+  set_setup_mutex(nullptr);
 }
