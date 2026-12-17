@@ -12,6 +12,7 @@ import Home from '../../src_assets/common/assets/web/Home.vue'
 
 async function mountHome(platform, {
   controller,
+  notifyPreReleases,
   developmentVersion = true,
   licensed = true,
   serviceAvailable = true,
@@ -20,7 +21,7 @@ async function mountHome(platform, {
 } = {}) {
   vi.stubGlobal('fetch', vi.fn(async url => {
     if (url === './api/config') {
-      return { json: async () => ({ platform, controller, gamepad_driver: gamepadDriver, version: '2026.927.1200' }) }
+      return { json: async () => ({ platform, controller, notify_pre_releases: notifyPreReleases, gamepad_driver: gamepadDriver, version: '2026.927.1200' }) }
     }
     if (url === './api/virtual-input/status') {
       return {
@@ -79,6 +80,12 @@ describe('development broker home notice', () => {
       { id: 'config_directory', status: 'denied', required: true, verifiable: true },
     ] })
     expect(wrapper.text()).toContain('index.permissions_missing_title')
+    wrapper.unmount()
+  })
+
+  it.each([['disabled', false], ['enabled', true]])('interprets %s pre-release notifications', async (setting, expected) => {
+    const wrapper = await mountHome('windows', { notifyPreReleases: setting })
+    expect(wrapper.vm.notifyPreReleases).toBe(expected)
     wrapper.unmount()
   })
 

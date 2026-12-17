@@ -41,6 +41,7 @@
   #include <src/config.h>
   #include <src/system_tray.h>
   #include <src/thread_safe.h>
+  #include <src/updates.h>
 
 namespace {
   using namespace std::chrono_literals;
@@ -161,17 +162,21 @@ namespace {
     #ifdef _WIN32
     EXPECT_STREQ(tray_data.menu[6].text, "Reset Display Device Config");
     EXPECT_NE(tray_data.menu[6].cb, nullptr);
+    EXPECT_STREQ(tray_data.menu[7].text, "Check for Updates");
+    EXPECT_NE(tray_data.menu[7].cb, nullptr);
+    EXPECT_STREQ(tray_data.menu[8].text, "Restart");
+    EXPECT_NE(tray_data.menu[8].cb, nullptr);
+    EXPECT_STREQ(tray_data.menu[9].text, "Quit");
+    EXPECT_NE(tray_data.menu[9].cb, nullptr);
+    EXPECT_EQ(tray_data.menu[10].text, nullptr);
+    #else
+    EXPECT_STREQ(tray_data.menu[6].text, "Check for Updates");
+    EXPECT_NE(tray_data.menu[6].cb, nullptr);
     EXPECT_STREQ(tray_data.menu[7].text, "Restart");
     EXPECT_NE(tray_data.menu[7].cb, nullptr);
     EXPECT_STREQ(tray_data.menu[8].text, "Quit");
     EXPECT_NE(tray_data.menu[8].cb, nullptr);
     EXPECT_EQ(tray_data.menu[9].text, nullptr);
-    #else
-    EXPECT_STREQ(tray_data.menu[6].text, "Restart");
-    EXPECT_NE(tray_data.menu[6].cb, nullptr);
-    EXPECT_STREQ(tray_data.menu[7].text, "Quit");
-    EXPECT_NE(tray_data.menu[7].cb, nullptr);
-    EXPECT_EQ(tray_data.menu[8].text, nullptr);
     #endif
   #else
     EXPECT_STREQ(tray_data.menu[2].text, "Donate");
@@ -181,11 +186,13 @@ namespace {
     EXPECT_STREQ(tray_data.menu[2].submenu[2].text, "PayPal");
     EXPECT_EQ(tray_data.menu[2].submenu[3].text, nullptr);
     EXPECT_STREQ(tray_data.menu[3].text, "-");
-    EXPECT_STREQ(tray_data.menu[4].text, "Restart");
+    EXPECT_STREQ(tray_data.menu[4].text, "Check for Updates");
     EXPECT_NE(tray_data.menu[4].cb, nullptr);
-    EXPECT_STREQ(tray_data.menu[5].text, "Quit");
+    EXPECT_STREQ(tray_data.menu[5].text, "Restart");
     EXPECT_NE(tray_data.menu[5].cb, nullptr);
-    EXPECT_EQ(tray_data.menu[6].text, nullptr);
+    EXPECT_STREQ(tray_data.menu[6].text, "Quit");
+    EXPECT_NE(tray_data.menu[6].cb, nullptr);
+    EXPECT_EQ(tray_data.menu[7].text, nullptr);
   #endif
   }
 
@@ -251,6 +258,19 @@ namespace {
 
     system_tray::update_tray_playing("Moonlight");
     verify_state(2, "Streaming started for Moonlight", "Stream Started", "Streaming started for Moonlight", 2, false);
+
+    system_tray::show_update_result({updates::status_e::available, "v2026.101.10"});
+    verify_state(2, "Streaming started for Moonlight", "Sunshine Updates", "Sunshine v2026.101.10 is available. Click to view release notes.", 0, true);
+    system_tray::show_update_result({updates::status_e::current, {}, "v2026.101.11"});
+    verify_state(2, "Streaming started for Moonlight", "Sunshine Updates", "Sunshine v2026.101.11 is on GitHub. Not yet available from your package source.", 0, true);
+    system_tray::show_update_result({updates::status_e::failed, {}, "v2026.101.11"});
+    verify_state(2, "Streaming started for Moonlight", "Sunshine Updates", "Sunshine v2026.101.11 is on GitHub. Could not verify your package source.", 0, true);
+    system_tray::show_update_result({updates::status_e::available, "v2026.101.10", "v2026.101.11"});
+    verify_state(2, "Streaming started for Moonlight", "Sunshine Updates", "Sunshine v2026.101.11 is on GitHub. Your package source has v2026.101.10 so far.", 0, true);
+    system_tray::show_update_result({updates::status_e::current, {}});
+    verify_state(2, "Streaming started for Moonlight", "Sunshine Updates", "Sunshine is up to date.", 0, false);
+    system_tray::show_update_result({updates::status_e::failed, {}});
+    verify_state(2, "Streaming started for Moonlight", "Sunshine Updates", "Could not check for updates. Try again later.", 0, false);
 
     system_tray::update_tray_pausing("Moonlight");
     verify_state(3, "Streaming paused for Moonlight", "Stream Paused", "Streaming paused for Moonlight", 3, false);
@@ -324,18 +344,23 @@ protected:
   }
 
   /**
-   * @brief Initialize the tray and process its initial events.
+   * @brief Initialize the tray on the platform's production execution path.
    *
-   * @return The result returned by system_tray::init_tray().
+   * @return Zero when initialization succeeds, or a nonzero error code.
    */
   int initialize_tray() const {
+  #ifdef _WIN32
+    if (const int result = system_tray::init_tray_threaded(); result != 0) {
+      return result;
+    }
+    return wait_for_tray_initialization(10s) ? 0 : 1;
+  #else
     const int result = system_tray::init_tray();
-  #ifndef _WIN32
     if (result == 0) {
       pump_tray_events();
     }
-  #endif
     return result;
+  #endif
   }
 
 private:
@@ -345,7 +370,58 @@ private:
   #endif
 };
 
-TEST_F(SystemTrayTest, UpdatesAreIgnoredBeforeInitialization) {
+/**
+ * @brief Deliver the latest early release once even though the next check suppresses duplicates.
+ */
+TEST_F(SystemTrayTest, DeliversPendingReleaseAfterInitialization) {
+  updates::monitor_t monitor;
+  constexpr auto release = R"({"tag_name":"v2026.101.10"})";
+  const auto first = monitor.evaluate("2026.101.9", release);
+  ASSERT_EQ(first.status, updates::status_e::available);
+  system_tray::show_update_result({updates::status_e::failed, {}});
+  system_tray::show_update_result(first);
+  EXPECT_EQ(system_tray::tray_data_for_testing().notification_text, nullptr);
+
+  const auto check_notice = [this]() {
+    const int result = initialize_tray();
+    if (result == 0) {
+      verify_state(0, PROJECT_NAME, "Sunshine Updates", "Sunshine v2026.101.10 is available. Click to view release notes.", 0, true);
+    }
+    return result;
+  };
+  #ifdef _WIN32
+  // Qt retains the application on its original thread. Give the later screenshot test a fresh process state.
+  bool unavailable = false;
+  ASSERT_EXIT(
+    {
+      const int result = check_notice();
+      EXPECT_EQ(system_tray::end_tray(), 0);
+      if (HasFailure()) {
+        std::_Exit(1);
+      }
+      std::_Exit(result == 0 ? 0 : 77);
+    },
+    [&unavailable](int code) {
+      unavailable = code == 77;
+      return code == 0 || unavailable;
+    },
+    ""
+  );
+  if (unavailable) {
+    GTEST_SKIP() << "System tray is unavailable in this environment";
+  }
+  #else
+  if (const int result = check_notice(); result != 0) {
+    GTEST_SKIP() << "System tray is unavailable in this environment (code " << result << ")";
+  }
+  #endif
+
+  const auto repeat = monitor.evaluate("2026.101.9", release);
+  EXPECT_EQ(repeat.status, updates::status_e::reported);
+  EXPECT_TRUE(repeat.action_command("upgrade").empty());
+}
+
+TEST_F(SystemTrayTest, StreamUpdatesAreIgnoredBeforeInitialization) {
   EXPECT_FALSE(system_tray::tray_initialized_for_testing());
   EXPECT_EQ(system_tray::process_tray_events(), 1);
 
@@ -844,22 +920,6 @@ protected:
     EXPECT_TRUE(screenshot::capture(name));
     waitForNativeNotificationTimeout();
   }
-
-  /**
-   * @brief Initialize the tray on the platform's production execution path.
-   *
-   * @return Zero when initialization succeeds; otherwise, a non-zero error code.
-   */
-  int initialize_visual_tray() const {
-    #ifdef _WIN32
-    if (const int result = system_tray::init_tray_threaded(); result != 0) {
-      return result;
-    }
-    return wait_for_tray_initialization(10s) ? 0 : 1;
-    #else
-    return initialize_tray();
-    #endif
-  }
 };
 
 TEST_F(SystemTrayVisualTest, CapturesIconTooltipNotificationsAndMenu) {
@@ -880,7 +940,7 @@ TEST_F(SystemTrayVisualTest, CapturesIconTooltipNotificationsAndMenu) {
       << "Missing system tray test icon: " << tray_data.allIconPaths[icon_index];
   }
 
-  if (const int result = initialize_visual_tray(); result != 0) {
+  if (const int result = initialize_tray(); result != 0) {
     GTEST_SKIP() << "System tray is unavailable in this environment (code " << result << ")";
   }
 

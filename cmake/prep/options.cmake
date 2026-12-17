@@ -7,6 +7,28 @@ set(SUNSHINE_PUBLISHER_ISSUE_URL "https://app.lizardbyte.dev/support"
         CACHE STRING "The URL of the publisher's support site or issue tracker.
         If you provide a modified version of Sunshine, we kindly request that you use your own url.")
 
+# Package defaults for update checks. Running the action always requires user opt-in.
+set(SUNSHINE_DEFAULT_UPDATE_SOURCE "github" CACHE STRING "Default update source for this package.")
+set(SUNSHINE_DEFAULT_UPDATE_CHECK_COMMAND "" CACHE STRING "Local version probe for a custom update source.")
+set(SUNSHINE_DEFAULT_UPDATE_COMMAND "" CACHE STRING "Optional upgrade command for this package.")
+set(_update_sources github winget homebrew pacman aur flathub copr custom)
+set_property(CACHE SUNSHINE_DEFAULT_UPDATE_SOURCE PROPERTY STRINGS ${_update_sources})
+if(NOT SUNSHINE_DEFAULT_UPDATE_SOURCE IN_LIST _update_sources)
+    message(FATAL_ERROR "Unknown SUNSHINE_DEFAULT_UPDATE_SOURCE: ${SUNSHINE_DEFAULT_UPDATE_SOURCE}")
+endif()
+if(SUNSHINE_DEFAULT_UPDATE_SOURCE STREQUAL "custom" AND SUNSHINE_DEFAULT_UPDATE_CHECK_COMMAND STREQUAL "")
+    message(FATAL_ERROR "A custom update source requires SUNSHINE_DEFAULT_UPDATE_CHECK_COMMAND.")
+endif()
+
+# Keep quotes, backslashes and list separators out of compiler command-line definitions.
+foreach(update_option IN ITEMS SUNSHINE_DEFAULT_UPDATE_CHECK_COMMAND SUNSHINE_DEFAULT_UPDATE_COMMAND)
+    if("${${update_option}}" MATCHES "[\r\n]")
+        message(FATAL_ERROR "${update_option} must be a single command line.")
+    endif()
+    string(REPLACE "\\" "\\\\" ${update_option}_ESCAPED "${${update_option}}")
+endforeach()
+configure_file(cmake/prep/update_defaults.h.in generated/sunshine/update_defaults.h @ONLY ESCAPE_QUOTES)
+
 option(BUILD_DOCS "Build documentation" ON)
 option(BUILD_TESTS "Build tests" ON)
 option(NPM_OFFLINE "Use offline npm packages. You must ensure packages are in your npm cache." OFF)
