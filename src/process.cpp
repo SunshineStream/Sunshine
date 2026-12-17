@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <filesystem>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
@@ -43,6 +44,16 @@
   // _SH constants for _wfsopen()
   #include <share.h>
 #endif
+
+namespace {
+  std::mutex app_config_mutex;  ///< Guards the launch snapshot shared with input and audio workers.
+}  // namespace
+
+app_config::settings_t app_config::current() {
+  std::lock_guard lock {app_config_mutex};
+  const auto &active = proc::proc._active_config;
+  return active ? *active : settings_t {};
+}
 
 namespace proc {
   using namespace std::literals;
@@ -212,6 +223,11 @@ namespace proc {
     return true;
   }
 
+  void proc_t::set_active_config(std::optional<app_config::settings_t> settings) {
+    std::lock_guard lock {app_config_mutex};
+    _active_config = std::move(settings);
+  }
+
   int proc_t::execute(int app_id, std::shared_ptr<rtsp_stream::launch_session_t> launch_session) {
     // Ensure starting from a clean slate
     terminate();
@@ -327,6 +343,7 @@ namespace proc {
     }
 
     _app_launch_time = std::chrono::steady_clock::now();
+    set_active_config(_app.settings);
 
     fg.disable();
 
@@ -370,6 +387,7 @@ namespace proc {
 
   void proc_t::terminate() {
     input::terminate_gamepads();
+    set_active_config(std::nullopt);
     std::error_code ec;
     placebo = false;
     terminate_process_group(_process, _process_group, _app.exit_timeout);
@@ -750,6 +768,15 @@ namespace proc {
       int i = 0;
       for (auto &[_, app_node] : apps_node) {
         proc::ctx_t ctx;
+
+        if (const auto overrides = app_node.get_child_optional("config")) {
+          auto &settings = ctx.settings.emplace();
+          for (const auto &[key, value] : *overrides) {
+            if (!value.empty() || !app_config::apply(settings, key, value.data())) {
+              BOOST_LOG(warning) << "Ignoring unsupported application setting ["sv << key << ']';
+            }
+          }
+        }
 
         auto prep_nodes_opt = app_node.get_child_optional("prep-cmd"s);
         auto detached_nodes_opt = app_node.get_child_optional("detached"s);

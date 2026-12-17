@@ -302,6 +302,21 @@
                      v-model="editForm['exit-timeout']" min="0" placeholder="5" />
               <div id="exitTimeoutHelp" class="form-text">{{ $t('apps.exit_timeout_desc') }}</div>
             </div>
+            <details class="mb-3" v-if="Object.keys(configOptions).length">
+              <summary class="fw-semibold">{{ $t('apps.config') }}</summary>
+              <p class="form-text">{{ $t('apps.config_desc') }}</p>
+              <div v-for="(values, key) in configOptions" :key="key" class="mb-3">
+                <label :for="'override-' + key" class="form-label">{{ $t('config.' + key) }}</label>
+                <select :id="'override-' + key" class="form-select"
+                        :value="editForm.config?.[key] ?? ''"
+                        @change="setOverride(key, $event.target.value)">
+                  <option value="">{{ $t('apps.config_inherit') }}</option>
+                  <option v-for="value in values" :key="String(value)" :value="String(value)">
+                    {{ overrideLabel(key, value) }}
+                  </option>
+                </select>
+              </div>
+            </details>
             <div class="mb-3">
               <label for="appImagePath" class="form-label">{{ $t('apps.image') }}</label>
               <div class="input-group">
@@ -683,6 +698,7 @@
     data() {
       return {
         apps: [],
+        configOptions: {},
         editForm: null,
         editFormError: "",
         detachedCmd: "",
@@ -851,7 +867,35 @@
           .then((r) => r.json())
           .then((r) => {
             this.apps = r.apps;
+            this.configOptions = r['config-options'] ?? {};
           });
+      },
+      /**
+       * @brief Translate an advertised setting value using the global configuration labels.
+       * @param {string} key Configuration name.
+       * @param {string|boolean} value One of the choices returned by the server.
+       * @returns {string} Localized label.
+       */
+      overrideLabel(key, value) {
+        if (typeof value === 'boolean') {
+          return this.$t(value ? '_common.enabled' : '_common.disabled');
+        }
+        return this.$t(value === 'auto' ? '_common.auto' : `config.${key}_${value}`);
+      },
+      /**
+       * @brief Persist explicit choices and omit settings inherited from the host.
+       * @param {string} key Configuration name.
+       * @param {string} value Selected HTML option, or an empty string to inherit.
+       */
+      setOverride(key, value) {
+        this.editForm.config ??= {};
+        const settings = this.editForm.config;
+        if (value === '') {
+          delete settings[key];
+          if (!Object.keys(settings).length) delete this.editForm.config;
+          return;
+        }
+        settings[key] = key === 'gamepad' ? value : value === 'true';
       },
       confirmDelete() {
         apiFetch("./api/apps/" + this.deleteTarget.index, {

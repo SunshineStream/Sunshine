@@ -10,6 +10,33 @@ and applications to Sunshine.
 > When a working directory is not specified, it defaults to the folder where the target application resides.
 
 
+## Application settings
+
+Open **Applications**, edit an entry and expand **Application settings**. Each option starts with **Use global setting**.
+Selecting **Auto** for the gamepad explicitly enables automatic selection for that app, even if the global profile is fixed.
+
+For example, an emulator may bind player one to a specific controller model. To give it the same DualShock 4 profile
+regardless of the client and disable audio streaming just for that app, add this entry to the `apps` array in `apps.json`.
+
+```json
+{
+  "name": "Emulator",
+  "cmd": "emulator",
+  "config": {
+    "gamepad": "ds4",
+    "stream_audio": false
+  }
+}
+```
+
+The optional `config` object also accepts JSON booleans for `motion_as_ds4`, `touchpad_as_ds4`,
+`ds4_back_as_touchpad_click` and `high_resolution_scrolling`.
+The global driver policy still applies. The authenticated `GET /api/apps` response lists supported choices under
+`config-options`. Omit a key to inherit the host value.
+
+All clients share the launch settings, including after disconnect and resume. Changes to the entry take effect
+on the next launch. Quitting the application restores the host settings.
+
 ## Common Examples
 
 ### Desktop

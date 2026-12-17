@@ -29,6 +29,7 @@
 // local includes
 #include "input.h"
 #include "misc.h"
+#include "src/app_config.h"
 #include "src/config.h"
 #include "src/globals.h"
 #include "src/logging.h"
@@ -599,21 +600,22 @@ namespace platf {
   /**
    * @brief Check and explain whether a gamepad allocation may use ViGEmBus.
    *
+   * @param gamepad Requested gamepad profile for the active application.
    * @param virtualhid_selected Whether Virtual HID Driver was selected for the allocation.
    * @return True when the allocation may continue through ViGEmBus.
    */
-  bool should_allocate_vigembus_gamepad(const bool virtualhid_selected) {
-    if (!virtualhid::should_try_vigembus_fallback(config::input.gamepad, virtualhid_selected, config::input.gamepad_driver)) {
+  bool should_allocate_vigembus_gamepad(std::string_view gamepad, const bool virtualhid_selected) {
+    if (!virtualhid::should_try_vigembus_fallback(gamepad, virtualhid_selected, config::input.gamepad_driver)) {
       if (config::input.gamepad_driver == config::GAMEPAD_DRIVER_VIRTUALHID && !virtualhid_selected) {
         BOOST_LOG(warning) << "Virtual HID Driver is selected but is unavailable or unlicensed; ViGEmBus fallback is disabled by configuration"sv;
       } else {
-        BOOST_LOG(warning) << "libvirtualhid could not create the requested gamepad profile, and ViGEm fallback cannot emulate "sv << config::input.gamepad;
+        BOOST_LOG(warning) << "libvirtualhid could not create the requested gamepad profile, and ViGEm fallback cannot emulate "sv << gamepad;
       }
       return false;
     }
 
-    if (!virtualhid_selected && !virtualhid::should_try_vigembus_fallback(config::input.gamepad, true, config::input.gamepad_driver)) {
-      BOOST_LOG(warning) << "Configured gamepad profile '"sv << config::input.gamepad
+    if (!virtualhid_selected && !virtualhid::should_try_vigembus_fallback(gamepad, true, config::input.gamepad_driver)) {
+      BOOST_LOG(warning) << "Configured gamepad profile '"sv << gamepad
                          << "' is unavailable; using ViGEmBus automatic selection because Virtual HID Driver is not usable"sv;
     }
     return true;
@@ -671,7 +673,8 @@ namespace platf {
       return 0;
     }
 
-    if (!should_allocate_vigembus_gamepad(use_virtualhid)) {
+    const auto settings = app_config::current();
+    if (!should_allocate_vigembus_gamepad(settings.gamepad, use_virtualhid)) {
       return -1;
     }
 
@@ -681,10 +684,10 @@ namespace platf {
 
     VIGEM_TARGET_TYPE selectedGamepadType;
 
-    if (config::input.gamepad == "x360"sv) {
+    if (settings.gamepad == "x360"sv) {
       BOOST_LOG(info) << "Gamepad " << id.globalIndex << " will be Xbox 360 controller (manual selection)"sv;
       selectedGamepadType = Xbox360Wired;
-    } else if (config::input.gamepad == "ds4"sv) {
+    } else if (settings.gamepad == "ds4"sv) {
       BOOST_LOG(info) << "Gamepad " << id.globalIndex << " will be DualShock 4 controller (manual selection)"sv;
       selectedGamepadType = DualShock4Wired;
     } else if (metadata.type == LI_CTYPE_PS) {
@@ -693,10 +696,10 @@ namespace platf {
     } else if (metadata.type == LI_CTYPE_XBOX) {
       BOOST_LOG(info) << "Gamepad " << id.globalIndex << " will be Xbox 360 controller (auto-selected by client-reported type)"sv;
       selectedGamepadType = Xbox360Wired;
-    } else if (config::input.motion_as_ds4 && (metadata.capabilities & (LI_CCAP_ACCEL | LI_CCAP_GYRO))) {
+    } else if (settings.motion_as_ds4 && (metadata.capabilities & (LI_CCAP_ACCEL | LI_CCAP_GYRO))) {
       BOOST_LOG(info) << "Gamepad " << id.globalIndex << " will be DualShock 4 controller (auto-selected by motion sensor presence)"sv;
       selectedGamepadType = DualShock4Wired;
-    } else if (config::input.touchpad_as_ds4 && (metadata.capabilities & LI_CCAP_TOUCHPAD)) {
+    } else if (settings.touchpad_as_ds4 && (metadata.capabilities & LI_CCAP_TOUCHPAD)) {
       BOOST_LOG(info) << "Gamepad " << id.globalIndex << " will be DualShock 4 controller (auto-selected by touchpad presence)"sv;
       selectedGamepadType = DualShock4Wired;
     } else {
@@ -925,7 +928,7 @@ namespace platf {
     }
 
     // PlayStation-style emulation: check if BACK should also trigger touchpad click
-    if (config::input.ds4_back_as_touchpad_click && virtualhid::configured_gamepad_supports_touchpad() && (gamepad_state.buttonFlags & BACK)) {
+    if ((gamepad_state.buttonFlags & BACK) && app_config::current().ds4_back_as_touchpad_click && virtualhid::configured_gamepad_supports_touchpad()) {
       buttons |= DS4_SPECIAL_BUTTON_TOUCHPAD;
     }
 

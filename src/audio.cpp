@@ -11,6 +11,7 @@
 #include <opus/opus_multistream.h>
 
 // local includes
+#include "app_config.h"
 #include "audio.h"
 #include "config.h"
 #include "globals.h"
@@ -164,7 +165,7 @@ namespace audio {
    */
   void capture(safe::mail_t mail, config_t config, stream::session_t *channel_data) {
     auto shutdown_event = mail->event<bool>(mail::shutdown);
-    if (!config::audio.stream) {
+    if (!app_config::current().stream_audio) {
       shutdown_event->view();
       return;
     }

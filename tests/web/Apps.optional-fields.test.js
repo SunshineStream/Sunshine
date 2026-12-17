@@ -1,3 +1,4 @@
+import { shallowMount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../../src_assets/common/assets/web/Navbar.vue', () => ({
@@ -26,6 +27,69 @@ function editContext(app) {
     $t: key => key,
   }
 }
+
+describe('application configuration', () => {
+  it('loads supported override choices from the host and handles older hosts', async () => {
+    const options = { gamepad: ['auto', 'ds4'], stream_audio: [true, false] }
+    const ctx = editContext({})
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce({ json: async () => ({ apps: [], 'config-options': options }) })
+      .mockResolvedValueOnce({ json: async () => ({ apps: [] }) }))
+    try {
+      await Apps.methods.loadApps.call(ctx)
+      expect(ctx.configOptions).toEqual(options)
+      await Apps.methods.loadApps.call(ctx)
+      expect(ctx.configOptions).toEqual({})
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('renders the supplied profiles and keeps a disabled switch distinct from inheritance', async () => {
+    const wrapper = shallowMount({ ...Apps, created: vi.fn() }, {
+      global: { mocks: { $t: key => key }, stubs: { 'i18n-t': true } },
+      data: () => ({
+        configOptions: { gamepad: ['auto', 'x360', 'ds4'], stream_audio: [true, false] },
+        editForm: {
+          name: 'Game', 'prep-cmd': [], detached: [], config: { stream_audio: false },
+          'exclude-global-prep-cmd': false, 'auto-detach': true, 'wait-all': true,
+        },
+      }),
+    })
+    const gamepad = wrapper.get('#override-gamepad')
+    const audio = wrapper.get('#override-stream_audio')
+    expect(gamepad.findAll('option').map(option => option.text())).toEqual([
+      'apps.config_inherit', '_common.auto', 'config.gamepad_x360', 'config.gamepad_ds4',
+    ])
+    expect(audio.element.value).toBe('false')
+    await gamepad.setValue('ds4')
+    await audio.setValue('')
+    expect(wrapper.vm.editForm.config).toEqual({ gamepad: 'ds4' })
+    wrapper.unmount()
+  })
+
+  it('saves explicit Auto and false without mutating the original settings', () => {
+    const app = { name: 'Emulator', config: { gamepad: 'ds4' } }
+    const ctx = editContext(app)
+    Apps.methods.editApp.call(ctx, 0)
+    Apps.methods.setOverride.call(ctx, 'gamepad', 'auto')
+    Apps.methods.setOverride.call(ctx, 'stream_audio', 'false')
+    Apps.methods.save.call(ctx)
+    expect(JSON.parse(apiFetch.mock.calls[0][1].body).config).toEqual({ gamepad: 'auto', stream_audio: false })
+    expect(app.config).toEqual({ gamepad: 'ds4' })
+  })
+
+  it('removes only the settings reset to use the global value', () => {
+    const ctx = editContext({ name: 'Desktop' })
+    Apps.methods.editApp.call(ctx, 0)
+    Apps.methods.setOverride.call(ctx, 'gamepad', 'ds4')
+    Apps.methods.setOverride.call(ctx, 'motion_as_ds4', 'true')
+    Apps.methods.setOverride.call(ctx, 'gamepad', '')
+    expect(ctx.editForm.config).toEqual({ motion_as_ds4: true })
+    Apps.methods.setOverride.call(ctx, 'motion_as_ds4', '')
+    expect(ctx.editForm).not.toHaveProperty('config')
+  })
+})
 
 describe('optional application fields', () => {
   const defaults = {
