@@ -57,7 +57,7 @@ namespace {
       return sqlite3_column_int(statement.get(), 0);
     }
 
-    test_utils::ScopedStateDirectory directory;  ///< Test directory.
+    const test_utils::ScopedStateDirectory directory;  ///< Owns the local database directory for this test.
     const fs::path state = directory.path / "state.json";  ///< Legacy file.
     const fs::path database = directory.path / "state.json.sqlite3";  ///< SQLite fixture.
   };
