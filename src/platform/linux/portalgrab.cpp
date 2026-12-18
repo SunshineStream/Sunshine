@@ -809,7 +809,7 @@ namespace portal {
       g_autoptr(GVariant) start_response = dbus_response_wait(&response, (allow_start_timeout ? dbus_timeout : 0));
 
       if (!start_response) {
-        BOOST_LOG(error) << "[portalgrab] " << session_type << " Start: no response received"sv;
+        BOOST_LOG(error) << "[portalgrab] " << session_type << " Start: no response received. Check for a permission prompt on the host."sv;
         return portal_start_e::failure;
       }
 
@@ -1122,13 +1122,24 @@ namespace portal {
    */
   class portal_t: public pipewire::pipewire_display_t {
   public:
+    /**
+     * @brief Open a capture session with a bounded wait for the portal's Start response.
+     * @details Encoder probing also opens a session before the web UI starts. Only the separate
+     *          permission worker can wait indefinitely for the user to choose a source.
+     *
+     * @param display_name Preferred portal stream name.
+     * @param out_pipewire_fd File descriptor for the PipeWire remote.
+     * @param out_pipewire_node Node ID of the selected stream.
+     * @param out_pipewire_object_serial Object serial of the selected stream.
+     * @return Zero on success or a negative value if setup failed.
+     */
     int configure_stream(const std::string &display_name, int &out_pipewire_fd, uint32_t &out_pipewire_node, uint64_t &out_pipewire_object_serial [[maybe_unused]]) override {
       // Connect DBus portal session
       if (dbus.init() < 0) {
         BOOST_LOG(error) << "[portalgrab] Failed to connect to dbus. portal_t setup failed.";
         return -1;
       }
-      if (dbus.connect_to_portal(false) < 0) {
+      if (dbus.connect_to_portal(true) < 0) {
         BOOST_LOG(error) << "[portalgrab] Failed to connect to portal. portal_t setup failed.";
         return -1;
       }
@@ -1206,6 +1217,25 @@ namespace portal {
   };
 
 #ifdef SUNSHINE_TESTS
+  /**
+   * @brief Open a capture session on the test bus without connecting to a PipeWire server.
+   *
+   * @param timeout_seconds D-Bus timeout in seconds for this session.
+   * @return True if the portal provided a stream.
+   */
+  bool configure_stream_for_testing(guint timeout_seconds) {
+    pw_init(nullptr, nullptr);
+    auto deinit = util::fail_guard([]() {
+      pw_deinit();
+    });
+    portal_t display;
+    display.dbus.dbus_timeout = timeout_seconds;
+    int fd = -1;
+    uint32_t node = 0;
+    uint64_t serial = 0;
+    return display.configure_stream({}, fd, node, serial) == 0;
+  }
+
   /**
    * @brief Exercise the portal's dead-stream handling without opening a real portal session.
    *
