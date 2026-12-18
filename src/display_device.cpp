@@ -780,7 +780,7 @@ namespace display_device {
     /**
      * @brief Attempt one scheduled revert, stopping when the saved layout is fully restored.
      * @param try_once Stop after a single revert regardless of the result.
-     * @param tried_out_devices Device snapshot from the previous attempt. Updated when another try must wait for a device change.
+     * @param tried_out_devices Devices that must change before another attempt. Cleared when enumeration or API access is interrupted.
      * @param persistence_watch Observes whether a settings record is still stored.
      * @param settings_iface Settings manager that performs the revert.
      * @param stop_token Token used to stop the scheduler once the revert is complete.
@@ -807,6 +807,12 @@ namespace display_device {
 
         return parsed_devices;
       }()};
+      // Enumeration can fail while Windows switches topologies. Wait for a usable snapshot,
+      // even if the same displays return after the interruption.
+      if (available_devices.empty()) {
+        tried_out_devices.clear();
+        return;
+      }
       if (available_devices == tried_out_devices) {
         BOOST_LOG(debug) << "Skipping reverting configuration, because no newly added/removed devices were detected since last check. Currently available devices:\n"
                          << toJson(available_devices);
@@ -822,7 +828,8 @@ namespace display_device {
         return;
       }
       if (result == ApiTemporarilyUnavailable) {
-        // Do nothing and retry next time
+        // Retry after API recovery even if the devices match an earlier failed attempt.
+        tried_out_devices.clear();
         return;
       }
 
