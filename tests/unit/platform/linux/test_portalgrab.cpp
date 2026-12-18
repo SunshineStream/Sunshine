@@ -40,6 +40,10 @@ namespace platf {
   std::vector<std::string> portal_display_names(bool allow_start_timeout);
 }  // namespace platf
 
+namespace portal {
+  bool configure_stream_for_testing(guint timeout_seconds);
+}  // namespace portal
+
 namespace {
   constexpr const char *PORTAL_NAME = "org.freedesktop.portal.Desktop";
   constexpr const char *PORTAL_PATH = "/org/freedesktop/portal/desktop";
@@ -81,7 +85,7 @@ namespace {
 </node>)";
 
   /**
-   * @brief Fake xdg-desktop-portal that emits each Request::Response before returning the request handle.
+   * @brief Fake xdg-desktop-portal that normally emits Request::Response before returning the request handle.
    *
    * A client that subscribes to Response only after the method call returns never sees these responses,
    * which makes the race with a fast real portal deterministic.
@@ -164,6 +168,13 @@ namespace {
      */
     void set_emit_empty_streams_array(bool emit_empty) {
       emit_empty_streams_array_.store(emit_empty);
+    }
+
+    /**
+     * @brief Simulate a picker that answers after the capture session's deadline.
+     */
+    void delay_next_start() {
+      delay_start_.store(true);
     }
 
     /**
@@ -293,6 +304,15 @@ namespace {
         }
       }
 
+      if (g_str_equal(method_name, "Start") && portal->delay_start_.exchange(false)) {
+        // Return the handle immediately. A late success also keeps a regression from hanging the test.
+        g_autofree gchar *destination = g_strdup(sender);
+        g_dbus_method_invocation_return_value(invocation, g_variant_new("(o)", request_path));
+        g_usleep(2 * G_USEC_PER_SEC);
+        g_dbus_connection_emit_signal(conn, destination, request_path, "org.freedesktop.portal.Request", "Response", g_variant_new("(ua{sv})", 0u, &results), nullptr);
+        return;
+      }
+
       g_dbus_connection_emit_signal(conn, sender, request_path, "org.freedesktop.portal.Request", "Response", g_variant_new("(ua{sv})", 0u, &results), nullptr);
       g_dbus_method_invocation_return_value(invocation, g_variant_new("(o)", request_path));
     }
@@ -302,6 +322,7 @@ namespace {
     GDBusConnection *conn_ = nullptr;
     std::vector<guint> registrations_;
     std::map<std::string, bool> session_restore_tokens_;
+    std::atomic<bool> delay_start_ {false};
     std::atomic<bool> saw_restore_token_ {false};
     std::atomic<bool> reject_restored_sessions_ {true};
     std::atomic<bool> emit_empty_streams_array_ {false};
@@ -499,6 +520,17 @@ INSTANTIATE_TEST_SUITE_P(
     return info.param ? "EmptyStreamsArray" : "OmittedStreams";
   }
 );
+
+TEST_F(PortalRequestTest, BoundsStartWaitWhenReopeningAProbedDisplay) {
+  fake_portal().set_reject_restored_sessions(false);
+  ASSERT_NO_FATAL_FAILURE(write_token("valid-token"));
+  ASSERT_FALSE(platf::portal_display_names(true).empty());
+
+  fake_portal().delay_next_start();
+  EXPECT_FALSE(portal::configure_stream_for_testing(1));
+  EXPECT_TRUE(portal::has_saved_token());
+  EXPECT_TRUE(portal::configure_stream_for_testing(5));
+}
 
 TEST_F(PortalRequestTest, KeepsRestoreTokenWhenStartReturnsStreams) {
   fake_portal().set_reject_restored_sessions(false);
