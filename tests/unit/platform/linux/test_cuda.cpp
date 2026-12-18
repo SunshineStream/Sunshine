@@ -49,6 +49,59 @@ extern "C" {
     #include "src/platform/linux/graphics.h"
   #endif
 
+TEST(CudaRamConversionTest, RepeatsOnceAndResumesWithTheNextValidUpload) {
+  using enum cuda::ram_upload_e;
+  cuda::ram_conversion_t conversion;
+  int output = 0;
+  const auto convert_texture = [&]() {
+    ++output;
+    return 0;
+  };
+
+  EXPECT_NE(conversion.convert(invalid_pitch, convert_texture), 0);
+  EXPECT_EQ(output, 0);
+  EXPECT_EQ(conversion.convert(ok, convert_texture), 0);
+  EXPECT_EQ(conversion.convert(invalid_pitch, convert_texture), 0);
+  EXPECT_EQ(output, 1);
+  EXPECT_EQ(conversion.convert(ok, convert_texture), 0);
+  EXPECT_EQ(conversion.convert(invalid_pitch, convert_texture), 0);
+  EXPECT_NE(conversion.convert(invalid_pitch, convert_texture), 0);
+  EXPECT_EQ(output, 2);
+}
+
+TEST(CudaRamConversionTest, PropagatesOtherUploadAndConversionErrors) {
+  using enum cuda::ram_upload_e;
+  cuda::ram_conversion_t conversion;
+  const auto success = []() {
+    return 0;
+  };
+  const auto failure = []() {
+    return -7;
+  };
+  const auto unexpected = []() {
+    ADD_FAILURE() << "A rejected texture must never reach the conversion kernel";
+    return 0;
+  };
+
+  ASSERT_EQ(conversion.convert(ok, success), 0);
+  EXPECT_NE(conversion.convert(failed, unexpected), 0);
+  EXPECT_NE(conversion.convert(invalid_pitch, unexpected), 0);
+  ASSERT_EQ(conversion.convert(ok, success), 0);
+  EXPECT_EQ(conversion.convert(ok, failure), -7);
+  EXPECT_NE(conversion.convert(invalid_pitch, unexpected), 0);
+}
+
+TEST(CudaRamConversionTest, DoesNotReuseOutputAcrossFrameAllocations) {
+  using enum cuda::ram_upload_e;
+  cuda::ram_conversion_t conversion;
+  const auto success = []() {
+    return 0;
+  };
+  ASSERT_EQ(conversion.convert(ok, success), 0);
+  conversion = {};
+  EXPECT_NE(conversion.convert(invalid_pitch, success), 0);
+}
+
 namespace {
   /**
    * @brief Expected virtual desktop selection for an NvFBC status.
