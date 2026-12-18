@@ -324,14 +324,15 @@ TEST(H264ProbeTest, StopsAfterOneFailedFallbackPass) {
   codec.name = "h264_qsv";
   codec.fallback_options.emplace_back("low_power"s, 0);
   int attempts = 0;
-  const auto result = video::probe_h264(codec, true, [&attempts](bool restricted) {
-    EXPECT_FALSE(restricted);
+  const auto [restricted, automatic] = video::probe_h264(codec, true, [&attempts](bool limit_refs) {
+    EXPECT_FALSE(limit_refs);
     ++attempts;
     return AVERROR_INVALIDDATA;
   });
 
   EXPECT_EQ(attempts, 2);
-  EXPECT_LT(result.second, 0);
+  EXPECT_EQ(restricted, -1);
+  EXPECT_EQ(automatic, AVERROR_INVALIDDATA);
   EXPECT_FALSE(codec.prefer_fallback);
 }
 
@@ -340,12 +341,13 @@ TEST(H264ProbeTest, SkipsFallbackForOtherErrorsMissingOptionsAndOtherCodecs) {
   codec.name = "h264_qsv";
   const auto check_failure = [&codec](int error_code) {
     int attempts = 0;
-    const auto result = video::probe_h264(codec, false, [&attempts, error_code](bool) {
+    const auto [restricted, automatic] = video::probe_h264(codec, false, [&attempts, error_code](bool) {
       ++attempts;
       return error_code;
     });
     EXPECT_EQ(attempts, 2);
-    EXPECT_LT(result.second, 0);
+    EXPECT_EQ(restricted, error_code);
+    EXPECT_EQ(automatic, error_code);
     EXPECT_FALSE(codec.prefer_fallback);
   };
 
