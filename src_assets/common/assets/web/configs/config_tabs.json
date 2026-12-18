@@ -8,7 +8,8 @@
       "min_log_level": 2,
       "global_prep_cmd": [],
       "notify_pre_releases": "disabled",
-      "system_tray": "enabled"
+      "system_tray": "enabled",
+      "tray_notifications": "enabled"
     }
   },
   {

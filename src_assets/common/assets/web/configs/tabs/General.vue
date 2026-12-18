@@ -1,5 +1,6 @@
 <script setup>
 import Checkbox from '../../Checkbox.vue'
+import { parseBooleanSetting } from '../boolean.js'
 import { ref } from 'vue'
 import {
   Play,
@@ -148,6 +149,14 @@ function removeCmd(index) {
               id="system_tray"
               locale-prefix="config"
               v-model="config.system_tray"
+              default="true"
+    ></Checkbox>
+
+    <Checkbox v-if="parseBooleanSetting(config.system_tray)?.enabled"
+              class="mb-3"
+              id="tray_notifications"
+              locale-prefix="config"
+              v-model="config.tray_notifications"
               default="true"
     ></Checkbox>
   </div>

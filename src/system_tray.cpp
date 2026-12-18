@@ -342,6 +342,16 @@ namespace system_tray {
   #endif
   };
 
+  /**
+   * @brief Clear notification fields before replacing the tray state.
+   */
+  static void clear_tray_notification() {
+    tray.notification_title = nullptr;
+    tray.notification_text = nullptr;
+    tray.notification_cb = nullptr;
+    tray.notification_icon = nullptr;
+  }
+
   #ifdef SUNSHINE_TESTS
   const struct tray &tray_data_for_testing() {
     return tray;
@@ -355,10 +365,7 @@ namespace system_tray {
     const std::scoped_lock lock(tray_state_mutex());
     tray.icon = tray.allIconPaths[0];
     tray.tooltip = PROJECT_NAME;
-    tray.notification_icon = nullptr;
-    tray.notification_text = nullptr;
-    tray.notification_title = nullptr;
-    tray.notification_cb = nullptr;
+    clear_tray_notification();
     #if defined(_WIN32) || defined(__APPLE__)
     virtualhid_license_menu_text_storage() = {};
     virtualhid_driver_notification_text_storage().clear();
@@ -495,16 +502,6 @@ namespace system_tray {
     #else
     set_virtualhid_license_menu_item(6, "Download Virtual HID Broker", false, tray_virtualhid_download_cb);
     #endif
-  }
-
-  /**
-   * @brief Clear notification fields before replacing the tray state.
-   */
-  void clear_tray_notification() {
-    tray.notification_title = nullptr;
-    tray.notification_text = nullptr;
-    tray.notification_cb = nullptr;
-    tray.notification_icon = nullptr;
   }
 
   void update_tray_virtualhid_license(const lvh::LicenseStatus &license, const bool notify_if_unlicensed) {
@@ -883,28 +880,41 @@ namespace system_tray {
     return 0;
   }
 
+  /**
+   * @brief Publish the icon and tooltip, then optionally send a stream or pairing notification.
+   *
+   * @param title Notification title.
+   * @param text Notification text stored by the caller.
+   * @param icon_index Index of the notification artwork.
+   * @param on_click Action to invoke when the user clicks the notification.
+   */
+  static void update_tray_notification(const char *title, const char *text, const std::size_t icon_index, decltype(tray.notification_cb) on_click = nullptr) {
+    // Clear any previous click action even when the next notification is muted.
+    clear_tray_notification();
+    tray_update(&tray);
+    if (!config::sunshine.tray_notifications) {
+      return;
+    }
+
+    tray.notification_title = title;
+    tray.notification_text = text;
+    tray.notification_icon = notification_icon_path(icon_index);
+    tray.notification_cb = on_click;
+    tray_update(&tray);
+  }
+
   void update_tray_playing(std::string app_name) {
     const std::scoped_lock lock(tray_state_mutex());
     if (!tray_initialized_state().load()) {
       return;
     }
 
-    tray.notification_title = nullptr;
-    tray.notification_text = nullptr;
-    tray.notification_cb = nullptr;
-    tray.notification_icon = nullptr;
-    tray.icon = tray.allIconPaths[2];
-    tray_update(&tray);
-    tray.icon = tray.allIconPaths[2];
-    tray.notification_title = "Stream Started";
-
     // The tray keeps a pointer to the text, so it lives in static storage; set it on every call.
     static std::string msg;
     msg = std::format("Streaming started for {}", app_name);
-    tray.notification_text = msg.c_str();
+    tray.icon = tray.allIconPaths[2];
     tray.tooltip = msg.c_str();
-    tray.notification_icon = notification_icon_path(2);
-    tray_update(&tray);
+    update_tray_notification("Stream Started", msg.c_str(), 2);
   }
 
   void update_tray_pausing(std::string app_name) {
@@ -913,22 +923,12 @@ namespace system_tray {
       return;
     }
 
-    tray.notification_title = nullptr;
-    tray.notification_text = nullptr;
-    tray.notification_cb = nullptr;
-    tray.notification_icon = nullptr;
-    tray.icon = tray.allIconPaths[3];
-    tray_update(&tray);
-
     // The tray keeps a pointer to the text, so it lives in static storage; set it on every call.
     static std::string msg;
     msg = std::format("Streaming paused for {}", app_name);
     tray.icon = tray.allIconPaths[3];
-    tray.notification_title = "Stream Paused";
-    tray.notification_text = msg.c_str();
     tray.tooltip = msg.c_str();
-    tray.notification_icon = notification_icon_path(3);
-    tray_update(&tray);
+    update_tray_notification("Stream Paused", msg.c_str(), 3);
   }
 
   void update_tray_stopped(std::string app_name) {
@@ -937,22 +937,12 @@ namespace system_tray {
       return;
     }
 
-    tray.notification_title = nullptr;
-    tray.notification_text = nullptr;
-    tray.notification_cb = nullptr;
-    tray.notification_icon = nullptr;
-    tray.icon = tray.allIconPaths[0];
-    tray_update(&tray);
-
     // The tray keeps a pointer to the text, so it lives in static storage; set it on every call.
     static std::string msg;
     msg = std::format("Application {} successfully stopped", app_name);
     tray.icon = tray.allIconPaths[0];
-    tray.notification_icon = notification_icon_path(0);
-    tray.notification_title = "Application Stopped";
-    tray.notification_text = msg.c_str();
     tray.tooltip = PROJECT_NAME;
-    tray_update(&tray);
+    update_tray_notification("Application Stopped", msg.c_str(), 0);
   }
 
   void update_tray_require_pin() {
@@ -961,21 +951,11 @@ namespace system_tray {
       return;
     }
 
-    tray.notification_title = nullptr;
-    tray.notification_text = nullptr;
-    tray.notification_cb = nullptr;
-    tray.notification_icon = nullptr;
     tray.icon = tray.allIconPaths[0];
-    tray_update(&tray);
-    tray.icon = tray.allIconPaths[0];
-    tray.notification_title = "Incoming Pairing Request";
-    tray.notification_text = "Click here to complete the pairing process";
-    tray.notification_icon = notification_icon_path(1);
     tray.tooltip = PROJECT_NAME;
-    tray.notification_cb = []() {
+    update_tray_notification("Incoming Pairing Request", "Click here to complete the pairing process", 1, []() {
       launch_ui("/pin");
-    };
-    tray_update(&tray);
+    });
   }
 
   // Threading functions available on all platforms
