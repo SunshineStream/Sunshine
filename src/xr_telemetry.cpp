@@ -529,6 +529,45 @@ namespace xr_telemetry {
     }
 
 
+    /**
+     * @brief Build the CLOCK_PONG reply for a CLOCK_PING datagram (8-byte payload).
+     */
+    bool apply_clock_ping(const std::uint8_t *p, std::size_t size, std::uint32_t sequence,
+                          std::uint64_t now, std::optional<std::array<std::uint8_t, 34>> &pong) {
+      if (size < 8) {
+        return false;
+      }
+      const std::uint64_t t1 = xr_wire::read_u64_be(p);
+      const std::uint64_t t2 = now;
+      const std::uint64_t t3 = now;
+      std::array<std::uint8_t, 34> reply {};
+      write_u32_be(reply.data(), k_magic);
+      reply[4] = k_version;
+      reply[5] = k_clock_pong;
+      write_u32_be(reply.data() + 6, sequence);
+      write_u64_be(reply.data() + 10, t1);
+      write_u64_be(reply.data() + 18, t2);
+      write_u64_be(reply.data() + 26, t3);
+      pong = reply;
+      return true;
+    }
+
+    /**
+     * @brief Apply a STATS payload (32 bytes) to the state.
+     */
+    bool apply_stats(const std::uint8_t *p, std::size_t size) {
+      if (size < 32) {
+        return false;
+      }
+      state.stats = client_stats_t {
+        .sent = xr_wire::read_u64_be(p),
+        .dropped = xr_wire::read_u64_be(p + 8),
+        .clock_offset_ns = xr_wire::read_i64_be(p + 16),
+        .rtt_ns = xr_wire::read_u64_be(p + 24),
+      };
+      return true;
+    }
+
     bool apply_packet(std::uint8_t type, std::span<const std::uint8_t> payload, std::uint32_t sequence, std::uint64_t now, std::optional<std::array<std::uint8_t, 34>> &pong) {
       const auto *p = payload.data();
       const auto size = payload.size();
@@ -570,41 +609,13 @@ namespace xr_telemetry {
           }
 
         case k_clock_ping:
-          {
-            if (size < 8) {
-              return false;
-            }
-            const std::uint64_t t1 = xr_wire::read_u64_be(p);
-            const std::uint64_t t2 = now;
-            const std::uint64_t t3 = now;
-            std::array<std::uint8_t, 34> reply {};
-            write_u32_be(reply.data(), k_magic);
-            reply[4] = k_version;
-            reply[5] = k_clock_pong;
-            write_u32_be(reply.data() + 6, sequence);
-            write_u64_be(reply.data() + 10, t1);
-            write_u64_be(reply.data() + 18, t2);
-            write_u64_be(reply.data() + 26, t3);
-            pong = reply;
-            return true;
-          }
+          return apply_clock_ping(p, size, sequence, now, pong);
 
         case k_clock_pong:
           return size >= 24;
 
         case k_stats:
-          {
-            if (size < 32) {
-              return false;
-            }
-            state.stats = client_stats_t {
-              .sent = xr_wire::read_u64_be(p),
-              .dropped = xr_wire::read_u64_be(p + 8),
-              .clock_offset_ns = xr_wire::read_i64_be(p + 16),
-              .rtt_ns = xr_wire::read_u64_be(p + 24),
-            };
-            return true;
-          }
+          return apply_stats(p, size);
 
         case k_head_pose:
           {
@@ -776,9 +787,11 @@ namespace xr_telemetry {
     } catch (const std::exception &e) {
       // A destructor must not let exceptions escape (Sonar S1048): stop() joins
       // the receive thread and closes the socket; a failure here is swallowed
-      // because there is no caller to handle it during teardown. The message is
-      // kept in a best-effort stderr note (teardown logging must not throw).
-      std::fprintf(stderr, "xr_telemetry: receiver teardown suppressed: %s\n", e.what());
+      // because there is no caller to handle it during teardown. Best-effort
+      // stderr notes (teardown logging must not throw; fputs, not fprintf — S6494).
+      std::fputs("xr_telemetry: receiver teardown suppressed: ", stderr);
+      std::fputs(e.what(), stderr);
+      std::fputs("\n", stderr);
     } catch (...) {
       std::fputs("xr_telemetry: receiver teardown suppressed: unknown error\n", stderr);
     }
