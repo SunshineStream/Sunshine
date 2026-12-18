@@ -8,6 +8,7 @@
 
 // standard includes
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <format>
@@ -671,18 +672,19 @@ namespace {
     }
 
     [[nodiscard]] display_device::EnumeratedDeviceList enumAvailableDevices() const override {
-      ++scans;
-      if (scans == 2) {
+      const auto scan = scans.fetch_add(1, std::memory_order_relaxed) + 1;
+      if (scan == 2) {
         return transient_devices;
       }
       return redock_settings_manager_t::enumAvailableDevices();
     }
 
     [[nodiscard]] RevertResult revertSettings() override {
-      if (scans == 1) {
+      const auto scan = scans.load(std::memory_order_relaxed);
+      if (scan == 1) {
         return RevertResult::SwitchingTopologyFailed;
       }
-      if (scans == 2) {
+      if (scan == 2) {
         EXPECT_FALSE(transient_devices.empty());
         return RevertResult::ApiTemporarilyUnavailable;
       }
@@ -691,7 +693,7 @@ namespace {
 
   private:
     display_device::EnumeratedDeviceList transient_devices;  ///< Snapshot during the interruption.
-    mutable int scans {0};  ///< Enumeration count on the serialized scheduler.
+    mutable std::atomic<int> scans {0};  ///< Number of display scans made by the retry scheduler.
   };
 
   /**
