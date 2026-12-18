@@ -96,7 +96,7 @@
     }
     const {status} = await response.json();
     if (typeof status !== 'boolean') {
-      throw new Error('Missing pairing result');
+      throw new TypeError('Expected a boolean pairing status');
     }
     return status;
   }
