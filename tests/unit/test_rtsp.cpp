@@ -1,6 +1,6 @@
 /**
  * @file tests/unit/test_rtsp.cpp
- * @brief Verify RTSP response handlers through their common dispatcher signature.
+ * @brief Verify pending RTSP launches and response handlers.
  */
 
 // local includes
@@ -12,7 +12,9 @@
 
 // standard includes
 #include <array>
+#include <chrono>
 #include <format>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -28,6 +30,59 @@ extern "C" {
 #include <src/config.h>
 #include <src/rtsp.h>
 #include <src/video.h>
+
+/**
+ * @brief A delayed control connection cannot consume a resume after the first handshake expires.
+ */
+TEST(RtspLaunchTest, ExpiredLaunchCannotClearResume) {
+  using namespace std::chrono_literals;
+  boost::asio::io_context io;
+  rtsp_stream::pending_launch_t pending {io};
+  auto first = std::make_shared<rtsp_stream::launch_session_t>();
+  first->id = 1;
+  auto resume = std::make_shared<rtsp_stream::launch_session_t>();
+  resume->id = 2;
+
+  pending.raise(first, 0ms);
+  const auto accepted = pending.current();
+  ASSERT_EQ(accepted, first);
+  ASSERT_EQ(io.run_one_for(1s), 1U);
+  EXPECT_FALSE(pending.current());
+  EXPECT_FALSE(pending.clear(accepted->id));
+
+  io.restart();
+  pending.raise(resume, 0ms);
+  EXPECT_FALSE(pending.clear(accepted->id));
+  EXPECT_EQ(pending.current(), resume);
+  ASSERT_EQ(io.run_one_for(1s), 1U);
+  EXPECT_FALSE(pending.current());
+}
+
+/**
+ * @brief A canceled wait cannot expire the next launch when its callback runs later.
+ */
+TEST(RtspLaunchTest, CanceledTimeoutLeavesResumePending) {
+  using namespace std::chrono_literals;
+  boost::asio::io_context io;
+  rtsp_stream::pending_launch_t pending {io};
+  auto first = std::make_shared<rtsp_stream::launch_session_t>();
+  first->id = 1;
+  auto resume = std::make_shared<rtsp_stream::launch_session_t>();
+  resume->id = 2;
+
+  pending.raise(first, 1min);
+  pending.raise(resume, 0ms);
+  EXPECT_EQ(pending.current(), first);
+  ASSERT_EQ(pending.clear(first->id), first);
+  pending.raise(resume, 1min);
+  ASSERT_EQ(io.run_one_for(1s), 1U);
+  EXPECT_EQ(pending.current(), resume);
+  EXPECT_EQ(pending.clear(resume->id), resume);
+  EXPECT_FALSE(pending.current());
+
+  // The final wait must complete promptly even without another launch to reset the timer.
+  EXPECT_EQ(io.run_one_for(1s), 1U);
+}
 
 /**
  * @brief The Moonlight compatibility header can be included first before using the C RTSP parser.
