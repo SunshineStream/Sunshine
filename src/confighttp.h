@@ -217,20 +217,7 @@ namespace confighttp {
    */
   nlohmann::json get_vigembus_driver_status();
 
-  /**
-   * @brief Get the XR telemetry receiver's latest snapshot.
-   *
-   * @param response HTTPS response receiving the status JSON.
-   * @param request Authenticated HTTPS request.
-   */
   void getXRTelemetryStatus(const resp_https_t &response, const req_https_t &request);
-
-  /**
-   * @brief Get the latest decoded XR input events.
-   *
-   * @param response HTTPS response receiving the input JSON.
-   * @param request Authenticated HTTPS request.
-   */
   void getXRInputStatus(const resp_https_t &response, const req_https_t &request);
 
   void getVirtualInputStatus(const resp_https_t &response, const req_https_t &request);

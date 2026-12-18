@@ -79,17 +79,27 @@ namespace xr_input {
   /**
    * @brief Latest 6DoF controller pose/state sample.
    */
+  /**
+   * @brief Position in metres.
+   */
   struct pose_position_t {
     float px = 0.0F;  ///< Position x in metres.
     float py = 0.0F;  ///< Position y in metres.
     float pz = 0.0F;  ///< Position z in metres.
   };
+  /**
+   * @brief Orientation quaternion.
+   */
   struct pose_orientation_t {
     float qx = 0.0F;  ///< Orientation quaternion x.
     float qy = 0.0F;  ///< Orientation quaternion y.
     float qz = 0.0F;  ///< Orientation quaternion z.
     float qw = 0.0F;  ///< Orientation quaternion w.
   };
+  /**
+   * @brief Angular (avx/avy/avz) and linear (lvx/lvy/lvz) velocity in radians
+   * per second / metres per second.
+   */
   struct pose_velocity_t {
     float avx = 0.0F;  ///< Angular velocity x in radians per second.
     float avy = 0.0F;  ///< Angular velocity y in radians per second.
@@ -98,6 +108,9 @@ namespace xr_input {
     float lvy = 0.0F;  ///< Linear velocity y in metres per second.
     float lvz = 0.0F;  ///< Linear velocity z in metres per second.
   };
+  /**
+   * @brief Touchpad state.
+   */
   struct pose_touchpad_t {
     float x = 0.0F;  ///< Touchpad x position.
     float y = 0.0F;  ///< Touchpad y position.
