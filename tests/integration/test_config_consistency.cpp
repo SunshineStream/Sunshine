@@ -385,7 +385,7 @@ TEST_F(ConfigConsistencyTest, EditorOptionsAreOptInAndSeparateFromFileValues) {
 TEST_F(ConfigConsistencyTest, EncoderOptionsHaveUniqueKeysAndLocalizedChoices) {
   const auto locale = nlohmann::json::parse(readFixture("src_assets/common/assets/web/public/assets/locale/en.json"));
   const auto options = confighttp::encoder_options();
-  std::set<std::string> keys;
+  std::set<std::string, std::less<>> keys;
   for (const auto &fields : options) {
     ASSERT_TRUE(fields.is_array());
     ASSERT_FALSE(fields.empty());
