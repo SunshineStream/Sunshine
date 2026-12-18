@@ -150,5 +150,10 @@ function removeCmd(index) {
               v-model="config.system_tray"
               default="true"
     ></Checkbox>
+
+    <div v-if="platform === 'windows'" id="windows_autostart" class="mb-3">
+      <div class="form-label">{{ $t('config.windows_startup') }}</div>
+      <div class="form-text">{{ $t('config.windows_startup_desc') }}</div>
+    </div>
   </div>
 </template>
