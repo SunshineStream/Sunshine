@@ -29,6 +29,9 @@ extern "C" {
 #include "src/config.h"
 #include "src/input.h"
 #include "src/platform/virtualhid_input.h"
+#if defined(__linux__) && !defined(SUNSHINE_BUILD_FLATPAK)
+  #include "src/process.h"
+#endif
 #include "src/utility.h"
 #include "src/video.h"
 #ifdef SUNSHINE_BUILD_WAYLAND
@@ -474,6 +477,40 @@ TEST_F(InputGamepadSessionTest, BatchesContinuousPacketsWithoutCrossingStateChan
   changed_motion.motionType = 1;
   expect_packet_dispatches(motion, changed_motion, SS_CONTROLLER_MOTION_MAGIC, 2);
 }
+
+#if defined(__linux__) && !defined(SUNSHINE_BUILD_FLATPAK)
+TEST_F(InputGamepadSessionTest, ReleasesPausedGamepadWhenTheAppExitsWithoutAnotherRequest) {
+  using namespace std::chrono_literals;
+  proc::ctx_t app {};
+  app.id = "42";
+  app.name = "Short-lived helper";
+  app.working_dir = SUNSHINE_SOURCE_DIR;
+  app.cmd = "/bin/sleep 0.2";
+  app.wait_all = true;
+  boost::process::v1::environment env = boost::this_process::environment();
+  proc::proc_t process(std::move(env), {std::move(app)});
+  auto cleanup = util::fail_guard([&process]() {
+    process.terminate();
+  });
+  ASSERT_EQ(process.execute(42, std::make_shared<rtsp_stream::launch_session_t>()), 0);
+  EXPECT_FALSE(process.poll_paused_app());
+
+  auto session = input::alloc(std::make_shared<safe::mail_raw_t>(), "paused-client");
+  const auto devices = runtime().active_device_count();
+  ASSERT_GE(input::testing::alloc_gamepad(session, 0, {LI_CTYPE_XBOX, 0, 0}), 0);
+  ASSERT_TRUE(process.on_last_disconnect());
+  EXPECT_EQ(runtime().active_device_count(), devices + 1);
+
+  // Only the idle RTSP tick runs after disconnect. A status request here would mask the bug.
+  const auto deadline = std::chrono::steady_clock::now() + 5s;
+  while (process.poll_paused_app() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(10ms);
+  }
+  EXPECT_EQ(input::testing::gamepad_id(session, 0), -1);
+  EXPECT_EQ(runtime().active_device_count(), devices);
+  EXPECT_FALSE(process.poll_paused_app());
+}
+#endif
 
 TEST_F(InputGamepadSessionTest, ReusesGamepadsAcrossPauseAndDestroysThemOnTermination) {
   const std::string session_id = "paired-client-certificate";

@@ -381,6 +381,8 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
             across brands and connection types. When a model cannot be matched, Sunshine uses the
             reported controller family. For an unknown family, Sunshine can select a PlayStation-style
             controller from motion or touchpad support. The default is an Xbox-style controller.
+            Sunshine keeps virtual gamepads connected when you disconnect so you can resume the app.
+            When the tracked app exits, Sunshine removes its gamepads even if no client reconnects.
             @note{When gamepad_driver is `vigembus` on Windows, only auto, x360, and ds4 are available.}
         </td>
     </tr>
