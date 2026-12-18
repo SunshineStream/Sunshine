@@ -355,12 +355,8 @@ namespace cuda {
      * @return Conversion status.
      */
     int convert(platf::img_t &img) override {
-      return conversion.convert(sws.load_ram(img, tex.array), [&]() {
-        if (is_yuv444) {
-          return sws.convert_yuv444(frame->data[0], frame->data[1], frame->data[2], frame->linesize[0], tex_obj(tex), stream.get());
-        }
-        return sws.convert_nv12(frame->data[0], frame->data[1], frame->linesize[0], frame->linesize[1], tex_obj(tex), stream.get());
-      });
+      const auto upload = sws.load_ram(img, tex.array);
+      return conversion.convert(upload, sws, *frame, is_yuv444, tex_obj(tex), stream.get());
     }
 
     /**

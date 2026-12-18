@@ -49,57 +49,108 @@ extern "C" {
     #include "src/platform/linux/graphics.h"
   #endif
 
-TEST(CudaRamConversionTest, RepeatsOnceAndResumesWithTheNextValidUpload) {
-  using enum cuda::ram_upload_e;
-  cuda::ram_conversion_t conversion;
-  int output = 0;
-  const auto convert_texture = [&]() {
-    ++output;
-    return 0;
+namespace {
+  /**
+   * @brief Simulate a CUDA output with distinct strides and track writes to each plane.
+   */
+  struct ram_output_t {
+    std::array<std::uint8_t, 3> pixels {};  ///< First byte of each output plane.
+    std::array<std::uint8_t *, 3> data {&pixels[0], &pixels[1], &pixels[2]};  ///< Plane addresses.
+    std::array<int, 3> linesize {256, 128, 128};  ///< Luma and chroma strides.
   };
 
-  EXPECT_NE(conversion.convert(invalid_pitch, convert_texture), 0);
-  EXPECT_EQ(output, 0);
-  EXPECT_EQ(conversion.convert(ok, convert_texture), 0);
-  EXPECT_EQ(conversion.convert(invalid_pitch, convert_texture), 0);
-  EXPECT_EQ(output, 1);
-  EXPECT_EQ(conversion.convert(ok, convert_texture), 0);
-  EXPECT_EQ(conversion.convert(invalid_pitch, convert_texture), 0);
-  EXPECT_NE(conversion.convert(invalid_pitch, convert_texture), 0);
-  EXPECT_EQ(output, 2);
+  /**
+   * @brief Record the planes and arguments that would reach the CUDA kernels.
+   */
+  struct ram_scaler_t {
+    int result = 0;  ///< Simulated kernel status.
+
+    /**
+     * @brief Write the luma and interleaved chroma planes using their separate strides.
+     */
+    int convert_nv12(std::uint8_t *y, std::uint8_t *uv, int pitch_y, int pitch_uv, unsigned long long texture, int stream) const {
+      EXPECT_EQ(pitch_y, 256);
+      EXPECT_EQ(pitch_uv, 128);
+      EXPECT_EQ(texture, 42U);
+      EXPECT_EQ(stream, 7);
+      ++*y;
+      *uv += 2;
+      return result;
+    }
+
+    /**
+     * @brief Write three planes using the common YUV444 stride.
+     */
+    int convert_yuv444(std::uint8_t *y, std::uint8_t *u, std::uint8_t *v, int pitch, unsigned long long texture, int stream) const {
+      EXPECT_EQ(pitch, 256);
+      EXPECT_EQ(texture, 42U);
+      EXPECT_EQ(stream, 7);
+      ++*y;
+      *u += 2;
+      *v += 3;
+      return result;
+    }
+  };
+}  // namespace
+
+TEST(CudaRamConversionTest, RepeatsOnceAndResumesWithTheNextValidUpload) {
+  using enum cuda::ram_upload_e;
+  for (const bool yuv444 : {false, true}) {
+    SCOPED_TRACE(yuv444);
+    cuda::ram_conversion_t conversion;
+    ram_scaler_t scaler;
+    ram_output_t frame;
+    const auto convert = [&](cuda::ram_upload_e upload) {
+      return conversion.convert(upload, scaler, frame, yuv444, 42, 7);
+    };
+
+    EXPECT_NE(convert(invalid_pitch), 0);
+    EXPECT_EQ(frame.pixels, (std::array<std::uint8_t, 3> {}));
+    ASSERT_EQ(convert(ok), 0);
+    EXPECT_EQ(convert(invalid_pitch), 0);
+    EXPECT_EQ(frame.pixels[0], 1);
+    EXPECT_EQ(frame.pixels[1], 2);
+    EXPECT_EQ(frame.pixels[2], yuv444 ? 3 : 0);
+
+    ASSERT_EQ(convert(ok), 0);
+    EXPECT_EQ(convert(invalid_pitch), 0);
+    EXPECT_NE(convert(invalid_pitch), 0);
+    EXPECT_EQ(frame.pixels[0], 2);
+    EXPECT_EQ(frame.pixels[1], 4);
+    EXPECT_EQ(frame.pixels[2], yuv444 ? 6 : 0);
+  }
 }
 
 TEST(CudaRamConversionTest, PropagatesOtherUploadAndConversionErrors) {
   using enum cuda::ram_upload_e;
   cuda::ram_conversion_t conversion;
-  const auto success = []() {
-    return 0;
-  };
-  const auto failure = []() {
-    return -7;
-  };
-  const auto unexpected = []() {
-    ADD_FAILURE() << "A rejected texture must never reach the conversion kernel";
-    return 0;
+  ram_scaler_t scaler;
+  ram_output_t frame;
+  const auto convert = [&](cuda::ram_upload_e upload) {
+    return conversion.convert(upload, scaler, frame, false, 42, 7);
   };
 
-  ASSERT_EQ(conversion.convert(ok, success), 0);
-  EXPECT_NE(conversion.convert(failed, unexpected), 0);
-  EXPECT_NE(conversion.convert(invalid_pitch, unexpected), 0);
-  ASSERT_EQ(conversion.convert(ok, success), 0);
-  EXPECT_EQ(conversion.convert(ok, failure), -7);
-  EXPECT_NE(conversion.convert(invalid_pitch, unexpected), 0);
+  ASSERT_EQ(convert(ok), 0);
+  EXPECT_NE(convert(failed), 0);
+  EXPECT_NE(convert(invalid_pitch), 0);
+  EXPECT_EQ(frame.pixels[0], 1);
+  ASSERT_EQ(convert(ok), 0);
+  scaler.result = -7;
+  EXPECT_EQ(convert(ok), -7);
+  EXPECT_NE(convert(invalid_pitch), 0);
+  EXPECT_EQ(frame.pixels[0], 3);
 }
 
 TEST(CudaRamConversionTest, DoesNotReuseOutputAcrossFrameAllocations) {
   using enum cuda::ram_upload_e;
   cuda::ram_conversion_t conversion;
-  const auto success = []() {
-    return 0;
-  };
-  ASSERT_EQ(conversion.convert(ok, success), 0);
+  ram_scaler_t scaler;
+  ram_output_t frame;
+  ASSERT_EQ(conversion.convert(ok, scaler, frame, true, 42, 7), 0);
   conversion = {};
-  EXPECT_NE(conversion.convert(invalid_pitch, success), 0);
+  ram_output_t replacement;
+  EXPECT_NE(conversion.convert(invalid_pitch, scaler, replacement, true, 42, 7), 0);
+  EXPECT_EQ(replacement.pixels, (std::array<std::uint8_t, 3> {}));
 }
 
 namespace {

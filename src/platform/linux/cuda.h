@@ -57,18 +57,24 @@ namespace cuda {
     /**
      * @brief Convert an uploaded texture or repeat the preceding output once.
      * @param upload Status of the copy into the input texture.
-     * @param convert_texture Convert the texture into the current encoder output.
+     * @param sws Scaler that converts the uploaded texture into encoder planes.
+     * @param frame Current encoder output, including its per-plane strides.
+     * @param is_yuv444 Select planar YUV444 instead of interleaved NV12.
+     * @param texture Source texture with the selected sampling mode.
+     * @param stream CUDA stream for the conversion kernel.
      * @return Zero if the output is usable, otherwise a conversion error.
      */
-    template<class Convert>
-    int convert(ram_upload_e upload, Convert convert_texture) {
+    template<class Scaler, class Frame, class Stream>
+    int convert(ram_upload_e upload, Scaler &sws, const Frame &frame, bool is_yuv444, unsigned long long texture, Stream stream) {
       if (upload != ram_upload_e::ok) {
         const bool repeat = upload == ram_upload_e::invalid_pitch && can_repeat_;
         can_repeat_ = false;
         return repeat ? 0 : -1;
       }
 
-      const int status = convert_texture();
+      const int status = is_yuv444 ?
+                           sws.convert_yuv444(frame.data[0], frame.data[1], frame.data[2], frame.linesize[0], texture, stream) :
+                           sws.convert_nv12(frame.data[0], frame.data[1], frame.linesize[0], frame.linesize[1], texture, stream);
       can_repeat_ = status == 0;
       return status;
     }
