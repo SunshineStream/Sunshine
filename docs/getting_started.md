@@ -438,16 +438,13 @@ brew uninstall sunshine
 
 #### Installer (recommended)
 
+Download and run [Sunshine-Windows-installer.exe](https://github.com/SunshineStream/Sunshine/releases/latest/download/Sunshine-Windows-installer.exe).
+The WiX installer includes both AMD64 and ARM64 packages and automatically selects the one for your PC.
+You can run it offline.
+
 > [!CAUTION]
-> The msi installer is preferred moving forward. Before using a different type of installer, you should manually
-> uninstall the previous installation.
-
-1. Download and install based on your architecture:
-
-   | Architecture          | Installer                                                                                                                                    |
-   |-----------------------|----------------------------------------------------------------------------------------------------------------------------------------------|
-   | AMD64/x64 (Intel/AMD) | [Sunshine-Windows-AMD64-installer.msi](https://github.com/SunshineStream/Sunshine/releases/latest/download/Sunshine-Windows-AMD64-installer.msi) |
-   | ARM64                 | [Sunshine-Windows-ARM64-installer.msi](https://github.com/SunshineStream/Sunshine/releases/latest/download/Sunshine-Windows-ARM64-installer.msi) |
+> If you installed Sunshine with the legacy NSIS installer, uninstall it before switching to WiX.
+> If you already use the MSI, run the new installer directly to upgrade.
 
 > [!TIP]
 > Installer logs can be found in the following directory:
