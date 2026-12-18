@@ -399,17 +399,11 @@ namespace xr_telemetry {
     }
 
     /**
-     * @brief Validate and apply one packet's payload; must hold mutex when called by process.
-     *
-     * @param type AXR1 type byte, already in 1..10.
-     * @param payload Payload bytes after the header.
-     * @param sequence Packet sequence number.
-     * @param now Host monotonic time in nanoseconds.
-     * @param pong Filled with a CLOCK_PONG datagram when type is CLOCK_PING.
-     * @return True when the payload was valid and applied.
-     */
-    /**
      * @brief Apply a HEAD_POSE payload (36 bytes) to the state.
+     *
+     * @param p Pointer to the 36 payload bytes.
+     * @param size Payload size in bytes (must be >= 36).
+     * @return True when the payload was valid and applied.
      */
     bool apply_head_pose(const std::uint8_t *p, std::size_t size) {
       if (size < 36) {
@@ -430,6 +424,10 @@ namespace xr_telemetry {
 
     /**
      * @brief Apply a HAND payload (12-byte header + 29 B/joint) to the state.
+     *
+     * @param p Pointer to the payload bytes.
+     * @param size Payload size in bytes (must be >= 12 + 29 * joint_count).
+     * @return True when the payload was valid and applied.
      */
     bool apply_hand(const std::uint8_t *p, std::size_t size) {
       if (size < 12) {
@@ -474,14 +472,14 @@ namespace xr_telemetry {
      * @brief Parsed 22-byte DEPTH chunk meta header.
      */
     struct depth_chunk_meta_t {
-      std::uint32_t frame_id = 0;
-      std::uint16_t chunk_index = 0;
-      std::uint16_t chunk_count = 0;
-      std::uint16_t width = 0;
-      std::uint16_t height = 0;
-      std::uint8_t view = 0;
-      std::uint8_t flags = 0;
-      std::uint64_t time_ns = 0;
+      std::uint32_t frame_id = 0;  ///< Frame id the chunk belongs to.
+      std::uint16_t chunk_index = 0;  ///< Zero-based chunk ordinal within the frame.
+      std::uint16_t chunk_count = 0;  ///< Total chunks the frame is split into.
+      std::uint16_t width = 0;  ///< Frame width in pixels.
+      std::uint16_t height = 0;  ///< Frame height in pixels.
+      std::uint8_t view = 0;  ///< View code (0 mono, 1 left, 2 right, 3 camera2 DEPTH16).
+      std::uint8_t flags = 0;  ///< Wire flags (bit0 depth+confidence layout, bit1 confidence present, bit2 zlib).
+      std::uint64_t time_ns = 0;  ///< Device monotonic timestamp.
     };
 
     /**
@@ -505,6 +503,10 @@ namespace xr_telemetry {
      *
      * Expire stale frames, admit a new frame id (bounded), mark the chunk seen,
      * and count completion into the per-view stats.
+     *
+     * @param meta Parsed 22-byte DEPTH chunk meta header.
+     * @param now Host monotonic time in nanoseconds.
+     * @return True when the chunk was valid and applied.
      */
     bool apply_depth_chunk(const depth_chunk_meta_t &meta, std::uint64_t now) {
       if (meta.chunk_count == 0 || meta.chunk_index >= meta.chunk_count || meta.chunk_count > 4096 ||
@@ -559,6 +561,13 @@ namespace xr_telemetry {
 
     /**
      * @brief Build the CLOCK_PONG reply for a CLOCK_PING datagram (8-byte payload).
+     *
+     * @param p Pointer to the 8 payload bytes.
+     * @param size Payload size in bytes (must be >= 8).
+     * @param sequence Packet sequence number echoed in the pong.
+     * @param now Host monotonic time in nanoseconds.
+     * @param pong Filled with the 34-byte CLOCK_PONG datagram.
+     * @return True when the payload was valid and the pong filled.
      */
     bool apply_clock_ping(const std::uint8_t *p, std::size_t size, std::uint32_t sequence,
                           std::uint64_t now, std::optional<std::array<std::uint8_t, 34>> &pong) {
@@ -582,6 +591,10 @@ namespace xr_telemetry {
 
     /**
      * @brief Apply a STATS payload (32 bytes) to the state.
+     *
+     * @param p Pointer to the 32 payload bytes.
+     * @param size Payload size in bytes (must be >= 32).
+     * @return True when the payload was valid and applied.
      */
     bool apply_stats(const std::uint8_t *p, std::size_t size) {
       if (size < 32) {
@@ -596,6 +609,16 @@ namespace xr_telemetry {
       return true;
     }
 
+    /**
+     * @brief Validate and apply one packet's payload; must hold mutex when called by process.
+     *
+     * @param type AXR1 type byte, already in 1..10.
+     * @param payload Payload bytes after the header.
+     * @param sequence Packet sequence number.
+     * @param now Host monotonic time in nanoseconds.
+     * @param pong Filled with a CLOCK_PONG datagram when type is CLOCK_PING.
+     * @return True when the payload was valid and applied.
+     */
     bool apply_packet(std::uint8_t type, std::span<const std::uint8_t> payload, std::uint32_t sequence, std::uint64_t now, std::optional<std::array<std::uint8_t, 34>> &pong) {
       const auto *p = payload.data();
       const auto size = payload.size();

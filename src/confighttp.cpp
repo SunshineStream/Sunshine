@@ -2338,8 +2338,6 @@ namespace confighttp {
    * @brief Get the XR telemetry receiver's latest snapshot.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
-   *
-   * @api_examples{/api/xr/telemetry|:| GET|:| null}
    */
   void getXRTelemetryStatus(const resp_https_t &response, const req_https_t &request) {
     if (!authenticate(response, request)) {
@@ -2354,8 +2352,6 @@ namespace confighttp {
    * @brief Get the latest decoded XR input events.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
-   *
-   * @api_examples{/api/xr/input|:| GET|:| null}
    */
   void getXRInputStatus(const resp_https_t &response, const req_https_t &request) {
     if (!authenticate(response, request)) {
