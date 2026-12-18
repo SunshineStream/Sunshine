@@ -1454,41 +1454,12 @@ namespace cuda {
     }
 
     /**
-     * @brief NvFBC CUDA context selected for a capture session.
-     */
-    class ctx_t {
-    public:
-      /**
-       * @brief Explicitly create an NvFBC session context for a native capture handle.
-       *
-       * @param session_handle Native library or object handle used by the operation.
-       */
-      explicit ctx_t(NVFBC_SESSION_HANDLE session_handle) {
-        NVFBC_BIND_CONTEXT_PARAMS params {NVFBC_BIND_CONTEXT_PARAMS_VER};
-
-        if (func.nvFBCBindContext(session_handle, &params)) {
-          BOOST_LOG(error) << "Couldn't bind NvFBC context to current thread: " << func.nvFBCGetLastErrorStr(session_handle);
-        }
-
-        this->handle = session_handle;
-      }
-
-      ~ctx_t() {
-        NVFBC_RELEASE_CONTEXT_PARAMS params {NVFBC_RELEASE_CONTEXT_PARAMS_VER};
-        if (func.nvFBCReleaseContext(handle, &params)) {
-          BOOST_LOG(error) << "Couldn't release NvFBC context from current thread: " << func.nvFBCGetLastErrorStr(handle);
-        }
-      }
-
-      NVFBC_SESSION_HANDLE handle;  ///< NVIDIA FBC capture session handle.
-    };
-
-    /**
-     * @brief NvFBC dynamic-library handle and function table.
+     * @brief Own an NvFBC handle and its capture session across the handoff to the capture thread.
      */
     class handle_t {
       enum flag_e {
         SESSION_HANDLE,
+        CONTEXT_BOUND,
         SESSION_CAPTURE,
         MAX_FLAGS,
       };
@@ -1535,16 +1506,51 @@ namespace cuda {
         params.privateDataSize = sizeof(MAGIC_PRIVATE_DATA);
 
         handle_t handle;
-        auto status = func.nvFBCCreateHandle(&handle.handle, &params);
+        const auto status = func.nvFBCCreateHandle(&handle.handle, &params);
         if (status) {
-          BOOST_LOG(error) << "Failed to create session: "sv << handle.last_error();
+          BOOST_LOG(error) << "Failed to create session: NvFBC status "sv << status;
 
           return std::nullopt;
         }
 
         handle.handle_flags[SESSION_HANDLE] = true;
+        handle.handle_flags[CONTEXT_BOUND] = true;  // NvFBCCreateHandle binds the calling thread.
 
         return handle;
+      }
+
+      /**
+       * @brief Release the initialization thread's context before handing off the display.
+       * @return True if the context can be bound by the capture thread.
+       */
+      bool release_context() {
+        NVFBC_RELEASE_CONTEXT_PARAMS params {NVFBC_RELEASE_CONTEXT_PARAMS_VER};
+        if (func.nvFBCReleaseContext(handle, &params)) {
+          BOOST_LOG(error) << "Couldn't release NvFBC context from current thread: "sv << last_error();
+          return false;
+        }
+
+        handle_flags[CONTEXT_BOUND] = false;
+        return true;
+      }
+
+      /**
+       * @brief Bind a released context for capture or for cleanup of an unused display.
+       * @return True when the context is bound to the calling thread.
+       */
+      bool bind_context() {
+        if (handle_flags[CONTEXT_BOUND]) {
+          return true;
+        }
+
+        NVFBC_BIND_CONTEXT_PARAMS params {NVFBC_BIND_CONTEXT_PARAMS_VER};
+        if (func.nvFBCBindContext(handle, &params)) {
+          BOOST_LOG(error) << "Couldn't bind NvFBC context to current thread: "sv << last_error();
+          return false;
+        }
+
+        handle_flags[CONTEXT_BOUND] = true;
+        return true;
       }
 
       /**
@@ -1624,27 +1630,25 @@ namespace cuda {
       }
 
       /**
-       * @brief Reset the object to its initial empty state.
-       *
-       * @return Reset status.
+       * @brief Stop capture and let NvFBC destroy the handle and release its context together.
        */
-      int reset() {
+      void reset() {
         if (!handle_flags[SESSION_HANDLE]) {
-          return 0;
+          return;
         }
 
-        stop();
+        if (bind_context()) {
+          stop();
+        }
 
+        // NvFBCDestroyHandle implicitly releases the context. Even an error must be
+        // reported from the return code because no further calls may use this handle.
         NVFBC_DESTROY_HANDLE_PARAMS params {NVFBC_DESTROY_HANDLE_PARAMS_VER};
-
-        ctx_t ctx {handle};
-        if (func.nvFBCDestroyHandle(handle, &params)) {
-          BOOST_LOG(error) << "Couldn't destroy session handle: "sv << func.nvFBCGetLastErrorStr(handle);
+        const auto status = func.nvFBCDestroyHandle(handle, &params);
+        handle_flags.reset();
+        if (status) {
+          BOOST_LOG(error) << "Couldn't destroy session handle: NvFBC status "sv << status;
         }
-
-        handle_flags[SESSION_HANDLE] = false;
-
-        return 0;
       }
 
       ~handle_t() {
@@ -1653,7 +1657,7 @@ namespace cuda {
 
       std::bitset<MAX_FLAGS> handle_flags;  ///< Handle flags.
 
-      NVFBC_SESSION_HANDLE handle;  ///< NVIDIA FBC capture session handle.
+      NVFBC_SESSION_HANDLE handle {};  ///< NVIDIA FBC capture session handle.
     };
 
     /**
@@ -1673,8 +1677,6 @@ namespace cuda {
         if (!handle) {
           return -1;
         }
-
-        ctx_t ctx {handle->handle};
 
         auto status_params = handle->status();
         if (!status_params) {
@@ -1725,6 +1727,10 @@ namespace cuda {
         env_width = status_params->screenSize.w;
         env_height = status_params->screenSize.h;
 
+        if (!handle->release_context()) {
+          return -1;
+        }
+
         this->handle = std::move(*handle);
         return 0;
       }
@@ -1742,7 +1748,9 @@ namespace cuda {
         // Force display_t::capture to initialize handle_t::capture
         cursor_visible = !*cursor;
 
-        ctx_t ctx {handle.handle};
+        if (!handle.bind_context()) {
+          return platf::capture_e::capture_error;
+        }
         auto fg = util::fail_guard([&]() {
           handle.reset();
         });
@@ -1914,6 +1922,34 @@ namespace cuda {
 
 #ifdef SUNSHINE_TESTS
   namespace test {
+    /**
+     * @brief Initialize a display and optionally interrupt capture after the first grab.
+     *
+     * @param funcs NvFBC driver functions for the lifetime of the display.
+     * @param capture Whether to start capture before destroying the display.
+     * @return Capture status, or the initialization result for a probe.
+     */
+    platf::capture_e run_nvfbc_display(const NVFBC_API_FUNCTION_LIST &funcs, bool capture) {
+      const auto saved_func = std::exchange(nvfbc::func, funcs);
+      auto restore_func = util::fail_guard([&saved_func] {
+        nvfbc::func = saved_func;
+      });
+
+      nvfbc::display_t display;
+      if (display.init({}, ::video::config_t {.framerate = 60})) {
+        return platf::capture_e::capture_error;
+      }
+      if (!capture) {
+        return platf::capture_e::ok;
+      }
+
+      const std::atomic<bool> cursor {false};
+      const auto interrupt = [](std::shared_ptr<platf::img_t> &) {
+        return false;
+      };
+      return display.capture({}, interrupt, &cursor);
+    }
+
     /**
      * @brief Run NvFBC display session reinitialization against an injected function table.
      *

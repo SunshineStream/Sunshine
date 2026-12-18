@@ -721,6 +721,15 @@ namespace cuda {
     std::optional<nv12_planes_t> convert_to_nv12(const std::vector<std::uint8_t> &bgra, int width, int height, const video::sunshine_colorspace_t &colorspace);
     #if !defined(__CUDACC__)
     /**
+     * @brief Initialize a display and optionally interrupt capture after the first grab.
+     *
+     * @param funcs NvFBC driver functions for the lifetime of the display.
+     * @param capture Whether to start capture before destroying the display.
+     * @return Capture status, or the initialization result for a probe.
+     */
+    platf::capture_e run_nvfbc_display(const NVFBC_API_FUNCTION_LIST &funcs, bool capture);
+
+    /**
      * @brief Run NvFBC display session reinitialization against an injected function table.
      *
      * @param funcs NvFBC API function table to use for the call.
