@@ -9,8 +9,9 @@ set "SERVICE_BIN=%ROOT_DIR%\tools\sunshinesvc.exe"
 set "SERVICE_CONFIG_DIR=%LOCALAPPDATA%\LizardByte\Sunshine"
 set "SERVICE_CONFIG_FILE=%SERVICE_CONFIG_DIR%\service_start_type.txt"
 
-rem Set service to demand start. It will be changed to auto later if the user selected that option.
+rem Silent setup uses automatic startup only as a fallback for a missing or unknown saved type.
 set SERVICE_START_TYPE=demand
+if /i "%~1"=="auto-if-new" set SERVICE_START_TYPE=auto
 
 rem Remove the legacy SunshineSvc service
 net stop sunshinesvc
@@ -55,7 +56,9 @@ if exist "%SERVICE_CONFIG_FILE%" (
     del "%SERVICE_CONFIG_FILE%"
 )
 
-echo Setting service start type set to: [!SERVICE_START_TYPE!]
+rem An interactive Launch on Startup selection takes precedence over the saved type.
+if /i "%~1"=="auto" set SERVICE_START_TYPE=auto
+echo Setting service start type to: [!SERVICE_START_TYPE!]
 
 rem Run the sc command to create/reconfigure the service
 sc %SC_CMD% %SERVICE_NAME% binPath= "\"%SERVICE_BIN%\"" start= %SERVICE_START_TYPE% DisplayName= "Sunshine Service"
@@ -63,5 +66,5 @@ sc %SC_CMD% %SERVICE_NAME% binPath= "\"%SERVICE_BIN%\"" start= %SERVICE_START_TY
 rem Set the description of the service
 sc description %SERVICE_NAME% "Sunshine is a self-hosted game stream host for Moonlight."
 
-rem Start the new service
-net start %SERVICE_NAME%
+rem A disabled service cannot be started.
+if not "%SERVICE_START_TYPE%"=="disabled" net start %SERVICE_NAME%

@@ -8,6 +8,7 @@ import Advanced from '../../src_assets/common/assets/web/configs/tabs/Advanced.v
 import General from '../../src_assets/common/assets/web/configs/tabs/General.vue'
 import Inputs from '../../src_assets/common/assets/web/configs/tabs/Inputs.vue'
 import Network from '../../src_assets/common/assets/web/configs/tabs/Network.vue'
+import createSunshineI18n from '../../src_assets/common/assets/web/locale.js'
 
 vi.mock('../../src_assets/common/assets/web/Navbar.vue', () => ({
   default: { template: '<div />' },
@@ -276,6 +277,33 @@ describe('configuration accessibility', () => {
 
     for (const input of remappingWrapper.findAll('tbody input')) {
       expect(remappingWrapper.get(`label[for="${input.attributes('id')}"]`).classes()).toContain('visually-hidden')
+    }
+  })
+})
+
+describe('Windows startup help', () => {
+  it.each(['windows', 'linux', 'macos'])('indexes service instructions only on Windows (%s)', async platform => {
+    vi.stubGlobal('fetch', async () => ({ json: async () => ({ platform, locale: 'en' }) }))
+    let wrapper
+    try {
+      const i18n = await createSunshineI18n()
+      wrapper = mount(Config, { global: { plugins: [i18n] } })
+      await flushPromises()
+      await wrapper.get('#config-search').setValue('autostart')
+      const help = wrapper.find('#windows_autostart')
+      expect(help.exists()).toBe(platform === 'windows')
+      expect(wrapper.vm.searchResults.map(option => option.key)).toEqual(
+        platform === 'windows' ? ['windows_autostart'] : [],
+      )
+      if (platform === 'windows') {
+        expect(help.text()).toContain('services.msc')
+        expect(help.text()).toContain('Sunshine Service')
+        expect(wrapper.vm.searchResults[0].label).toBe('Windows service startup')
+      }
+      expect(wrapper.vm.serialize()).not.toHaveProperty('windows_autostart')
+    } finally {
+      wrapper?.unmount()
+      vi.unstubAllGlobals()
     }
   })
 })
