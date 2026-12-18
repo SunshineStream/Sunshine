@@ -374,11 +374,12 @@ namespace nvhttp {
 
   /**
    * @brief Remove all paired clients.
+   * @return True if the change was committed.
    * @examples
    * nvhttp::erase_all_clients();
    * @examples_end
    */
-  void erase_all_clients();
+  bool erase_all_clients();
 
   /**
    * @brief Get codec mode flags.

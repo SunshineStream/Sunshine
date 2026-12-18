@@ -16,6 +16,7 @@
 
 // lib includes
 #include <boost/process/v1.hpp>
+#include <nlohmann/json.hpp>
 
 #ifdef _WIN32
   // lib includes
@@ -672,6 +673,60 @@ TEST_F(ProcessUpdateTest, UpdateAppsAndEnv_PreservesSessionEnvironment) {
   if (active_env.count("SUNSHINE_APP_NAME") > 0) {
     EXPECT_EQ(active_env.at("SUNSHINE_APP_NAME").to_string(), "Desktop");
   }
+}
+
+/**
+ * @brief Verify the actual GameStream IDs assigned during import and subsequent Web UI edits.
+ */
+TEST_F(ProcessRefreshTest, LegacyAppIdsSurviveWebEditsAndResorting) {
+  using json = nlohmann::json;
+  auto previous = std::move(proc::proc);
+  auto previous_file = config::stream.file_apps;
+  const auto path = test_dir / "apps.json";
+  config::stream.file_apps = path.string();
+  auto restore = util::fail_guard([&]() {
+    config::stream.file_apps = previous_file;
+    proc::proc = std::move(previous);
+  });
+  writeAppsJson(path, {"Desktop", "Steam", "Steam"});
+  const auto desktop = std::get<0>(proc::calculate_app_id("Desktop", "", 0));
+  const auto steam = std::get<0>(proc::calculate_app_id("Steam", "", 1));
+  const auto duplicate = std::get<1>(proc::calculate_app_id("Steam", "", 2));
+  proc::refresh(path.string());
+  const auto &apps = proc::proc.get_apps();
+  ASSERT_EQ(apps.size(), 3U);
+  EXPECT_EQ(apps[0].id, desktop);
+  EXPECT_EQ(apps[1].id, steam);
+  EXPECT_EQ(apps[2].id, duplicate);
+
+  const json renamed {{"name", "Z Desktop"}, {"image-path", "cover.png"}};
+  proc::update_app(0, &renamed);
+  ASSERT_EQ(apps.size(), 3U);
+  EXPECT_EQ(apps[2].id, desktop);
+  EXPECT_EQ(apps[2].name, "Z Desktop");
+  EXPECT_EQ(apps[2].image_path, "cover.png");
+  EXPECT_EQ(apps[0].id, steam);
+  EXPECT_EQ(apps[1].id, duplicate);
+
+  const json addition {{"name", "A"}, {"sunshine-id", std::stoi(desktop)}};
+  EXPECT_THROW(proc::update_app(0, &addition), std::invalid_argument);
+  proc::update_app(-1, &addition);
+  ASSERT_EQ(apps.size(), 4U);
+  const auto added = apps.front().id;
+  EXPECT_NE(added, desktop);
+  EXPECT_NE(added, steam);
+  EXPECT_NE(added, duplicate);
+  proc::update_app(0, nullptr);
+  proc::update_app(-1, &addition);
+  EXPECT_NE(apps.front().id, added);
+
+  auto catalog = nlohmann::ordered_json::parse(std::ifstream(path));
+  std::swap(catalog.at("apps").front(), catalog.at("apps").back());
+  std::ofstream(path) << catalog.dump();
+  const auto reopened = proc::parse(path.string());
+  ASSERT_TRUE(reopened);
+  ASSERT_EQ(reopened->get_apps().size(), 4U);
+  EXPECT_EQ(reopened->get_apps().front().id, desktop);
 }
 
 TEST_F(ProcessRefreshTest, Refresh_ParsesFileOnFirstCall) {

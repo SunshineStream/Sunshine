@@ -2491,6 +2491,8 @@ TEST_F(ConfigHttpTest, SaveAppNormalizesOptionalImagePath) {
       if (!expected_path.empty()) {
         expected["image-path"] = expected_path;
       }
+      ASSERT_GT(saved.at("apps").at(0).at("sunshine-id").get<int>(), 0);
+      expected["sunshine-id"] = saved.at("apps").at(0).at("sunshine-id");
       EXPECT_EQ(saved.at("apps"), json::array({expected}));
       EXPECT_EQ(saved.at("env"), initial.at("env"));
     }
@@ -2527,7 +2529,10 @@ TEST_F(ConfigHttpTest, SaveAppOmitsNullOptionalFieldsAndPreservesConfiguredValue
     std::ifstream file(config::stream.file_apps);
     const auto saved = json::parse(file);
     ASSERT_EQ(saved.at("apps").size(), 1U);
-    EXPECT_EQ(saved.at("apps").at(0), (json {{"name", "Null optional"}}));
+    auto actual = saved.at("apps").at(0);
+    EXPECT_GT(actual.at("sunshine-id").get<int>(), 0);
+    actual.erase("sunshine-id");
+    EXPECT_EQ(actual, (json {{"name", "Null optional"}}));
   }
 
   json configured {
@@ -2553,6 +2558,7 @@ TEST_F(ConfigHttpTest, SaveAppOmitsNullOptionalFieldsAndPreservesConfiguredValue
     ASSERT_EQ(saved.at("apps").size(), 2U);
     json expected = configured;
     expected.erase("index");
+    expected["sunshine-id"] = saved.at("apps").at(0).at("sunshine-id");
     EXPECT_EQ(saved.at("apps").at(0), expected);
   }
 

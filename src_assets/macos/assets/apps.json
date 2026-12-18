@@ -1,4 +1,5 @@
 {
+  "sunshine-catalog": 1,
   "env": {
     "PATH": "$(PATH):$(HOME)/.local/bin"
   },

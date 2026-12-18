@@ -13,6 +13,7 @@
 #include <format>
 #include <fstream>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <utility>
 
@@ -36,6 +37,7 @@
 #include "platform/common.h"
 #include "process.h"
 #include "rtsp.h"
+#include "state_store.h"
 #include "string_hash.h"
 #include "system_tray.h"
 #include "utility.h"
@@ -264,25 +266,17 @@ namespace nvhttp {
   }
 
   /**
-   * @brief Persist the current state to its backing store.
+   * @brief Persist a proposed paired-client list before publishing it in memory.
+   * @param client Candidate client list.
+   * @return True when the change can be applied.
    */
-  void save_state() {
-    pt::ptree root;
-
-    if (fs::exists(config::nvhttp.file_state)) {
-      try {
-        pt::read_json(config::nvhttp.file_state, root);
-      } catch (std::exception &e) {
-        BOOST_LOG(error) << "Couldn't read "sv << config::nvhttp.file_state << ": "sv << e.what();
-        return;
-      }
+  bool save_state(const client_t &client) {
+    if (config::sunshine.flags[config::flag::FRESH_STATE]) {
+      return true;
     }
 
-    root.erase("root"s);
-
+    pt::ptree root;
     root.put("root.uniqueid", http::unique_id);
-    client_t &client = client_root;
-    pt::ptree node;
 
     pt::ptree named_cert_nodes;
     for (auto &named_cert : client.named_devices) {
@@ -296,11 +290,14 @@ namespace nvhttp {
     root.add_child("root.named_devices"s, named_cert_nodes);
 
     try {
-      pt::write_json(config::nvhttp.file_state, root);
+      std::ostringstream contents;
+      pt::write_json(contents, root);
+      state_store::save_clients(config::nvhttp.file_state, contents.str());
     } catch (std::exception &e) {
-      BOOST_LOG(error) << "Couldn't write "sv << config::nvhttp.file_state << ": "sv << e.what();
-      return;
+      BOOST_LOG(error) << "Cannot persist paired clients: "sv << e.what();
+      return false;
     }
+    return true;
   }
 
   /**
@@ -334,6 +331,20 @@ namespace nvhttp {
 
       cert_chain.add(std::move(certificate));
     }
+  }
+
+  /**
+   * @brief Apply a durable change while holding the client authorization lock.
+   * @param next Updated client records.
+   * @return True on success.
+   */
+  bool commit_clients(client_t next) {
+    if (!save_state(next)) {
+      return false;
+    }
+    client_root = std::move(next);
+    rebuild_client_cert_chain();
+    return true;
   }
 
   /**
@@ -373,33 +384,22 @@ namespace nvhttp {
   }
 
   /**
-   * @brief Load state from its backing store.
+   * @brief Decode current or legacy GameStream credentials before committing migration.
+   * @param contents Paired clients and host identity.
+   * @param unique_id Receives the host ID.
+   * @return Parsed client records.
    */
-  void load_state() {
-    if (!fs::exists(config::nvhttp.file_state)) {
-      BOOST_LOG(info) << "File "sv << config::nvhttp.file_state << " doesn't exist"sv;
-      http::unique_id = uuid_util::uuid_t::generate().string();
-      return;
-    }
-
+  client_t decode_clients(const std::string &contents, std::string &unique_id) {
     pt::ptree tree;
-    try {
-      pt::read_json(config::nvhttp.file_state, tree);
-    } catch (std::exception &e) {
-      BOOST_LOG(error) << "Couldn't read "sv << config::nvhttp.file_state << ": "sv << e.what();
-
-      return;
+    std::istringstream input(contents);
+    pt::read_json(input, tree);
+    if (!tree.count("root")) {
+      unique_id = uuid_util::uuid_t::generate().string();
+      return {};
     }
-
-    auto unique_id_p = tree.get_optional<std::string>("root.uniqueid");
-    if (!unique_id_p) {
-      // This file doesn't contain moonlight credentials
-      http::unique_id = uuid_util::uuid_t::generate().string();
-      return;
-    }
-    http::unique_id = std::move(*unique_id_p);
 
     auto root = tree.get_child("root");
+    unique_id = root.get<std::string>("uniqueid");
     client_t client;
 
     // Import from old format
@@ -438,7 +438,20 @@ namespace nvhttp {
       }
     }
 
+    return client;
+  }
+
+  /**
+   * @brief Load only validated, committed host and client identities.
+   */
+  void load_state() {
     std::lock_guard lock {client_auth_mutex()};
+    std::string unique_id;
+    client_t client;
+    state_store::load_clients(config::nvhttp.file_state, [&](const std::string &contents) {
+      client = decode_clients(contents, unique_id);
+    });
+    http::unique_id = std::move(unique_id);
     client_root = std::move(client);
     rebuild_client_cert_chain();
   }
@@ -465,17 +478,13 @@ namespace nvhttp {
     const auto uuid = named_cert.uuid;
 
     std::lock_guard lock {client_auth_mutex()};
-    std::erase_if(client_root.named_devices, [&certificate](const named_cert_t &existing_client) {
+    auto next = client_root;
+    std::erase_if(next.named_devices, [&certificate](const named_cert_t &existing_client) {
       auto existing_certificate = crypto::x509(existing_client.cert);
       return existing_certificate && X509_cmp(existing_certificate.get(), certificate.get()) == 0;
     });
-    client_root.named_devices.emplace_back(std::move(named_cert));
-    rebuild_client_cert_chain();
-
-    if (!config::sunshine.flags[config::flag::FRESH_STATE]) {
-      save_state();
-    }
-    return uuid;
+    next.named_devices.emplace_back(std::move(named_cert));
+    return commit_clients(std::move(next)) ? uuid : std::string {};
   }
 
   /**
@@ -1688,7 +1697,13 @@ namespace nvhttp {
     bool clean_slate = config::sunshine.flags[config::flag::FRESH_STATE];
 
     if (!clean_slate) {
-      load_state();
+      try {
+        load_state();
+      } catch (const std::exception &e) {
+        BOOST_LOG(error) << "Could not load paired clients: "sv << e.what();
+        shutdown_event->raise(true);
+        return;
+      }
     }
 
     auto pkey = file_handler::read_file(config::nvhttp.pkey.c_str());
@@ -1822,41 +1837,29 @@ namespace nvhttp {
     tcp.join();
   }
 
-  void erase_all_clients() {
+  bool erase_all_clients() {
     std::lock_guard lock {client_auth_mutex()};
-    client_root = {};
-    cert_chain.clear();
-    save_state();
+    return commit_clients({});
   }
 
   bool unpair_client(const std::string_view uuid) {
     std::lock_guard lock {client_auth_mutex()};
-    bool removed = false;
-    for (auto it = client_root.named_devices.begin(); it != client_root.named_devices.end();) {
-      if ((*it).uuid == uuid) {
-        it = client_root.named_devices.erase(it);
-        removed = true;
-      } else {
-        ++it;
-      }
-    }
-
-    rebuild_client_cert_chain();
-    save_state();
-    return removed;
+    auto next = client_root;
+    const auto removed = std::erase_if(next.named_devices, [uuid](const auto &client) {
+      return client.uuid == uuid;
+    });
+    return removed != 0 && commit_clients(std::move(next));
   }
 
   bool set_client_enabled(const std::string_view uuid, bool enabled) {
     std::lock_guard lock {client_auth_mutex()};
-    for (auto &named_cert : client_root.named_devices) {
-      if (named_cert.uuid == uuid) {
-        named_cert.enabled = enabled;
-        rebuild_client_cert_chain();
-        save_state();
-        return true;
-      }
+    auto next = client_root;
+    auto client = std::ranges::find(next.named_devices, uuid, &named_cert_t::uuid);
+    if (client == next.named_devices.end()) {
+      return false;
     }
-    return false;
+    client->enabled = enabled;
+    return commit_clients(std::move(next));
   }
 
   /**
@@ -1935,12 +1938,10 @@ namespace nvhttp {
         return false;
       }
 
-      auto duplicate = *client_it;
-      duplicate.uuid = uuid_util::uuid_t::generate().string();
-      client_root.named_devices.emplace_back(std::move(duplicate));
-      rebuild_client_cert_chain();
-      save_state();
-      return true;
+      auto next = client_root;
+      next.named_devices.push_back(*client_it);
+      next.named_devices.back().uuid = uuid_util::uuid_t::generate().string();
+      return commit_clients(std::move(next));
     }
 
     bool authorize_client_certificate(const std::string_view cert) {

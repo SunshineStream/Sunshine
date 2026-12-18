@@ -42,6 +42,7 @@ protected:
 
     std::error_code remove_error;
     fs::remove(state_file, remove_error);
+    fs::remove(state_file.string() + ".sqlite3", remove_error);
   }
 
   /**
@@ -51,6 +52,7 @@ protected:
     nvhttp::test_support::reset_client_state();
     std::error_code remove_error;
     fs::remove(state_file, remove_error);
+    fs::remove(state_file.string() + ".sqlite3", remove_error);
 
     config::nvhttp.file_state = original_state_file;
     config::sunshine.flags[config::flag::FRESH_STATE] = original_fresh_state;
@@ -175,6 +177,21 @@ TEST_F(ClientAuthorizationTest, RePairingReplacesDuplicateCertificateIdentity) {
   EXPECT_EQ(nvhttp::get_all_clients().size(), 2);
   EXPECT_TRUE(nvhttp::test_support::authorize_client_certificate(paired_credentials.x509));
   EXPECT_TRUE(nvhttp::test_support::authorize_client_certificate(other_credentials.x509));
+}
+
+TEST_F(ClientAuthorizationTest, FailedWriteDoesNotAuthorizeOrAcknowledgeChanges) {
+  const auto credentials = test_utils::certificates::generate_ca_credentials();
+  const auto uuid = nvhttp::test_support::add_client("paired", credentials.x509, false);
+  ASSERT_FALSE(uuid.empty());
+  const auto state = config::nvhttp.file_state;
+  config::nvhttp.file_state = (fs::path(state) / "missing" / "state.json").string();
+  EXPECT_FALSE(nvhttp::set_client_enabled(uuid, true));
+  EXPECT_FALSE(nvhttp::test_support::authorize_client_certificate(credentials.x509));
+  EXPECT_FALSE(nvhttp::unpair_client(uuid));
+  EXPECT_FALSE(nvhttp::erase_all_clients());
+  EXPECT_TRUE(nvhttp::test_support::add_client("retry", credentials.x509, true).empty());
+  EXPECT_EQ(nvhttp::get_cert_by_uuid(uuid), credentials.x509);
+  config::nvhttp.file_state = state;
 }
 
 TEST_F(ClientAuthorizationTest, ConcurrentStateChangesRemainConsistent) {
