@@ -7,12 +7,22 @@
 // standard includes
 #include <filesystem>
 #include <functional>
+#include <span>
+#include <stdexcept>
 #include <string>
 
 // lib includes
 #include <nlohmann/json_fwd.hpp>
 
 namespace state_store {
+  /**
+   * @brief A database operation or configuration import could not be completed safely.
+   */
+  class storage_error final: public std::runtime_error {
+  public:
+    using std::runtime_error::runtime_error;
+  };
+
   /**
    * @brief Upgrade or downgrade a Sunshine database without changing the saved identities.
    * @param database SQLite file.
@@ -24,10 +34,10 @@ namespace state_store {
    * @brief Reserve stable GameStream IDs, preserving the IDs of existing installations.
    * @param database SQLite file.
    * @param catalog Editable application configuration.
-   * @param legacy_id Original GameStream ID at the supplied index, used only during import.
+   * @param legacy_ids Original IDs in catalog order during import. Zero or an empty span requests new IDs.
    * @return True if the caller must save newly assigned IDs in the configuration.
    */
-  bool assign_ids(const std::filesystem::path &database, nlohmann::ordered_json &catalog, const std::function<int(size_t)> &legacy_id);
+  bool assign_ids(const std::filesystem::path &database, nlohmann::ordered_json &catalog, std::span<const int> legacy_ids = {});
 
   /**
    * @brief Atomically replace an existing configuration after a successful write.

@@ -15,6 +15,8 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <utility>
 
 // lib includes
@@ -23,6 +25,7 @@
 #include <boost/property_tree/json_parser.hpp>
 #include <boost/property_tree/ptree.hpp>
 #include <boost/property_tree/xml_parser.hpp>
+#include <nlohmann/json.hpp>
 #include <Simple-Web-Server/server_http.hpp>
 
 // local includes
@@ -443,17 +446,30 @@ namespace nvhttp {
 
   /**
    * @brief Load only validated, committed host and client identities.
+   * @return False if storage or decoding failed and the server must not start.
    */
-  void load_state() {
-    std::lock_guard lock {client_auth_mutex()};
-    std::string unique_id;
-    client_t client;
-    state_store::load_clients(config::nvhttp.file_state, [&](const std::string &contents) {
-      client = decode_clients(contents, unique_id);
-    });
-    http::unique_id = std::move(unique_id);
-    client_root = std::move(client);
-    rebuild_client_cert_chain();
+  bool load_state() {
+    try {
+      std::lock_guard lock {client_auth_mutex()};
+      std::string unique_id;
+      client_t client;
+      state_store::load_clients(config::nvhttp.file_state, [&client, &unique_id](const std::string &contents) {
+        client = decode_clients(contents, unique_id);
+      });
+      http::unique_id = std::move(unique_id);
+      client_root = std::move(client);
+      rebuild_client_cert_chain();
+      return true;
+    } catch (const state_store::storage_error &e) {
+      BOOST_LOG(error) << "Could not load paired clients: "sv << e.what();
+    } catch (const std::system_error &e) {
+      BOOST_LOG(error) << "Could not access pairing files: "sv << e.what();
+    } catch (const nlohmann::json::exception &) {
+      BOOST_LOG(error) << "Invalid JSON in the Sunshine state file"sv;
+    } catch (const pt::ptree_error &) {
+      BOOST_LOG(error) << "Invalid GameStream pairing data"sv;
+    }
+    return false;
   }
 
   /**
@@ -465,7 +481,7 @@ namespace nvhttp {
    * @param cert Certificate data or object used by the operation.
    * @return Persistent UUID for the added client, or an empty string when the certificate is invalid.
    */
-  std::string add_authorized_client(const std::string &name, std::string &&cert) {
+  std::string add_authorized_client(std::string_view name, std::string_view cert) {
     auto certificate = crypto::x509(cert);
     if (!certificate) {
       return {};
@@ -919,7 +935,7 @@ namespace nvhttp {
     bool paired = false;
     if (same_hash && verify) {
       // The client is now successfully paired and will be authorized to connect
-      paired = !add_authorized_client(client.name, std::move(client.cert)).empty();
+      paired = !add_authorized_client(client.name, client.cert).empty();
     }
 
     tree.put("root.paired", paired ? 1 : 0);
@@ -1696,14 +1712,9 @@ namespace nvhttp {
 
     bool clean_slate = config::sunshine.flags[config::flag::FRESH_STATE];
 
-    if (!clean_slate) {
-      try {
-        load_state();
-      } catch (const std::exception &e) {
-        BOOST_LOG(error) << "Could not load paired clients: "sv << e.what();
-        shutdown_event->raise(true);
-        return;
-      }
+    if (!clean_slate && !load_state()) {
+      shutdown_event->raise(true);
+      return;
     }
 
     auto pkey = file_handler::read_file(config::nvhttp.pkey.c_str());
@@ -1923,8 +1934,8 @@ namespace nvhttp {
       cert_chain.clear();
     }
 
-    std::string add_client(const std::string &name, std::string cert, bool enabled) {
-      auto uuid = add_authorized_client(name, std::move(cert));
+    std::string add_client(std::string_view name, std::string_view cert, bool enabled) {
+      auto uuid = add_authorized_client(name, cert);
       if (!uuid.empty() && !enabled) {
         set_client_enabled(uuid, false);
       }
@@ -1968,8 +1979,8 @@ namespace nvhttp {
       return true;
     }
 
-    void reload_client_state() {
-      load_state();
+    bool reload_client_state() {
+      return load_state();
     }
   }  // namespace test_support
 #endif
