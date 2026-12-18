@@ -484,6 +484,10 @@ namespace xr_telemetry {
 
     /**
      * @brief Parse the 22-byte DEPTH chunk meta header.
+     *
+     * @param p Pointer to the 22 meta bytes (before the payload).
+     * @param time_ns Device monotonic timestamp from the datagram header.
+     * @return Parsed meta structure.
      */
     depth_chunk_meta_t parse_depth_chunk_meta(const std::uint8_t *p, std::uint64_t time_ns) {
       return depth_chunk_meta_t {

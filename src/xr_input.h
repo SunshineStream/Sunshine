@@ -116,6 +116,9 @@ namespace xr_input {
     float y = 0.0F;  ///< Touchpad y position.
     bool pressed = false;  ///< Touchpad click state.
   };
+  /**
+   * @brief Latest 6DoF controller pose/state sample.
+   */
   struct controller_pose_t {
     std::uint64_t time_ns = 0;  ///< Device monotonic timestamp.
     std::uint8_t flags = 0;  ///< Wire flags.
