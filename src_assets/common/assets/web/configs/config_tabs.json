@@ -130,11 +130,8 @@
   {
     "id": "qsv",
     "nameKey": "config.category_intel_quicksync_encoder",
-    "options": {
-      "qsv_preset": "medium",
-      "qsv_coder": "auto",
-      "qsv_slow_hevc": "disabled"
-    }
+    "editorId": "intel-quicksync-encoder",
+    "options": {}
   },
   {
     "id": "amd",
@@ -153,10 +150,8 @@
   {
     "id": "vt",
     "nameKey": "config.category_videotoolbox_encoder",
-    "options": {
-      "vt_coder": "auto",
-      "vt_realtime": "enabled"
-    }
+    "editorId": "videotoolbox-encoder",
+    "options": {}
   },
   {
     "id": "vaapi",
@@ -171,18 +166,13 @@
   {
     "id": "vulkan",
     "nameKey": "config.category_vulkan_encoder",
-    "options": {
-      "vk_tune": 2,
-      "vk_rc_mode": 2,
-      "vk_quality": "balanced"
-    }
+    "editorId": "vulkan-encoder",
+    "options": {}
   },
   {
     "id": "sw",
     "nameKey": "config.category_software_encoder",
-    "options": {
-      "sw_preset": "superfast",
-      "sw_tune": "zerolatency"
-    }
+    "editorId": "software-encoder",
+    "options": {}
   }
 ]

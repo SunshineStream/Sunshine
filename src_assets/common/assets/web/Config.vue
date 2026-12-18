@@ -36,7 +36,10 @@
       </span>
     </div>
 
-    <div class="form" v-if="config">
+    <div v-if="loadFailed" class="alert alert-danger" role="alert">
+      {{ $t('config.configuration_load_failed') }}
+    </div>
+    <div class="form" v-else-if="config">
       <div class="config-layout">
         <!-- Sidebar navigation -->
         <nav class="config-nav">
@@ -127,7 +130,8 @@
       </advanced>
 
       <container-encoders
-        :current-tab="currentTab"
+        v-if="activeEncoderTab"
+        :tab="activeEncoderTab"
         :config="config"
         :platform="platform">
       </container-encoders>
@@ -221,6 +225,7 @@
         saved: false,
         restarted: false,
         config: null,
+        loadFailed: false,
         currentTab: "general",
         searchQuery: "",
         hashChangeHandler: null,
@@ -240,6 +245,9 @@
       },
       encoderTabs() {
         return this.tabs.filter(tab => ENCODER_TAB_IDS.has(tab.id));
+      },
+      activeEncoderTab() {
+        return this.encoderTabs.find(tab => tab.id === this.currentTab);
       },
       allConfigOptions() {
         const options = [];
@@ -265,11 +273,10 @@
       }
     },
     created() {
-      fetch("./api/config")
-        .then((r) => r.json())
-        .then((r) => {
-          this.config = r;
-          this.platform = this.config.platform;
+      fetch("./api/config?include=options")
+        .then(response => response.json())
+        .then(({ settings, options }) => {
+          this.platform = settings.platform;
 
           if (this.platform === "windows") {
             this.tabs = this.tabs.filter((el) => {
@@ -287,6 +294,13 @@
             });
           }
 
+          // Build the editor and the search/save defaults from the same ordered fields.
+          for (const tab of this.tabs.filter(tab => tab.editorId)) {
+            tab.fields = options[tab.id];
+            tab.options = Object.fromEntries(tab.fields.map(field => [field.key, field.default]));
+          }
+
+          this.config = settings;
           // remove values we don't want in the config file
           delete this.config.platform;
           delete this.config.status;
@@ -295,7 +309,7 @@
           // Parse the special options before population if available
           const specialOptions = ["dd_mode_remapping", "global_prep_cmd"]
           for (const optionKey of specialOptions) {
-            if (this.config.hasOwnProperty(optionKey)) {
+            if (Object.hasOwn(this.config, optionKey)) {
               this.config[optionKey] = JSON.parse(this.config[optionKey]);
             }
           }
@@ -309,6 +323,11 @@
               }
             });
           });
+          this.hashChangeHandler();
+        })
+        .catch(() => {
+          this.config = null;
+          this.loadFailed = true;
         });
     },
     methods: {
@@ -452,6 +471,7 @@
     mounted() {
       // Handle hashchange events
       this.hashChangeHandler = () => {
+        if (!this.config) return;
         let hash = window.location.hash;
         if (hash) {
           // remove the # from the hash
@@ -480,9 +500,6 @@
           });
         }
       };
-
-      // Call handleHash for the initial load
-      this.hashChangeHandler();
 
       // Add hashchange event listener
       window.addEventListener("hashchange", this.hashChangeHandler);
