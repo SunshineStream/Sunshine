@@ -98,6 +98,7 @@ set(CPACK_DEBIAN_PACKAGE_DEPENDS "\
             libnuma1, \
             libopus0, \
             libpulse0, \
+            libsqlite3-0, \
             libva2, \
             libva-drm2, \
             libwayland-client0, \
@@ -122,6 +123,7 @@ set(CPACK_RPM_PACKAGE_REQUIRES "\
             which >= 2.21")
 list(APPEND CPACK_FREEBSD_PACKAGE_DEPS
         audio/opus
+        databases/sqlite3
         ftp/curl
         devel/libevdev
         multimedia/pipewire

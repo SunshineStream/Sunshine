@@ -8,6 +8,11 @@
 #include <algorithm>
 #include <array>
 #include <filesystem>
+#include <fstream>
+#include <limits>
+#include <mutex>
+#include <set>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <utility>
@@ -22,6 +27,7 @@
 #include <boost/property_tree/ptree.hpp>
 #include <boost/range/algorithm/find_if.hpp>
 #include <boost/token_functions.hpp>
+#include <nlohmann/json.hpp>
 #include <openssl/evp.h>
 #include <openssl/sha.h>
 
@@ -33,6 +39,7 @@
 #include "logging.h"
 #include "platform/common.h"
 #include "process.h"
+#include "state_store.h"
 #include "system_tray.h"
 #include "utility.h"
 
@@ -721,20 +728,98 @@ namespace proc {
     auto input_with_index = ss.str();
 
     // CRC32 then truncate to signed 32-bit range due to client limitations
-    auto id_no_index = std::to_string(abs((int32_t) calculate_crc32(input_no_index)));
-    auto id_with_index = std::to_string(abs((int32_t) calculate_crc32(input_with_index)));
+    const auto legacy_id = [](const std::string &input) {
+      const auto hash = static_cast<int32_t>(calculate_crc32(input));
+      // INT_MIN has no positive signed counterpart. Zero requests a fresh ID.
+      return std::to_string(hash == std::numeric_limits<int32_t>::min() ? 0 : std::abs(hash));
+    };
+    auto id_no_index = legacy_id(input_no_index);
+    auto id_with_index = legacy_id(input_with_index);
 
     return std::make_tuple(id_no_index, id_with_index);
   }
 
+  namespace {
+    /**
+     * @brief Serialize on-disk edits and the first import.
+     * @return Application configuration mutex.
+     */
+    std::mutex &catalog_mutex() {
+      static std::mutex mutex;
+      return mutex;
+    }
+
+    /**
+     * @brief Read the editable file without reordering environment variable definitions.
+     * @param path Application configuration path.
+     * @return Parsed catalog.
+     */
+    nlohmann::ordered_json read_catalog(const std::filesystem::path &path) {
+      std::ifstream file(path);
+      auto catalog = nlohmann::ordered_json::parse(file);
+      if (catalog.contains("sunshine-catalog") && catalog.at("sunshine-catalog") != 1) {
+        throw std::invalid_argument("Unsupported Sunshine application catalog version");
+      }
+      return catalog;
+    }
+
+    /**
+     * @brief Keep custom application directories independent of the default host state.
+     * @param file_name Editable application file.
+     * @return Path of the database recording application IDs.
+     */
+    std::filesystem::path app_database(const std::filesystem::path &file_name) {
+      const std::filesystem::path state(config::nvhttp.file_state);
+      auto database = file_name.parent_path() == state.parent_path() ? state : file_name;
+      database += ".sqlite3";
+      return database;
+    }
+
+    /**
+     * @brief Preserve the original unindexed hash and its collision fallback on import.
+     * @param apps Fully expanded launch entries.
+     * @param catalog Input configuration in its original order.
+     * @param file_name Editable application file.
+     */
+    void bind_app_ids(std::vector<ctx_t> &apps, nlohmann::ordered_json &catalog, const std::filesystem::path &file_name) {
+      const bool importing = !catalog.contains("sunshine-catalog");
+      std::vector<int> legacy_ids;
+      if (importing) {
+        legacy_ids.resize(apps.size());
+        std::set<std::string, std::less<>> used;
+        for (size_t index = 0; index < apps.size(); ++index) {
+          if (catalog.at("apps").at(index).contains("sunshine-id")) {
+            continue;
+          }
+          const auto &app = apps.at(index);
+          const auto [plain, indexed] = calculate_app_id(app.name, app.image_path, static_cast<int>(index));
+          const auto &id = used.contains(plain) ? indexed : plain;
+          used.insert(id);
+          legacy_ids[index] = std::stoi(id);
+        }
+      }
+      const auto changed = state_store::assign_ids(app_database(file_name), catalog, legacy_ids);
+      if (changed || importing) {
+        catalog["sunshine-catalog"] = 1;
+        state_store::replace_file(file_name, catalog.dump(4) + "\n");
+      }
+      for (size_t index = 0; index < apps.size(); ++index) {
+        apps[index].id = std::to_string(catalog.at("apps").at(index).at("sunshine-id").get<int>());
+      }
+    }
+  }  // namespace
+
   /**
    * @brief Parse serialized text into the corresponding runtime representation.
    */
-  std::optional<proc::proc_t> parse(const std::string &file_name) {
+  std::optional<proc::proc_t> parse(const std::filesystem::path &file_name) {
     pt::ptree tree;
 
     try {
-      pt::read_json(file_name, tree);
+      std::scoped_lock lock(catalog_mutex());
+      auto catalog = read_catalog(file_name);
+      std::istringstream input(catalog.dump());
+      pt::read_json(input, tree);
 
       auto &apps_node = tree.get_child("apps"s);
       auto &env_vars = tree.get_child("env"s);
@@ -745,9 +830,7 @@ namespace proc {
         this_env[name] = parse_env_val(this_env, val.get_value<std::string>());
       }
 
-      std::set<std::string, std::less<>> ids;
       std::vector<proc::ctx_t> apps;
-      int i = 0;
       for (auto &[_, app_node] : apps_node) {
         proc::ctx_t ctx;
 
@@ -833,16 +916,6 @@ namespace proc {
         ctx.wait_all = wait_all.value_or(true);
         ctx.exit_timeout = std::chrono::seconds {exit_timeout.value_or(5)};
 
-        auto possible_ids = calculate_app_id(name, ctx.image_path, i++);
-        if (ids.count(std::get<0>(possible_ids)) == 0) {
-          // Avoid using index to generate id if possible
-          ctx.id = std::get<0>(possible_ids);
-        } else {
-          // Fallback to include index on collision
-          ctx.id = std::get<1>(possible_ids);
-        }
-        ids.insert(ctx.id);
-
         ctx.name = std::move(name);
         ctx.prep_cmds = std::move(prep_cmds);
         ctx.detached = std::move(detached);
@@ -850,6 +923,7 @@ namespace proc {
         apps.emplace_back(std::move(ctx));
       }
 
+      bind_app_ids(apps, catalog, file_name);
       return proc::proc_t {
         this_env,
         std::move(apps)
@@ -859,6 +933,55 @@ namespace proc {
     }
 
     return std::nullopt;
+  }
+
+  void update_app(int index, const nlohmann::json *app) {
+    const std::filesystem::path path(config::stream.file_apps);
+    {
+      std::unique_lock lock(catalog_mutex());
+      auto catalog = read_catalog(path);
+      // A legacy file may have been restored since startup. Import before
+      // applying the edit so hashing still uses its original name and artwork.
+      if (!catalog.contains("sunshine-catalog")) {
+        lock.unlock();
+        if (!parse(path)) {
+          throw state_store::storage_error("Cannot import application list");
+        }
+        lock.lock();
+        catalog = read_catalog(path);
+      }
+      auto &apps = catalog.at("apps");
+      if (app && !app->at("name").is_string()) {
+        throw std::invalid_argument("Expected an application name");
+      }
+      if (!apps.is_array()) {
+        throw std::invalid_argument("Expected an application list");
+      }
+      if (index == -1 && app) {
+        auto entry = nlohmann::ordered_json(*app);
+        entry.erase("sunshine-id");
+        apps.push_back(std::move(entry));
+        state_store::assign_ids(app_database(path), catalog);
+      } else {
+        const auto id = apps.at(index).at("sunshine-id").get<int>();
+        if (app) {
+          if (app->contains("sunshine-id") && app->at("sunshine-id") != id) {
+            throw std::invalid_argument("Application list changed, please reload");
+          }
+          apps.at(index) = *app;
+          apps.at(index)["sunshine-id"] = id;
+        } else {
+          apps.erase(static_cast<size_t>(index));
+        }
+      }
+      if (app) {
+        std::stable_sort(apps.begin(), apps.end(), [](const auto &left, const auto &right) {
+          return left.at("name") < right.at("name");
+        });
+      }
+      state_store::replace_file(path, catalog.dump(4) + "\n");
+    }
+    refresh(path, true);
   }
 
   /**
@@ -877,14 +1000,17 @@ namespace proc {
    * are updated — active process state (_app_id, _process, _process_group, etc.) is preserved
    * so that the in-flight streaming session can still be terminated properly.
    */
-  void refresh(const std::string &file_name) {
+  void refresh(const std::filesystem::path &file_name, bool force) {
+    static std::mutex refresh_mutex;  ///< Protect the refresh cache across HTTP requests.
+    std::scoped_lock lock(refresh_mutex);
+    static std::filesystem::path last_file;  ///< File associated with the cached modification time.
     static std::optional<std::filesystem::file_time_type> last_apps_file_update;  ///< Timestamp of the last successful apps.json parse, or nullopt if never parsed.
 
     std::error_code ec;
     auto current_time = std::filesystem::last_write_time(file_name, ec);
 
     // Only skip parsing when we have a known-good timestamp and the file hasn't changed
-    if (last_apps_file_update && !ec && current_time == *last_apps_file_update) {
+    if (!force && last_file == file_name && last_apps_file_update && !ec && current_time == *last_apps_file_update) {
       return;
     }
 
@@ -892,7 +1018,11 @@ namespace proc {
 
     if (proc_opt) {
       proc.update_apps_and_env(std::move(*proc_opt));
-      last_apps_file_update = current_time;
+      last_file = file_name;
+      last_apps_file_update = std::filesystem::last_write_time(file_name, ec);
+      if (ec) {
+        last_apps_file_update.reset();
+      }
     }
   }
 }  // namespace proc

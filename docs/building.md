@@ -45,6 +45,7 @@ Web UI without running Node.js or Vite during the native Sunshine build.
 ```sh
 pkg install -y \
   audio/opus \
+  databases/sqlite3 \
   audio/pulseaudio \
   devel/cmake \
   devel/doxygen \
@@ -167,6 +168,7 @@ dependencies=(
   "pkgconfig"
   "qt6-qtbase"
   "qt6-qtsvg"
+  "sqlite3"
 )
 sudo port install "${dependencies[@]}"
 ```
@@ -210,6 +212,7 @@ dependencies=(
   "mingw-w64-${TOOLCHAIN}-onevpl"
   "mingw-w64-${TOOLCHAIN}-openssl"
   "mingw-w64-${TOOLCHAIN}-opus"
+  "mingw-w64-${TOOLCHAIN}-sqlite"
   "mingw-w64-${TOOLCHAIN}-toolchain"
   "mingw-w64-${TOOLCHAIN}-qt6-static"
 )

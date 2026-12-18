@@ -43,6 +43,7 @@ BuildRequires: libXtst-devel
 BuildRequires: openssl-devel
 BuildRequires: pipewire-devel
 BuildRequires: rpm-build
+BuildRequires: pkgconfig(sqlite3)
 BuildRequires: systemd-rpm-macros
 BuildRequires: wget
 BuildRequires: which

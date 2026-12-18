@@ -8,6 +8,7 @@
  */
 
 // test includes
+#include "../state_store_test_utils.h"
 #include "../tests_common.h"
 
 // standard includes
@@ -430,14 +431,10 @@ protected:
   class ScopedSaveAppAppsFile {
   public:
     /**
-     * @brief Create the temporary apps.json directory and take ownership of `proc::proc`.
-     *
-     * @param subdir Directory name under `SUNSHINE_TEST_BIN_DIR`.
+     * @brief Use an isolated apps.json and take ownership of the previous process state.
      */
-    explicit ScopedSaveAppAppsFile(std::string_view subdir):
-        test_dir(std::filesystem::path(SUNSHINE_TEST_BIN_DIR) / subdir) {
-      std::filesystem::create_directories(test_dir);
-      config::stream.file_apps = (test_dir / "apps.json").string();
+    ScopedSaveAppAppsFile() {
+      config::stream.file_apps = (directory.path / "apps.json").string();
     }
 
     ScopedSaveAppAppsFile(const ScopedSaveAppAppsFile &) = delete;
@@ -450,14 +447,12 @@ protected:
       try {
         config::stream.file_apps = previous_file_apps;
         proc::proc = std::move(previous_proc);
-        std::error_code ec;
-        std::filesystem::remove_all(test_dir, ec);
       } catch (...) {
         ADD_FAILURE() << "Failed to restore apps.json path or process manager state";
       }
     }
 
-    std::filesystem::path test_dir;  ///< Temporary directory for apps.json.
+    test_utils::ScopedStateDirectory directory;  ///< Local directory for apps.json and its ID database.
     std::string previous_file_apps {config::stream.file_apps};  ///< Prior apps.json path.
     proc::proc_t previous_proc {std::move(proc::proc)};  ///< Prior process manager state.
   };
@@ -2453,7 +2448,7 @@ TEST_F(BrowseDirectoryTest, GetWindowsDrives_EntriesHaveCorrectFormat) {
 
 TEST_F(ConfigHttpTest, SaveAppNormalizesOptionalImagePath) {
   using json = nlohmann::json;
-  ScopedSaveAppAppsFile apps_file("save_app_image_path");
+  ScopedSaveAppAppsFile apps_file;
   const auto headers = authenticated_json_headers();
 
   const std::array<std::pair<json, std::string>, 7> cases {{
@@ -2491,6 +2486,8 @@ TEST_F(ConfigHttpTest, SaveAppNormalizesOptionalImagePath) {
       if (!expected_path.empty()) {
         expected["image-path"] = expected_path;
       }
+      ASSERT_GT(saved.at("apps").at(0).at("sunshine-id").get<int>(), 0);
+      expected["sunshine-id"] = saved.at("apps").at(0).at("sunshine-id");
       EXPECT_EQ(saved.at("apps"), json::array({expected}));
       EXPECT_EQ(saved.at("env"), initial.at("env"));
     }
@@ -2499,7 +2496,7 @@ TEST_F(ConfigHttpTest, SaveAppNormalizesOptionalImagePath) {
 
 TEST_F(ConfigHttpTest, SaveAppOmitsNullOptionalFieldsAndPreservesConfiguredValues) {
   using json = nlohmann::json;
-  ScopedSaveAppAppsFile apps_file("save_app_optional_fields");
+  ScopedSaveAppAppsFile apps_file;
   {
     std::ofstream file(config::stream.file_apps);
     file << json {{"env", json::object()}, {"apps", json::array()}}.dump();
@@ -2527,7 +2524,10 @@ TEST_F(ConfigHttpTest, SaveAppOmitsNullOptionalFieldsAndPreservesConfiguredValue
     std::ifstream file(config::stream.file_apps);
     const auto saved = json::parse(file);
     ASSERT_EQ(saved.at("apps").size(), 1U);
-    EXPECT_EQ(saved.at("apps").at(0), (json {{"name", "Null optional"}}));
+    auto actual = saved.at("apps").at(0);
+    EXPECT_GT(actual.at("sunshine-id").get<int>(), 0);
+    actual.erase("sunshine-id");
+    EXPECT_EQ(actual, (json {{"name", "Null optional"}}));
   }
 
   json configured {
@@ -2553,6 +2553,7 @@ TEST_F(ConfigHttpTest, SaveAppOmitsNullOptionalFieldsAndPreservesConfiguredValue
     ASSERT_EQ(saved.at("apps").size(), 2U);
     json expected = configured;
     expected.erase("index");
+    expected["sunshine-id"] = saved.at("apps").at(0).at("sunshine-id");
     EXPECT_EQ(saved.at("apps").at(0), expected);
   }
 
