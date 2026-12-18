@@ -1311,6 +1311,10 @@ namespace nvhttp {
 
     auto current_appid = proc::proc.running();
     tree.put("root.PairStatus", pair_status);
+    // USB redirection capability advertisement. 1 only when the host-side virtual
+    // device subsystem is genuinely available; 0 (or omitting the tag) means
+    // "not supported" to every client. See the client-side contract proposal.
+    tree.put("root.usbRedirection", 0);
     tree.put("root.currentgame", current_appid);
     tree.put("root.state", current_appid > 0 ? "SUNSHINE_SERVER_BUSY" : "SUNSHINE_SERVER_FREE");
 
