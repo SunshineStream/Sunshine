@@ -6,6 +6,8 @@
 
 // standard includes
 #include <atomic>
+#include <chrono>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -104,6 +106,46 @@ namespace lifetime {
    * @brief Breaks into the debugger or terminates Sunshine if no debugger is attached.
    */
   void debug_trap();
+
+  /**
+   * @brief Set the cleanup that a forced shutdown runs before it terminates Sunshine.
+   *
+   * The cleanup may run on another thread and more than once, so it has to be thread-safe and idempotent.
+   *
+   * @param cleanup Cleanup to run, or an empty function to clear it.
+   */
+  void set_forced_shutdown_cleanup(std::function<void()> cleanup);
+
+  /**
+   * @brief Run the forced-shutdown cleanup without letting it hold the shutdown up.
+   *
+   * The cleanup runs on its own thread, which is left behind if it hasn't finished by the timeout.
+   *
+   * @param timeout How long to wait for the cleanup to finish.
+   * @return `true` if there was no cleanup or it finished in time, `false` if it timed out, threw, or couldn't start.
+   */
+  bool run_forced_shutdown_cleanup(std::chrono::milliseconds timeout = std::chrono::seconds(5));
+
+  /**
+   * @brief Terminate Sunshine after a hang: run the forced-shutdown cleanup, flush the logs, then call debug_trap().
+   */
+  void force_shutdown();
+
+  /**
+   * @brief Finish a graceful shutdown: wait for capture to stop, then restore the display configuration.
+   *
+   * Restoring while a session is still capturing races with the capture, so the order matters.
+   *
+   * @tparam JoinCapture Callable that waits until every session has stopped capturing.
+   * @tparam RestoreDisplay Callable that restores the display configuration.
+   * @param join_capture Waits until every session has stopped capturing.
+   * @param restore_display Restores the display configuration.
+   */
+  template<class JoinCapture, class RestoreDisplay>
+  void finish_shutdown(JoinCapture &&join_capture, RestoreDisplay &&restore_display) {
+    join_capture();
+    restore_display();
+  }
 
   /**
    * @brief Get the argv array passed to main().
