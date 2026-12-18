@@ -22,6 +22,7 @@
 
 // ffmpeg includes
 extern "C" {
+#include <libavutil/error.h>
 #include <libavutil/frame.h>
 #include <libavutil/pixfmt.h>
 }
@@ -258,6 +259,113 @@ TEST(NvencAvcodecOptionsTest, Av1FallbackRestoresAutomaticTiles) {
     ASSERT_TRUE(std::holds_alternative<int>(option->value)) << name;
     EXPECT_EQ(-1, std::get<int>(option->value)) << name;
   }
+}
+#endif
+
+TEST(H264ProbeTest, RetriesQuickSyncAfterBothReferenceModesRejectTheFrame) {
+  video::encoder_t::codec_t codec {};
+  codec.name = "h264_qsv";
+  codec.fallback_options.emplace_back("low_power"s, 0);
+  std::vector<std::pair<bool, bool>> attempts;
+  const auto result = video::probe_h264(codec, false, [&codec, &attempts](bool restricted) {
+    attempts.emplace_back(codec.prefer_fallback, restricted);
+    return codec.prefer_fallback ? 1 : AVERROR_INVALIDDATA;
+  });
+
+  EXPECT_EQ(attempts, (std::vector<std::pair<bool, bool>> {{false, true}, {false, false}, {true, true}}));
+  EXPECT_EQ(result, (std::pair {1, 1}));
+  EXPECT_TRUE(codec.prefer_fallback);
+
+  // The next probe may be running on a different GPU.
+  const auto next = video::probe_h264(codec, false, [&codec](bool restricted) {
+    EXPECT_FALSE(codec.prefer_fallback);
+    EXPECT_TRUE(restricted);
+    return 0;
+  });
+  EXPECT_EQ(next, (std::pair {0, 0}));
+  EXPECT_FALSE(codec.prefer_fallback);
+}
+
+TEST(H264ProbeTest, KeepsPreferredOptionsWhenAutomaticReferencesWork) {
+  video::encoder_t::codec_t codec {};
+  codec.name = "h264_qsv";
+  codec.fallback_options.emplace_back("low_power"s, 0);
+  const auto [restricted, automatic] = video::probe_h264(codec, false, [&codec](bool limit_refs) {
+    EXPECT_FALSE(codec.prefer_fallback);
+    return limit_refs ? AVERROR_INVALIDDATA : 1;
+  });
+
+  EXPECT_LT(restricted, 0);
+  EXPECT_EQ(automatic, 1);
+  EXPECT_FALSE(codec.prefer_fallback);
+}
+
+TEST(H264ProbeTest, ChecksReferenceLimitAfterUnexpectedFallbackSuccess) {
+  video::encoder_t::codec_t codec {};
+  codec.name = "h264_qsv";
+  codec.fallback_options.emplace_back("low_power"s, 0);
+  std::vector<std::pair<bool, bool>> attempts;
+  const auto [restricted, automatic] = video::probe_h264(codec, true, [&codec, &attempts](bool limit_refs) {
+    attempts.emplace_back(codec.prefer_fallback, limit_refs);
+    if (!codec.prefer_fallback) {
+      return AVERROR_INVALIDDATA;
+    }
+    return limit_refs ? -1 : 0;
+  });
+
+  EXPECT_EQ(attempts, (std::vector<std::pair<bool, bool>> {{false, false}, {true, false}, {true, true}}));
+  EXPECT_LT(restricted, 0);
+  EXPECT_EQ(automatic, 0);
+  EXPECT_TRUE(codec.prefer_fallback);
+}
+
+TEST(H264ProbeTest, StopsAfterOneFailedFallbackPass) {
+  video::encoder_t::codec_t codec {};
+  codec.name = "h264_qsv";
+  codec.fallback_options.emplace_back("low_power"s, 0);
+  int attempts = 0;
+  const auto result = video::probe_h264(codec, true, [&attempts](bool restricted) {
+    EXPECT_FALSE(restricted);
+    ++attempts;
+    return AVERROR_INVALIDDATA;
+  });
+
+  EXPECT_EQ(attempts, 2);
+  EXPECT_LT(result.second, 0);
+  EXPECT_FALSE(codec.prefer_fallback);
+}
+
+TEST(H264ProbeTest, SkipsFallbackForOtherErrorsMissingOptionsAndOtherCodecs) {
+  video::encoder_t::codec_t codec {};
+  codec.name = "h264_qsv";
+  const auto check_failure = [&codec](int error_code) {
+    int attempts = 0;
+    const auto result = video::probe_h264(codec, false, [&attempts, error_code](bool) {
+      ++attempts;
+      return error_code;
+    });
+    EXPECT_EQ(attempts, 2);
+    EXPECT_LT(result.second, 0);
+    EXPECT_FALSE(codec.prefer_fallback);
+  };
+
+  check_failure(AVERROR_INVALIDDATA);
+  codec.fallback_options.emplace_back("low_power"s, 0);
+  check_failure(-1);
+  codec.name = "h264_amf";
+  check_failure(AVERROR_INVALIDDATA);
+}
+
+#ifdef _WIN32
+TEST(H264ProbeTest, QuickSyncFallbackDisablesLowPowerEncoding) {
+  const auto &codec = video::quicksync.h264;
+  EXPECT_EQ(codec.name, "h264_qsv");
+  const auto preferred = std::ranges::find(codec.common_options, "low_power"sv, &video::encoder_t::option_t::name);
+  const auto fallback = std::ranges::find(codec.fallback_options, "low_power"sv, &video::encoder_t::option_t::name);
+  ASSERT_NE(preferred, codec.common_options.end());
+  ASSERT_NE(fallback, codec.fallback_options.end());
+  EXPECT_EQ(std::get<int>(preferred->value), 1);
+  EXPECT_EQ(std::get<int>(fallback->value), 0);
 }
 #endif
 

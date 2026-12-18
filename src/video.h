@@ -465,6 +465,7 @@ namespace video {
 
       std::string name;  ///< Codec name passed to the encoder backend.
       std::bitset<MAX_FLAGS> capabilities;  ///< Capability flags supported by this codec on the encoder.
+      bool prefer_fallback = false;  ///< Start sessions with the fallback options if only they passed the frame probe.
 
       /**
        * @brief Test whether a codec capability is enabled.
@@ -784,6 +785,16 @@ namespace video {
    * @brief Callback used to probe one encoder for one requested legacy codec.
    */
   using codec_probe_t = std::function<bool(encoder_t &, int)>;
+
+  /**
+   * @brief Probe H.264 and retain the working encoder options until the next probe.
+   *
+   * @param codec H.264 codec being tested.
+   * @param expect_failure Try automatic reference frames first when support is unlikely.
+   * @param probe Encode a test frame with restricted (true) or automatic (false) reference frames.
+   * @return Validation flags for restricted and automatic reference frames, or negative values on failure.
+   */
+  std::pair<int, int> probe_h264(encoder_t::codec_t &codec, bool expect_failure, const std::function<int(bool)> &probe);
 
   /**
    * @brief Probe MPEG-2 or H.263+ independently of H.264 support.
