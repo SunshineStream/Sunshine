@@ -672,7 +672,7 @@ namespace {
     }
 
     [[nodiscard]] display_device::EnumeratedDeviceList enumAvailableDevices() const override {
-      const auto scan = scans.fetch_add(1, std::memory_order_relaxed) + 1;
+      const auto scan = scans.fetch_add(1) + 1;
       if (scan == 2) {
         return transient_devices;
       }
@@ -680,7 +680,7 @@ namespace {
     }
 
     [[nodiscard]] RevertResult revertSettings() override {
-      const auto scan = scans.load(std::memory_order_relaxed);
+      const auto scan = scans.load();
       if (scan == 1) {
         return RevertResult::SwitchingTopologyFailed;
       }
