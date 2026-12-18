@@ -361,5 +361,52 @@ namespace {
     fs::create_symlink(fallback.filename(), fallback);
     expect_asset("500 Internal Server Error");
   }
+
+  /**
+   * @brief Drive the production server-info handler over real HTTPS and assert the
+   *        USB redirection capability field.
+   */
+  struct ServerInfoTest: NvhttpHttpsTest {
+    /**
+     * @brief Fetch /serverinfo through the production HTTPS handler.
+     * @return The raw response body, or empty on timeout or transport error.
+     */
+    std::string fetch_serverinfo() {
+      std::shared_ptr<SimpleWeb::Client<SimpleWeb::HTTPS>::Response> response;
+      SimpleWeb::error_code request_error;
+      SimpleWeb::Client<SimpleWeb::HTTPS> client {std::format("127.0.0.1:{}", port), false};
+      client.io_service = std::make_shared<boost::asio::io_context>();
+      client.config.timeout_connect = 5;
+      client.config.timeout = 5;
+      std::jthread server_thread {[this]() {
+        server->io_service->run();
+      }};
+      auto stop_io = util::fail_guard([&]() {
+        client.stop();
+        server->io_service->stop();
+      });
+      client.request("GET", "/serverinfo", {}, [&](auto result, const auto &ec) {
+        response = std::move(result);
+        request_error = ec;
+        client.io_service->stop();
+      });
+      client.io_service->run_for(6s);
+      if (!response || request_error) {
+        return {};
+      }
+      return response->content.string();
+    }
+  };
+
+  /**
+   * @brief The server-info response carries the USB redirection capability field.
+   */
+  TEST_F(ServerInfoTest, AdvertisesUsbRedirectionCapability) {
+    server->resource["^/serverinfo$"]["GET"] = nvhttp::test_support::serverinfo_https;
+    const auto body = fetch_serverinfo();
+    ASSERT_FALSE(body.empty()) << "Timed out waiting for a server-info response";
+    EXPECT_NE(body.find("<root.usbRedirection>0</root.usbRedirection>"), std::string::npos)
+      << "server-info must advertise usbRedirection as 0 while host redirection is unavailable";
+  }
 #endif
 }  // namespace

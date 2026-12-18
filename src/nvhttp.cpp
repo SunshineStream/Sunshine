@@ -1248,6 +1248,12 @@ namespace nvhttp {
   /**
    * @brief Build the GameStream server-info response.
    *
+   * The response advertises the USB redirection capability in the root.usbRedirection
+   * field: 1 means the host can receive redirected device descriptions, and every other
+   * value (including omitting the field) means "not supported". The field is written as 0
+   * until the host-side virtual device subsystem is genuinely available; clients treat a
+   * missing field and a 0 identically, so this is a no-op for existing clients.
+   *
    * @param response HTTP response object to populate.
    * @param request HTTP request data from the client.
    */
@@ -1916,6 +1922,13 @@ namespace nvhttp {
       std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTP>::Request> request
     ) {
       pair<SimpleWeb::HTTP>(std::move(response), std::move(request));
+    }
+
+    void serverinfo_https(
+      std::shared_ptr<typename SimpleWeb::ServerBase<SunshineHTTPS>::Response> response,
+      std::shared_ptr<typename SimpleWeb::ServerBase<SunshineHTTPS>::Request> request
+    ) {
+      serverinfo<SunshineHTTPS>(std::move(response), std::move(request));
     }
 
     void reset_client_state() {
