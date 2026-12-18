@@ -262,8 +262,7 @@ namespace {
       using enum stall_e;
       const auto stall = stall_.load();
       const bool pause_selection = stall == select_sources && g_str_equal(method, "SelectSources");
-      const bool pause_start = (stall == start_reply || stall == start_response) && g_str_equal(method, "Start");
-      if (!pause_selection && !pause_start) {
+      if (const bool pause_start = (stall == start_reply || stall == start_response) && g_str_equal(method, "Start"); !pause_selection && !pause_start) {
         return false;
       }
       stall_.store(none);

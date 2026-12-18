@@ -1113,7 +1113,7 @@ namespace portal {
       g_autoptr(GSource) stop_source = nullptr;
       if (auto *cancel = g_cancellable_get_current()) {
         stop_source = g_cancellable_source_new(cancel);
-        const auto quit = +[](GCancellable *, gpointer loop) -> gboolean {
+        const auto quit = +[](GCancellable *, gpointer loop) {
           g_main_loop_quit(static_cast<GMainLoop *>(loop));
           return G_SOURCE_REMOVE;
         };

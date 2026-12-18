@@ -41,7 +41,7 @@ namespace portal {
     }
 
   private:
-    std::unique_ptr<GCancellable, decltype(&g_object_unref)> cancellable {g_cancellable_new(), g_object_unref};  ///< Outlives the stop callback.
+    std::unique_ptr<GCancellable, decltype(&g_object_unref)> cancellable {g_cancellable_new(), &g_object_unref};  ///< Outlives the stop callback.
     std::stop_callback<std::function<void()>> on_stop;  ///< Interrupts blocking calls from the thread requesting shutdown.
   };
 }  // namespace portal
