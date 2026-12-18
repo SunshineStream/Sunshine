@@ -12,9 +12,15 @@
   #include <array>
   #include <chrono>
   #include <cstdint>
+  #include <memory>
+  #include <new>
   #include <optional>
-  #include <utility>
   #include <vector>
+
+  #ifdef SUNSHINE_BUILD_DRM
+    // platform includes
+    #include <xf86drm.h>
+  #endif
 
   // local includes
   #include "src/platform/linux/kms_plane.h"
@@ -28,40 +34,56 @@ namespace {
   #ifdef SUNSHINE_BUILD_DRM
 namespace {
   /**
-   * @brief A card with two primary planes, an overlay, a cursor and an unreadable plane type.
+   * @brief Simulate a missing descriptor followed by rotation and plane type.
+   * @param id Property ID.
+   * @return A descriptor to be released by drmModeFreeProperty, or null for an unknown ID.
    */
-  struct test_card_t {
-    const std::array<std::optional<std::uint64_t>, 5> types {
-      DRM_PLANE_TYPE_OVERLAY,
-      DRM_PLANE_TYPE_PRIMARY,
-      DRM_PLANE_TYPE_PRIMARY,
-      DRM_PLANE_TYPE_CURSOR,
-      std::nullopt
-    };  ///< Plane types in ID order, starting at ID 1.
-
-    const drmModePropertyRes rotation {.name = "rotation"};  ///< Unrelated property.
-    const drmModePropertyRes type {.name = "type"};  ///< Immutable plane type.
-
-    /**
-     * @brief Simulate a failed descriptor lookup before the plane's readable properties.
-     * @param id Plane ID.
-     * @return The descriptors and values reported for this plane.
-     */
-    std::vector<std::pair<const drmModePropertyRes *, std::uint64_t>> plane_props(std::uint32_t id) const {
-      std::vector<std::pair<const drmModePropertyRes *, std::uint64_t>> props {
-        {nullptr, DRM_PLANE_TYPE_PRIMARY},
-        {&rotation, DRM_MODE_ROTATE_0}
-      };
-      if (const auto value = types.at(id - 1)) {
-        props.emplace_back(&type, *value);
-      }
-      return props;
+  drmModePropertyRes *lookup_property(int, std::uint32_t id) {
+    if (id != 2 && id != 3) {
+      return nullptr;
     }
-  };
+    auto *storage = static_cast<drmModePropertyRes *>(drmMalloc(sizeof(drmModePropertyRes)));
+    if (!storage) {
+      throw std::bad_alloc {};
+    }
+    return std::construct_at(storage, id == 2 ? drmModePropertyRes {.prop_id = id, .name = "rotation"} : drmModePropertyRes {.prop_id = id, .name = "type"});
+  }
+
+  /**
+   * @brief Read simulated DRM properties through the capture backend.
+   * @param type Plane type, or no value if the type is missing.
+   * @return Readable descriptors and values.
+   */
+  platf::kms::properties_t plane_props(std::optional<std::uint64_t> type) {
+    std::array<std::uint32_t, 3> ids {1, 2, 3};
+    std::array<std::uint64_t, 3> values {DRM_PLANE_TYPE_PRIMARY, DRM_MODE_ROTATE_0, type.value_or(0)};
+    const drmModeObjectProperties object {
+      .count_props = type ? 3U : 2U,
+      .props = ids.data(),
+      .prop_values = values.data()
+    };
+    return platf::kms::read_properties(-1, &object, lookup_property);
+  }
 }  // namespace
 
+TEST(KmsDisplayPlaneTest, SkipsFailedDescriptorsWithoutShiftingPropertyValues) {
+  EXPECT_TRUE(platf::kms::read_properties(-1, nullptr, lookup_property).empty());
+  const auto props = plane_props(DRM_PLANE_TYPE_CURSOR);
+  ASSERT_EQ(props.size(), 2U);
+  EXPECT_EQ(props.front().first->prop_id, 2U);
+  EXPECT_EQ(props.front().second, DRM_MODE_ROTATE_0);
+  EXPECT_EQ(props.back().first->prop_id, 3U);
+  EXPECT_EQ(props.back().second, DRM_PLANE_TYPE_CURSOR);
+}
+
 TEST(KmsDisplayPlaneTest, TogglingAnOverlayKeepsBothMonitorIndicesStable) {
-  const test_card_t card;
+  const std::array properties {
+    plane_props(DRM_PLANE_TYPE_OVERLAY),
+    plane_props(DRM_PLANE_TYPE_PRIMARY),
+    plane_props(DRM_PLANE_TYPE_PRIMARY),
+    plane_props(DRM_PLANE_TYPE_CURSOR),
+    plane_props(std::nullopt)
+  };
   std::array<drmModePlane, 5> planes {};
   for (std::uint32_t i = 0; i < planes.size(); ++i) {
     planes[i].plane_id = i + 1;
@@ -73,7 +95,7 @@ TEST(KmsDisplayPlaneTest, TogglingAnOverlayKeepsBothMonitorIndicesStable) {
     planes[0].fb_id = overlay_fb;
     std::vector<std::uint32_t> displays;
     for (const auto &plane : planes) {
-      if (platf::kms::is_display_plane(plane, card)) {
+      if (platf::kms::is_display_plane(plane, properties.at(plane.plane_id - 1))) {
         displays.push_back(plane.plane_id);
       }
     }
@@ -81,28 +103,38 @@ TEST(KmsDisplayPlaneTest, TogglingAnOverlayKeepsBothMonitorIndicesStable) {
   }
 }
 
-TEST(KmsDisplayPlaneTest, DistinguishesOverlayAndHiddenCursorFromMissingType) {
-  const test_card_t card;
+TEST(KmsDisplayPlaneTest, DistinguishesOverlayFromMissingType) {
+  using platf::kms::prop_value_by_name;
+  EXPECT_EQ(prop_value_by_name(plane_props(DRM_PLANE_TYPE_OVERLAY), "type"), DRM_PLANE_TYPE_OVERLAY);
+  EXPECT_EQ(prop_value_by_name(plane_props(std::nullopt), "type"), std::nullopt);
+  EXPECT_EQ(prop_value_by_name(plane_props(std::nullopt), "rotation"), DRM_MODE_ROTATE_0);
+  EXPECT_EQ(prop_value_by_name({}, "type"), std::nullopt);
+}
+
+TEST(KmsDisplayPlaneTest, MatchesHiddenCursorOnlyToCompatibleCrtcs) {
+  using platf::kms::is_cursor_plane;
+  const auto cursor = plane_props(DRM_PLANE_TYPE_CURSOR);
   drmModePlane plane {};
-  plane.plane_id = 1;
-  EXPECT_EQ(platf::kms::plane_type(plane, card), DRM_PLANE_TYPE_OVERLAY);
-  plane.plane_id = 4;
-  EXPECT_EQ(platf::kms::plane_type(plane, card), DRM_PLANE_TYPE_CURSOR);
-  EXPECT_FALSE(platf::kms::is_display_plane(plane, card));
-  plane.plane_id = 5;
-  EXPECT_EQ(platf::kms::plane_type(plane, card), std::nullopt);
-  EXPECT_EQ(platf::kms::prop_value_by_name(card.plane_props(5), "rotation"), DRM_MODE_ROTATE_0);
+  plane.possible_crtcs = 1U | (1U << 31);
+  EXPECT_TRUE(is_cursor_plane(plane, cursor, 0));
+  EXPECT_TRUE(is_cursor_plane(plane, cursor, 31));
+  EXPECT_FALSE(is_cursor_plane(plane, cursor, 1));
+  EXPECT_FALSE(is_cursor_plane(plane, cursor, -1));
+  EXPECT_FALSE(is_cursor_plane(plane, cursor, 32));
+  EXPECT_FALSE(is_cursor_plane(plane, plane_props(DRM_PLANE_TYPE_OVERLAY), 0));
+  EXPECT_FALSE(is_cursor_plane(plane, plane_props(std::nullopt), 0));
+  EXPECT_FALSE(platf::kms::is_display_plane(plane, cursor));
 }
 
 TEST(KmsDisplayPlaneTest, SkipsInactivePrimaryPlanes) {
-  const test_card_t card;
+  const auto primary = plane_props(DRM_PLANE_TYPE_PRIMARY);
   drmModePlane plane {};
   plane.plane_id = 2;
   plane.crtc_id = 10;
-  EXPECT_FALSE(platf::kms::is_display_plane(plane, card));
+  EXPECT_FALSE(platf::kms::is_display_plane(plane, primary));
   plane.crtc_id = 0;
   plane.fb_id = 100;
-  EXPECT_FALSE(platf::kms::is_display_plane(plane, card));
+  EXPECT_FALSE(platf::kms::is_display_plane(plane, primary));
 }
 
 TEST(KmsDisplayPlaneTest, RejectsMissingEmptyAndReassignedPlanes) {
