@@ -13,6 +13,7 @@
 #include <format>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 // lib includes
 #include <display_device/settings_manager_interface.h>
@@ -653,6 +654,47 @@ namespace {
   };
 
   /**
+   * @brief Fail a topology switch, interrupt the next scan, then report the original panel again.
+   */
+  class interrupted_revert_t: public redock_settings_manager_t {
+  public:
+    /**
+     * @brief Set the devices visible while the display API is unavailable.
+     *
+     * @param persistence Storage watched by the revert scheduler.
+     * @param transient_devices Empty on enumeration failure, or a different set if only the restore fails.
+     */
+    interrupted_revert_t(const std::shared_ptr<display_device::SettingsPersistenceInterface> &persistence, display_device::EnumeratedDeviceList transient_devices):
+        redock_settings_manager_t {persistence},
+        transient_devices {std::move(transient_devices)} {
+      set_keep_pending(false);
+    }
+
+    [[nodiscard]] display_device::EnumeratedDeviceList enumAvailableDevices() const override {
+      ++scans;
+      if (scans == 2) {
+        return transient_devices;
+      }
+      return redock_settings_manager_t::enumAvailableDevices();
+    }
+
+    [[nodiscard]] RevertResult revertSettings() override {
+      if (scans == 1) {
+        return RevertResult::SwitchingTopologyFailed;
+      }
+      if (scans == 2) {
+        EXPECT_FALSE(transient_devices.empty());
+        return RevertResult::ApiTemporarilyUnavailable;
+      }
+      return redock_settings_manager_t::revertSettings();
+    }
+
+  private:
+    display_device::EnumeratedDeviceList transient_devices;  ///< Snapshot during the interruption.
+    mutable int scans {0};  ///< Enumeration count on the serialized scheduler.
+  };
+
+  /**
    * @brief Stop the revert scheduler when a test ends.
    */
   class display_device_revert_guard_t {
@@ -724,4 +766,22 @@ TEST(DisplayDeviceRevert, RedockRestoresPendingSettings) {
   ASSERT_TRUE(manager_ptr->wait_for_hdr_restore(2s));
   EXPECT_GE(manager_ptr->progress().revert_calls, 2);
   EXPECT_TRUE(wait_until_revert_stops());
+}
+
+TEST(DisplayDeviceRevert, RetriesTheSamePanelAfterAnInterruption) {
+  const display_device::EnumeratedDeviceList dock {{.m_device_id = "dock", .m_friendly_name = "Dock"}};
+  for (const auto &devices : {display_device::EnumeratedDeviceList {}, dock}) {
+    SCOPED_TRACE(devices.empty() ? "enumeration failed" : "display API unavailable");
+    [[maybe_unused]] const display_device_revert_guard_t guard;
+    display_device::test_set_retry_interval(10ms);
+    const auto persistence {display_device::test_make_watched_persistence()};
+    auto manager {std::make_unique<interrupted_revert_t>(persistence, devices)};
+    auto *manager_ptr {manager.get()};
+    display_device::test_install_settings_manager(std::move(manager), persistence);
+
+    display_device::revert_configuration();
+
+    EXPECT_TRUE(manager_ptr->wait_for_hdr_restore(2s));
+    EXPECT_TRUE(wait_until_revert_stops());
+  }
 }
