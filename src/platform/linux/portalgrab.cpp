@@ -398,10 +398,14 @@ namespace portal {
      * @return 0 on success; nonzero or negative platform status on failure.
      */
     int init() {
+      auto *cancel = g_cancellable_get_current();
+      if (g_cancellable_is_cancelled(cancel)) {
+        return -1;
+      }
       restore_token_t::load();
 
       g_autoptr(GError) g_error = nullptr;
-      g_autofree gchar *address = g_dbus_address_get_for_bus_sync(G_BUS_TYPE_SESSION, nullptr, &g_error);
+      g_autofree gchar *address = g_dbus_address_get_for_bus_sync(G_BUS_TYPE_SESSION, cancel, &g_error);
       if (!address) {
         return -1;
       }
@@ -410,7 +414,7 @@ namespace portal {
         address,
         GDBusConnectionFlags(G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT | G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION),
         nullptr,
-        nullptr,
+        cancel,
         &g_error
       );
       if (!conn) {
@@ -424,7 +428,7 @@ namespace portal {
         PORTAL_NAME,
         PORTAL_PATH,
         REMOTE_DESKTOP_IFACE,
-        nullptr,
+        cancel,
         &g_error
       );
       if (!remote_desktop_proxy) {
@@ -438,7 +442,7 @@ namespace portal {
         PORTAL_NAME,
         PORTAL_PATH,
         SCREENCAST_IFACE,
-        nullptr,
+        cancel,
         &g_error
       );
       if (!screencast_proxy) {
@@ -471,6 +475,10 @@ namespace portal {
 
         // Try combined RemoteDesktop + ScreenCast session first
         bool use_screencast_only = !try_remote_desktop_session(loop, &session_path, session_token);
+
+        if (g_cancellable_is_cancelled(g_cancellable_get_current())) {
+          return -1;
+        }
 
         // Fall back to ScreenCast-only if RemoteDesktop failed
         if (use_screencast_only && try_screencast_only_session(loop, &session_path) < 0) {
@@ -571,7 +579,7 @@ namespace portal {
           G_VARIANT_TYPE("(v)"),
           G_DBUS_CALL_FLAGS_NONE,
           dbus_timeout * 1000,
-          nullptr,
+          g_cancellable_get_current(),
           &err
         );
         // If we cannot get the property then the session portal was closed.
@@ -601,6 +609,14 @@ namespace portal {
         return;
       }
 
+      // A stopped worker must still send Close, without waiting for a stalled portal.
+      auto *cancel = g_cancellable_get_current();
+      if (g_cancellable_is_cancelled(cancel)) {
+        close_async(conn, session_handle, "org.freedesktop.portal.Session");
+        session_handle.clear();
+        return;
+      }
+
       g_autoptr(GError) err = nullptr;
       g_dbus_connection_call_sync(
         conn,
@@ -612,7 +628,7 @@ namespace portal {
         nullptr,
         G_DBUS_CALL_FLAGS_NONE,
         dbus_timeout * 1000,
-        nullptr,
+        cancel,
         &err
       );
 
@@ -640,7 +656,7 @@ namespace portal {
       g_variant_builder_close(&builder);
 
       g_autoptr(GError) err = nullptr;
-      g_autoptr(GVariant) reply = g_dbus_proxy_call_sync(proxy, "CreateSession", g_variant_builder_end(&builder), G_DBUS_CALL_FLAGS_NONE, dbus_timeout * 1000, nullptr, &err);
+      g_autoptr(GVariant) reply = g_dbus_proxy_call_sync(proxy, "CreateSession", g_variant_builder_end(&builder), G_DBUS_CALL_FLAGS_NONE, dbus_timeout * 1000, g_cancellable_get_current(), &err);
 
       if (err) {
         BOOST_LOG(error) << "[portalgrab] Could not create "sv << session_type << " session: "sv << err->message;
@@ -704,7 +720,7 @@ namespace portal {
       g_variant_builder_close(&builder);
 
       g_autoptr(GError) err = nullptr;
-      g_autoptr(GVariant) reply = g_dbus_proxy_call_sync(remote_desktop_proxy, "SelectDevices", g_variant_builder_end(&builder), G_DBUS_CALL_FLAGS_NONE, dbus_timeout * 1000, nullptr, &err);
+      g_autoptr(GVariant) reply = g_dbus_proxy_call_sync(remote_desktop_proxy, "SelectDevices", g_variant_builder_end(&builder), G_DBUS_CALL_FLAGS_NONE, dbus_timeout * 1000, g_cancellable_get_current(), &err);
 
       if (err) {
         BOOST_LOG(error) << "[portalgrab] Could not select devices: "sv << err->message;
@@ -754,7 +770,7 @@ namespace portal {
       g_variant_builder_close(&builder);
 
       g_autoptr(GError) err = nullptr;
-      g_autoptr(GVariant) reply = g_dbus_proxy_call_sync(screencast_proxy, "SelectSources", g_variant_builder_end(&builder), G_DBUS_CALL_FLAGS_NONE, dbus_timeout * 1000, nullptr, &err);
+      g_autoptr(GVariant) reply = g_dbus_proxy_call_sync(screencast_proxy, "SelectSources", g_variant_builder_end(&builder), G_DBUS_CALL_FLAGS_NONE, dbus_timeout * 1000, g_cancellable_get_current(), &err);
       if (err) {
         BOOST_LOG(error) << "[portalgrab] Could not select sources: "sv << err->message;
         return -1;
@@ -798,7 +814,7 @@ namespace portal {
       g_variant_builder_close(&builder);
 
       g_autoptr(GError) err = nullptr;
-      g_autoptr(GVariant) reply = g_dbus_proxy_call_sync(proxy, "Start", g_variant_builder_end(&builder), G_DBUS_CALL_FLAGS_NONE, dbus_timeout * 1000, nullptr, &err);
+      g_autoptr(GVariant) reply = g_dbus_proxy_call_sync(proxy, "Start", g_variant_builder_end(&builder), G_DBUS_CALL_FLAGS_NONE, dbus_timeout * 1000, g_cancellable_get_current(), &err);
       if (err) {
         BOOST_LOG(error) << "[portalgrab] Could not start "sv << session_type << " session: "sv << err->message;
         return portal_start_e::failure;
@@ -831,7 +847,7 @@ namespace portal {
         return portal_start_e::no_streams;
       }
 
-      if (const gchar *new_token = nullptr; g_variant_lookup(dict, "restore_token", "s", &new_token) && new_token && new_token[0] != '\0' && restore_token_t::get() != new_token) {
+      if (const gchar *new_token = nullptr; g_variant_lookup(dict, "restore_token", "&s", &new_token) && new_token && new_token[0] != '\0' && restore_token_t::get() != new_token) {
         restore_token_t::set(new_token);
         restore_token_t::save();
       }
@@ -900,7 +916,7 @@ namespace portal {
       g_autoptr(GVariant) msg = g_variant_ref_sink(g_variant_new("(oa{sv})", session_path, nullptr));
 
       g_autoptr(GError) err = nullptr;
-      g_autoptr(GVariant) reply = g_dbus_proxy_call_with_unix_fd_list_sync(screencast_proxy, "OpenPipeWireRemote", msg, G_DBUS_CALL_FLAGS_NONE, dbus_timeout * 1000, nullptr, &fd_list, nullptr, &err);
+      g_autoptr(GVariant) reply = g_dbus_proxy_call_with_unix_fd_list_sync(screencast_proxy, "OpenPipeWireRemote", msg, G_DBUS_CALL_FLAGS_NONE, dbus_timeout * 1000, nullptr, &fd_list, g_cancellable_get_current(), &err);
       if (err) {
         BOOST_LOG(error) << "[portalgrab] Could not open pipewire remote: "sv << err->message;
         return -1;
@@ -957,14 +973,17 @@ namespace portal {
     }
 
     /**
-     * @brief Asynchronously close a pending Portal request.
+     * @brief Close a pending portal request or session without blocking the capture worker.
+     * @param conn Connection that owns the portal object.
+     * @param path Request or session object path.
+     * @param interface_name Portal interface implementing Close.
      */
-    static void close_request_async(GDBusConnection *conn, const std::string &request_path) {
+    static void close_async(GDBusConnection *conn, const std::string &path, const char *interface_name) {
       g_dbus_connection_call(
         conn,
         PORTAL_NAME,
-        request_path.c_str(),
-        REQUEST_IFACE,
+        path.c_str(),
+        interface_name,
         "Close",
         nullptr,
         nullptr,
@@ -1089,7 +1108,24 @@ namespace portal {
       g_source_set_callback(shutdown_source, check_shutdown_cb, &ctx, nullptr);
       g_source_attach(shutdown_source, g_main_loop_get_context(response->loop));
 
+      // Dispatch cancellation on the private context. A direct quit from another
+      // thread could arrive just before g_main_loop_run() and be lost.
+      g_autoptr(GSource) stop_source = nullptr;
+      if (auto *cancel = g_cancellable_get_current()) {
+        stop_source = g_cancellable_source_new(cancel);
+        const auto quit = +[](GCancellable *, gpointer loop) -> gboolean {
+          g_main_loop_quit(static_cast<GMainLoop *>(loop));
+          return G_SOURCE_REMOVE;
+        };
+        g_source_set_callback(stop_source, G_SOURCE_FUNC(quit), response->loop, nullptr);
+        g_source_attach(stop_source, g_main_loop_get_context(response->loop));
+      }
+
       g_main_loop_run(response->loop);
+
+      if (stop_source) {
+        g_source_destroy(stop_source);
+      }
 
       if (response->subscription_id != 0) {
         g_dbus_connection_signal_unsubscribe(
@@ -1112,7 +1148,7 @@ namespace portal {
       }
 
       BOOST_LOG(info) << "[portalgrab] Portal request cancelled, timed out, or shutdown requested"sv;
-      close_request_async(response->conn, response->request_path);
+      close_async(response->conn, response->request_path, REQUEST_IFACE);
       return nullptr;
     }
   };
