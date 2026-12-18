@@ -31,6 +31,30 @@ location by modifying the configuration file.
 | macOS   | @code{}~/.config/sunshine@endcode               |
 | Windows | @code{}%ProgramFiles%\\Sunshine\\config@endcode |
 
+### Application IDs and paired clients
+
+Before upgrading, stop Sunshine and back up the configuration directory and any custom application, state
+and credentials paths. Keep the backup private. It can contain commands and credentials.
+
+On first start, Sunshine preserves the application IDs that Moonlight used before the upgrade. It records each
+ID as `sunshine-id` in `apps.json`. Changing a title, cover or list position keeps the same shortcut.
+New applications receive increasing integer IDs from SQLite. Removing an application reserves its ID so an
+old shortcut cannot silently launch a different application.
+
+When editing `apps.json` by hand, keep `sunshine-catalog` and the `sunshine-id` of each existing entry.
+Omit `sunshine-id` when adding or copying an entry. Duplicate IDs cause Sunshine to reject the edit.
+Launch commands, preparation commands and environment variables remain editable in this file.
+
+The default SQLite file is `sunshine_state.json.sqlite3`. It holds the ID reservations, host identity,
+paired devices and their certificates. If `file_apps` is in a different directory from `file_state`,
+the ID database is beside `file_apps` with `.sqlite3` appended. The original state file retains Web UI
+credentials. Sunshine removes its old pairing list only after committing that list to SQLite.
+
+Stop Sunshine before copying or restoring these files. Restore a matching set together. A failed schema change
+rolls back automatically. Fix the reported file or permission problem and restart to retry. Never delete the
+database as a repair step. To return to a release that only understands JSON, restore the pre-upgrade backup
+and review paired clients before allowing connections. Restoring a backup can restore old authorizations.
+
 Although it is recommended to use the configuration UI, it is possible manually configure Sunshine by
 editing the `conf` file in a text editor. Use the examples as reference.
 
@@ -2313,7 +2337,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
         <td>Description</td>
         <td colspan="2">
             The application configuration file path. The file contains a JSON formatted list of applications that
-            can be started by Moonlight.
+            can be started by Moonlight. Keep the generated sunshine-id values when editing existing applications.
         </td>
     </tr>
     <tr>
@@ -2433,7 +2457,8 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>Description</td>
         <td colspan="2">
-            The file where current state of Sunshine is stored.
+            Sunshine appends .sqlite3 to this path to store paired clients and their certificates.
+            The original path remains the default Web UI credentials file.
         </td>
     </tr>
     <tr>
