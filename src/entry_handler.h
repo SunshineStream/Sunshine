@@ -136,10 +136,16 @@ namespace lifetime {
    *
    * Restoring while a session is still capturing races with the capture, so the order matters.
    *
+   * @tparam JoinCapture Callable that waits until every session has stopped capturing.
+   * @tparam RestoreDisplay Callable that restores the display configuration.
    * @param join_capture Waits until every session has stopped capturing.
    * @param restore_display Restores the display configuration.
    */
-  void finish_shutdown(const std::function<void()> &join_capture, const std::function<void()> &restore_display);
+  template<class JoinCapture, class RestoreDisplay>
+  void finish_shutdown(JoinCapture &&join_capture, RestoreDisplay &&restore_display) {
+    join_capture();
+    restore_display();
+  }
 
   /**
    * @brief Get the argv array passed to main().

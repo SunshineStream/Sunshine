@@ -165,11 +165,6 @@ namespace lifetime {
     debug_trap();
   }
 
-  void finish_shutdown(const std::function<void()> &join_capture, const std::function<void()> &restore_display) {
-    join_capture();
-    restore_display();
-  }
-
   char **get_argv() {
     return argv;
   }

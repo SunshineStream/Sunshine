@@ -16,6 +16,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 // lib includes
 #include <boost/filesystem/operations.hpp>
@@ -275,13 +276,15 @@ TEST_F(ForcedShutdownCleanupTest, ReportsCleanupThatThrowsUnknown) {
 TEST(GracefulShutdownTest, RestoresDisplayAfterCaptureStops) {
   std::promise<void> join_entered;
   std::promise<void> release_join;
+  std::promise<void> shutdown_finished;
   auto entered = join_entered.get_future();
   auto released = release_join.get_future();
+  auto finished = shutdown_finished.get_future();
   std::atomic_int restores = 0;
 
-  auto shutdown = std::async(std::launch::async, [&]() {
+  std::jthread shutdown {[&join_entered, &released, &restores, &shutdown_finished]() {
     lifetime::finish_shutdown(
-      [&]() {
+      [&join_entered, &released]() {
         join_entered.set_value();
         released.wait_for(std::chrono::seconds(10));
       },
@@ -289,12 +292,13 @@ TEST(GracefulShutdownTest, RestoresDisplayAfterCaptureStops) {
         ++restores;
       }
     );
-  });
+    shutdown_finished.set_value();
+  }};
 
   EXPECT_EQ(entered.wait_for(std::chrono::seconds(5)), std::future_status::ready);
   EXPECT_EQ(restores, 0);
 
   release_join.set_value();
-  EXPECT_EQ(shutdown.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+  EXPECT_EQ(finished.wait_for(std::chrono::seconds(5)), std::future_status::ready);
   EXPECT_EQ(restores, 1);
 }
