@@ -86,6 +86,38 @@ namespace {
     unsigned short port = 0;  ///< Assigned loopback port.
     std::filesystem::path certificate_file;  ///< Generated server certificate.
     std::filesystem::path private_key_file;  ///< Generated server private key.
+
+    /**
+     * @brief Issue one GET against the loopback server and return the raw response.
+     * @param path Request path, for example @c /serverinfo.
+     * @return The response, or nullptr on timeout or transport error.
+     */
+    std::shared_ptr<SimpleWeb::Client<SimpleWeb::HTTPS>::Response> get_response(const std::string &path) {
+      std::shared_ptr<SimpleWeb::Client<SimpleWeb::HTTPS>::Response> response;
+      SimpleWeb::error_code request_error;
+      SimpleWeb::Client<SimpleWeb::HTTPS> client {std::format("127.0.0.1:{}", port), false};
+      client.io_service = std::make_shared<boost::asio::io_context>();
+      client.config.timeout_connect = 5;
+      client.config.timeout = 5;
+      std::jthread server_thread {[this]() {
+        server->io_service->run();
+      }};
+      auto stop_io = util::fail_guard([&]() {
+        // The server waits for its peer during TLS shutdown. Close the client before joining.
+        client.stop();
+        server->io_service->stop();
+      });
+      client.request("GET", path, {}, [&](auto result, const auto &ec) {
+        response = std::move(result);
+        request_error = ec;
+        client.io_service->stop();
+      });
+      client.io_service->run_for(6s);
+      if (!response || request_error) {
+        return nullptr;
+      }
+      return response;
+    }
   };
 
   /**
@@ -252,29 +284,8 @@ namespace {
      * @param body Expected response bytes.
      */
     void expect_asset(std::string_view status, std::string_view body = {}) {
-      std::shared_ptr<SimpleWeb::Client<SimpleWeb::HTTPS>::Response> response;
-      SimpleWeb::error_code request_error;
-      SimpleWeb::Client<SimpleWeb::HTTPS> client {std::format("127.0.0.1:{}", port), false};
-      client.io_service = std::make_shared<boost::asio::io_context>();
-      client.config.timeout_connect = 5;
-      client.config.timeout = 5;
-      std::jthread server_thread {[this]() {
-        server->io_service->run();
-      }};
-      auto stop_io = util::fail_guard([&]() {
-        // The server waits for its peer during TLS shutdown. Close the client before joining.
-        client.stop();
-        server->io_service->stop();
-      });
-      client.request("GET", "/appasset?appid=1", {}, [&](auto result, const auto &ec) {
-        response = std::move(result);
-        request_error = ec;
-        client.io_service->stop();
-      });
-      client.io_service->run_for(6s);
-
+      auto response = get_response("/appasset?appid=1");
       ASSERT_TRUE(response) << "Timed out waiting for an app asset response";
-      ASSERT_FALSE(request_error) << request_error.message();
       EXPECT_EQ(response->status_code, status);
       const auto length = response->header.find("Content-Length");
       ASSERT_NE(length, response->header.end());
@@ -372,26 +383,8 @@ namespace {
      * @return The raw response body, or empty on timeout or transport error.
      */
     std::string fetch_serverinfo() {
-      std::shared_ptr<SimpleWeb::Client<SimpleWeb::HTTPS>::Response> response;
-      SimpleWeb::error_code request_error;
-      SimpleWeb::Client<SimpleWeb::HTTPS> client {std::format("127.0.0.1:{}", port), false};
-      client.io_service = std::make_shared<boost::asio::io_context>();
-      client.config.timeout_connect = 5;
-      client.config.timeout = 5;
-      std::jthread server_thread {[this]() {
-        server->io_service->run();
-      }};
-      auto stop_io = util::fail_guard([&]() {
-        client.stop();
-        server->io_service->stop();
-      });
-      client.request("GET", "/serverinfo", {}, [&](auto result, const auto &ec) {
-        response = std::move(result);
-        request_error = ec;
-        client.io_service->stop();
-      });
-      client.io_service->run_for(6s);
-      if (!response || request_error) {
+      auto response = get_response("/serverinfo");
+      if (!response) {
         return {};
       }
       return response->content.string();
