@@ -91,11 +91,12 @@ namespace platf {
     }
 
     capture_e empty_plane_timer_t::check_framebuffer(const drmModePlane *plane, std::uint32_t crtc_id, std::chrono::steady_clock::time_point now) {
+      using enum capture_e;
       const bool available = framebuffer_id(plane, crtc_id) != 0;
       if (update(available, now)) {
-        return capture_e::reinit;
+        return reinit;
       }
-      return available ? capture_e::ok : capture_e::timeout;
+      return available ? ok : timeout;
     }
 
     namespace {  // Keep privileged implementation details anonymous/local to this translation unit
