@@ -43,6 +43,14 @@ namespace xr_wire {
   }
 
   /**
+   * @brief Read a big-endian 64-bit signed integer.
+   */
+  inline std::int64_t read_i64_be(const std::uint8_t *p) {
+    return static_cast<std::int64_t>(read_u64_be(p));
+  }
+
+
+  /**
    * @brief Append a big-endian 32-bit unsigned integer.
    */
   inline void put_u32(std::vector<std::uint8_t> &out, std::uint32_t value) {

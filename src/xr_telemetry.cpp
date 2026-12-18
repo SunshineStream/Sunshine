@@ -471,16 +471,44 @@ namespace xr_telemetry {
      * frames first and counting completion.
      */
     /**
+     * @brief Parsed 22-byte DEPTH chunk meta header.
+     */
+    struct depth_chunk_meta_t {
+      std::uint32_t frame_id = 0;
+      std::uint16_t chunk_index = 0;
+      std::uint16_t chunk_count = 0;
+      std::uint16_t width = 0;
+      std::uint16_t height = 0;
+      std::uint8_t view = 0;
+      std::uint8_t flags = 0;
+      std::uint64_t time_ns = 0;
+    };
+
+    /**
+     * @brief Parse the 22-byte DEPTH chunk meta header.
+     */
+    depth_chunk_meta_t parse_depth_chunk_meta(const std::uint8_t *p, std::uint64_t time_ns) {
+      return depth_chunk_meta_t {
+        .frame_id = xr_wire::read_u32_be(p),
+        .chunk_index = read_u16_be(p + 4),
+        .chunk_count = read_u16_be(p + 6),
+        .width = read_u16_be(p + 8),
+        .height = read_u16_be(p + 10),
+        .view = p[12],
+        .flags = p[13],
+        .time_ns = time_ns,
+      };
+    }
+
+    /**
      * @brief Run the pending-depth reassembly state machine for one chunk.
      *
      * Expire stale frames, admit a new frame id (bounded), mark the chunk seen,
      * and count completion into the per-view stats.
      */
-    bool apply_depth_chunk(std::uint8_t view, std::uint32_t frame_id, std::uint16_t chunk_index,
-                           std::uint16_t chunk_count, std::uint16_t width, std::uint16_t height,
-                           std::uint8_t flags, std::uint64_t time_ns, std::uint64_t now) {
-      if (chunk_count == 0 || chunk_index >= chunk_count || chunk_count > 4096 ||
-          width == 0 || height == 0 || view >= state.depth_views.size()) {
+    bool apply_depth_chunk(const depth_chunk_meta_t &meta, std::uint64_t now) {
+      if (meta.chunk_count == 0 || meta.chunk_index >= meta.chunk_count || meta.chunk_count > 4096 ||
+          meta.width == 0 || meta.height == 0 || meta.view >= state.depth_views.size()) {
         return false;
       }
 
@@ -489,38 +517,38 @@ namespace xr_telemetry {
         return now - entry.second.last_host_time_ns > k_pending_depth_ttl_ns;
       });
 
-      const auto key = std::make_pair(view, frame_id);
+      const auto key = std::make_pair(meta.view, meta.frame_id);
       auto pending_it = state.pending_depth.find(key);
       if (pending_it == state.pending_depth.end()) {
         if (state.pending_depth.size() >= k_max_pending_depth_frames) {
           return false;
         }
         pending_depth_frame_t pending;
-        pending.chunk_count = chunk_count;
-        pending.seen.assign(chunk_count, false);
+        pending.chunk_count = meta.chunk_count;
+        pending.seen.assign(meta.chunk_count, false);
         pending.last_host_time_ns = now;
         pending_it = state.pending_depth.try_emplace(key, std::move(pending)).first;
-        ++state.depth_views[view].frames_started;
+        ++state.depth_views[meta.view].frames_started;
       } else {
-        if (pending_it->second.chunk_count != chunk_count) {
+        if (pending_it->second.chunk_count != meta.chunk_count) {
           return false;
         }
         pending_it->second.last_host_time_ns = now;
       }
 
       auto &pending = pending_it->second;
-      if (!pending.seen[chunk_index]) {
-        pending.seen[chunk_index] = true;
+      if (!pending.seen[meta.chunk_index]) {
+        pending.seen[meta.chunk_index] = true;
         ++pending.seen_count;
       }
 
-      auto &view_state = state.depth_views[view];
+      auto &view_state = state.depth_views[meta.view];
       ++view_state.chunks;
-      view_state.last_width = width;
-      view_state.last_height = height;
-      view_state.last_flags = flags;
-      view_state.last_frame_id = frame_id;
-      view_state.last_time_ns = time_ns;
+      view_state.last_width = meta.width;
+      view_state.last_height = meta.height;
+      view_state.last_flags = meta.flags;
+      view_state.last_frame_id = meta.frame_id;
+      view_state.last_time_ns = meta.time_ns;
       if (pending.seen_count == pending.chunk_count) {
         ++view_state.frames_complete;
         state.pending_depth.erase(pending_it);
@@ -650,8 +678,7 @@ namespace xr_telemetry {
             if (size < 22) {
               return false;
             }
-            return apply_depth_chunk(p[12], xr_wire::read_u32_be(p), read_u16_be(p + 4), read_u16_be(p + 6),
-                                     read_u16_be(p + 8), read_u16_be(p + 10), p[13], xr_wire::read_u64_be(p + 14), now);
+            return apply_depth_chunk(parse_depth_chunk_meta(p, xr_wire::read_u64_be(p + 14)), now);
           }
 
 
@@ -794,7 +821,6 @@ namespace xr_telemetry {
       std::fputs("\n", stderr);
     } catch (...) {
       std::fputs("xr_telemetry: receiver teardown suppressed: unknown error\n", stderr);
-    }
     }
   }
 
