@@ -2426,7 +2426,11 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>Default</td>
         <td colspan="2">Automatic.
-            Sunshine will use the first capture method available in the order of the table above.</td>
+            Sunshine uses the first available capture method in the order listed below.
+            On KDE Plasma Wayland, if all KMS displays go to sleep, Sunshine can use KWin ScreenCast
+            while KWin still exposes one authorized output. Leave Display Id empty or use its exact
+            connector name. Sunshine tries KMS first again the next time it opens a display.
+            Setting `capture = kms` disables this fallback.</td>
     </tr>
     <tr>
         <td>Example</td>
