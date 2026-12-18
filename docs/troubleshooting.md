@@ -179,6 +179,17 @@ If you see the above error in the Sunshine logs, compiling *Mesa* manually may b
 > Other build options are listed in the
 > [meson options](https://gitlab.freedesktop.org/mesa/mesa/-/blob/main/meson_options.txt) file.
 
+### CUDA reports an invalid pitch
+
+If the log shows `cudaErrorInvalidPitchValue` while copying to a CUDA array, CUDA rejected the
+spacing between rows of a captured image. Sunshine can repeat the previous converted frame once
+while waiting for a usable capture. A rejected first frame or two consecutive rejected uploads
+still trigger normal error recovery.
+
+If the problem recurs, include the logged pitch, width and bytes per pixel along with the capture
+method, desktop environment and NVIDIA driver version in your report. For example, a 3440-pixel
+image at four bytes per pixel needs at least 13760 bytes per row.
+
 ### XDG Portal Capture Permissions
 
 Portal capture requires you to approve Remote Desktop permissions using an on-screen prompt on the host. Sunshine saves the
