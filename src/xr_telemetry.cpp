@@ -408,6 +408,127 @@ namespace xr_telemetry {
      * @param pong Filled with a CLOCK_PONG datagram when type is CLOCK_PING.
      * @return True when the payload was valid and applied.
      */
+    /**
+     * @brief Apply a HEAD_POSE payload (36 bytes) to the state.
+     */
+    bool apply_head_pose(const std::uint8_t *p, std::size_t size) {
+      if (size < 36) {
+        return false;
+      }
+      state.head_pose = head_pose_sample_t {
+        .time_ns = xr_wire::read_u64_be(p),
+        .px = xr_wire::read_f32_be(p + 8),
+        .py = xr_wire::read_f32_be(p + 12),
+        .pz = xr_wire::read_f32_be(p + 16),
+        .qx = xr_wire::read_f32_be(p + 20),
+        .qy = xr_wire::read_f32_be(p + 24),
+        .qz = xr_wire::read_f32_be(p + 28),
+        .qw = xr_wire::read_f32_be(p + 32),
+      };
+      return true;
+    }
+
+    /**
+     * @brief Apply a HAND payload (12-byte header + 29 B/joint) to the state.
+     */
+    bool apply_hand(const std::uint8_t *p, std::size_t size) {
+      if (size < 12) {
+        return false;
+      }
+      const std::uint8_t hand_index = p[8];
+      const std::uint8_t joint_count = p[9];
+      if (hand_index > 1 || joint_count > 26) {
+        return false;
+      }
+      if (const std::size_t joints_bytes = static_cast<std::size_t>(joint_count) * 29; size - 12 < joints_bytes) {
+        return false;
+      }
+      hand_state_t hand;
+      hand.valid = true;
+      hand.time_ns = xr_wire::read_u64_be(p);
+      hand.joints.reserve(joint_count);
+      std::size_t offset = 12;
+      for (std::uint8_t i = 0; i < joint_count; ++i, offset += 29) {
+        hand.joints.push_back(hand_joint_t {
+          .joint = p[offset],
+          .px = xr_wire::read_f32_be(p + offset + 1),
+          .py = xr_wire::read_f32_be(p + offset + 5),
+          .pz = xr_wire::read_f32_be(p + offset + 9),
+          .qx = xr_wire::read_f32_be(p + offset + 13),
+          .qy = xr_wire::read_f32_be(p + offset + 17),
+          .qz = xr_wire::read_f32_be(p + offset + 21),
+          .qw = xr_wire::read_f32_be(p + offset + 25),
+        });
+      }
+      state.hands[hand_index] = std::move(hand);
+      return true;
+    }
+
+    /**
+     * @brief Apply a DEPTH chunk: 22-byte meta is parsed by the caller
+     * (frame_id, chunk_index/count, width/height, view, flags, time_ns);
+     * this runs the pending-depth reassembly state machine, expiring stale
+     * frames first and counting completion.
+     */
+    /**
+     * @brief Run the pending-depth reassembly state machine for one chunk.
+     *
+     * Expire stale frames, admit a new frame id (bounded), mark the chunk seen,
+     * and count completion into the per-view stats.
+     */
+    bool apply_depth_chunk(std::uint8_t view, std::uint32_t frame_id, std::uint16_t chunk_index,
+                           std::uint16_t chunk_count, std::uint16_t width, std::uint16_t height,
+                           std::uint8_t flags, std::uint64_t time_ns, std::uint64_t now) {
+      if (chunk_count == 0 || chunk_index >= chunk_count || chunk_count > 4096 ||
+          width == 0 || height == 0 || view >= state.depth_views.size()) {
+        return false;
+      }
+
+      // Expire incomplete frames before deciding whether a new id fits.
+      std::erase_if(state.pending_depth, [now](const auto &entry) {
+        return now - entry.second.last_host_time_ns > k_pending_depth_ttl_ns;
+      });
+
+      const auto key = std::make_pair(view, frame_id);
+      auto pending_it = state.pending_depth.find(key);
+      if (pending_it == state.pending_depth.end()) {
+        if (state.pending_depth.size() >= k_max_pending_depth_frames) {
+          return false;
+        }
+        pending_depth_frame_t pending;
+        pending.chunk_count = chunk_count;
+        pending.seen.assign(chunk_count, false);
+        pending.last_host_time_ns = now;
+        pending_it = state.pending_depth.try_emplace(key, std::move(pending)).first;
+        ++state.depth_views[view].frames_started;
+      } else {
+        if (pending_it->second.chunk_count != chunk_count) {
+          return false;
+        }
+        pending_it->second.last_host_time_ns = now;
+      }
+
+      auto &pending = pending_it->second;
+      if (!pending.seen[chunk_index]) {
+        pending.seen[chunk_index] = true;
+        ++pending.seen_count;
+      }
+
+      auto &view_state = state.depth_views[view];
+      ++view_state.chunks;
+      view_state.last_width = width;
+      view_state.last_height = height;
+      view_state.last_flags = flags;
+      view_state.last_frame_id = frame_id;
+      view_state.last_time_ns = time_ns;
+      if (pending.seen_count == pending.chunk_count) {
+        ++view_state.frames_complete;
+        state.pending_depth.erase(pending_it);
+      }
+      return true;
+    }
+
+
     bool apply_packet(std::uint8_t type, std::span<const std::uint8_t> payload, std::uint32_t sequence, std::uint64_t now, std::optional<std::array<std::uint8_t, 34>> &pong) {
       const auto *p = payload.data();
       const auto size = payload.size();
@@ -490,17 +611,7 @@ namespace xr_telemetry {
             if (size < 36) {
               return false;
             }
-            state.head_pose = head_pose_sample_t {
-              .time_ns = xr_wire::read_u64_be(p),
-              .px = xr_wire::read_f32_be(p + 8),
-              .py = xr_wire::read_f32_be(p + 12),
-              .pz = xr_wire::read_f32_be(p + 16),
-              .qx = xr_wire::read_f32_be(p + 20),
-              .qy = xr_wire::read_f32_be(p + 24),
-              .qz = xr_wire::read_f32_be(p + 28),
-              .qw = xr_wire::read_f32_be(p + 32),
-            };
-            return true;
+            return apply_head_pose(p, size);
           }
 
         case k_display:
@@ -518,38 +629,7 @@ namespace xr_telemetry {
           }
 
         case k_hand:
-          {
-            if (size < 12) {
-              return false;
-            }
-            const std::uint8_t hand_index = p[8];
-            const std::uint8_t joint_count = p[9];
-            if (hand_index > 1 || joint_count > 26) {
-              return false;
-            }
-            if (const std::size_t joints_bytes = static_cast<std::size_t>(joint_count) * 29; size - 12 < joints_bytes) {
-              return false;
-            }
-            hand_state_t hand;
-            hand.valid = true;
-            hand.time_ns = xr_wire::read_u64_be(p);
-            hand.joints.reserve(joint_count);
-            std::size_t offset = 12;
-            for (std::uint8_t i = 0; i < joint_count; ++i, offset += 29) {
-              hand.joints.push_back(hand_joint_t {
-                .joint = p[offset],
-                .px = xr_wire::read_f32_be(p + offset + 1),
-                .py = xr_wire::read_f32_be(p + offset + 5),
-                .pz = xr_wire::read_f32_be(p + offset + 9),
-                .qx = xr_wire::read_f32_be(p + offset + 13),
-                .qy = xr_wire::read_f32_be(p + offset + 17),
-                .qz = xr_wire::read_f32_be(p + offset + 21),
-                .qw = xr_wire::read_f32_be(p + offset + 25),
-              });
-            }
-            state.hands[hand_index] = std::move(hand);
-            return true;
-          }
+          return apply_hand(p, size);
 
         case k_input:
           return xr_input::apply(state.input, payload);
@@ -559,62 +639,10 @@ namespace xr_telemetry {
             if (size < 22) {
               return false;
             }
-            const std::uint32_t frame_id = xr_wire::read_u32_be(p);
-            const std::uint16_t chunk_index = read_u16_be(p + 4);
-            const std::uint16_t chunk_count = read_u16_be(p + 6);
-            const std::uint16_t width = read_u16_be(p + 8);
-            const std::uint16_t height = read_u16_be(p + 10);
-            const std::uint8_t view = p[12];
-            const std::uint8_t flags = p[13];
-            const std::uint64_t time_ns = xr_wire::read_u64_be(p + 14);
-            if (chunk_count == 0 || chunk_index >= chunk_count || chunk_count > 4096 ||
-                width == 0 || height == 0 || view >= state.depth_views.size()) {
-              return false;
-            }
-
-            // Expire incomplete frames before deciding whether a new id fits.
-            std::erase_if(state.pending_depth, [now](const auto &entry) {
-              return now - entry.second.last_host_time_ns > k_pending_depth_ttl_ns;
-            });
-
-            const auto key = std::make_pair(view, frame_id);
-            auto pending_it = state.pending_depth.find(key);
-            if (pending_it == state.pending_depth.end()) {
-              if (state.pending_depth.size() >= k_max_pending_depth_frames) {
-                return false;
-              }
-              pending_depth_frame_t pending;
-              pending.chunk_count = chunk_count;
-              pending.seen.assign(chunk_count, false);
-              pending.last_host_time_ns = now;
-              pending_it = state.pending_depth.try_emplace(key, std::move(pending)).first;
-              ++state.depth_views[view].frames_started;
-            } else {
-              if (pending_it->second.chunk_count != chunk_count) {
-                return false;
-              }
-              pending_it->second.last_host_time_ns = now;
-            }
-
-            auto &pending = pending_it->second;
-            if (!pending.seen[chunk_index]) {
-              pending.seen[chunk_index] = true;
-              ++pending.seen_count;
-            }
-
-            auto &view_state = state.depth_views[view];
-            ++view_state.chunks;
-            view_state.last_width = width;
-            view_state.last_height = height;
-            view_state.last_flags = flags;
-            view_state.last_frame_id = frame_id;
-            view_state.last_time_ns = time_ns;
-            if (pending.seen_count == pending.chunk_count) {
-              ++view_state.frames_complete;
-              state.pending_depth.erase(pending_it);
-            }
-            return true;
+            return apply_depth_chunk(p[12], xr_wire::read_u32_be(p), read_u16_be(p + 4), read_u16_be(p + 6),
+                                     read_u16_be(p + 8), read_u16_be(p + 10), p[13], xr_wire::read_u64_be(p + 14), now);
           }
+
 
         default:
           return false;

@@ -417,7 +417,7 @@ TEST(XRTelemetryReceiverTests, ClockPingGetsPongWithEchoedTimestamp) {
   udp::endpoint from;
   std::size_t received = 0;
   bool got_reply = false;
-  sock.async_receive_from(boost::asio::buffer(reply), from, [&reply, &from, &received, &got_reply](const boost::system::error_code &ec, std::size_t length) {
+  sock.async_receive_from(boost::asio::buffer(reply), from, [&received, &got_reply](const boost::system::error_code &ec, std::size_t length) {
     if (!ec) {
       received = length;
       got_reply = true;

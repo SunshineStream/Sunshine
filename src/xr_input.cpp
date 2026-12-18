@@ -39,46 +39,6 @@ namespace xr_input {
     }
 
     /**
-     * @brief Read a big-endian 32-bit unsigned integer.
-     *
-     * @param p Source bytes.
-     * @return Host-order value.
-     */
-    std::uint32_t xr_wire::read_u32_be(const std::uint8_t *p) {
-      return (static_cast<std::uint32_t>(p[0]) << 24) |
-             (static_cast<std::uint32_t>(p[1]) << 16) |
-             (static_cast<std::uint32_t>(p[2]) << 8) |
-             static_cast<std::uint32_t>(p[3]);
-    }
-
-    /**
-     * @brief Read a big-endian 64-bit unsigned integer.
-     *
-     * @param p Source bytes.
-     * @return Host-order value.
-     */
-    std::uint64_t xr_wire::read_u64_be(const std::uint8_t *p) {
-      std::uint64_t value = 0;
-      for (int i = 0; i < 8; ++i) {
-        value = (value << 8) | p[i];
-      }
-      return value;
-    }
-
-    /**
-     * @brief Read a big-endian IEEE-754 single-precision float.
-     *
-     * @param p Source bytes.
-     * @return Decoded float.
-     */
-    float xr_wire::read_f32_be(const std::uint8_t *p) {
-      const std::uint32_t bits = xr_wire::read_u32_be(p);
-      float value = 0.0F;
-      value = std::bit_cast<float>(bits);
-      return value;
-    }
-
-    /**
      * @brief Convert three coordinates to a JSON array.
      *
      * @param x First coordinate.
