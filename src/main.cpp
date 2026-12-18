@@ -32,6 +32,7 @@
 #endif
 
 // local includes
+#include "xr_telemetry.h"
 #include "confighttp.h"
 #include "display_device.h"
 #include "entry_handler.h"
@@ -496,6 +497,10 @@ int main(int argc, char *argv[]) {
   std::jthread configThread {confighttp::start};
   std::jthread rtspThread {rtsp_stream::start};
 
+  if (config::sunshine.xr_telemetry_port > 0) {
+    xr_telemetry::start(config::sunshine.bind_address, static_cast<std::uint16_t>(config::sunshine.xr_telemetry_port));
+  }
+
 #ifdef _WIN32
   // If we're using the default port and GameStream is enabled, warn the user
   if (config::sunshine.port == 47989 && is_gamestream_enabled()) {
@@ -560,6 +565,7 @@ int main(int argc, char *argv[]) {
   httpThread.join();
   configThread.join();
   rtspThread.join();
+  xr_telemetry::stop();
 
   task_pool.stop();
   task_pool.join();

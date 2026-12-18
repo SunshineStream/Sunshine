@@ -413,6 +413,7 @@ namespace config {
     std::vector<std::string> csrf_allowed_origins;  ///< Additional origins allowed by CSRF validation.
 
     std::string web_ui_base_path;  ///< Normalized external path prefix of the Web UI, such as "/sunshine"; empty serves it from the root.
+    int xr_telemetry_port;  ///< UDP port of the host XR telemetry receiver; 0 disables the receiver.
   };
 
   /**

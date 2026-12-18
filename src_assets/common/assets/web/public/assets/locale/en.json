@@ -151,6 +151,8 @@
     "amd_usage_webcam": "webcam -- webcam (slow)",
     "amd_vbaq": "AMF Variance Based Adaptive Quantization (VBAQ)",
     "amd_vbaq_desc": "The human visual system is typically less sensitive to artifacts in highly textured areas. In VBAQ mode, pixel variance is used to indicate the complexity of spatial textures, allowing the encoder to allocate more bits to smoother areas. Enabling this feature leads to improvements in subjective visual quality with some content.",
+    "xr_telemetry_port": "XR telemetry port",
+    "xr_telemetry_port_desc": "UDP port on which Sunshine receives XR client telemetry and input events on the AXR1 channel (IMU, head pose, hand joints, display metrics, depth, timestamped key/motion/controller-pose input). The channel is unauthenticated, so enable it only on trusted networks. Set to 0 to disable. The receiver binds to bind_address when it is an IPv4 address, otherwise all IPv4 interfaces. Restart Sunshine after changing this option.",
     "apply_note": "Click 'Apply' to restart Sunshine and apply changes. This will terminate any running sessions.",
     "audio_sink": "Audio Sink",
     "audio_sink_desc_linux": "The name of the audio sink used for Audio Loopback. If you do not specify this variable, pulseaudio will select the default monitor device. You can find the name of the audio sink using either command. For pactl, copy the sink name (second column) into this field:",

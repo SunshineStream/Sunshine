@@ -217,6 +217,9 @@ namespace confighttp {
    */
   nlohmann::json get_vigembus_driver_status();
 
+  void getXRTelemetryStatus(const resp_https_t &response, const req_https_t &request);
+  void getXRInputStatus(const resp_https_t &response, const req_https_t &request);
+
   void getVirtualInputStatus(const resp_https_t &response, const req_https_t &request);
 
   /**

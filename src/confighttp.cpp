@@ -44,6 +44,7 @@
 #endif
 
 // local includes
+#include "xr_telemetry.h"
 #include "config.h"
 #include "confighttp.h"
 #include "crypto.h"
@@ -2334,6 +2335,34 @@ namespace confighttp {
   }
 
   /**
+   * @brief Get the XR telemetry receiver's latest snapshot.
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   */
+  void getXRTelemetryStatus(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+    send_response(response, xr_telemetry::status_json());
+  }
+
+  /**
+   * @brief Get the latest decoded XR input events.
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   */
+  void getXRInputStatus(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+    send_response(response, xr_telemetry::input_status_json());
+  }
+
+  /**
    * @brief Get virtual input driver version and installation status.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
@@ -2642,6 +2671,8 @@ namespace confighttp {
     server.resource[web_ui_route("^/welcome/?$")]["GET"] = page_handler(false, true);
 
     // rest api
+    server.resource[web_ui_route("^/api/xr/telemetry$")]["GET"] = getXRTelemetryStatus;
+    server.resource[web_ui_route("^/api/xr/input$")]["GET"] = getXRInputStatus;
     server.resource[web_ui_route("^/api/browse$")]["GET"] = browseDirectory;
     server.resource[web_ui_route("^/api/apps$")]["GET"] = getApps;
     server.resource[web_ui_route("^/api/apps$")]["POST"] = saveApp;

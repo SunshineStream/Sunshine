@@ -2020,6 +2020,34 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
 </table>
 
+### xr_telemetry_port
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            UDP port on which Sunshine receives XR client telemetry and input events on the AXR1
+            channel: raw IMU samples, 6DoF head pose, hand joints, display metrics, depth frame
+            counters, and timestamped key, motion and controller-pose input events. The
+            receiver binds to bind_address when it is an IPv4 address, otherwise to all IPv4
+            interfaces. The channel is unauthenticated, so enable it only on trusted networks.
+            Set to 0 to disable the receiver. Changing this option requires restarting Sunshine.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            0 (disabled)
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            xr_telemetry_port = 48020
+            @endcode</td>
+    </tr>
+</table>
+
 ## Config Files
 
 ### file_apps
