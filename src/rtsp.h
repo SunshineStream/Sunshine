@@ -7,9 +7,15 @@
 // standard includes
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <string>
+
+// lib includes
+#include <boost/asio/steady_timer.hpp>
 
 // local includes
 #include "crypto.h"
@@ -108,6 +114,46 @@ namespace rtsp_stream {
     std::string rtsp_url_scheme;  ///< URL scheme selected by the RTSP SETUP flow.
     uint32_t rtsp_iv_counter;  ///< Counter value mixed into encrypted RTSP IVs.
     std::string client_cert;  ///< PEM certificate for the paired Moonlight client.
+  };
+
+  /**
+   * @brief The single launch or resume waiting for its control connection.
+   * @note The RTSP server keeps this object alive until its event loop has stopped.
+   */
+  class pending_launch_t {
+  public:
+    /**
+     * @brief Run launch timeouts on the RTSP event loop.
+     * @param io_context Event loop that dispatches the timer.
+     */
+    explicit pending_launch_t(boost::asio::io_context &io_context):
+        timer {io_context} {
+    }
+
+    /**
+     * @brief Arm a timeout for a new launch unless another handshake is pending.
+     * @param launch Session prepared by the launch or resume handler.
+     * @param timeout Time allowed to establish the control connection.
+     */
+    void raise(std::shared_ptr<launch_session_t> launch, std::chrono::milliseconds timeout);
+
+    /**
+     * @brief Keep the current launch alive for an accepted RTSP socket.
+     * @return Pending session, or an empty pointer if no launch is pending.
+     */
+    std::shared_ptr<launch_session_t> current();
+
+    /**
+     * @brief Remove only the matching launch without waiting for another one.
+     * @param id Session that connected or timed out.
+     * @return Removed session, or an empty pointer if it is no longer pending.
+     */
+    std::shared_ptr<launch_session_t> clear(uint32_t id);
+
+  private:
+    std::mutex mutex;  ///< Serializes session changes and operations on the shared timer.
+    std::shared_ptr<launch_session_t> session;  ///< Launch shared by the RTSP handshake sockets.
+    boost::asio::steady_timer timer;  ///< Expiration of the current handshake.
   };
 
   /**
