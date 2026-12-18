@@ -244,6 +244,27 @@ TEST_F(ConfigPersistenceTest, ParsesKmsVblankCaptureOption) {
 }
 
 /**
+ * @brief Verify desktop notifications can be disabled independently of the tray.
+ */
+TEST_F(ConfigPersistenceTest, ParsesTrayNotificationsOption) {
+  const auto original = config::sunshine.tray_notifications;
+  const auto restore = util::fail_guard([original]() {
+    config::sunshine.tray_notifications = original;
+  });
+  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
+  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
+  config::stream.file_apps = apps_file.string();
+
+  const auto tray_enabled = config::sunshine.system_tray;
+  config::apply_config_for_test("tray_notifications = disabled\n");
+  EXPECT_FALSE(config::sunshine.tray_notifications);
+  EXPECT_EQ(config::sunshine.system_tray, tray_enabled);
+
+  config::apply_config_for_test("tray_notifications = enabled\n");
+  EXPECT_TRUE(config::sunshine.tray_notifications);
+}
+
+/**
  * @brief Verify the DSCP tagging option parses enabled and disabled values.
  */
 TEST_F(ConfigPersistenceTest, ParsesDscpTaggingOption) {

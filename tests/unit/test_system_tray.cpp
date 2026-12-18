@@ -41,6 +41,7 @@
   #include <src/config.h>
   #include <src/system_tray.h>
   #include <src/thread_safe.h>
+  #include <src/utility.h>
 
 namespace {
   using namespace std::chrono_literals;
@@ -763,6 +764,34 @@ TEST_F(SystemTrayTest, HonorsPendingShutdownWhenTrayIsUnavailable) {
 }
 
   #ifndef _WIN32
+/**
+ * @brief Muting notifications keeps tray state current and clears the pairing action.
+ */
+TEST_F(SystemTrayTest, UpdatesTrayWithoutDesktopNotifications) {
+  if (const int result = initialize_tray(); result != 0) {
+    GTEST_SKIP() << "System tray is unavailable in this environment (code " << result << ")";
+  }
+
+  const auto original = config::sunshine.tray_notifications;
+  const auto restore = util::fail_guard([original]() {
+    config::sunshine.tray_notifications = original;
+  });
+  config::sunshine.tray_notifications = true;
+  system_tray::update_tray_require_pin();
+  ASSERT_NE(system_tray::tray_data_for_testing().notification_cb, nullptr);
+
+  config::sunshine.tray_notifications = false;
+  system_tray::update_tray_playing("Moonlight");
+  verify_state(2, "Streaming started for Moonlight", nullptr, nullptr, std::nullopt, false);
+  system_tray::update_tray_pausing("Moonlight");
+  verify_state(3, "Streaming paused for Moonlight", nullptr, nullptr, std::nullopt, false);
+  system_tray::update_tray_stopped("Moonlight");
+  verify_state(0, PROJECT_NAME, nullptr, nullptr, std::nullopt, false);
+  system_tray::update_tray_require_pin();
+  verify_state(0, PROJECT_NAME, nullptr, nullptr, std::nullopt, false);
+  verify_menu();
+}
+
 TEST_F(SystemTrayTest, LifecycleMenuAndStateTransitions) {
   if (const int result = initialize_tray(); result != 0) {
     GTEST_SKIP() << "System tray is unavailable in this environment (code " << result << ")";

@@ -27,6 +27,27 @@ const globalOptions = {
   },
 }
 
+describe('tray notifications', () => {
+  it('lets users mute notifications without losing the tray or the saved preference', async () => {
+    const config = { ...configTabs.find(tab => tab.id === 'general').options }
+    const wrapper = mount(General, {
+      props: { platform: 'linux', config },
+      global: { mocks: globalOptions.mocks },
+    })
+
+    const notifications = wrapper.get('#tray_notifications')
+    expect(notifications.element.checked).toBe(true)
+    await notifications.setValue(false)
+    expect(config.tray_notifications).toBe('disabled')
+    expect(config.system_tray).toBe('enabled')
+
+    await wrapper.get('#system_tray').setValue(false)
+    expect(wrapper.find('#tray_notifications').exists()).toBe(false)
+    await wrapper.get('#system_tray').setValue(true)
+    expect(wrapper.get('#tray_notifications').element.checked).toBe(false)
+  })
+})
+
 describe('configuration accessibility', () => {
   it('gives every global prep command input an accessible label', () => {
     const wrapper = mount(General, {
@@ -36,6 +57,7 @@ describe('configuration accessibility', () => {
           global_prep_cmd: [{ do: 'start', elevated: false, undo: 'stop' }],
           notify_pre_releases: false,
           system_tray: true,
+          tray_notifications: true,
         },
       },
       global: globalOptions,

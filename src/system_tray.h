@@ -109,28 +109,28 @@ namespace system_tray {
   int end_tray();
 
   /**
-   * @brief Set the playing tray icon and name the current app in the notification and tooltip.
+   * @brief Show the playing icon and app tooltip, and notify the user if enabled.
    *
    * @param app_name Name of the app whose stream started.
    */
   void update_tray_playing(std::string app_name);
 
   /**
-   * @brief Set the paused tray icon and name the current app in the notification and tooltip.
+   * @brief Show the paused icon and app tooltip, and notify the user if enabled.
    *
    * @param app_name Name of the app that remains running after streaming pauses.
    */
   void update_tray_pausing(std::string app_name);
 
   /**
-   * @brief Restore the default tray icon and notify that the current app stopped.
+   * @brief Restore the default tray icon and optionally notify the user that the app stopped.
    *
    * @param app_name Name of the app that stopped.
    */
   void update_tray_stopped(std::string app_name);
 
   /**
-   * @brief Spawns a notification for PIN Pairing. Clicking it opens the PIN Web UI Page
+   * @brief Show a pairing notification that opens the PIN page when tray notifications are enabled.
    */
   void update_tray_require_pin();
 
