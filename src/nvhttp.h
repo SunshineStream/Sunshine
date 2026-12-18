@@ -418,6 +418,17 @@ namespace nvhttp {
     );
 
     /**
+     * @brief Dispatch a GameStream server-info request through the production HTTPS handler.
+     *
+     * @param response HTTP response object to populate.
+     * @param request HTTP request data from the client.
+     */
+    void serverinfo_https(
+      std::shared_ptr<typename SimpleWeb::ServerBase<SunshineHTTPS>::Response> response,
+      std::shared_ptr<typename SimpleWeb::ServerBase<SunshineHTTPS>::Request> request
+    );
+
+    /**
      * @brief Clear in-memory paired-client records without changing persisted state.
      */
     void reset_client_state();
