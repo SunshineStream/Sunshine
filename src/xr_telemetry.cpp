@@ -872,7 +872,13 @@ namespace xr_telemetry {
   }
 
   namespace {
-    receiver *global_receiver = nullptr;  ///< Receiver started by Sunshine's main loop (owned by main).
+    /// Process-wide receiver started by Sunshine's main loop (owned by main).
+    /// Function-local static behind a reference accessor: no namespace-scope
+    /// mutable pointer (Sonar S5421), destruction order still well-defined.
+    std::unique_ptr<receiver> &global_receiver() {
+      static std::unique_ptr<receiver> instance;
+      return instance;
+    }
 
     /// Guards the process-wide receiver pointer (function-local static: no
     /// non-const namespace-scope mutable state).
@@ -884,14 +890,14 @@ namespace xr_telemetry {
 
   bool start(std::string_view bind_address, std::uint16_t port) {
     std::lock_guard lock(global_mutex());
-    if (global_receiver && global_receiver->is_running()) {
+    if (global_receiver() && global_receiver()->is_running()) {
       return true;
     }
     auto candidate = std::make_unique<receiver>();
     if (!candidate->start(bind_address, port)) {
       return false;
     }
-    global_receiver = candidate.release();
+    global_receiver() = std::move(candidate);
     return true;
   }
 
@@ -899,8 +905,7 @@ namespace xr_telemetry {
     std::unique_ptr<receiver> old;
     {
       std::lock_guard lock(global_mutex());
-      old.reset(global_receiver);
-      global_receiver = nullptr;
+      old = std::move(global_receiver());
     }
     if (old) {
       old->stop();
@@ -909,19 +914,19 @@ namespace xr_telemetry {
 
   nlohmann::json status_json() {
     std::lock_guard lock(global_mutex());
-    if (!global_receiver) {
+    if (!global_receiver()) {
       receiver empty;
       return empty.status_json();
     }
-    return global_receiver->status_json();
+    return global_receiver()->status_json();
   }
 
   nlohmann::json input_status_json() {
     std::lock_guard lock(global_mutex());
-    if (!global_receiver) {
+    if (!global_receiver()) {
       receiver empty;
       return empty.input_json();
     }
-    return global_receiver->input_json();
+    return global_receiver()->input_json();
   }
 }  // namespace xr_telemetry
