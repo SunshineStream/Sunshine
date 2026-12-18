@@ -730,6 +730,34 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
 </table>
 
+### scroll_speed
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Scale vertical and horizontal mouse wheel and touchpad scrolling from the client.
+            Enter a whole percentage from 1 to 200. At 100, Sunshine keeps the original distance.
+            If two-finger scrolling moves twice as far as expected, try 50.
+            <br>
+            Sunshine keeps fractional movement between events. With high-resolution scrolling disabled,
+            it sends only complete wheel ticks after scaling.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            100
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            scroll_speed = 50
+            @endcode</td>
+    </tr>
+</table>
+
 ### native_pen_touch
 
 <table>
