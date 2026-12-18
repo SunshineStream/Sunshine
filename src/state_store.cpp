@@ -38,7 +38,7 @@ namespace state_store {
      */
     void check(sqlite3 *db, int result) {
       if (result != SQLITE_OK) {
-        throw std::runtime_error(sqlite3_errmsg(db));
+        throw storage_error(sqlite3_errmsg(db));
       }
     }
 
@@ -62,7 +62,7 @@ namespace state_store {
        * @brief Bind an integer parameter.
        * @param value Integer value.
        */
-      void bind(int value) {
+      void bind(int value) const {
         check(sqlite3_db_handle(handle.get()), sqlite3_bind_int(handle.get(), 1, value));
       }
 
@@ -70,7 +70,7 @@ namespace state_store {
        * @brief Bind a serialized document.
        * @param value Document contents.
        */
-      void bind(const std::string &value) {
+      void bind(const std::string &value) const {
         check(sqlite3_db_handle(handle.get()), sqlite3_bind_text(handle.get(), 1, value.c_str(), -1, SQLITE_TRANSIENT));
       }
 
@@ -78,13 +78,13 @@ namespace state_store {
        * @brief Advance to the next row, throwing on errors.
        * @return True when a row is available.
        */
-      bool step() {
+      bool step() const {
         const int result = sqlite3_step(handle.get());
         if (result == SQLITE_DONE) {
           return false;
         }
         if (result != SQLITE_ROW) {
-          throw std::runtime_error(sqlite3_errmsg(sqlite3_db_handle(handle.get())));
+          throw storage_error(sqlite3_errmsg(sqlite3_db_handle(handle.get())));
         }
         return true;
       }
@@ -104,13 +104,13 @@ namespace state_store {
       std::string text() const {
         const auto *value = sqlite3_column_text(handle.get(), 0);
         if (!value) {
-          throw std::runtime_error("Missing Sunshine state");
+          throw storage_error("Missing Sunshine state");
         }
         return reinterpret_cast<const char *>(value);
       }
 
     private:
-      std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> handle {nullptr, sqlite3_finalize};  ///< Prepared operation.
+      std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> handle {nullptr, &sqlite3_finalize};  ///< Prepared operation.
     };
 
     /**
@@ -136,7 +136,7 @@ namespace state_store {
         version = query.number();
       }
       if (version > current_version || target < 1 || target > current_version) {
-        throw std::runtime_error("Unsupported Sunshine database version");
+        throw storage_error("Unsupported Sunshine database version");
       }
       if (version == 0) {
         execute(db,
@@ -165,8 +165,9 @@ namespace state_store {
     auto transaction(const fs::path &path, int version = current_version) {
       sqlite3 *raw = nullptr;
       const auto utf8 = path.u8string();
-      const auto result = sqlite3_open_v2(reinterpret_cast<const char *>(utf8.c_str()), &raw, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);
-      std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+      const std::string filename(utf8.begin(), utf8.end());
+      const auto result = sqlite3_open_v2(filename.c_str(), &raw, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);
+      std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, &sqlite3_close);
       check(raw, result);
       check(raw, sqlite3_busy_timeout(raw, 5000));
       execute(raw, "BEGIN IMMEDIATE");
@@ -232,10 +233,13 @@ namespace state_store {
     execute(db.get(), "COMMIT");
   }
 
-  bool assign_ids(const std::filesystem::path &database, nlohmann::ordered_json &catalog, const std::function<int(size_t)> &legacy_id) {
+  bool assign_ids(const std::filesystem::path &database, nlohmann::ordered_json &catalog, std::span<const int> legacy_ids) {
     auto &apps = catalog.at("apps");
     if (!apps.is_array()) {
       throw std::invalid_argument("Expected an application list");
+    }
+    if (!legacy_ids.empty() && legacy_ids.size() != apps.size()) {
+      throw std::invalid_argument("Expected one legacy ID per application");
     }
     auto db = transaction(database);
     std::set<int> used;
@@ -257,7 +261,7 @@ namespace state_store {
         continue;
       }
       changed = true;
-      const int id = legacy_id(i);
+      const int id = legacy_ids.empty() ? 0 : legacy_ids[i];
       if (id > 0 && used.insert(id).second) {
         reserve(db.get(), id);
         app["sunshine-id"] = id;
@@ -276,7 +280,7 @@ namespace state_store {
     const auto destination = fs::canonical(file);
     const auto folder = destination.parent_path() / boost::filesystem::unique_path("sunshine-%%%%%%%%%%%%%%%%.tmp").string();
     if (!fs::create_directory(folder)) {
-      throw std::runtime_error("Cannot reserve temporary Sunshine directory");
+      throw storage_error("Cannot reserve temporary Sunshine directory");
     }
     const auto temp = folder / "data";
     try {
@@ -324,7 +328,7 @@ namespace state_store {
       if (document.contains("root")) {
         const auto candidate = nlohmann::ordered_json {{"root", document.at("root")}}.dump();
         if (!needs_import && candidate != contents) {
-          throw std::runtime_error("Conflicting JSON and SQLite pairing state. Restore a matching backup.");
+          throw storage_error("Conflicting JSON and SQLite pairing state. Restore a matching backup.");
         }
         contents = candidate;
         document.erase("root");

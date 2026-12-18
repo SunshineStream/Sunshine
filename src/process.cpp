@@ -754,7 +754,7 @@ namespace proc {
      * @param path Application configuration path.
      * @return Parsed catalog.
      */
-    nlohmann::ordered_json read_catalog(const std::string &path) {
+    nlohmann::ordered_json read_catalog(const std::filesystem::path &path) {
       std::ifstream file(path);
       auto catalog = nlohmann::ordered_json::parse(file);
       if (catalog.contains("sunshine-catalog") && catalog.at("sunshine-catalog") != 1) {
@@ -768,9 +768,11 @@ namespace proc {
      * @param file_name Editable application file.
      * @return Path of the database recording application IDs.
      */
-    std::filesystem::path app_database(const std::string &file_name) {
+    std::filesystem::path app_database(const std::filesystem::path &file_name) {
       const std::filesystem::path state(config::nvhttp.file_state);
-      return (std::filesystem::path(file_name).parent_path() == state.parent_path() ? config::nvhttp.file_state : file_name) + ".sqlite3";
+      auto database = file_name.parent_path() == state.parent_path() ? state : file_name;
+      database += ".sqlite3";
+      return database;
     }
 
     /**
@@ -779,19 +781,24 @@ namespace proc {
      * @param catalog Input configuration in its original order.
      * @param file_name Editable application file.
      */
-    void bind_app_ids(std::vector<ctx_t> &apps, nlohmann::ordered_json &catalog, const std::string &file_name) {
-      std::set<std::string> legacy_ids;
+    void bind_app_ids(std::vector<ctx_t> &apps, nlohmann::ordered_json &catalog, const std::filesystem::path &file_name) {
       const bool importing = !catalog.contains("sunshine-catalog");
-      const auto changed = state_store::assign_ids(app_database(file_name), catalog, [&](size_t index) {
-        if (!importing) {
-          return 0;
+      std::vector<int> legacy_ids;
+      if (importing) {
+        legacy_ids.resize(apps.size());
+        std::set<std::string, std::less<>> used;
+        for (size_t index = 0; index < apps.size(); ++index) {
+          if (catalog.at("apps").at(index).contains("sunshine-id")) {
+            continue;
+          }
+          const auto &app = apps.at(index);
+          const auto [plain, indexed] = calculate_app_id(app.name, app.image_path, static_cast<int>(index));
+          const auto &id = used.contains(plain) ? indexed : plain;
+          used.insert(id);
+          legacy_ids[index] = std::stoi(id);
         }
-        const auto &app = apps.at(index);
-        const auto [plain, indexed] = calculate_app_id(app.name, app.image_path, static_cast<int>(index));
-        const auto &id = legacy_ids.contains(plain) ? indexed : plain;
-        legacy_ids.insert(id);
-        return std::stoi(id);
-      });
+      }
+      const auto changed = state_store::assign_ids(app_database(file_name), catalog, legacy_ids);
       if (changed || importing) {
         catalog["sunshine-catalog"] = 1;
         state_store::replace_file(file_name, catalog.dump(4) + "\n");
@@ -805,7 +812,7 @@ namespace proc {
   /**
    * @brief Parse serialized text into the corresponding runtime representation.
    */
-  std::optional<proc::proc_t> parse(const std::string &file_name) {
+  std::optional<proc::proc_t> parse(const std::filesystem::path &file_name) {
     pt::ptree tree;
 
     try {
@@ -929,7 +936,7 @@ namespace proc {
   }
 
   void update_app(int index, const nlohmann::json *app) {
-    const auto &path = config::stream.file_apps;
+    const std::filesystem::path path(config::stream.file_apps);
     {
       std::unique_lock lock(catalog_mutex());
       auto catalog = read_catalog(path);
@@ -938,7 +945,7 @@ namespace proc {
       if (!catalog.contains("sunshine-catalog")) {
         lock.unlock();
         if (!parse(path)) {
-          throw std::runtime_error("Cannot import application list");
+          throw state_store::storage_error("Cannot import application list");
         }
         lock.lock();
         catalog = read_catalog(path);
@@ -954,9 +961,7 @@ namespace proc {
         auto entry = nlohmann::ordered_json(*app);
         entry.erase("sunshine-id");
         apps.push_back(std::move(entry));
-        state_store::assign_ids(app_database(path), catalog, [](size_t) {
-          return 0;
-        });
+        state_store::assign_ids(app_database(path), catalog);
       } else {
         const auto id = apps.at(index).at("sunshine-id").get<int>();
         if (app) {
@@ -995,10 +1000,10 @@ namespace proc {
    * are updated — active process state (_app_id, _process, _process_group, etc.) is preserved
    * so that the in-flight streaming session can still be terminated properly.
    */
-  void refresh(const std::string &file_name, bool force) {
+  void refresh(const std::filesystem::path &file_name, bool force) {
     static std::mutex refresh_mutex;  ///< Protect the refresh cache across HTTP requests.
     std::scoped_lock lock(refresh_mutex);
-    static std::string last_file;  ///< File associated with the cached modification time.
+    static std::filesystem::path last_file;  ///< File associated with the cached modification time.
     static std::optional<std::filesystem::file_time_type> last_apps_file_update;  ///< Timestamp of the last successful apps.json parse, or nullopt if never parsed.
 
     std::error_code ec;

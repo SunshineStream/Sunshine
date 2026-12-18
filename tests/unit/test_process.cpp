@@ -684,7 +684,7 @@ TEST_F(ProcessRefreshTest, LegacyAppIdsSurviveWebEditsAndResorting) {
   auto previous_file = config::stream.file_apps;
   const auto path = test_dir / "apps.json";
   config::stream.file_apps = path.string();
-  auto restore = util::fail_guard([&]() {
+  auto restore = util::fail_guard([&previous, &previous_file]() {
     config::stream.file_apps = previous_file;
     proc::proc = std::move(previous);
   });
@@ -723,7 +723,7 @@ TEST_F(ProcessRefreshTest, LegacyAppIdsSurviveWebEditsAndResorting) {
   auto catalog = nlohmann::ordered_json::parse(std::ifstream(path));
   std::swap(catalog.at("apps").front(), catalog.at("apps").back());
   std::ofstream(path) << catalog.dump();
-  const auto reopened = proc::parse(path.string());
+  const auto reopened = proc::parse(path);
   ASSERT_TRUE(reopened);
   ASSERT_EQ(reopened->get_apps().size(), 4U);
   EXPECT_EQ(reopened->get_apps().front().id, desktop);

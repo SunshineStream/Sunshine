@@ -13,6 +13,7 @@
 #endif
 
 // standard includes
+#include <filesystem>
 #include <optional>
 #include <unordered_map>
 
@@ -220,10 +221,10 @@ namespace proc {
   /**
    * @brief Refresh cached platform state from the operating system.
    *
-   * @param file_name File name.
+   * @param file_name Path to the editable application catalog.
    * @param force Reload an explicit edit even when timestamps match.
    */
-  void refresh(const std::string &file_name, bool force = false);
+  void refresh(const std::filesystem::path &file_name, bool force = false);
 
   /**
    * @brief Add, edit or remove an application without changing another application's ID.
@@ -234,10 +235,10 @@ namespace proc {
   /**
    * @brief Parse serialized text into the corresponding runtime representation.
    *
-   * @param file_name File name.
+   * @param file_name Path to the editable application catalog.
    * @return Parsed value or parse status.
    */
-  std::optional<proc::proc_t> parse(const std::string &file_name);
+  std::optional<proc::proc_t> parse(const std::filesystem::path &file_name);
 
   /**
    * @brief Initialize proc functions
