@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <future>
+#include <limits>
 #include <ranges>
 #include <stdexcept>
 #include <thread>
@@ -46,6 +47,57 @@ namespace fs = std::filesystem;
 namespace platf {
 
   namespace kms {
+
+    properties_t read_properties(int fd, const drmModeObjectProperties *object, decltype(drmModeGetProperty) &get_property) {
+      if (!object) {
+        return {};
+      }
+
+      properties_t props;
+      props.reserve(object->count_props);
+      for (std::uint32_t i = 0; i < object->count_props; ++i) {
+        if (prop_t prop {get_property(fd, object->props[i])}) {
+          props.emplace_back(std::move(prop), object->prop_values[i]);
+        }
+      }
+      return props;
+    }
+
+    std::optional<std::uint64_t> prop_value_by_name(const properties_t &props, std::string_view name) {
+      for (const auto &[prop, value] : props) {
+        if (prop->name == name) {
+          return value;
+        }
+      }
+      return std::nullopt;
+    }
+
+    bool is_display_plane(const drmModePlane &plane, const properties_t &props) {
+      // A compositor may add and remove overlay planes for individual windows.
+      // Counting them as displays would change monitor indices during a stream.
+      return plane.fb_id != 0 && plane.crtc_id != 0 && prop_value_by_name(props, "type") == DRM_PLANE_TYPE_PRIMARY;
+    }
+
+    bool is_cursor_plane(const drmModePlane &plane, const properties_t &props, int crtc_index) {
+      // A hidden cursor has no active framebuffer. Match its possible CRTCs instead.
+      if (crtc_index < 0 || crtc_index >= std::numeric_limits<std::uint32_t>::digits) {
+        return false;
+      }
+      return (plane.possible_crtcs & (1U << crtc_index)) != 0 && prop_value_by_name(props, "type") == DRM_PLANE_TYPE_CURSOR;
+    }
+
+    std::uint32_t framebuffer_id(const drmModePlane *plane, std::uint32_t crtc_id) {
+      return plane && plane->crtc_id == crtc_id ? plane->fb_id : 0;
+    }
+
+    capture_e empty_plane_timer_t::check_framebuffer(const drmModePlane *plane, std::uint32_t crtc_id, std::chrono::steady_clock::time_point now) {
+      using enum capture_e;
+      const bool available = framebuffer_id(plane, crtc_id) != 0;
+      if (update(available, now)) {
+        return reinit;
+      }
+      return available ? ok : timeout;
+    }
 
     namespace {  // Keep privileged implementation details anonymous/local to this translation unit
 
@@ -329,10 +381,6 @@ namespace platf {
      * @brief DRM object-property list released with `drmModeFreeObjectProperties`.
      */
     using obj_prop_t = util::safe_ptr<drmModeObjectProperties, &drmModeFreeObjectProperties>;
-    /**
-     * @brief DRM property pointer released with `drmModeFreeProperty`.
-     */
-    using prop_t = util::safe_ptr<drmModePropertyRes, &drmModeFreeProperty>;
     /**
      * @brief DRM property-blob pointer released with `drmModeFreePropertyBlob`.
      */
@@ -780,43 +828,6 @@ namespace platf {
       }
 
       /**
-       * @brief Check whether cursor.
-       *
-       * @param plane_id Plane ID.
-       * @return True when the DRM plane is a cursor plane.
-       */
-      bool is_cursor(std::uint32_t plane_id) {
-        auto props = plane_props(plane_id);
-        for (auto &[prop, val] : props) {
-          if (prop->name == "type"sv) {
-            if (val == DRM_PLANE_TYPE_CURSOR) {
-              return true;
-            } else {
-              return false;
-            }
-          }
-        }
-
-        return false;
-      }
-
-      /**
-       * @brief Look up a DRM property value by property name.
-       *
-       * @param props DRM property collection to inspect.
-       * @param name DRM property name to search for.
-       * @return Property value when the property exists.
-       */
-      std::optional<std::uint64_t> prop_value_by_name(const std::vector<std::pair<prop_t, std::uint64_t>> &props, std::string_view name) {
-        for (auto &[prop, val] : props) {
-          if (prop->name == name) {
-            return val;
-          }
-        }
-        return std::nullopt;
-      }
-
-      /**
        * @brief Get panel orientation.
        *
        * @param plane_id Plane ID.
@@ -824,7 +835,7 @@ namespace platf {
        */
       std::uint32_t get_panel_orientation(std::uint32_t plane_id) {
         auto props = plane_props(plane_id);
-        auto value = prop_value_by_name(props, "rotation"sv);
+        auto value = kms::prop_value_by_name(props, "rotation"sv);
         if (value.has_value()) {
           return *value;
         }
@@ -922,20 +933,9 @@ namespace platf {
        * @param type DRM object type.
        * @return DRM properties and their current values.
        */
-      std::vector<std::pair<prop_t, std::uint64_t>> props(std::uint32_t id, std::uint32_t type) {
+      properties_t props(std::uint32_t id, std::uint32_t type) {
         obj_prop_t obj_prop {drmModeObjectGetProperties(fd.el, id, type)};
-        if (!obj_prop) {
-          return {};
-        }
-
-        std::vector<std::pair<prop_t, std::uint64_t>> props;
-        props.reserve(obj_prop->count_props);
-
-        for (auto x = 0; x < obj_prop->count_props; ++x) {
-          props.emplace_back(drmModeGetProperty(fd.el, obj_prop->props[x]), obj_prop->prop_values[x]);
-        }
-
-        return props;
+        return read_properties(fd.el, obj_prop.get());
       }
 
       /**
@@ -944,7 +944,7 @@ namespace platf {
        * @param id DRM plane ID.
        * @return Plane properties and their current values.
        */
-      std::vector<std::pair<prop_t, std::uint64_t>> plane_props(std::uint32_t id) {
+      properties_t plane_props(std::uint32_t id) {
         return props(id, DRM_MODE_OBJECT_PLANE);
       }
 
@@ -954,7 +954,7 @@ namespace platf {
        * @param id DRM CRTC ID.
        * @return CRTC properties and their current values.
        */
-      std::vector<std::pair<prop_t, std::uint64_t>> crtc_props(std::uint32_t id) {
+      properties_t crtc_props(std::uint32_t id) {
         return props(id, DRM_MODE_OBJECT_CRTC);
       }
 
@@ -964,7 +964,7 @@ namespace platf {
        * @param id DRM connector ID.
        * @return Connector properties and their current values.
        */
-      std::vector<std::pair<prop_t, std::uint64_t>> connector_props(std::uint32_t id) {
+      properties_t connector_props(std::uint32_t id) {
         return props(id, DRM_MODE_OBJECT_CONNECTOR);
       }
 
@@ -1121,7 +1121,7 @@ namespace platf {
         }
 
         plane_t plane {drmModeGetPlane(card.fd.el, output.plane_id)};
-        if (!plane || !plane->fb_id || plane->crtc_id != output.crtc_id) {
+        if (kms::framebuffer_id(plane.get(), output.crtc_id) == 0) {
           BOOST_LOG(warning) << "KMS output changed during capture initialization: "sv << output.name;
           return -1;
         }
@@ -1196,7 +1196,7 @@ namespace platf {
             connector_id = connector.connector_id;
 
             auto connector_props = card.connector_props(*connector_id);
-            hdr_metadata_blob_id = card.prop_value_by_name(connector_props, "HDR_OUTPUT_METADATA"sv);
+            hdr_metadata_blob_id = kms::prop_value_by_name(connector_props, "HDR_OUTPUT_METADATA"sv);
           }
         }
 
@@ -1204,17 +1204,10 @@ namespace platf {
         cursor_plane_id = -1;
         auto end = std::end(card);
         for (auto cursor_plane = std::begin(card); cursor_plane != end; ++cursor_plane) {
-          if (!card.is_cursor(cursor_plane->plane_id)) {
+          if (!kms::is_cursor_plane(*cursor_plane, card.plane_props(cursor_plane->plane_id), crtc_index)) {
             continue;
           }
-
-          // NB: We do not skip unused planes here because cursor planes
-          // will look unused if the cursor is currently hidden.
-
-          if (!(cursor_plane->possible_crtcs & (1 << crtc_index))) {
-            // Skip cursor planes for other CRTCs
-            continue;
-          } else if (cursor_plane->possible_crtcs != (1 << crtc_index)) {
+          if (cursor_plane->possible_crtcs != (1U << crtc_index)) {
             // We assume a 1:1 mapping between cursor planes and CRTCs, which seems to
             // match the behavior of drivers in the real world. If it's violated, we'll
             // proceed anyway but print a warning in the log.
@@ -1317,9 +1310,8 @@ namespace platf {
        */
       kms::plane_state_t plane_state() const {
         kms::plane_state_t state {};
-        if (plane_t plane {drmModeGetPlane(card.fd.el, plane_id)}) {
-          state.fb_id = plane->fb_id;
-        }
+        plane_t plane {drmModeGetPlane(card.fd.el, plane_id)};
+        state.fb_id = kms::framebuffer_id(plane.get(), crtc_id);
         if (cursor_plane_id >= 0) {
           if (obj_prop_t cursor {drmModeObjectGetProperties(card.fd.el, cursor_plane_id, DRM_MODE_OBJECT_PLANE)}) {
             kms::read_cursor_state(cursor_prop_ids, {cursor->props, cursor->count_props}, {cursor->prop_values, cursor->count_props}, state);
@@ -1722,7 +1714,7 @@ namespace platf {
         // Check for a change in HDR metadata
         if (connector_id.has_value()) {
           auto connector_props = card.connector_props(*connector_id);
-          if (hdr_metadata_blob_id != card.prop_value_by_name(connector_props, "HDR_OUTPUT_METADATA"sv)) {
+          if (hdr_metadata_blob_id != kms::prop_value_by_name(connector_props, "HDR_OUTPUT_METADATA"sv)) {
             BOOST_LOG(info) << "Reinitializing capture after HDR metadata change"sv;
             return capture_e::reinit;
           }
@@ -1738,12 +1730,15 @@ namespace platf {
         }
         vblank_capture.last_frame_timestamp = frame_timestamp;
 
-        // A plane that stays without a framebuffer will not get the picture back by itself:
-        // the compositor has moved it to another plane, or restarted. Pick a plane again.
-        if (const auto now = std::chrono::steady_clock::now(); empty_plane_timer.update(plane->fb_id != 0, now)) {
-          BOOST_LOG(info) << "Reinitializing capture: plane ["sv << plane_id << "] has had no framebuffer for "sv
+        // Never import a framebuffer from a different display, even during a brief modeset.
+        const auto now = std::chrono::steady_clock::now();
+        const auto status = empty_plane_timer.check_framebuffer(plane.get(), crtc_id, now);
+        if (status == capture_e::reinit) {
+          BOOST_LOG(info) << "Reinitializing capture: plane ["sv << plane_id << "] has had no framebuffer on CRTC ["sv << crtc_id << "] for "sv
                           << std::chrono::duration_cast<std::chrono::milliseconds>(empty_plane_timer.empty_for(now)).count() << "ms"sv;
-          return capture_e::reinit;
+        }
+        if (status != capture_e::ok) {
+          return status;
         }
 
         auto fb = card.fb(plane.get());
@@ -1826,7 +1821,7 @@ namespace platf {
       vblank_capture_t vblank_capture;  ///< Vblank pacing state.
 
       int plane_id;  ///< Plane ID.
-      int crtc_id;  ///< Crtc ID.
+      std::uint32_t crtc_id;  ///< CRTC selected for capture.
       int crtc_index;  ///< Crtc index.
 
       std::optional<uint32_t> connector_id;  ///< Connector ID.
@@ -2337,7 +2332,7 @@ namespace platf {
           continue;
         }
 
-        if (card.is_cursor(plane->plane_id)) {
+        if (!kms::is_display_plane(*plane, card.plane_props(plane->plane_id))) {
           continue;
         }
 
