@@ -23,8 +23,7 @@ namespace test_utils {
     /**
      * @brief Reserve a fresh directory before creating any database files.
      */
-    ScopedStateDirectory():
-        path(std::filesystem::path(testing::TempDir()) / boost::filesystem::unique_path("sunshine-state-%%%%%%%%%%%%%%%%").string()) {
+    ScopedStateDirectory() {
       if (!std::filesystem::create_directory(path)) {
         throw std::filesystem::filesystem_error("State fixture already exists", path, std::make_error_code(std::errc::file_exists));
       }
@@ -41,6 +40,6 @@ namespace test_utils {
       std::filesystem::remove_all(path, ec);
     }
 
-    const std::filesystem::path path;  ///< Directory owned by this fixture.
+    const std::filesystem::path path = std::filesystem::path(testing::TempDir()) / boost::filesystem::unique_path("sunshine-state-%%%%%%%%%%%%%%%%").string();  ///< Unique local path owned by this fixture.
   };
 }  // namespace test_utils

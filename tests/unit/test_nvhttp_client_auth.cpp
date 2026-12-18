@@ -173,7 +173,7 @@ TEST_F(ClientAuthorizationTest, RePairingReplacesDuplicateCertificateIdentity) {
 }
 
 TEST_F(ClientAuthorizationTest, FailedLoadPreservesPairingsUntilAValidSnapshotIsAvailable) {
-  const auto state = config::nvhttp.file_state;
+  const auto &state = config::nvhttp.file_state;
   std::ofstream(state) << "{broken";
   EXPECT_FALSE(nvhttp::test_support::reload_client_state());
   std::ofstream(state) << R"({"root":{"named_devices":[]}})";
