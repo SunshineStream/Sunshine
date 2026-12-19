@@ -253,8 +253,16 @@ namespace proc {
   }
 
   int proc_t::execute(int app_id, std::shared_ptr<rtsp_stream::launch_session_t> launch_session) {
+    // Serialize the whole replacement against session teardown reading and clearing the
+    // placeholder state (see terminate_input_only_instance()).
+    std::lock_guard lock {_proc_lifecycle_mutex};
+
+    // Every launch gets a fresh instance serial so a teardown that observed an older
+    // placeholder can never terminate this app.
+    ++_launch_serial;
+
     // Ensure starting from a clean slate
-    terminate();
+    terminate_locked();
 
     auto iter = std::find_if(_apps.begin(), _apps.end(), [&app_id](const auto app) {
       return app.id == std::to_string(app_id);
@@ -313,7 +321,7 @@ namespace proc {
     std::error_code ec;
     // Executed when returning from function
     auto fg = util::fail_guard([this]() {
-      terminate();
+      terminate_locked();
     });
 
     for (; _app_prep_it != std::end(_app.prep_cmds); ++_app_prep_it) {
@@ -412,7 +420,21 @@ namespace proc {
     return (_app_id > 0 || placebo) && _app.input_only;
   }
 
+  std::uint64_t proc_t::input_only_instance() {
+    std::lock_guard lock {_proc_lifecycle_mutex};
+    return is_input_only_running() ? _launch_serial : 0;
+  }
+
+  bool proc_t::terminate_input_only_instance(std::uint64_t instance, const std::function<bool()> &still_unused) {
+    return terminate_input_only_instance(instance, still_unused, []() {});
+  }
+
   void proc_t::terminate() {
+    std::lock_guard lock {_proc_lifecycle_mutex};
+    terminate_locked();
+  }
+
+  void proc_t::terminate_locked() {
     // Gamepads of an input-only client must survive the placeholder being replaced by a real
     // app, but there is nothing left to keep once every session is gone.
     //
@@ -516,6 +538,37 @@ namespace proc {
     }
     _env = std::move(other._env);
     _apps = std::move(other._apps);
+  }
+
+  proc_t::proc_t(proc_t &&other):
+      _launch_serial {other._launch_serial},
+      _app_id {other._app_id},
+      _env {std::move(other._env)},
+      _apps {std::move(other._apps)},
+      _app {std::move(other._app)},
+      _app_launch_time {other._app_launch_time},
+      placebo {other.placebo},
+      _process {std::move(other._process)},
+      _process_group {std::move(other._process_group)},
+      _pipe {std::move(other._pipe)},
+      _app_prep_it {other._app_prep_it},
+      _app_prep_begin {other._app_prep_begin} {
+  }
+
+  proc_t &proc_t::operator=(proc_t &&other) {
+    _app_id = other._app_id;
+    _env = std::move(other._env);
+    _apps = std::move(other._apps);
+    _app = std::move(other._app);
+    _app_launch_time = other._app_launch_time;
+    placebo = other.placebo;
+    _process = std::move(other._process);
+    _process_group = std::move(other._process_group);
+    _pipe = std::move(other._pipe);
+    _app_prep_it = other._app_prep_it;
+    _app_prep_begin = other._app_prep_begin;
+    _launch_serial = other._launch_serial;
+    return *this;
   }
 
   proc_t::~proc_t() {

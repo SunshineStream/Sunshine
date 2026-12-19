@@ -571,6 +571,8 @@ namespace stream {
     std::string client_cert;  ///< PEM certificate for the paired client owning the stream.
     std::string input_session_id;  ///< Stable client identity used to retain input devices across resume.
 
+    std::uint64_t proc_instance {};  ///< Launch serial of the input-only placeholder this session started over, or 0 when there was none.
+
     safe::mail_raw_t::event_t<bool> shutdown_event;  ///< Event raised when the stream should shut down.
     safe::signal_t controlEnd;  ///< Signal raised when the control channel exits.
 
@@ -2415,10 +2417,14 @@ namespace stream {
         // If the only thing running was the synthetic "Input Only" placeholder, there is
         // no real app to keep alive once the last client disconnects. Terminate it so the
         // host does not stay stuck reporting a phantom running app.
-        const bool was_input_only = proc::proc.is_input_only_running();
-        if (was_input_only) {
-          proc::proc.terminate();
-        }
+        const bool was_input_only = proc::proc.terminate_input_only_instance(
+          session.proc_instance,
+          []() {
+            // running_session_count() is safe under the proc lifecycle lock because it never
+            // joins sessions. rtsp_stream::session_count() would deadlock here.
+            return running_session_count() == 0;
+          }
+        );
 
         const auto actions = last_session_actions(was_input_only, proc::proc.running(), config::video.dd.config_revert_on_disconnect);
         if (proc::proc.running()) {
@@ -2446,6 +2452,10 @@ namespace stream {
      * @brief Start the audio, video, and control workers for a streaming session.
      */
     int start(session_t &session, const std::string &addr_string) {
+      // Remember which placeholder instance, if any, this session started over so teardown
+      // can verify a launch has not replaced it before terminating it.
+      session.proc_instance = proc::proc.input_only_instance();
+
       session.input = input::alloc(session.mail, session.input_session_id);
 
       session.broadcast_ref = broadcast.ref();

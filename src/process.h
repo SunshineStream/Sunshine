@@ -13,6 +13,8 @@
 #endif
 
 // standard includes
+#include <cstdint>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -89,7 +91,31 @@ namespace proc {
    */
   class proc_t {
   public:
-    KITTY_DEFAULT_CONSTR_MOVE_THROW(proc_t)
+    /**
+     * @brief Default constructor for the generated type.
+     */
+    proc_t() = default;
+
+    /**
+     * @brief Move-construct a process manager.
+     *
+     * The lifecycle mutex is deliberately not moved: the destination starts with an
+     * uncontended mutex because a moved-from mutex may still be held by another thread.
+     *
+     * @param other Process manager to move state from.
+     */
+    proc_t(proc_t &&other);
+
+    /**
+     * @brief Move-assign a process manager.
+     *
+     * This instance keeps its own lifecycle mutex for the same reason as the move
+     * constructor.
+     *
+     * @param other Process manager to move state from.
+     * @return Reference to this instance.
+     */
+    proc_t &operator=(proc_t &&other);
 
     /**
      * @brief Construct a process manager.
@@ -130,6 +156,58 @@ namespace proc {
      */
     bool is_input_only_running() const;
 
+    /**
+     * @brief Get the launch instance serial of the running input-only placeholder.
+     *
+     * A session stores this serial at start so its teardown can verify the placeholder it
+     * was started over has not been replaced by a launched app in the meantime.
+     *
+     * @return The current launch serial while the input-only placeholder is running, otherwise 0.
+     */
+    std::uint64_t input_only_instance();
+
+    /**
+     * @brief Terminate the input-only placeholder if it is still the running instance.
+     *
+     * The instance check, the running placeholder recheck, and the termination happen
+     * under the lifecycle mutex, so a concurrent app replacement via `execute()` can neither
+     * interleave nor be terminated by this teardown.
+     *
+     * @param instance Placeholder launch serial observed by the session when it started.
+     * @param still_unused Called under the lifecycle mutex; returning false keeps the placeholder.
+     * @return true when the placeholder instance was still current and got terminated.
+     */
+    bool terminate_input_only_instance(std::uint64_t instance, const std::function<bool()> &still_unused);
+
+    /**
+     * @brief Terminate the current input-only placeholder instance using a test seam.
+     *
+     * Tests use the hook to model a launch racing the teardown: the hook runs under the
+     * lifecycle mutex after the checks passed, so a replacement `execute()` started from it
+     * must block until this call finishes.
+     *
+     * @param instance Placeholder launch serial observed by the session when it started.
+     * @param still_unused Called under the lifecycle mutex; returning false keeps the placeholder.
+     * @param after_checks_hook Called under the lifecycle mutex after the checks passed and
+     *        before the placeholder is terminated.
+     * @return true when the placeholder instance was still current and got terminated.
+     */
+    template<typename Hook>
+    bool terminate_input_only_instance(std::uint64_t instance, const std::function<bool()> &still_unused, const Hook &after_checks_hook) {
+      std::lock_guard lock {_proc_lifecycle_mutex};
+
+      if (instance == 0 || instance != _launch_serial || !is_input_only_running()) {
+        return false;
+      }
+      if (!still_unused()) {
+        return false;
+      }
+
+      after_checks_hook();
+      terminate_locked();
+      return true;
+    }
+
     ~proc_t();
 
     /**
@@ -159,6 +237,9 @@ namespace proc {
     std::string get_last_run_app_name();
     /**
      * @brief Terminate the launched application process.
+     *
+     * Takes the lifecycle mutex for the whole cleanup, so it serializes with `execute()`
+     * and placeholder teardown via `terminate_input_only_instance()`.
      */
     void terminate();
 
@@ -183,6 +264,17 @@ namespace proc {
 #endif
 
   private:
+    /**
+     * @brief Terminate the launched application process. The lifecycle mutex must be held.
+     *
+     * Only call this while holding `_proc_lifecycle_mutex`; use the public `terminate()`
+     * from everywhere else.
+     */
+    void terminate_locked();
+
+    std::mutex _proc_lifecycle_mutex;  ///< Serializes app replacement against placeholder teardown.
+    std::uint64_t _launch_serial {};  ///< Serial incremented by every execute() to identify the launched instance.
+
     int _app_id;
 
     boost::process::v1::environment _env;

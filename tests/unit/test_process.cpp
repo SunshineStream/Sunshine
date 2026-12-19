@@ -6,6 +6,7 @@
 #include "../tests_common.h"
 
 // standard includes
+#include <atomic>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
@@ -1137,4 +1138,108 @@ TEST_F(ProcessInputOnlyTest, ResolveLaunchState_ReexecutesPlaceholderAfterCleanu
   EXPECT_TRUE(resume.input_only);
   EXPECT_TRUE(resume.can_resume());
   EXPECT_FALSE(resume.should_configure_display());
+}
+
+/**
+ * @brief A stale placeholder instance observed before a launch leaves the replacement app running.
+ */
+TEST_F(ProcessInputOnlyTest, TerminateInputOnlyInstance_StaleInstanceKeepsReplacement) {
+  std::vector<proc::ctx_t> apps;
+  apps.push_back(make_placeholder_ctx("782"));
+  apps.push_back(make_regular_ctx("783"));
+
+  auto process = make_process(std::move(apps));
+  ASSERT_EQ(process.execute(782, std::make_shared<rtsp_stream::launch_session_t>()), 0);
+
+  const auto placeholder_instance = process.input_only_instance();
+  ASSERT_NE(placeholder_instance, 0U);
+
+  // A real app launch replaces the placeholder. The old read-then-terminate teardown had
+  // already observed the placeholder, so its terminate() killed this replacement app.
+  ASSERT_EQ(process.execute(783, std::make_shared<rtsp_stream::launch_session_t>()), 0);
+
+  EXPECT_FALSE(process.terminate_input_only_instance(placeholder_instance, []() {
+    return true;
+  }));
+  EXPECT_EQ(process.running(), 783);
+
+  process.terminate();
+}
+
+/**
+ * @brief A replacement launch that races the placeholder teardown waits on the registry lock and survives.
+ */
+TEST_F(ProcessInputOnlyTest, TerminateInputOnlyInstance_SerializesReplacementLaunch) {
+  std::vector<proc::ctx_t> apps;
+  apps.push_back(make_placeholder_ctx("784"));
+  apps.push_back(make_regular_ctx("785"));
+
+  auto process = make_process(std::move(apps));
+  ASSERT_EQ(process.execute(784, std::make_shared<rtsp_stream::launch_session_t>()), 0);
+
+  const auto placeholder_instance = process.input_only_instance();
+  ASSERT_NE(placeholder_instance, 0U);
+
+  std::thread launcher;
+  std::atomic<bool> launch_finished {false};
+  int launch_result = -1;
+
+  const bool terminated = process.terminate_input_only_instance(
+    placeholder_instance,
+    []() {
+      return true;
+    },
+    [&process, &launcher, &launch_finished, &launch_result]() {
+      // Model the reviewer's race: a launch installing the real app arrives after the
+      // teardown observed the placeholder but before it terminates it.
+      launcher = std::thread {
+        [&process, &launch_finished, &launch_result]() {
+          launch_result = process.execute(785, std::make_shared<rtsp_stream::launch_session_t>());
+          launch_finished.store(true);
+        }
+      };
+
+      // The replacement launch must be blocked by the lifecycle lock while the teardown
+      // still holds it, so the real app cannot be installed and killed here.
+      std::this_thread::sleep_for(std::chrono::milliseconds {100});
+      EXPECT_FALSE(launch_finished.load());
+    }
+  );
+
+  EXPECT_TRUE(terminated);
+  if (launcher.joinable()) {
+    launcher.join();
+  }
+
+  EXPECT_TRUE(launch_finished.load());
+  EXPECT_EQ(launch_result, 0);
+  EXPECT_EQ(process.running(), 785);
+
+  process.terminate();
+}
+
+/**
+ * @brief A placeholder whose session is still in use is kept, and terminated once it is not.
+ */
+TEST_F(ProcessInputOnlyTest, TerminateInputOnlyInstance_HonorsStillUnused) {
+  auto process = make_process({make_placeholder_ctx("786")});
+  EXPECT_EQ(process.input_only_instance(), 0U);
+
+  ASSERT_EQ(process.execute(786, std::make_shared<rtsp_stream::launch_session_t>()), 0);
+
+  const auto placeholder_instance = process.input_only_instance();
+  ASSERT_NE(placeholder_instance, 0U);
+
+  EXPECT_FALSE(process.terminate_input_only_instance(placeholder_instance, []() {
+    return false;
+  }));
+  EXPECT_EQ(process.running(), 786);
+  EXPECT_TRUE(process.is_input_only_running());
+
+  EXPECT_TRUE(process.terminate_input_only_instance(placeholder_instance, []() {
+    return true;
+  }));
+  EXPECT_EQ(process.running(), 0);
+  EXPECT_FALSE(process.is_input_only_running());
+  EXPECT_EQ(process.input_only_instance(), 0U);
 }
