@@ -39,7 +39,7 @@ jobs:
             runner: ubuntu-22.04
     steps:
       - name: More space
-        uses: LizardByte/actions/actions/more_space@81873587bacc6842098865a35bbb32f2f21cee3b  # v2026.1123.33249
+        uses: LizardByte/actions/actions/more_space@7132daf65066fbdeac666008a3b3ae87c8311d86  # v2026.1213.30823
         with:
           analyze-space-savings: true
           clean-all: true
@@ -178,7 +178,7 @@ jobs:
           sudo rm -rf /var/lib/apt/lists/*
 
       - name: Setup virtual desktop
-        uses: LizardByte/actions/actions/virtual_desktop@81873587bacc6842098865a35bbb32f2f21cee3b  # v2026.1123.33249
+        uses: LizardByte/actions/actions/virtual_desktop@7132daf65066fbdeac666008a3b3ae87c8311d86  # v2026.1213.30823
 
       - name: Setup uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
