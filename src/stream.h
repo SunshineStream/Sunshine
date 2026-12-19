@@ -5,8 +5,10 @@
 #pragma once
 
 // standard includes
+#include <cstddef>
 #include <cstdint>
 #include <utility>
+#include <vector>
 
 // lib includes
 #include <boost/asio.hpp>
@@ -127,5 +129,27 @@ namespace stream {
      * @return The actions to perform for the last session.
      */
     last_session_actions_t last_session_actions(bool was_input_only, bool app_running, bool revert_on_disconnect);
+
+    /**
+     * @brief Plan for the tracked app process exiting while sessions remain.
+     */
+    struct app_exit_plan_t {
+      std::vector<std::size_t> stop;  ///< Indices of the sessions that must be stopped.
+      bool keep_running;  ///< True when the broadcast must keep running for the Input Only sessions.
+      bool restore_placeholder;  ///< True when the Input Only placeholder must be restored for the survivors.
+    };
+
+    /**
+     * @brief Decide how to handle the tracked app exiting while sessions remain.
+     *
+     * An established Input Only session survives the tracked app: only the non-input-only
+     * sessions are stopped, the broadcast keeps running, and the placeholder is restored so
+     * the survivors can resume. Without an Input Only session every session is stopped and
+     * the broadcast shuts down.
+     *
+     * @param session_is_input_only Input-only flag of each tracked session, in session order.
+     * @return The sessions to stop, whether the broadcast survives, and whether the placeholder must be restored.
+     */
+    app_exit_plan_t plan_app_exit(const std::vector<bool> &session_is_input_only);
   }  // namespace session
 }  // namespace stream

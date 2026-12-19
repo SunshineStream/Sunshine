@@ -1243,3 +1243,77 @@ TEST_F(ProcessInputOnlyTest, TerminateInputOnlyInstance_HonorsStillUnused) {
   EXPECT_FALSE(process.is_input_only_running());
   EXPECT_EQ(process.input_only_instance(), 0U);
 }
+
+/**
+ * @brief The placeholder is restored after the tracked real app exits and stays reclaimable by session teardown.
+ */
+TEST_F(ProcessInputOnlyTest, RestoreInputOnlyPlaceholderAfterRealAppExit) {
+  std::vector<proc::ctx_t> apps;
+  apps.push_back(make_placeholder_ctx("787"));
+  apps.push_back(make_regular_ctx("788"));
+
+  auto process = make_process(std::move(apps));
+  proc::set_input_only_app_id("787");
+
+  ASSERT_EQ(process.execute(788, std::make_shared<rtsp_stream::launch_session_t>()), 0);
+  ASSERT_EQ(process.running(), 788);
+  ASSERT_FALSE(process.is_input_only_running());
+
+  // Model the tracked app exiting normally while Input Only sessions are still connected.
+  process.terminate();
+  ASSERT_EQ(process.running(), 0);
+
+  const auto restored_instance = process.restore_input_only_placeholder();
+  ASSERT_NE(restored_instance, 0U);
+  EXPECT_TRUE(process.is_input_only_running());
+  EXPECT_EQ(process.running(), 787);
+  EXPECT_EQ(process.input_only_instance(), restored_instance);
+
+  auto saved_global_proc = std::move(proc::proc);
+  auto restore_global_proc = util::fail_guard([&saved_global_proc]() {
+    proc::proc = std::move(saved_global_proc);
+  });
+  proc::proc = std::move(process);
+
+  // A reconnecting Input Only client must find the restored placeholder resumable.
+  const auto state = nvhttp::make_resume_state(false);
+  EXPECT_EQ(state.app_id, 787);
+  EXPECT_TRUE(state.input_only);
+  EXPECT_TRUE(state.can_resume());
+  EXPECT_FALSE(state.should_configure_display());
+
+  // The last session's teardown reclaims the restored instance.
+  EXPECT_TRUE(proc::proc.terminate_input_only_instance(restored_instance, []() {
+    return true;
+  }));
+  EXPECT_FALSE(proc::proc.is_input_only_running());
+  EXPECT_EQ(proc::proc.running(), 0);
+}
+
+/**
+ * @brief Restoring the placeholder refuses while an app is installed or no placeholder can be identified.
+ */
+TEST_F(ProcessInputOnlyTest, RestoreInputOnlyPlaceholderRefusesWhenNotPossible) {
+  std::vector<proc::ctx_t> apps;
+  apps.push_back(make_placeholder_ctx("789"));
+  apps.push_back(make_regular_ctx("790"));
+
+  auto process = make_process(std::move(apps));
+  proc::set_input_only_app_id("789");
+
+  // A still-installed real app must never be replaced by the placebo restore.
+  ASSERT_EQ(process.execute(790, std::make_shared<rtsp_stream::launch_session_t>()), 0);
+  EXPECT_EQ(process.restore_input_only_placeholder(), 0U);
+  EXPECT_EQ(process.running(), 790);
+  process.terminate();
+
+  // Without a cached input-only app id the placeholder cannot be identified.
+  proc::set_input_only_app_id("");
+  EXPECT_EQ(process.restore_input_only_placeholder(), 0U);
+  EXPECT_EQ(process.running(), 0);
+
+  // A cached id that no longer matches any configured app cannot be installed either.
+  proc::set_input_only_app_id("gone");
+  EXPECT_EQ(process.restore_input_only_placeholder(), 0U);
+  EXPECT_EQ(process.running(), 0);
+}

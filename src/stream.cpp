@@ -571,7 +571,7 @@ namespace stream {
     std::string client_cert;  ///< PEM certificate for the paired client owning the stream.
     std::string input_session_id;  ///< Stable client identity used to retain input devices across resume.
 
-    std::uint64_t proc_instance {};  ///< Launch serial of the input-only placeholder this session started over, or 0 when there was none.
+    std::atomic<std::uint64_t> proc_instance {};  ///< Launch serial of the input-only placeholder this session started over, or 0 when there was none.
 
     safe::mail_raw_t::event_t<bool> shutdown_event;  ///< Event raised when the stream should shut down.
     safe::signal_t controlEnd;  ///< Signal raised when the control channel exits.
@@ -1206,6 +1206,38 @@ namespace stream {
   }
 
   /**
+   * @brief Send the graceful termination packet to a session over the control channel.
+   *
+   * Raises no session exit signals: callers own the session lifecycle and must raise them
+   * only where erasing or keeping the session in `_sessions` is safe.
+   *
+   * @param server ENet control server used to deliver the termination packet.
+   * @param session Session to notify.
+   */
+  void send_termination_packet(control_server_t *server, session_t *session) {
+    // reason: graceful termination
+    std::uint32_t reason = 0x80030023;
+
+    control_terminate_t plaintext;
+    plaintext.header.type = packetTypes[IDX_TERMINATION];
+    plaintext.header.payloadLength = sizeof(plaintext.ec);
+    plaintext.ec = util::endian::big<uint32_t>(reason);
+
+    std::array<std::uint8_t, sizeof(control_encrypted_t) + crypto::cipher::round_to_pkcs7_padded(sizeof(plaintext)) + crypto::cipher::tag_size>
+      encrypted_payload;
+
+    // We may not have gotten far enough to have an ENet connection yet
+    if (session->control.peer) {
+      auto payload = encode_control(session, util::view(plaintext), encrypted_payload);
+
+      if (server->send(payload, session->control.peer)) {
+        TUPLE_2D(port, addr, platf::from_sockaddr_ex((sockaddr *) &session->control.peer->address.address));
+        BOOST_LOG(warning) << "Couldn't send termination code to ["sv << addr << ':' << port << ']';
+      }
+    }
+  }
+
+  /**
    * @brief Run the broadcast control-channel worker thread.
    *
    * @param server RTSP server instance handling the request.
@@ -1424,38 +1456,68 @@ namespace stream {
 
       // Don't break until any pending sessions either expire or connect
       if (proc::proc.running() == 0 && !has_session_awaiting_peer) {
-        BOOST_LOG(info) << "Process terminated"sv;
-        break;
+        session::app_exit_plan_t plan;
+        std::vector<bool> session_is_input_only;
+        std::uint64_t restored_instance {};
+        bool restore_failed = false;
+        {
+          auto lg = server->_sessions.lock();
+          for (auto session: *server->_sessions) {
+            session_is_input_only.push_back(session->config.monitor.input_only);
+          }
+
+          plan = session::plan_app_exit(session_is_input_only);
+          if (plan.keep_running) {
+            // Established Input Only sessions survive the tracked app: notify the video
+            // clients and stop them. The normal STOPPING path erases them on the next
+            // iteration and only raises controlEnd after the erase, so the sessions
+            // cannot be destroyed while still referenced here.
+            for (auto index: plan.stop) {
+              auto session = (*server->_sessions)[index];
+              send_termination_packet(server, session);
+              session::stop(*session);
+            }
+
+            if (plan.restore_placeholder) {
+              // Restore the placeholder so the survivors stay resumable and `running()`
+              // turns nonzero again, preventing this branch from re-stopping sessions.
+              restored_instance = proc::proc.restore_input_only_placeholder();
+              restore_failed = restored_instance == 0;
+              if (!restore_failed) {
+                for (auto session: *server->_sessions) {
+                  if (session->config.monitor.input_only) {
+                    session->proc_instance = restored_instance;
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        if (!plan.keep_running) {
+          BOOST_LOG(info) << "Process terminated"sv;
+          break;
+        }
+
+        if (restore_failed) {
+          // Without a placeholder the survivors would stream a dead app forever: fall back
+          // to today's behavior and terminate every remaining session.
+          BOOST_LOG(warning) << "Tracked app exited but the Input Only placeholder could not be restored; terminating all sessions"sv;
+          break;
+        }
+
+        BOOST_LOG(info) << "Tracked app exited; keeping "sv << session_is_input_only.size() - plan.stop.size() << " Input Only session(s)";
       }
 
       server->iterate(150ms);
     }
 
     // Let all remaining connections know the server is shutting down
-    // reason: graceful termination
-    std::uint32_t reason = 0x80030023;
-
-    control_terminate_t plaintext;
-    plaintext.header.type = packetTypes[IDX_TERMINATION];
-    plaintext.header.payloadLength = sizeof(plaintext.ec);
-    plaintext.ec = util::endian::big<uint32_t>(reason);
-
-    std::array<std::uint8_t, sizeof(control_encrypted_t) + crypto::cipher::round_to_pkcs7_padded(sizeof(plaintext)) + crypto::cipher::tag_size>
-      encrypted_payload;
-
     auto lg = server->_sessions.lock();
     for (auto pos = std::begin(*server->_sessions); pos != std::end(*server->_sessions); ++pos) {
       auto session = *pos;
 
-      // We may not have gotten far enough to have an ENet connection yet
-      if (session->control.peer) {
-        auto payload = encode_control(session, util::view(plaintext), encrypted_payload);
-
-        if (server->send(payload, session->control.peer)) {
-          TUPLE_2D(port, addr, platf::from_sockaddr_ex((sockaddr *) &session->control.peer->address.address));
-          BOOST_LOG(warning) << "Couldn't send termination code to ["sv << addr << ':' << port << ']';
-        }
-      }
+      send_termination_packet(server, session);
 
       session->shutdown_event->raise(true);
       session->controlEnd.raise(true);
@@ -2368,6 +2430,28 @@ namespace stream {
       }
       // We have no app running and also no clients anymore.
       return {true, true};
+    }
+
+    /**
+     * @brief Decide how to handle the tracked app process exiting while sessions remain.
+     */
+    app_exit_plan_t plan_app_exit(const std::vector<bool> &session_is_input_only) {
+      app_exit_plan_t plan;
+
+      bool has_input_only = false;
+      for (std::size_t index = 0; index < session_is_input_only.size(); ++index) {
+        if (session_is_input_only[index]) {
+          has_input_only = true;
+        } else {
+          plan.stop.push_back(index);
+        }
+      }
+
+      // Without an Input Only session there is nothing to keep: the loop already collected
+      // every session, so all of them are stopped and the broadcast shuts down.
+      plan.keep_running = has_input_only;
+      plan.restore_placeholder = has_input_only;
+      return plan;
     }
 
     /**

@@ -429,6 +429,38 @@ namespace proc {
     return terminate_input_only_instance(instance, still_unused, []() {});
   }
 
+  std::uint64_t proc_t::restore_input_only_placeholder() {
+    std::lock_guard lock {_proc_lifecycle_mutex};
+
+    // Only a cleared slot can host the placeholder again; a still-installed app keeps its
+    // own instance until it exits.
+    if (_app_id > 0 || placebo) {
+      return 0;
+    }
+
+    const auto input_only_id = get_input_only_app_id();
+    if (input_only_id.empty()) {
+      return 0;
+    }
+
+    auto iter = std::find_if(_apps.begin(), _apps.end(), [&input_only_id](const auto &app) {
+      return app.id == input_only_id;
+    });
+    if (iter == _apps.end()) {
+      return 0;
+    }
+
+    // Install the placeholder as a placebo: no prep commands, no launch, no output pipe.
+    _app_id = (int) util::from_view(input_only_id);
+    _app = *iter;
+    _app_prep_begin = std::begin(_app.prep_cmds);
+    _app_prep_it = _app_prep_begin;
+    placebo = true;
+    ++_launch_serial;
+
+    return _launch_serial;
+  }
+
   void proc_t::terminate() {
     std::lock_guard lock {_proc_lifecycle_mutex};
     terminate_locked();

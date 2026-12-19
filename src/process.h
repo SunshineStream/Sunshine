@@ -208,6 +208,18 @@ namespace proc {
       return true;
     }
 
+    /**
+     * @brief Reinstall the Input Only placeholder after a tracked real app exited.
+     *
+     * Used when Input Only sessions outlive the tracked app: the placeholder is installed
+     * as a placebo without running prep commands and without a launch session, so those
+     * clients keep streaming and `/resume` keeps reporting the input-only app. Nothing
+     * may be installed when this is called, and no process is terminated.
+     *
+     * @return The new launch serial of the restored placeholder, or 0 when it cannot be restored.
+     */
+    std::uint64_t restore_input_only_placeholder();
+
     ~proc_t();
 
     /**

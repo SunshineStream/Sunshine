@@ -9,6 +9,7 @@
 // standard includes
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -59,6 +60,23 @@ namespace stream {
      * @return The actions to perform for the last session.
      */
     last_session_actions_t last_session_actions(bool was_input_only, bool app_running, bool revert_on_disconnect);
+
+    /**
+     * @brief Plan for the tracked app process exiting while sessions remain.
+     */
+    struct app_exit_plan_t {
+      std::vector<std::size_t> stop;  ///< Indices of the sessions that must be stopped.
+      bool keep_running;  ///< True when the broadcast must keep running for the Input Only sessions.
+      bool restore_placeholder;  ///< True when the Input Only placeholder must be restored for the survivors.
+    };
+
+    /**
+     * @brief Decide how to handle the tracked app exiting while sessions remain.
+     *
+     * @param session_is_input_only Input-only flag of each tracked session, in session order.
+     * @return The sessions to stop, whether the broadcast survives, and whether the placeholder must be restored.
+     */
+    app_exit_plan_t plan_app_exit(const std::vector<bool> &session_is_input_only);
   }  // namespace session
 }  // namespace stream
 
@@ -233,4 +251,37 @@ TEST(StreamLastSessionTests, InputOnlyWithRevertOnDisconnectSkipsDisplayRevert) 
   const auto actions = stream::session::last_session_actions(true, false, true);
   EXPECT_FALSE(actions.revert_display_config);
   EXPECT_TRUE(actions.terminate_gamepads);
+}
+
+/**
+ * @brief A mixed session set stops only the video sessions while the Input Only client keeps the broadcast alive.
+ */
+TEST(StreamAppExitTests, KeepsInputOnlySessionsWhenTrackedAppExits) {
+  const auto plan = stream::session::plan_app_exit({false, true, false});
+
+  EXPECT_EQ(plan.stop, (std::vector<std::size_t> {0, 2}));
+  EXPECT_TRUE(plan.keep_running);
+  EXPECT_TRUE(plan.restore_placeholder);
+}
+
+/**
+ * @brief A session set without Input Only clients keeps today's shutdown behavior.
+ */
+TEST(StreamAppExitTests, StopsEverySessionWhenNoInputOnlyRemains) {
+  const auto plan = stream::session::plan_app_exit({false, false});
+
+  EXPECT_EQ(plan.stop, (std::vector<std::size_t> {0, 1}));
+  EXPECT_FALSE(plan.keep_running);
+  EXPECT_FALSE(plan.restore_placeholder);
+}
+
+/**
+ * @brief A session set of only Input Only clients stops nothing and keeps the broadcast alive.
+ */
+TEST(StreamAppExitTests, KeepsAllSessionsWhenOnlyInputOnlyRemains) {
+  const auto plan = stream::session::plan_app_exit({true, true});
+
+  EXPECT_TRUE(plan.stop.empty());
+  EXPECT_TRUE(plan.keep_running);
+  EXPECT_TRUE(plan.restore_placeholder);
 }
