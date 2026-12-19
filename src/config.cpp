@@ -729,7 +729,7 @@ namespace config {
 
     {},  // nv
     true,  // nv_realtime_hags
-    true,  // nv_opengl_vulkan_on_dxgi
+    nv::dxgi_mode_e::enabled,  // nv_opengl_vulkan_on_dxgi
     true,  // nv_sunshine_high_power_mode
     {},  // nv_legacy
 
@@ -1750,7 +1750,14 @@ namespace config {
     bool_f(vars, "nvenc_h264_cavlc", video.nv.h264_cavlc);
     generic_f(vars, "nvenc_split_encode", video.nv.split_frame_encoding, nv::split_encode_from_view);
     bool_f(vars, "nvenc_realtime_hags", video.nv_realtime_hags);
-    bool_f(vars, "nvenc_opengl_vulkan_on_dxgi", video.nv_opengl_vulkan_on_dxgi);
+    generic_f(vars, "nvenc_opengl_vulkan_on_dxgi", video.nv_opengl_vulkan_on_dxgi, [](std::string &value) {
+      using enum nv::dxgi_mode_e;
+      // Keep legacy boolean spellings. to_bool also normalizes the value to lowercase.
+      if (to_bool(value)) {
+        return enabled;
+      }
+      return value == "streaming" ? streaming : disabled;
+    });
     bool_f(vars, "nvenc_latency_over_power", video.nv_sunshine_high_power_mode);
 
 #if !defined(__ANDROID__) && !defined(__APPLE__)

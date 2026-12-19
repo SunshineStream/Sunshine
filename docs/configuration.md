@@ -3136,11 +3136,15 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>Description</td>
         <td colspan="2">
-            Sunshine can't capture fullscreen OpenGL and Vulkan programs at full frame rate unless they present on
-            top of DXGI. With this option enabled Sunshine changes global Vulkan/OpenGL present method to
-            "Prefer layered on DXGI Swapchain". This is system-wide setting that is reverted on Sunshine program exit.
-            @note{This option only applies when using NVENC [encoder](#encoder).}
-            @note{Applies to Windows only.}
+            On Windows, NVIDIA's "Prefer layered on DXGI Swapchain" setting can improve capture frame rates for
+            fullscreen OpenGL and Vulkan games. It affects the whole system, even if you select another encoder.
+            <ul>
+                <li><code>enabled</code> applies the setting at startup and restores it when Sunshine exits.</li>
+                <li><code>streaming</code> applies it when the first stream starts and restores it when the last
+                    stream ends. Start games after connecting so they see the override.</li>
+                <li><code>disabled</code> leaves the presentation method under your control.</li>
+            </ul>
+            @note{Sunshine preserves changes you make to the presentation method while the override is active.}
         </td>
     </tr>
     <tr>
@@ -3152,7 +3156,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>Example</td>
         <td colspan="2">@code{}
-            nvenc_opengl_vulkan_on_dxgi = enabled
+            nvenc_opengl_vulkan_on_dxgi = streaming
             @endcode</td>
     </tr>
 </table>

@@ -160,11 +160,6 @@ namespace nvprefs {
     undo_data.reset();
     NvAPI_Status status;
 
-    if (!get_nvprefs_options().opengl_vulkan_on_dxgi) {
-      // User requested to leave OpenGL/Vulkan DXGI swapchain setting alone
-      return true;
-    }
-
     NvDRSProfileHandle profile_handle = nullptr;
     status = NvAPI_DRS_GetBaseProfile(session_handle, &profile_handle);
     if (status != NVAPI_OK) {
