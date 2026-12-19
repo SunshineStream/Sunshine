@@ -258,6 +258,16 @@ namespace {
     system_tray::update_tray_stopped("Moonlight");
     verify_state(0, PROJECT_NAME, "Application Stopped", "Application Moonlight successfully stopped", 0, false);
 
+    // A later stream names its own app.
+    system_tray::update_tray_playing("Steam");
+    verify_state(2, "Streaming started for Steam", "Stream Started", "Streaming started for Steam", 2, false);
+
+    system_tray::update_tray_pausing("Steam");
+    verify_state(3, "Streaming paused for Steam", "Stream Paused", "Streaming paused for Steam", 3, false);
+
+    system_tray::update_tray_stopped("Steam");
+    verify_state(0, PROJECT_NAME, "Application Stopped", "Application Steam successfully stopped", 0, false);
+
     system_tray::update_tray_require_pin();
     verify_state(0, PROJECT_NAME, "Incoming Pairing Request", "Click here to complete the pairing process", 1, true);
   }
@@ -273,14 +283,15 @@ protected:
    * @brief Reset any tray state left by an earlier test.
    */
   void SetUp() override {
-  #ifdef _WIN32
-    original_gamepad_driver_ = config::input.gamepad_driver;
-    config::input.gamepad_driver = config::GAMEPAD_DRIVER_ALL;
-  #elif defined(__APPLE__)
+  #if defined(_WIN32) || defined(__APPLE__)
     original_controller_ = config::input.controller;
     original_gamepad_driver_ = config::input.gamepad_driver;
     config::input.controller = true;
+    #ifdef _WIN32
+    config::input.gamepad_driver = config::GAMEPAD_DRIVER_ALL;
+    #else
     config::input.gamepad_driver = config::GAMEPAD_DRIVER_VIRTUALHID;
+    #endif
   #endif
     EXPECT_EQ(system_tray::end_tray(), 0);
   #ifndef _WIN32
@@ -306,9 +317,7 @@ protected:
     std::ignore = tray_restore_mouse_position();
   #endif
     system_tray::reset_tray_data_for_testing();
-  #ifdef _WIN32
-    config::input.gamepad_driver = std::move(original_gamepad_driver_);
-  #elif defined(__APPLE__)
+  #if defined(_WIN32) || defined(__APPLE__)
     config::input.controller = original_controller_;
     config::input.gamepad_driver = std::move(original_gamepad_driver_);
   #endif
@@ -330,9 +339,7 @@ protected:
   }
 
 private:
-  #ifdef _WIN32
-  std::string original_gamepad_driver_;  ///< Original gamepad driver preference restored after each test.
-  #elif defined(__APPLE__)
+  #if defined(_WIN32) || defined(__APPLE__)
   bool original_controller_ = false;  ///< Original gamepad input setting restored after each test.
   std::string original_gamepad_driver_;  ///< Original gamepad backend setting restored after each test.
   #endif
@@ -381,6 +388,25 @@ TEST_F(SystemTrayTest, UsesMonochromeMacOSMenuBarArtwork) {
   EXPECT_EQ(std::filesystem::path {tray_data.allIconPaths[3]}.filename(), "macos-tray-pausing.svg");
   const auto lock_asset = std::filesystem::path {SUNSHINE_ASSETS_DIR} / "web" / "images" / "macos-tray-locked.svg";
   EXPECT_TRUE(std::filesystem::is_regular_file(lock_asset)) << lock_asset;
+}
+  #endif
+
+  #if defined(_WIN32) || defined(__APPLE__)
+TEST_F(SystemTrayTest, DisabledControllerSuppressesVirtualHidNotifications) {
+  config::input.controller = false;
+  lvh::LicenseStatus license;
+  license.service_available = true;
+  license.state = lvh::LicenseState::unlicensed;
+  system_tray::update_tray_virtualhid_license(license, true);
+
+  const auto &tray_data = system_tray::tray_data_for_testing();
+  EXPECT_STREQ(tray_data.menu[2].submenu[0].text, "Status: Not Activated");
+  EXPECT_EQ(tray_data.notification_title, nullptr);
+
+  system_tray::update_tray_virtualhid_driver(true, "1.0", false, ">= 2.0");
+  EXPECT_EQ(tray_data.notification_title, nullptr);
+  EXPECT_EQ(tray_data.notification_text, nullptr);
+  EXPECT_EQ(tray_data.notification_cb, nullptr);
 }
   #endif
 

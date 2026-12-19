@@ -54,6 +54,8 @@ modules:
 
   # FFmpeg prebuilt binaries
   - "modules/ffmpeg.json"
+  # ffmpeg for the tests only; its module cleanup keeps it out of the app.
+  - "modules/ffmpeg-tools.json"
 
   # Python PyPI build-time dependencies (e.g. jinja2 for glad generator).
   # glad-dependencies.json is generated from uv.lock at CI time by flatpak-pip-generator
@@ -81,6 +83,7 @@ modules:
       - -DCMAKE_BUILD_TYPE=Release
       - -DCMAKE_CUDA_COMPILER=/app/cuda/bin/nvcc
       - -DFFMPEG_PREPARED_BINARIES=/app/ffmpeg
+      - -DSUNSHINE_TEST_FFMPEG_EXECUTABLE=/app/ffmpeg-tools/bin/ffmpeg
       - -DGLAD_SKIP_PIP_INSTALL=ON
       - -DSUNSHINE_ASSETS_DIR=share/sunshine
       - -DSUNSHINE_BUILD_FLATPAK=ON

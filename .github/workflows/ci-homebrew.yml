@@ -219,6 +219,12 @@ jobs:
             echo "::error::Homebrew test fixtures were not installed at ${test_runtime}"
             exit 1
           fi
+          # The formula stages the build-deps tools ffmpeg here; it is not part of the bottle.
+          export SUNSHINE_TEST_FFMPEG_EXECUTABLE="${ACTION_TESTPATH}/ffmpeg"
+          if [[ ! -x "${SUNSHINE_TEST_FFMPEG_EXECUTABLE}" ]]; then
+            echo "::error::FFmpeg test executable was not staged at ${SUNSHINE_TEST_FFMPEG_EXECUTABLE}"
+            exit 1
+          fi
 
           cd "${test_runtime}"
           set +e

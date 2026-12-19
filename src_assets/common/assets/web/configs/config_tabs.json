@@ -75,6 +75,7 @@
       "port": 47989,
       "origin_web_ui_allowed": "lan",
       "csrf_allowed_origins": "",
+      "web_ui_base_path": "",
       "external_ip": "",
       "lan_encryption_mode": 0,
       "wan_encryption_mode": 1,
@@ -108,6 +109,7 @@
       "h263p_mode": 0,
       "capture": "",
       "fp16_sdr_gamma_encoded": "disabled",
+      "kms_vblank_capture": "disabled",
       "encoder": ""
     }
   },

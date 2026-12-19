@@ -394,7 +394,7 @@ namespace platf {
     }
 
     // Parse the environment block and populate env
-    for (auto c = (PWCHAR) env_block; *c != UNICODE_NULL; c += wcslen(c) + 1) {
+    for (auto c = (PWCHAR) env_block; *c != UNICODE_NULL; c += wcslen(c) + 1) {  // NOSONAR(cpp:S5813): CreateEnvironmentBlock returns null-terminated Unicode entries.
       // Environment variable entries end with a null-terminator, so std::wstring() will get an entire entry.
       std::string env_tuple = utf_utils::to_utf8(std::wstring {c});
       std::string env_name = env_tuple.substr(0, env_tuple.find('='));
@@ -855,7 +855,7 @@ namespace platf {
       // FIXME: Maybe we can improve this in the future.
       if (res == HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION)) {
         BOOST_LOG(warning) << "Using trampoline to handle target: "sv << raw_cmd;
-        std::wcscpy(shell_command_string.data(), L"cmd.exe /c start \"\" /wait \"%1\" %*");
+        std::wcscpy(shell_command_string.data(), L"cmd.exe /c start \"\" /wait \"%1\" %*");  // NOSONAR(cpp:S5801): The fixed command literal and its terminator fit in the MAX_PATH buffer.
         needs_cmd_escaping = true;
 
         // We must suppress the console window that would otherwise appear when starting cmd.exe.
@@ -952,7 +952,7 @@ namespace platf {
             // PathFindOnPath() is a little gross because it uses the same
             // buffer for input and output, so we need to copy our input
             // into the path array.
-            std::wcsncpy(path.data(), raw_target.c_str(), path.size());
+            std::wcsncpy(path.data(), raw_target.c_str(), path.size());  // NOSONAR(cpp:S5816): The copy is bounded and truncation falls back to the original path.
             if (path[path.size() - 1] != 0) {
               // The path was so long it was truncated by this copy. We'll
               // assume it was an absolute path (likely) and use it unmodified.

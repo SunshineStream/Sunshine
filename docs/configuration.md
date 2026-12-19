@@ -376,9 +376,11 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>Description</td>
         <td colspan="2">
-            The type of gamepad to emulate on the host. Automatic selection uses the controller type
-            reported by the client. If the type is unknown, Sunshine can select a PlayStation-style
-            controller from reported motion or touchpad support; otherwise it uses an Xbox-style controller.
+            The type of gamepad to emulate on the host. Automatic selection prefers a matching
+            model profile when the client reports one. Compatible controllers can share a profile
+            across brands and connection types. When a model cannot be matched, Sunshine uses the
+            reported controller family. For an unknown family, Sunshine can select a PlayStation-style
+            controller from motion or touchpad support. The default is an Xbox-style controller.
             @note{When gamepad_driver is `vigembus` on Windows, only auto, x360, and ds4 are available.}
         </td>
     </tr>
@@ -1790,6 +1792,55 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
 </table>
 
+### web_ui_base_path
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Path prefix under which a reverse proxy serves the Web UI, for example `/sunshine/`.
+            <br><br>
+            Requests whose path starts with this prefix are served as the Web UI under that prefix: the prefix is
+            removed before routing, pages, assets and API calls stay under it, and redirects keep it. Any other
+            request is direct access and works as if no prefix were configured, so local links such as the
+            system tray's `https://localhost:47990/pin` keep working.
+            <br><br>
+            The proxy must forward the prefix unchanged instead of stripping it. With nginx, give `proxy_pass` no
+            URI part:
+            @code{}
+            location /sunshine/ {
+                proxy_pass https://127.0.0.1:47990;
+            }
+            @endcode
+            The prefix can be an existing page name, such as `/apps/` or `/welcome/`. Every request under the
+            prefix is then routed only by its path after the prefix: `/apps/` opens the home page and the
+            Applications page is at `/apps/apps`, also when accessed directly. With `/welcome/`, the welcome page
+            is at `/welcome/welcome`. A prefix such as `/pin/` also moves the system tray's `/pin` link under the
+            prefix, where it opens the home page.
+            <br><br>
+            The value must be an absolute path. Each segment may contain only ASCII letters, digits, `-`, `.`,
+            `_` and `~`; `.` and `..` segments are not allowed, and the first segment cannot be `api`, `assets`
+            or `images`. The value cannot be exactly `/logout` (or `/logout/`), because the Web UI's Logout action
+            navigates to that path; a longer prefix such as `/logout/proxy` is allowed. An invalid value is
+            ignored with a warning in the log and the Web UI is served from the root.
+            <br><br>
+            @note{If the proxy serves the Web UI from another origin, add that origin to
+            [csrf_allowed_origins](#csrf_allowed_origins). [origin_web_ui_allowed](#origin_web_ui_allowed) applies
+            to the address of the proxy.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">Empty, the Web UI is served from the root</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            web_ui_base_path = /sunshine/
+            @endcode</td>
+    </tr>
+</table>
+
 ### external_ip
 
 <table>
@@ -2483,6 +2534,35 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
         <td>Example</td>
         <td colspan="2">@code{}
             fp16_sdr_gamma_encoded = enabled
+            @endcode</td>
+    </tr>
+</table>
+
+### kms_vblank_capture
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Capture each frame right after the vertical blank that shows it, instead of on a timer that runs
+            independently of the display. This removes the wait between a new frame appearing and its capture,
+            up to one refresh interval, and avoids repeated or skipped frames when the timer and the display drift
+            against each other. Captures never exceed the framerate requested by the client. When the display
+            refreshes slower than the stream, or waiting for a vertical blank fails, capture falls back to the timer.
+            This is opt-in while the new pacing path gets tested on more GPUs and compositors.
+            @note{Applies to Linux only, with KMS capture.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            kms_vblank_capture = enabled
             @endcode</td>
     </tr>
 </table>

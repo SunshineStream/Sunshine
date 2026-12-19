@@ -262,6 +262,33 @@ namespace {
 }  // namespace
 
 /**
+ * @brief The actual array width is a count of uchar4 elements, not a byte pitch.
+ */
+TEST(CudaTextureTest, AllocatesElementWidthFromBytePitch) {
+  if (!cuda::test::has_device()) {
+    GTEST_SKIP() << "No CUDA device";
+  }
+
+  constexpr int width = 64;
+  constexpr int height = 32;
+  const auto extent = cuda::test::texture_extent(height, width * 4);
+  ASSERT_TRUE(extent.has_value());
+  EXPECT_EQ((*extent)[0], width);
+  EXPECT_EQ((*extent)[1], height);
+}
+
+/**
+ * @brief Nonpositive dimensions and pitches not aligned to a uchar4 are rejected.
+ */
+TEST(CudaTextureTest, RejectsInvalidDimensions) {
+  EXPECT_FALSE(cuda::test::texture_extent(0, 256).has_value());
+  EXPECT_FALSE(cuda::test::texture_extent(-1, 256).has_value());
+  EXPECT_FALSE(cuda::test::texture_extent(32, 0).has_value());
+  EXPECT_FALSE(cuda::test::texture_extent(32, -4).has_value());
+  EXPECT_FALSE(cuda::test::texture_extent(32, 255).has_value());
+}
+
+/**
  * @brief The NV12 kernel writes the test card's colors with the chroma their colorspace defines.
  *
  * This runs the kernel on the GPU, so it is skipped on hosts without a CUDA device.

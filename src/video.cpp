@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <bitset>
+#include <cmath>
 #include <deque>
 #include <list>
 #include <thread>
@@ -679,19 +680,20 @@ namespace video {
     }
 
     /**
-     * @brief Submit the next frame to VideoToolbox and return the encoded payload.
+     * @brief Submit the next frame to VideoToolbox.
      *
      * @param frame_index Monotonic frame index assigned by the video pipeline.
-     * @return Encoded frame payload and frame metadata.
+     * @param sink Receives the encoded frame once VideoToolbox delivers it.
+     * @return False when this or an earlier frame failed to encode.
      */
-    platf::vt_encoded_frame encode_frame(uint64_t frame_index) {
+    bool encode_frame(uint64_t frame_index, platf::vt_frame_sink_t sink) {
       if (!device) {
-        return {};
+        return false;
       }
 
-      auto result = device->encode_frame(frame_index, force_idr);
+      const auto submitted = device->encode_frame(frame_index, force_idr, std::move(sink));
       force_idr = false;
-      return result;
+      return submitted;
     }
 
   private:
@@ -902,12 +904,25 @@ namespace video {
         {"rc"s, NV_ENC_PARAMS_RC_CBR},
         {"multipass"s, &config::video.nv_legacy.multipass},
         {"spatial-aq"s, &config::video.nv_legacy.spatial_aq},
+        // FFmpeg's av1_nvenc ignores AVCodecContext::slices, so the client's slice count is mapped to tiles here
+        // (power-of-two counts, biased toward rows, same as the direct NVENC encoder). Software AV1 decoders
+        // such as dav1d only parallelize a low-latency stream across tiles.
+        {"tile-rows"s, std::function<const std::string(const config_t &)>([](const config_t &cfg) {
+           return cfg.slicesPerFrame > 1 ? std::to_string((int) std::pow(2, std::ceil(std::log2(cfg.slicesPerFrame) / 2))) : "-1"s;
+         })},
+        {"tile-columns"s, std::function<const std::string(const config_t &)>([](const config_t &cfg) {
+           return cfg.slicesPerFrame > 1 ? std::to_string((int) std::pow(2, std::floor(std::log2(cfg.slicesPerFrame) / 2))) : "-1"s;
+         })},
       },
       {},  // SDR-specific options
       {},  // HDR-specific options
       {},  // YUV444 SDR-specific options
       {},  // YUV444 HDR-specific options
-      {},  // Fallback options
+      {
+        // Restore the preset tile layout if the requested layout fails.
+        {"tile-rows"s, -1},
+        {"tile-columns"s, -1},
+      },
       "av1_nvenc"s,
       {},  // capabilities
     },
@@ -2276,30 +2291,31 @@ namespace video {
   }
 
   /**
-   * @brief Encode one frame through VideoToolbox and queue the resulting packet.
+   * @brief Submit one frame to VideoToolbox; its packet is queued when the encoder delivers it.
    *
    * @param frame_nr Monotonic frame index assigned by the video pipeline.
    * @param session Active VideoToolbox encoder session.
    * @param packets Output queue that receives the encoded packet.
    * @param channel_data Stream session that receives the encoded packet.
    * @param frame_timestamp Capture timestamp associated with the encoded frame.
-   * @return 0 when packets are queued; nonzero when VideoToolbox encoding fails.
+   * @return 0 when the frame is submitted; nonzero when VideoToolbox encoding fails.
    */
   int encode_vt(int64_t frame_nr, vt_encode_session_t &session, safe::mail_raw_t::queue_t<packet_t> &packets, stream::session_t *channel_data, std::optional<std::chrono::steady_clock::time_point> frame_timestamp) {
-    auto encoded_frame = session.encode_frame(frame_nr);
-    if (encoded_frame.data.empty()) {
-      BOOST_LOG(error) << "VideoToolbox returned empty packet";
+    auto sink = [frame_nr, packets, channel_data, frame_timestamp](platf::vt_encoded_frame &&encoded_frame) {
+      if (frame_nr != static_cast<int64_t>(encoded_frame.frame_index)) {
+        BOOST_LOG(error) << "VideoToolbox frame index mismatch " << frame_nr << " " << encoded_frame.frame_index;
+      }
+
+      auto packet = std::make_unique<packet_raw_generic>(std::move(encoded_frame.data), encoded_frame.frame_index, encoded_frame.idr);
+      packet->channel_data = channel_data;
+      packet->frame_timestamp = frame_timestamp;
+      packets->raise(std::move(packet));
+    };
+
+    if (!session.encode_frame(frame_nr, std::move(sink))) {
+      BOOST_LOG(error) << "VideoToolbox could not encode frame " << frame_nr;
       return -1;
     }
-
-    if (frame_nr != encoded_frame.frame_index) {
-      BOOST_LOG(error) << "VideoToolbox frame index mismatch " << frame_nr << " " << encoded_frame.frame_index;
-    }
-
-    auto packet = std::make_unique<packet_raw_generic>(std::move(encoded_frame.data), encoded_frame.frame_index, encoded_frame.idr);
-    packet->channel_data = channel_data;
-    packet->frame_timestamp = frame_timestamp;
-    packets->raise(std::move(packet));
 
     return 0;
   }
@@ -2328,6 +2344,12 @@ namespace video {
 
   /**
    * @brief Create an AVCodec encode session.
+   *
+   * FFmpeg's `av1_nvenc` ignores `AVCodecContext::slices`. Requests for zero or one slice keep the automatic layout.
+   * Larger requests select power-of-two row and column counts with a bias toward rows, matching the direct NVENC
+   * encoder. Requests for 3, 4, and 5 slices produce 2×1, 2×2, and 4×2 tiles, respectively, in rows × columns order.
+   * If codec initialization fails, the session retries once with both tile options set to -1 to restore the
+   * encoder's automatic layout.
    *
    * @param disp Display being encoded.
    * @param encoder Selected encoder.
@@ -2642,7 +2664,10 @@ namespace video {
       // Allow the encoding device a final opportunity to set/unset or override any options
       encode_device->init_codec_options(ctx.get(), &options);
 
-      if (auto status = avcodec_open2(ctx.get(), codec, &options)) {
+      // avcodec_open2() leaves rejected or unused options in the dictionary; free them before a retry or return.
+      const auto status = avcodec_open2(ctx.get(), codec, &options);
+      av_dict_free(&options);
+      if (status) {
         std::array<char, AV_ERROR_MAX_STRING_SIZE> err_str {0};
 
         if (!video_format.fallback_options.empty() && retries == 0) {
@@ -2758,11 +2783,21 @@ namespace video {
   /**
    * @brief Create native VideoToolbox encode session.
    *
+   * @param disp Display being encoded.
    * @param client_config Client stream configuration negotiated for this session.
    * @param encode_device Encode device.
    * @return Constructed VideoToolbox encode session object.
    */
-  std::unique_ptr<vt_encode_session_t> make_vt_encode_session(const config_t &client_config, std::unique_ptr<platf::vt_encode_device_t> encode_device) {
+  std::unique_ptr<vt_encode_session_t> make_vt_encode_session(platf::display_t *disp, const config_t &client_config, std::unique_ptr<platf::vt_encode_device_t> encode_device) {
+    if (colorspace_is_hdr(encode_device->colorspace)) {
+      SS_HDR_METADATA hdr_metadata;
+      if (disp && disp->get_hdr_metadata(hdr_metadata)) {
+        encode_device->set_hdr_metadata(hdr_metadata);
+      } else {
+        BOOST_LOG(error) << "Couldn't get display hdr metadata when colorspace selection indicates it should have one";
+      }
+    }
+
     if (!encode_device->init_encoder(client_config, encode_device->colorspace)) {
       return nullptr;
     }
@@ -2790,7 +2825,7 @@ namespace video {
       return make_nvenc_encode_session(config, std::move(nvenc_encode_device));
     } else if (dynamic_cast<platf::vt_encode_device_t *>(encode_device.get())) {
       auto vt_encode_device = boost::dynamic_pointer_cast<platf::vt_encode_device_t>(std::move(encode_device));
-      return make_vt_encode_session(config, std::move(vt_encode_device));
+      return make_vt_encode_session(disp, config, std::move(vt_encode_device));
     }
 
     return nullptr;

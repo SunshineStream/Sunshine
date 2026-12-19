@@ -262,8 +262,12 @@ namespace cuda {
   std::optional<tex_t> tex_t::make(int height, int pitch) {
     tex_t tex;
 
+    if (height <= 0 || pitch <= 0 || pitch % sizeof(uchar4) != 0) {
+      return std::nullopt;
+    }
     auto format = cudaCreateChannelDesc<uchar4>();
-    CU_CHECK_OPT(cudaMallocArray(&tex.array, &format, pitch, height, cudaArrayDefault), "Couldn't allocate cuda array");
+    // cudaMallocArray takes element count, whereas pitch is in bytes.
+    CU_CHECK_OPT(cudaMallocArray(&tex.array, &format, pitch / sizeof(uchar4), height, cudaArrayDefault), "Couldn't allocate cuda array");
 
     cudaResourceDesc res {};
     res.resType = cudaResourceTypeArray;
@@ -401,6 +405,17 @@ namespace cuda {
     bool has_device() {
       int count = 0;
       return cudaGetDeviceCount(&count) == cudaSuccess && count > 0;
+    }
+
+    std::optional<std::array<std::size_t, 2>> texture_extent(int height, int pitch) {
+      auto tex = tex_t::make(height, pitch);
+      if (!tex) {
+        return std::nullopt;
+      }
+
+      cudaExtent extent {};
+      CU_CHECK_OPT(cudaArrayGetInfo(nullptr, &extent, nullptr, tex->array), "Couldn't query CUDA array extent");
+      return std::array {extent.width, extent.height};
     }
 
     std::optional<nv12_planes_t> convert_to_nv12(const std::vector<std::uint8_t> &bgra, int width, int height, const video::sunshine_colorspace_t &colorspace) {

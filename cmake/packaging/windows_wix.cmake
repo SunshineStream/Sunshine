@@ -62,6 +62,8 @@ set(CPACK_WIX_UPGRADE_GUID "512A3D1B-BE16-401B-A0D1-59BBA3942FB8")
 # Installer metadata
 set(CPACK_WIX_HELP_LINK "https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2getting__started.html")
 set(CPACK_WIX_PRODUCT_ICON "${SUNSHINE_ICON_PATH}")
+set(CPACK_WIX_UI_BANNER "${CMAKE_SOURCE_DIR}/branding/windows/installer-banner.png")
+set(CPACK_WIX_UI_DIALOG "${CMAKE_SOURCE_DIR}/branding/windows/installer-dialog.png")
 set(CPACK_WIX_PRODUCT_URL "${CMAKE_PROJECT_HOMEPAGE_URL}")
 set(CPACK_WIX_PROGRAM_MENU_FOLDER "LizardByte")
 # Force package files to replace existing files when switching between release
@@ -79,6 +81,14 @@ message(STATUS "cpack package directory: ${CPACK_PACKAGE_DIRECTORY}")
 # copy custom wxs files to the build directory
 file(COPY "${CMAKE_CURRENT_LIST_DIR}/wix_resources/"
         DESTINATION "${WIX_BUILD_PARENT_DIRECTORY}/")
+
+# Burn's executable needs the same four 16-bit version fields as sunshine.exe.
+# The final CI job combines the two native packages using this bundle definition.
+configure_file(
+        "${CMAKE_CURRENT_LIST_DIR}/wix_resources/sunshine-bundle.wxs.in"
+        "${WIX_BUILD_PARENT_DIRECTORY}/sunshine-bundle.wxs"
+        @ONLY
+)
 
 set(CPACK_WIX_EXTRA_SOURCES
         "${WIX_BUILD_PARENT_DIRECTORY}/sunshine-installer.wxs"

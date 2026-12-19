@@ -109,20 +109,23 @@ namespace system_tray {
   int end_tray();
 
   /**
-   * @brief Sets the tray icon in playing mode and spawns the appropriate notification
-   * @param app_name The started application name
+   * @brief Set the playing tray icon and name the current app in the notification and tooltip.
+   *
+   * @param app_name Name of the app whose stream started.
    */
   void update_tray_playing(std::string app_name);
 
   /**
-   * @brief Sets the tray icon in pausing mode (stream stopped but app running) and spawns the appropriate notification
-   * @param app_name The paused application name
+   * @brief Set the paused tray icon and name the current app in the notification and tooltip.
+   *
+   * @param app_name Name of the app that remains running after streaming pauses.
    */
   void update_tray_pausing(std::string app_name);
 
   /**
-   * @brief Sets the tray icon in stopped mode (app and stream stopped) and spawns the appropriate notification
-   * @param app_name The started application name
+   * @brief Restore the default tray icon and notify that the current app stopped.
+   *
+   * @param app_name Name of the app that stopped.
    */
   void update_tray_stopped(std::string app_name);
 
@@ -148,8 +151,8 @@ namespace system_tray {
   /**
    * @brief Show an update notification for an unsupported Virtual HID Broker.
    *
-   * Existing notifications are preserved when gamepad input is disabled, the broker is absent or supported,
-   * or the Windows backend choice does not use the broker.
+   * Preserve existing notifications when the controller switch is off, the selected backend does not
+   * use the broker, or the broker is absent or supported.
    *
    * @param installed Whether the broker is installed.
    * @param version Installed broker version.

@@ -13,8 +13,8 @@
         "depName": "LizardByte/build-deps",
         "versioning": "semver"
       },
-      "url": "https://github.com/LizardByte/build-deps/releases/download/v2026.1017.131201/Linux-x86_64-ffmpeg.tar.gz",
-      "sha256": "b2de5119cb0ab89cb6038acb75299b213f97a0c79d34557068add639511f8815",
+      "url": "https://github.com/LizardByte/build-deps/releases/download/v2026.1207.15500/Linux-x86_64-ffmpeg-encode.tar.gz",
+      "sha256": "c41b14e740a0c7796455818d48a76bdee41bb28e66c18d2a42cbd5d3df041ded",
       "dest-filename": "ffmpeg.tar.gz",
       "only-arches": [
         "x86_64"
@@ -23,7 +23,7 @@
         "type": "json",
         "url": "https://api.github.com/repos/LizardByte/build-deps/releases/latest",
         "version-query": ".tag_name",
-        "url-query": ".assets[] | select(.name==\"Linux-x86_64-ffmpeg.tar.gz\") | .browser_download_url"
+        "url-query": ".assets[] | select(.name==\"Linux-x86_64-ffmpeg-encode.tar.gz\") | .browser_download_url"
       }
     },
     {
@@ -33,8 +33,8 @@
         "depName": "LizardByte/build-deps",
         "versioning": "semver"
       },
-      "url": "https://github.com/LizardByte/build-deps/releases/download/v2026.1017.131201/Linux-aarch64-ffmpeg.tar.gz",
-      "sha256": "fa6ca8f716922ebd4be222647bf972ec050af145406186787c43bfa0353f0a1d",
+      "url": "https://github.com/LizardByte/build-deps/releases/download/v2026.1207.15500/Linux-aarch64-ffmpeg-encode.tar.gz",
+      "sha256": "8959798fd16ce00002c361a8c740fb5cab7de191865f7f66991337fc096935bf",
       "dest-filename": "ffmpeg.tar.gz",
       "only-arches": [
         "aarch64"
@@ -43,7 +43,7 @@
         "type": "json",
         "url": "https://api.github.com/repos/LizardByte/build-deps/releases/latest",
         "version-query": ".tag_name",
-        "url-query": ".assets[] | select(.name==\"Linux-aarch64-ffmpeg.tar.gz\") | .browser_download_url"
+        "url-query": ".assets[] | select(.name==\"Linux-aarch64-ffmpeg-encode.tar.gz\") | .browser_download_url"
       }
     }
   ]

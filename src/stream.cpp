@@ -4,6 +4,7 @@
  */
 
 // standard includes
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <fstream>
@@ -413,7 +414,13 @@ namespace stream {
     //   broadcast_ctx_t refers to control_server_t
     // Therefore, iterate is implemented further down the source file
     /**
-     * @brief Visit each active control server session.
+     * @brief Service the control socket once and dispatch the resulting ENet event to its session.
+     *
+     * Every event refreshes the session's inbound inactivity deadline (`pingTimeout`). A connect event also
+     * configures the peer's ENet retry timeout, which is separate from that deadline. ENet's defaults are floors:
+     * the minimum is the larger of ENet's default minimum (5 s) and `ping_timeout`, so a short outage does not drop
+     * the client, and the maximum is the larger of ENet's default maximum (30 s) and `ping_timeout`. A
+     * `ping_timeout` below the defaults therefore never ends an active session earlier than ENet would.
      *
      * @param timeout Maximum time to wait for the operation.
      */
@@ -783,7 +790,19 @@ namespace stream {
           }
           break;
         case ENET_EVENT_TYPE_CONNECT:
-          BOOST_LOG(info) << "CLIENT CONNECTED"sv;
+          {
+            BOOST_LOG(info) << "CLIENT CONNECTED"sv;
+            // Without this the peer keeps ENet's default timeout (5 s minimum), so a short network outage
+            // drops the client even though the session itself tolerates ping_timeout. Extend ENet's retry
+            // window when the session's inactivity timeout needs more time; never shorten ENet's defaults.
+            const auto ping_timeout = static_cast<enet_uint32>(config::stream.ping_timeout.count());
+            enet_peer_timeout(
+              event.peer,
+              0,
+              std::max<enet_uint32>(ENET_PEER_TIMEOUT_MINIMUM, ping_timeout),
+              std::max<enet_uint32>(ENET_PEER_TIMEOUT_MAXIMUM, ping_timeout)
+            );
+          }
           break;
         case ENET_EVENT_TYPE_DISCONNECT:
           BOOST_LOG(info) << "CLIENT DISCONNECTED"sv;
@@ -1599,6 +1618,58 @@ namespace stream {
     recvThread(ctx);
     observer.join();
     return matched;
+  }
+
+  /**
+   * @brief Accept a loopback ENet client on a test control server and read the retry timeout it configured.
+   *
+   * Registers one session with session-ID matching, binds the control server to an ephemeral loopback port and
+   * services a local ENet client with the matching connect data until `control_server_t::iterate()` accepts it.
+   *
+   * @return Minimum and maximum ENet retry timeout of the accepted server peer in milliseconds, or `std::nullopt`
+   *         when no peer was accepted within two seconds.
+   */
+  std::optional<std::pair<std::uint32_t, std::uint32_t>> test_accepted_peer_timeout() {
+    constexpr std::uint32_t connect_data = 0x5E551D01;
+
+    auto session = std::make_unique<session_t>();
+    session->config.mlFeatureFlags = ML_FF_SESSION_ID_V1;
+    session->control.connect_data = connect_data;
+
+    control_server_t server;
+    if (server.bind(net::af_e::IPV4, 0)) {
+      return std::nullopt;
+    }
+    {
+      auto lg = server._sessions.lock();
+      server._sessions->push_back(session.get());
+    }
+
+    net::host_t client {enet_host_create(AF_INET, nullptr, 1, 1, 0, 0)};
+    if (!client) {
+      return std::nullopt;
+    }
+    // Keep the bound IPv4 address and port and replace only the wildcard host with loopback.
+    ENetAddress address = server._host->address;
+    reinterpret_cast<sockaddr_in *>(&address.address)->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (!enet_host_connect(client.get(), &address, 1, connect_data)) {
+      return std::nullopt;
+    }
+
+    std::optional<std::pair<std::uint32_t, std::uint32_t>> timeout;
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (!timeout && std::chrono::steady_clock::now() < deadline) {
+      ENetEvent event;
+      enet_host_service(client.get(), &event, 10);
+      server.iterate(10ms);
+      if (session->control.peer) {
+        timeout = std::pair {session->control.peer->timeoutMinimum, session->control.peer->timeoutMaximum};
+      }
+    }
+
+    auto lg = server._peer_to_session.lock();
+    server._peer_to_session->clear();
+    return timeout;
   }
 #endif
 
