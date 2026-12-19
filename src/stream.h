@@ -104,5 +104,28 @@ namespace stream {
      * @return Number of live streaming sessions.
      */
     std::uint32_t running_session_count();
+
+    /**
+     * @brief Actions the host must perform when the last streaming session ends.
+     */
+    struct last_session_actions_t {
+      bool revert_display_config;  ///< True when the display configuration must be reverted.
+      bool terminate_gamepads;  ///< True when virtual gamepads must be terminated.
+    };
+
+    /**
+     * @brief Decide what the host must do when the last streaming session ends.
+     *
+     * When a real app is still running, reverting the display follows the configured
+     * setting and gamepads are kept for the remaining app. With nothing running, a
+     * normal session reverts the display and terminates gamepads, while the Input Only
+     * placeholder applied no display settings, so it must never trigger a revert.
+     *
+     * @param was_input_only True when only the synthetic Input Only placeholder ran.
+     * @param app_running True when a real application is still running.
+     * @param revert_on_disconnect Value of the display device config_revert_on_disconnect setting.
+     * @return The actions to perform for the last session.
+     */
+    last_session_actions_t last_session_actions(bool was_input_only, bool app_running, bool revert_on_disconnect);
   }  // namespace session
 }  // namespace stream

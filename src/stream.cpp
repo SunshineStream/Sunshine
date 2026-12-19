@@ -2353,6 +2353,22 @@ namespace stream {
     }
 
     /**
+     * @brief Decide what the host must do when the last streaming session ends.
+     */
+    last_session_actions_t last_session_actions(bool was_input_only, bool app_running, bool revert_on_disconnect) {
+      if (app_running) {
+        return {revert_on_disconnect, false};
+      }
+      if (was_input_only) {
+        // The input-only placeholder never configured the display, so there is nothing to
+        // revert on its account. There are no sessions left, so gamepads can go away too.
+        return {false, true};
+      }
+      // We have no app running and also no clients anymore.
+      return {true, true};
+    }
+
+    /**
      * @brief Stop the active streaming session and prevent new packets from being queued.
      */
     void stop(session_t &session) {
@@ -2404,22 +2420,19 @@ namespace stream {
           proc::proc.terminate();
         }
 
-        bool revert_display_config {config::video.dd.config_revert_on_disconnect};
+        const auto actions = last_session_actions(was_input_only, proc::proc.running(), config::video.dd.config_revert_on_disconnect);
         if (proc::proc.running()) {
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
           system_tray::update_tray_pausing(proc::proc.get_last_run_app_name());
 #endif
-        } else if (was_input_only) {
-          // The input-only placeholder never configured the display, so there is nothing to
-          // revert on its account. There are no sessions left, so gamepads can go away too.
-          input::terminate_gamepads();
-        } else {
-          // We have no app running and also no clients anymore.
-          revert_display_config = true;
+        }
+
+        // Without a running app and without clients, the platform no longer needs the virtual gamepads.
+        if (actions.terminate_gamepads) {
           input::terminate_gamepads();
         }
 
-        if (revert_display_config) {
+        if (actions.revert_display_config) {
           display_device::revert_configuration();
         }
 

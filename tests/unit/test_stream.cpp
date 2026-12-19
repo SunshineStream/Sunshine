@@ -40,6 +40,26 @@ namespace stream {
      */
     int max_data_shards(int percentage);
   }  // namespace fec
+
+  namespace session {
+    /**
+     * @brief Actions the host must perform when the last streaming session ends.
+     */
+    struct last_session_actions_t {
+      bool revert_display_config;  ///< True when the display configuration must be reverted.
+      bool terminate_gamepads;  ///< True when virtual gamepads must be terminated.
+    };
+
+    /**
+     * @brief Decide what the host must do when the last streaming session ends.
+     *
+     * @param was_input_only True when only the synthetic Input Only placeholder ran.
+     * @param app_running True when a real application is still running.
+     * @param revert_on_disconnect Value of the display device config_revert_on_disconnect setting.
+     * @return The actions to perform for the last session.
+     */
+    last_session_actions_t last_session_actions(bool was_input_only, bool app_running, bool revert_on_disconnect);
+  }  // namespace session
 }  // namespace stream
 
 /**
@@ -173,4 +193,44 @@ TEST(ControlPacketTests, AcceptsTypeAndPayload) {
   ASSERT_TRUE(message);
   EXPECT_EQ(message->first, 0x0206);
   EXPECT_EQ(message->second, "abc");
+}
+
+/**
+ * @brief A running app keeps the configured revert behavior and keeps the gamepads alive.
+ */
+TEST(StreamLastSessionTests, AppRunningFollowsSettingAndKeepsGamepads) {
+  const auto on = stream::session::last_session_actions(false, true, true);
+  EXPECT_TRUE(on.revert_display_config);
+  EXPECT_FALSE(on.terminate_gamepads);
+
+  const auto off = stream::session::last_session_actions(false, true, false);
+  EXPECT_FALSE(off.revert_display_config);
+  EXPECT_FALSE(off.terminate_gamepads);
+}
+
+/**
+ * @brief A normal last session with no app running always reverts and terminates gamepads.
+ */
+TEST(StreamLastSessionTests, NothingRunningRevertsAndTerminatesGamepads) {
+  const auto actions = stream::session::last_session_actions(false, false, false);
+  EXPECT_TRUE(actions.revert_display_config);
+  EXPECT_TRUE(actions.terminate_gamepads);
+}
+
+/**
+ * @brief An Input Only last session terminates gamepads without a display revert.
+ */
+TEST(StreamLastSessionTests, InputOnlyTerminatesGamepadsWithoutRevert) {
+  const auto actions = stream::session::last_session_actions(true, false, false);
+  EXPECT_FALSE(actions.revert_display_config);
+  EXPECT_TRUE(actions.terminate_gamepads);
+}
+
+/**
+ * @brief An Input Only last session never starts a display revert even when revert-on-disconnect is enabled.
+ */
+TEST(StreamLastSessionTests, InputOnlyWithRevertOnDisconnectSkipsDisplayRevert) {
+  const auto actions = stream::session::last_session_actions(true, false, true);
+  EXPECT_FALSE(actions.revert_display_config);
+  EXPECT_TRUE(actions.terminate_gamepads);
 }
