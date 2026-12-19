@@ -276,6 +276,17 @@ namespace video {
   void fill_blank_image(platf::img_t &img);
 
   /**
+   * @brief Build the seed frame for an input-only session without real capture.
+   *
+   * Allocates a display-compatible image, fills it through `blank_img()`, and normalizes
+   * it to opaque black so the first encoded frame is a clean IDR frame.
+   *
+   * @param disp Display supplying image allocation and blank-frame synthesis.
+   * @return Owned blank image, or nullptr when allocation or blanking failed.
+   */
+  std::shared_ptr<platf::img_t> make_input_only_seed(platf::display_t &disp);
+
+  /**
    * @brief Pixel formats supported by one encoder backend.
    */
   struct encoder_platform_formats_t {
@@ -889,9 +900,10 @@ namespace video {
    *
    * @param encoder Encoder configuration or encoder instance.
    * @param expect_failure Expect failure.
+   * @param input_only Probe as if for an input-only session: probe configs carry `input_only`.
    * @return True when encoder validation matches `expect_failure`.
    */
-  bool validate_encoder(encoder_t &encoder, bool expect_failure);
+  bool validate_encoder(encoder_t &encoder, bool expect_failure, bool input_only = false);
 
   /**
    * @brief Determine whether a backend permits reusing its probe results while the hardware remains unchanged.
@@ -908,9 +920,10 @@ namespace video {
    * at runtime due to all sorts of things from driver updates to eGPUs.
    *
    * @warning This is only safe to call when there is no client actively streaming.
+   * @param input_only True when probing for an Input Only launch; probe configs carry the flag.
    * @return 0 when a usable encoder is selected; nonzero when probing fails.
    */
-  int probe_encoders();
+  int probe_encoders(bool input_only = false);
 
   // Several NTSC standard refresh rates are hardcoded here, because their
   // true rate requires a denominator of 1001. ffmpeg's av_d2q() would assume it could
@@ -983,5 +996,52 @@ namespace video {
   inline std::chrono::nanoseconds capture_frame_interval(const config_t &config) {
     const AVRational fps = framerate_to_rational(config);
     return std::chrono::nanoseconds {(static_cast<int64_t>(fps.den) * 1'000'000'000LL) / fps.num};
+  }
+
+  /**
+   * @brief Select the config used to initialize or reinitialize the capture display.
+   * @details Input-only sessions never consume captured frames, so the first session that needs video
+   *   decides the capture geometry and framerate pacing. Falls back to the first config when every
+   *   session is input-only, matching the idle-path behavior.
+   *
+   * @param configs Capture context configs in capture context order. Must not be empty.
+   * @return The config to initialize or reinitialize the capture display with.
+   */
+  inline config_t capture_init_config(std::span<const config_t> configs) {
+    for (const auto &config : configs) {
+      if (!config.input_only) {
+        return config;
+      }
+    }
+    return configs.front();
+  }
+
+  /**
+   * @brief Compare the capture-relevant fields of two configs.
+   * @details Capture backends consume geometry, framerate, and dynamic range when a display is created;
+   *   encoder-only fields never change the display.
+   *
+   * @param left First config to compare.
+   * @param right Second config to compare.
+   * @return True if initializing a display with either config produces the same capture settings.
+   */
+  inline bool capture_display_configs_match(const config_t &left, const config_t &right) {
+    return left.width == right.width &&
+           left.height == right.height &&
+           left.framerate == right.framerate &&
+           left.framerateX100 == right.framerateX100 &&
+           left.dynamicRange == right.dynamicRange &&
+           left.input_only == right.input_only;
+  }
+
+  /**
+   * @brief Decide whether the display needs reinitialization when capture switches from idle to video.
+   *
+   * @param initialized_config The config the display was last initialized with, if any.
+   * @param selected_config The config selected for the video session that needs capture.
+   * @return True if the display must be reinitialized with the selected config before capturing.
+   */
+  inline bool needs_capture_reinit_on_video(const std::optional<config_t> &initialized_config, const config_t &selected_config) {
+    return !initialized_config || initialized_config->input_only || !capture_display_configs_match(*initialized_config, selected_config);
   }
 }  // namespace video

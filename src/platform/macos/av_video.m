@@ -10,6 +10,10 @@
 }
 
 - (id)initWithDisplay:(CGDirectDisplayID)displayID frameRate:(int)frameRate {
+  return [self initWithDisplay:displayID frameRate:frameRate startImmediately:YES];
+}
+
+- (id)initWithDisplay:(CGDirectDisplayID)displayID frameRate:(int)frameRate startImmediately:(BOOL)startImmediately {
   self = [super init];
 
   CGDisplayModeRef mode = CGDisplayCopyDisplayMode(displayID);
@@ -45,7 +49,9 @@
   }
 
   [screenInput release];
-  [self.session startRunning];
+  if (startImmediately) {
+    [self.session startRunning];
+  }
 
   return self;
 }

@@ -429,6 +429,20 @@ namespace platf {
     }
 
     /**
+     * @brief Populate a synthetic black frame without touching screen capture.
+     *
+     * make_dummy_img() fills black before process_frame() installs the read-only wrapper, and sets
+     * the sample/pixel buffers the VideoToolbox encoder needs. No permission check and no frame
+     * request from the capture session.
+     *
+     * @param img Image object to populate.
+     * @return 0 on success; nonzero on failure.
+     */
+    int blank_img(img_t *img) override {
+      return make_dummy_img(img, av_capture.frameWidth, av_capture.frameHeight, av_capture.pixelFormat, "AVFoundation"sv);
+    }
+
+    /**
      * @brief Create a native VideoToolbox encode device.
      *
      * @param pix_fmt Sunshine pixel format to convert or allocate for.
@@ -579,6 +593,19 @@ namespace platf {
       // instead of waiting for one.
       return make_dummy_img(img, sc_capture.frameWidth, sc_capture.frameHeight, sc_capture.pixelFormat, "SCCapture"sv);
     }
+
+    /**
+     * @brief Populate a synthetic black frame without a screen capture permission check.
+     *
+     * The frame is synthesized by make_dummy_img(), so the permission gate in dummy_img() is
+     * not needed for a blank seed frame.
+     *
+     * @param img Image object to populate.
+     * @return 0 on success; nonzero on failure.
+     */
+    int blank_img(img_t *img) override {
+      return make_dummy_img(img, sc_capture.frameWidth, sc_capture.frameHeight, sc_capture.pixelFormat, "SCCapture"sv);
+    }
   };
 
   std::shared_ptr<display_t> display(platf::mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config) {
@@ -672,7 +699,7 @@ namespace platf {
 
     display_helpers::init_display_geometry(*display, display->display_id);
 
-    display->av_capture = [[AVVideo alloc] initWithDisplay:display->display_id frameRate:config.framerate];
+    display->av_capture = [[AVVideo alloc] initWithDisplay:display->display_id frameRate:config.framerate startImmediately:!config.input_only];
 
     if (!display->av_capture) {
       BOOST_LOG(error) << "Video setup failed."sv;
