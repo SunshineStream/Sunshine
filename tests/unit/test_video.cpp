@@ -606,6 +606,74 @@ INSTANTIATE_TEST_SUITE_P(
   )
 );
 
+namespace {
+  /**
+   * @brief Build a capture context config with the given framerate and input-only mode.
+   *
+   * @param framerate Requested integer framerate.
+   * @param input_only True for an Input Only session config.
+   * @return Config with only the capture-relevant fields populated.
+   */
+  video::config_t make_capture_config(int framerate, bool input_only) {
+    video::config_t config {};
+    config.framerate = framerate;
+    config.input_only = input_only;
+    return config;
+  }
+}  // namespace
+
+/**
+ * @brief Display initialization uses the first video session's config, not a front Input Only session's config.
+ */
+TEST(VideoCaptureInitConfigTest, PicksVideoConfigOverFrontInputOnly) {
+  const std::array<video::config_t, 3> configs {
+    make_capture_config(30, true),
+    make_capture_config(60, false),
+    make_capture_config(24, false)
+  };
+
+  const auto selected = video::capture_init_config(configs);
+  EXPECT_FALSE(selected.input_only);
+  EXPECT_EQ(60, selected.framerate);
+}
+
+/**
+ * @brief Display initialization falls back to the front config when every session is Input Only.
+ */
+TEST(VideoCaptureInitConfigTest, FallsBackToFrontWhenAllInputOnly) {
+  const std::array<video::config_t, 2> configs {
+    make_capture_config(30, true),
+    make_capture_config(60, true)
+  };
+
+  const auto selected = video::capture_init_config(configs);
+  EXPECT_TRUE(selected.input_only);
+  EXPECT_EQ(30, selected.framerate);
+}
+
+/**
+ * @brief The idle-to-video transition reinits a display that was initialized from an Input Only or mismatched config.
+ */
+TEST(VideoCaptureReinitOnVideoTest, ReinitializesUnlessDisplayAlreadyMatchesVideoConfig) {
+  const auto video_60 = make_capture_config(60, false);
+  auto video_60_other_encoder_settings = video_60;
+  video_60_other_encoder_settings.bitrate = 90000;
+  video_60_other_encoder_settings.videoFormat = video::format_hevc;
+
+  // A display initialized from the 30 FPS Input Only client must be reinitialized for the 60 FPS client
+  EXPECT_TRUE(video::needs_capture_reinit_on_video(make_capture_config(30, true), video_60));
+
+  // A display whose init config matches the video client needs no reinit
+  EXPECT_FALSE(video::needs_capture_reinit_on_video(video_60, video_60));
+  EXPECT_FALSE(video::needs_capture_reinit_on_video(video_60_other_encoder_settings, video_60));
+
+  // A display initialized from a different video cadence must be reinitialized
+  EXPECT_TRUE(video::needs_capture_reinit_on_video(make_capture_config(30, false), video_60));
+
+  // A display that was never initialized must be initialized with the video config
+  EXPECT_TRUE(video::needs_capture_reinit_on_video(std::nullopt, video_60));
+}
+
 /**
  * @brief Software encoder converts BGR0 and NV12 frames, including padded strides and
  *        backends that don't report the pixel pitch.

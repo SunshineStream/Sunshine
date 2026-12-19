@@ -1799,6 +1799,33 @@ namespace video {
   ) {
     std::vector<capture_ctx_t> capture_ctxs;
 
+    /**
+     * @brief Select the config the capture display must be (re)initialized with.
+     * @details Prefers a running video session's config so input-only sessions cannot pin the display's pacing.
+     *   Stopped sessions are ignored unless none are running, preserving the old front-config fallback.
+     *
+     * @return The selected config.
+     */
+    auto select_capture_config = [&capture_ctxs]() {
+      std::vector<config_t> configs;
+      configs.reserve(capture_ctxs.size());
+      for (const auto &capture_ctx : capture_ctxs) {
+        if (capture_ctx.images->running()) {
+          configs.push_back(capture_ctx.config);
+        }
+      }
+      if (configs.empty()) {
+        // No running session left to select from: fall back to all contexts, as before
+        for (const auto &capture_ctx : capture_ctxs) {
+          configs.push_back(capture_ctx.config);
+        }
+      }
+      return capture_init_config(configs);
+    };
+
+    // Config the current display was created with, tracked to detect the idle-to-video transition
+    std::optional<config_t> display_init_config;
+
     auto fg = util::fail_guard([&capture_ctx_queue, &capture_ctxs]() {
       capture_ctx_queue->stop();
 
@@ -1828,7 +1855,8 @@ namespace video {
     int display_p = -1;
     refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
     capture_display_switches().poll(switch_display_event).apply(display_p, display_names.size(), applied_display_generation);
-    auto disp = platf::display(encoder.platform_formats->dev_type, display_names[display_p], capture_ctxs.front().config);
+    display_init_config = select_capture_config();
+    auto disp = platf::display(encoder.platform_formats->dev_type, display_names[display_p], *display_init_config);
     if (!disp) {
       return;
     }
@@ -2044,7 +2072,7 @@ namespace video {
       };
 
       // Re-enumerate displays, apply any pending display switch and recreate the display until it succeeds or the queue stops.
-      auto reset_display_with_retries = [&capture_ctx_queue, &disp, &encoder, &display_names, &display_p, &capture_ctxs, &switch_display_event, &applied_display_generation]() {
+      auto reset_display_with_retries = [&capture_ctx_queue, &disp, &encoder, &display_names, &display_p, &capture_ctxs, &switch_display_event, &applied_display_generation, &select_capture_config, &display_init_config]() {
         while (capture_ctx_queue->running()) {
           // Release the display before reenumerating displays, since some capture backends
           // only support a single display session per device/application.
@@ -2056,8 +2084,11 @@ namespace video {
           // Process any pending display switch with the new list of displays
           capture_display_switches().poll(switch_display_event).apply(display_p, display_names.size(), applied_display_generation);
 
+          // Reinit with a live video session's config so input-only sessions cannot pin the display's pacing
+          display_init_config = select_capture_config();
+
           // reset_display() will sleep between retries
-          reset_display(disp, encoder.platform_formats->dev_type, display_names[display_p], capture_ctxs.front().config);
+          reset_display(disp, encoder.platform_formats->dev_type, display_names[display_p], *display_init_config);
           if (disp) {
             break;
           }
@@ -2121,6 +2152,17 @@ namespace video {
         // Keep idling or pick up newly queued sessions by re-evaluating capture_needed at the top
         // of the loop. Note: we must not fall through to the status switch with a non-terminal
         // status because capture_e::ok is handled as end-of-capture and would kill this shared thread.
+        continue;
+      }
+
+      // The display may have been initialized while only input-only sessions were connected, or with
+      // settings that differ from the video session's. Backends latch the init config (Windows uses
+      // its framerate for capture pacing), so reinitialize before capturing.
+      if (needs_capture_reinit_on_video(display_init_config, select_capture_config())) {
+        if (!do_reinit()) {
+          return;
+        }
+
         continue;
       }
 
