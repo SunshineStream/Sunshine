@@ -851,6 +851,21 @@ namespace platf {
     virtual int dummy_img(img_t *img) = 0;
 
     /**
+     * @brief Populate an owned black frame without performing real capture.
+     *
+     * Used to seed input-only sessions and encoder probe frames, which must never
+     * depend on a live capture source. Backends that can synthesize a frame without
+     * capture override this; the default forwards to `dummy_img()` so behavior is
+     * unchanged until a backend opts in.
+     *
+     * @param img Image to populate with the blank frame.
+     * @return 0 on success; nonzero when no blank frame could be produced.
+     */
+    virtual int blank_img(img_t *img) {
+      return dummy_img(img);
+    }
+
+    /**
      * @brief Create AVCodec encode device.
      *
      * @param pix_fmt Sunshine pixel format to convert or allocate for.

@@ -276,6 +276,17 @@ namespace video {
   void fill_blank_image(platf::img_t &img);
 
   /**
+   * @brief Build the seed frame for an input-only session without real capture.
+   *
+   * Allocates a display-compatible image, fills it through `blank_img()`, and normalizes
+   * it to opaque black so the first encoded frame is a clean IDR frame.
+   *
+   * @param disp Display supplying image allocation and blank-frame synthesis.
+   * @return Owned blank image, or nullptr when allocation or blanking failed.
+   */
+  std::shared_ptr<platf::img_t> make_input_only_seed(platf::display_t &disp);
+
+  /**
    * @brief Pixel formats supported by one encoder backend.
    */
   struct encoder_platform_formats_t {
@@ -889,9 +900,10 @@ namespace video {
    *
    * @param encoder Encoder configuration or encoder instance.
    * @param expect_failure Expect failure.
+   * @param input_only Probe as if for an input-only session: probe configs carry `input_only`.
    * @return True when encoder validation matches `expect_failure`.
    */
-  bool validate_encoder(encoder_t &encoder, bool expect_failure);
+  bool validate_encoder(encoder_t &encoder, bool expect_failure, bool input_only = false);
 
   /**
    * @brief Determine whether a backend permits reusing its probe results while the hardware remains unchanged.
@@ -908,9 +920,10 @@ namespace video {
    * at runtime due to all sorts of things from driver updates to eGPUs.
    *
    * @warning This is only safe to call when there is no client actively streaming.
+   * @param input_only True when probing for an Input Only launch; probe configs carry the flag.
    * @return 0 when a usable encoder is selected; nonzero when probing fails.
    */
-  int probe_encoders();
+  int probe_encoders(bool input_only = false);
 
   // Several NTSC standard refresh rates are hardcoded here, because their
   // true rate requires a denominator of 1001. ffmpeg's av_d2q() would assume it could

@@ -2916,6 +2916,26 @@ namespace video {
   }
 
   /**
+   * @brief Build the seed frame for an input-only session without real capture.
+   *
+   * Allocates a display-compatible image, fills it through `blank_img()`, and normalizes
+   * it to opaque black so the first encoded frame is a clean IDR frame.
+   *
+   * @param disp Display supplying image allocation and blank-frame synthesis.
+   * @return Owned blank image, or nullptr when allocation or blanking failed.
+   */
+  std::shared_ptr<platf::img_t> make_input_only_seed(platf::display_t &disp) {
+    auto img = disp.alloc_img();
+    if (!img || disp.blank_img(img.get())) {
+      BOOST_LOG(error) << "Could not obtain a blank seed image for an input-only session"sv;
+      return nullptr;
+    }
+
+    fill_blank_image(*img);
+    return img;
+  }
+
+  /**
    * @brief Run one encode loop for a display capture stream.
    *
    * @param frame_nr Frame counter updated as frames are encoded.
@@ -2976,17 +2996,21 @@ namespace video {
       // even if we timeout waiting for the first frame. This is a relatively large
       // allocation which can be freed immediately after convert(), so we do this
       // in a separate scope.
-      auto dummy_img = disp->alloc_img();
-      if (!dummy_img || disp->dummy_img(dummy_img.get())) {
-        return;
-      }
-
-      // Input-only sessions never capture, so this dummy frame is the only video
-      // the client will ever receive. Force it to opaque black: some backends
-      // leave the buffer uninitialized (or zero the alpha channel), which decodes
-      // as a green screen on some clients.
+      std::shared_ptr<platf::img_t> dummy_img;
       if (config.input_only) {
-        fill_blank_image(*dummy_img);
+        // Input-only sessions never capture, so this synthetic blank frame is the only
+        // video the client will ever receive. Build it without touching real capture:
+        // it must be opaque black because some backends leave the buffer uninitialized
+        // (or zero the alpha channel), which decodes as a green screen on some clients.
+        dummy_img = make_input_only_seed(*disp);
+        if (!dummy_img) {
+          return;
+        }
+      } else {
+        dummy_img = disp->alloc_img();
+        if (!dummy_img || disp->dummy_img(dummy_img.get())) {
+          return;
+        }
       }
 
       if (session->convert(*dummy_img)) {
@@ -3249,16 +3273,15 @@ namespace video {
     // Load the initial image to prepare for encoding
     if (ctx.config.input_only) {
       // Input-only sessions must never be seeded with captured content: the shared image can
-      // hold a live desktop frame (or be uninitialized), so convert a dedicated blank frame.
-      auto dummy_img = disp->alloc_img();
-      if (!dummy_img || disp->dummy_img(dummy_img.get())) {
-        BOOST_LOG(error) << "Could not get dummy image for input only session"sv;
+      // hold a live desktop frame (or be uninitialized), so convert a dedicated blank frame
+      // synthesized without real capture.
+      auto blank_img = make_input_only_seed(*disp);
+      if (!blank_img) {
+        BOOST_LOG(error) << "Could not get blank image for input only session"sv;
         return std::nullopt;
       }
 
-      fill_blank_image(*dummy_img);
-
-      if (session->convert(*dummy_img)) {
+      if (session->convert(*blank_img)) {
         BOOST_LOG(error) << "Could not convert initial image"sv;
         return std::nullopt;
       }
@@ -3753,8 +3776,9 @@ namespace video {
 
     {
       // Image buffers are large, so we use a separate scope to free it immediately after convert()
+      // Probing only needs a throwaway black frame, so ask for a synthetic one via blank_img().
       auto img = disp->alloc_img();
-      if (!img || disp->dummy_img(img.get()) || session->convert(*img)) {
+      if (!img || disp->blank_img(img.get()) || session->convert(*img)) {
         return -1;
       }
     }
@@ -3835,7 +3859,7 @@ namespace video {
   /**
    * @brief Validate encoder before it is used.
    */
-  bool validate_encoder(encoder_t &encoder, bool expect_failure) {
+  bool validate_encoder(encoder_t &encoder, bool expect_failure, bool input_only) {
     const auto output_name {display_device::map_output_name(config::video.output_name)};
     std::shared_ptr<platf::display_t> disp;
 
@@ -3853,7 +3877,7 @@ namespace video {
 
     // First, test encoder viability
     config_t config_max_ref_frames {1920, 1080, 60, 6000, 1000, 1, 1, 1, 0, 0, 0, 0};
-    config_t config_autoselect {1920, 1080, 60, 6000, 1000, 1, 0, 1, 0, 0, 0, 0};
+    config_t config_autoselect {1920, 1080, 60, 6000, 1000, 1, 0, 1, 0, 0, 0, 0, input_only};
 
     // If the encoder isn't supported at all (not even H.264), bail early
     reset_display(disp, encoder.platform_formats->dev_type, output_name, config_autoselect);
@@ -3947,7 +3971,7 @@ namespace video {
     // Test HDR and YUV444 support
     {
       auto test_yuv444 = [&](auto &flag_map, auto video_format) {
-        const config_t config = {1920, 1080, 60, 6000, 1000, 1, 0, 1, video_format, 0, 1, 0};
+        const config_t config = {1920, 1080, 60, 6000, 1000, 1, 0, 1, video_format, 0, 1, 0, input_only};
 
         reset_display(disp, encoder.platform_formats->dev_type, output_name, config);
         if (!disp) {
@@ -3967,7 +3991,7 @@ namespace video {
       };
 
       auto test_yuv420_hdr = [&](auto &flag_map, auto video_format) {
-        const config_t config = {1920, 1080, 60, 6000, 1000, 1, 0, 3, video_format, 1, 0, 0};
+        const config_t config = {1920, 1080, 60, 6000, 1000, 1, 0, 3, video_format, 1, 0, 0, input_only};
 
         reset_display(disp, encoder.platform_formats->dev_type, output_name, config);
         if (!disp) {
@@ -3987,7 +4011,7 @@ namespace video {
       };
 
       auto test_yuv444_hdr = [&](auto &flag_map, auto video_format) {
-        const config_t config = {1920, 1080, 60, 6000, 1000, 1, 0, 3, video_format, 1, 1, 0};
+        const config_t config = {1920, 1080, 60, 6000, 1000, 1, 0, 3, video_format, 1, 1, 0, input_only};
 
         reset_display(disp, encoder.platform_formats->dev_type, output_name, config);
         if (!disp) {
@@ -4081,7 +4105,7 @@ namespace video {
     return encoder && !(encoder->flags & ALWAYS_REPROBE);
   }
 
-  int probe_encoders() {
+  int probe_encoders(bool input_only) {
     if (!allow_encoder_probing(display_device::enumerate_devices())) {
       // Error already logged
       return -1;
@@ -4146,7 +4170,7 @@ namespace video {
 
         if (encoder->name == config::video.encoder) {
           // Remove the encoder from the list entirely if it fails validation
-          if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder)) {
+          if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder, input_only)) {
             pos = encoder_list.erase(pos);
             break;
           }
@@ -4175,7 +4199,7 @@ namespace video {
         auto encoder = *pos;
 
         // Remove the encoder from the list entirely if it fails validation
-        if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder)) {
+        if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder, input_only)) {
           pos = encoder_list.erase(pos);
           continue;
         }
@@ -4222,7 +4246,7 @@ namespace video {
         // If we've used a previous encoder and it's not this one, we expect this encoder to
         // fail to validate. It will use a slightly different order of checks to more quickly
         // eliminate failing encoders.
-        if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder)) {
+        if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder, input_only)) {
           pos = encoder_list.erase(pos);
           continue;
         }
