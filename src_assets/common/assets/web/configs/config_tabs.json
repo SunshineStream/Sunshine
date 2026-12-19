@@ -45,6 +45,7 @@
       "external_audio": "disabled",
       "adapter_name": "",
       "output_name": "",
+      "capture_cursor": "enabled",
       "dd_configuration_option": "disabled",
       "dd_resolution_option": "auto",
       "dd_manual_resolution": "",

@@ -97,6 +97,18 @@ const config = ref(props.config)
       :config="config"
     />
 
+    <!-- Capture Cursor -->
+    <PlatformLayout :platform="platform">
+      <template #linux>
+        <Checkbox class="mb-3"
+                  id="capture_cursor"
+                  locale-prefix="config"
+                  v-model="config.capture_cursor"
+                  default="true"
+        ></Checkbox>
+      </template>
+    </PlatformLayout>
+
     <DisplayDeviceOptions
       :platform="platform"
       :config="config"

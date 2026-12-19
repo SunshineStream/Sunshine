@@ -1146,6 +1146,32 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
 </table>
 
+### capture_cursor
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Draw the mouse cursor into the streamed video.
+            Set it to `disabled` to stream without the cursor, e.g. when the host keeps using the cursor
+            on another display while a game is streamed from a dedicated output.
+            @note{Applies to the XDG portal capture method (`capture = portal`) on Linux.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            enabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            capture_cursor = disabled
+            @endcode</td>
+    </tr>
+</table>
+
 ### dd_configuration_option
 
 <table>
