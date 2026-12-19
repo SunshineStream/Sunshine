@@ -1537,6 +1537,10 @@ namespace nvhttp {
           return;
         }
       }
+
+      // Remember the placeholder instance so an abandoned launch (client never completes
+      // the RTSP handshake) can reclaim it instead of leaving it resumable forever.
+      launch_session->input_only_instance = proc::proc.input_only_instance();
     } else if (appid > 0) {
       auto err = proc::proc.execute((int) appid, launch_session);
       if (err) {

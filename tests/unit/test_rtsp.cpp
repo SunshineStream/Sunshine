@@ -12,13 +12,17 @@
 
 // standard includes
 #include <array>
+#include <chrono>
 #include <format>
+#include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 // lib includes
 #include <boost/asio.hpp>
+#include <boost/process/v1.hpp>
 extern "C" {
 #include <moonlight-common-c/src/Rtsp.h>
 }
@@ -26,6 +30,8 @@ extern "C" {
 // local includes
 #include <src/audio.h>
 #include <src/config.h>
+#include <src/nvhttp.h>
+#include <src/process.h>
 #include <src/rtsp.h>
 #include <src/video.h>
 
@@ -286,4 +292,121 @@ TEST(RtspAnnounceTest, ValidatesH263PlusDimensionsAfterApplyingResolutionCap) {
     ASSERT_EQ(read_error, boost::asio::error::eof);
     EXPECT_TRUE(response.starts_with(std::format("RTSP/1.0 {} ", test_case.status))) << response;
   }
+}
+
+namespace {
+  /**
+   * @brief Build a context matching the synthetic "Input Only" placeholder.
+   *
+   * @param id Identifier of the placeholder entry.
+   * @return Context that launches no command and streams no captured video.
+   */
+  proc::ctx_t placeholder_ctx(std::string_view id) {
+    proc::ctx_t ctx;
+    ctx.name = "Input Only";
+    ctx.id = id;
+    ctx.auto_detach = true;
+    ctx.wait_all = true;
+    ctx.exit_timeout = std::chrono::seconds {5};
+    ctx.input_only = true;
+    return ctx;
+  }
+
+  /**
+   * @brief Build a context matching an ordinary application.
+   *
+   * @param id Identifier of the application entry.
+   * @return Context that launches no command and captures video normally.
+   */
+  proc::ctx_t regular_ctx(std::string_view id) {
+    proc::ctx_t ctx;
+    ctx.name = "Desktop";
+    ctx.id = id;
+    return ctx;
+  }
+
+  /**
+   * @brief Install a process manager owning only the supplied contexts as the global proc.
+   *
+   * The previous global state is moved out and restored through the returned guard, with a
+   * terminate first so a test never leaks a running placeholder into later tests.
+   *
+   * @param apps Application contexts owned by the installed manager.
+   * @return Guard restoring the previously installed global process manager.
+   */
+  auto install_global_process(std::vector<proc::ctx_t> apps) {
+    auto saved_global_proc = std::move(proc::proc);
+    boost::process::v1::environment env = boost::this_process::environment();
+    proc::proc = proc::proc_t {std::move(env), std::move(apps)};
+
+    return util::fail_guard([saved = std::move(saved_global_proc)]() mutable {
+      proc::proc.terminate();
+      proc::proc = std::move(saved);
+    });
+  }
+}  // namespace
+
+/**
+ * @brief An abandoned input-only launch before ANNOUNCE terminates the placeholder and leaves nothing resumable.
+ */
+TEST(RtspAbandonedLaunchTest, ReclaimTerminatesUnusedPlaceholder) {
+  auto restore = install_global_process({placeholder_ctx("911")});
+
+  ASSERT_EQ(proc::proc.execute(911, std::make_shared<rtsp_stream::launch_session_t>()), 0);
+  ASSERT_TRUE(proc::proc.is_input_only_running());
+
+  rtsp_stream::launch_session_t launch_session {};
+  launch_session.input_only = true;
+  launch_session.input_only_instance = proc::proc.input_only_instance();
+  ASSERT_NE(launch_session.input_only_instance, 0U);
+
+  // Without the reclaim the placeholder would stay in the registry and /resume would still
+  // accept it even though the RTSP handshake never produced a session.
+  EXPECT_TRUE(nvhttp::make_resume_state(true).can_resume());
+
+  EXPECT_TRUE(rtsp_stream::reclaim_abandoned_launch(launch_session));
+  EXPECT_EQ(proc::proc.running(), 0);
+  EXPECT_FALSE(nvhttp::make_resume_state(true).can_resume());
+}
+
+/**
+ * @brief Reclaiming an abandoned launch leaves a real app that replaced the placeholder running.
+ */
+TEST(RtspAbandonedLaunchTest, ReclaimKeepsReplacementApp) {
+  auto restore = install_global_process({placeholder_ctx("912"), regular_ctx("913")});
+
+  ASSERT_EQ(proc::proc.execute(912, std::make_shared<rtsp_stream::launch_session_t>()), 0);
+  rtsp_stream::launch_session_t launch_session {};
+  launch_session.input_only = true;
+  launch_session.input_only_instance = proc::proc.input_only_instance();
+  ASSERT_NE(launch_session.input_only_instance, 0U);
+
+  ASSERT_EQ(proc::proc.execute(913, std::make_shared<rtsp_stream::launch_session_t>()), 0);
+  ASSERT_FALSE(proc::proc.is_input_only_running());
+
+  EXPECT_FALSE(rtsp_stream::reclaim_abandoned_launch(launch_session));
+  EXPECT_EQ(proc::proc.running(), 913);
+  EXPECT_TRUE(nvhttp::make_resume_state(true).can_resume());
+}
+
+/**
+ * @brief A launch session without a tracked input-only placeholder instance terminates nothing.
+ */
+TEST(RtspAbandonedLaunchTest, ReclaimIgnoresLaunchesWithoutPlaceholder) {
+  auto restore = install_global_process({placeholder_ctx("914")});
+
+  ASSERT_EQ(proc::proc.execute(914, std::make_shared<rtsp_stream::launch_session_t>()), 0);
+  const auto instance = proc::proc.input_only_instance();
+  ASSERT_NE(instance, 0U);
+
+  rtsp_stream::launch_session_t non_input_only {};
+  non_input_only.input_only = false;
+  non_input_only.input_only_instance = instance;
+  EXPECT_FALSE(rtsp_stream::reclaim_abandoned_launch(non_input_only));
+  EXPECT_TRUE(proc::proc.is_input_only_running());
+
+  rtsp_stream::launch_session_t no_instance {};
+  no_instance.input_only = true;
+  EXPECT_FALSE(rtsp_stream::reclaim_abandoned_launch(no_instance));
+  EXPECT_TRUE(proc::proc.is_input_only_running());
 }

@@ -92,6 +92,7 @@ namespace rtsp_stream {
 
     bool host_audio;  ///< Whether host audio should be played locally.
     bool input_only;  ///< Whether this is an input-only session with no video capture.
+    std::uint64_t input_only_instance {0};  ///< Launch serial of the input-only placeholder started for this launch, or 0.
     std::string unique_id;  ///< Moonlight client unique identifier for this launch request.
     int width;  ///< Frame or display width in pixels.
     int height;  ///< Frame or display height in pixels.
@@ -123,6 +124,18 @@ namespace rtsp_stream {
    * @param launch_session_id The ID of the session to clear.
    */
   void launch_session_clear(uint32_t launch_session_id);
+
+  /**
+   * @brief Reclaim the input-only placeholder of a launch that never produced a stream.
+   *
+   * Called when a pending launch is dropped without the RTSP handshake inserting a stream
+   * (timer expiry). The placeholder is terminated only while it is still
+   * the same instance the launch started and no streaming session is running.
+   *
+   * @param launch_session The dropped launch session state.
+   * @return true when the placeholder instance was reclaimed.
+   */
+  bool reclaim_abandoned_launch(const launch_session_t &launch_session);
 
   /**
    * @brief Get the number of active sessions.
