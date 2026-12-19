@@ -84,7 +84,7 @@ namespace portal {
   /**
    * @brief Get path of the XDG Portal restore token.
    *
-   * @return Path of token that may include the session desktop as a suffix (e.g. .gnome, .kde).
+   * @return Token path for this desktop and instance, or an empty path if persistence is disabled.
    */
   std::filesystem::path get_saved_token_path();
 
@@ -94,9 +94,10 @@ namespace portal {
    *
    * @param directory Directory containing test tokens.
    * @param desktop Session desktop used to select the token suffix.
+   * @param instance Optional identifier for an independent service.
    * @return Path of the selected test token.
    */
-  std::filesystem::path get_saved_token_path_for_testing(const std::filesystem::path &directory, const std::string &desktop);
+  std::filesystem::path get_saved_token_path_for_testing(const std::filesystem::path &directory, const std::string &desktop, const std::string &instance = {});
 
   /**
    * @brief Override the token path used by portal persistence in unit tests.
