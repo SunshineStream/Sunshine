@@ -283,7 +283,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>Description</td>
         <td colspan="2">
-            Show icon in system tray and display desktop notifications
+            Show the Sunshine icon and menu in the system tray.
         </td>
     </tr>
     <tr>
@@ -296,6 +296,32 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
         <td>Example</td>
         <td colspan="2">@code{}
             system_tray = enabled
+            @endcode</td>
+    </tr>
+</table>
+
+### tray_notifications
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Show desktop notifications for pairing requests, stream starts and pauses, and application exits.
+            Requires [system_tray](#system_tray). Disable this option to keep the tray icon, menu and status
+            tooltip on desktops without a working notification service. To pair a device, open the PIN page
+            in the Web UI.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            enabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            tray_notifications = disabled
             @endcode</td>
     </tr>
 </table>

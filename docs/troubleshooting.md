@@ -211,6 +211,16 @@ flatpak permission-set kde-authorized remote-desktop dev.lizardbyte.app.Sunshine
 > [!NOTE]
 > Although this configuration is plumbed through Flatpak, it will work with any supported Sunshine installation type.
 
+### Pairing or streaming stalls without a notification service
+
+If pairing or starting a stream stalls on a minimal desktop such as Sway or Hyprland, check whether a
+desktop notification service is running. Start a service such as Dunst, or turn off **Stream and pairing
+notifications** under **Configuration > General** and apply the change.
+
+You can also set [tray_notifications](configuration.md#tray_notifications) to `disabled` in `sunshine.conf`
+and restart Sunshine. The tray icon and menu stay available. Open the **PIN** page in the Web UI to
+enter the code shown by Moonlight.
+
 ### Input not working
 After installation, the `udev` rules need to be reloaded. Our post-install script tries to do this for you
 automatically, but if it fails, you may need to restart your system.
