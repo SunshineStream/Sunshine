@@ -18,8 +18,7 @@ namespace service_start {
    */
   constexpr DWORD initial_delay_ms(DWORD reason, DWORD seconds) {
     constexpr DWORD automatic = SERVICE_START_REASON_AUTO | SERVICE_START_REASON_DELAYEDAUTO;
-    const bool automatic_start = (reason & automatic) != 0 && (reason & ~automatic) == 0;
-    if (!automatic_start || seconds <= retry_delay_ms / 1000 || seconds > 300) {
+    if (const bool automatic_start = (reason & automatic) != 0 && (reason & ~automatic) == 0; !automatic_start || seconds <= retry_delay_ms / 1000 || seconds > 300) {
       return retry_delay_ms;
     }
 

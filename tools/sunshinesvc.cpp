@@ -37,19 +37,18 @@ constexpr auto SERVICE_NAME = "SunshineService";
  */
 static DWORD InitialLaunchDelay() {
   DWORD seconds {};
-  DWORD size = sizeof(seconds);
-  if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\LizardByte\\Sunshine", L"ServiceStartupDelaySeconds", RRF_RT_REG_DWORD, nullptr, &seconds, &size) != ERROR_SUCCESS) {
+  if (DWORD size = sizeof(seconds); RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\LizardByte\\Sunshine", L"ServiceStartupDelaySeconds", RRF_RT_REG_DWORD, nullptr, &seconds, &size) != ERROR_SUCCESS) {
     return service_start::retry_delay_ms;
   }
 
-  PVOID info = nullptr;
-  if (!QueryServiceDynamicInformation(service_status_handle, SERVICE_DYNAMIC_INFORMATION_LEVEL_START_REASON, &info) || !info) {
+  PVOID start_reason_info = nullptr;
+  if (!QueryServiceDynamicInformation(service_status_handle, SERVICE_DYNAMIC_INFORMATION_LEVEL_START_REASON, &start_reason_info) || !start_reason_info) {
     return service_start::retry_delay_ms;
   }
 
   // SERVICE_START_REASON contains a single DWORD and is missing from MinGW headers.
-  const auto reason = *static_cast<const DWORD *>(info);
-  LocalFree(info);
+  const auto reason = *static_cast<const DWORD *>(start_reason_info);
+  LocalFree(start_reason_info);
   return service_start::initial_delay_ms(reason, seconds);
 }
 
