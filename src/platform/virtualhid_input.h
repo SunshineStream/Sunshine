@@ -94,6 +94,13 @@ namespace platf::virtualhid {
      */
     explicit client_context_t(input_context_t &input);
 
+    /**
+     * @brief Cancel active touchscreen contacts and pen input before retaining the client for resume.
+     *
+     * @param touch_port Last pointer geometry for this client.
+     */
+    void cancel_pointers(const touch_port_t &touch_port);
+
     input_context_t *global = nullptr;  ///< Shared global input context.
     std::unique_ptr<lvh::Touchscreen> touch;  ///< Per-client touchscreen.
     std::unique_ptr<lvh::PenTablet> pen;  ///< Per-client pen tablet.

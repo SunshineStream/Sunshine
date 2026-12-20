@@ -27,7 +27,9 @@ namespace input {
    */
   void print(void *input);
   /**
-   * @brief Reset a disconnected stream and release the shared keyboard and mouse after the last stream.
+   * @brief End one connection and reset its client state only after the client's last connection.
+   *
+   * The shared keyboard and mouse stay available until all clients disconnect.
    *
    * @param input Shared stream input state to reset.
    */
@@ -129,7 +131,7 @@ namespace input {
     void set_input_packet_hook(std::function<void(std::uint32_t)> hook);
 
     /**
-     * @brief Redirect input task scheduling to a test callback.
+     * @brief Redirect input task scheduling to a test callback invoked under the input queue lock.
      *
      * @param sink Callback receiving the stream whose packet task was queued, or empty to restore the worker pool.
      */

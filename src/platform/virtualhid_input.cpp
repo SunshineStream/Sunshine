@@ -1000,6 +1000,14 @@ namespace platf::virtualhid {
     }
   }
 
+  void client_context_t::cancel_pointers(const touch_port_t &touch_port) {
+    cancel_all_touches(*this);
+    const bool pen_active = pen && pen->submit_count() > 0 && pen->last_submitted_tool().transition == lvh::PointerTransition::update;
+    if (pen_active || !pressed_pen_buttons.empty()) {
+      pen_update(*this, touch_port, {.eventType = LI_TOUCH_EVENT_CANCEL_ALL});
+    }
+  }
+
   void touch_update(client_context_t &context, const touch_port_t &touch_port, const touch_input_t &touch) {
     if (!context.touch) {
       return;

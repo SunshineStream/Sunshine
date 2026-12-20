@@ -66,6 +66,23 @@ namespace {
   }
 
   /**
+   * @brief Queue one fixed-size client packet without running the input worker.
+   *
+   * @tparam Packet Moonlight packet type.
+   * @param stream_input Stream receiving the packet.
+   * @param packet Packet payload to serialize.
+   * @param magic Protocol packet type identifier.
+   */
+  template<class Packet>
+  void queue_input_packet(std::shared_ptr<input::input_t> &stream_input, Packet packet, std::uint32_t magic) {
+    packet.header.size = util::endian::big<std::uint32_t>(sizeof(packet) - sizeof(packet.header.size));
+    packet.header.magic = util::endian::little(magic);
+    std::vector<std::uint8_t> bytes(sizeof(packet));
+    std::memcpy(bytes.data(), &packet, sizeof(packet));
+    input::passthrough(stream_input, std::move(bytes));
+  }
+
+  /**
    * @brief Verify batching a repeated packet around a potentially different packet.
    *
    * @tparam Packet Fixed-size protocol packet type.
@@ -85,11 +102,7 @@ namespace {
       ++dispatch_count;
     });
     for (auto packet : {original, different, original}) {
-      packet.header.size = util::endian::big<std::uint32_t>(sizeof(packet) - sizeof(packet.header.size));
-      packet.header.magic = util::endian::little(magic);
-      std::vector<std::uint8_t> bytes(sizeof(packet));
-      std::memcpy(bytes.data(), &packet, sizeof(packet));
-      input::passthrough(stream_input, std::move(bytes));
+      queue_input_packet(stream_input, packet, magic);
     }
     input::testing::process_queued_messages(stream_input);
     input::testing::set_input_packet_hook({});
@@ -691,12 +704,8 @@ TEST_F(InputGamepadSessionTest, SharesKeyboardAndMouseUntilLastDisconnectAndRecr
     queued = std::move(input);
   });
   NV_SCROLL_PACKET scroll {};
-  scroll.header.size = util::endian::big<std::uint32_t>(sizeof(scroll) - sizeof(scroll.header.size));
-  scroll.header.magic = util::endian::little(SCROLL_MAGIC_GEN5);
   scroll.scrollAmt1 = util::endian::big<std::int16_t>(120);
-  std::vector<std::uint8_t> bytes(sizeof(scroll));
-  std::memcpy(bytes.data(), &scroll, sizeof(scroll));
-  input::passthrough(second, std::move(bytes));
+  queue_input_packet(second, scroll, SCROLL_MAGIC_GEN5);
   input::testing::set_input_task_sink({});
   ASSERT_EQ(queued, second);
   ASSERT_EQ(input::testing::queued_input_packet_count(second), 1);
@@ -712,6 +721,166 @@ TEST_F(InputGamepadSessionTest, SharesKeyboardAndMouseUntilLastDisconnectAndRecr
   ASSERT_NE(context().mouse, nullptr);
   EXPECT_NE(context().keyboard->device_id(), keyboard_id);
   EXPECT_NE(context().mouse->device_id(), mouse_id);
+  input::reset(resumed);
+}
+
+/**
+ * @brief Dropping queued releases must clear both aggregate and side-specific modifiers on resume.
+ */
+TEST_F(InputGamepadSessionTest, ClearsModifiersWhenDisconnectDropsKeyReleases) {
+  config::input.key_repeat_delay = std::chrono::milliseconds {0};
+  config::input.key_rightalt_to_key_win = false;
+  input::testing::set_input_task_sink([](auto) {
+  });
+  auto first = input::alloc(std::make_shared<safe::mail_raw_t>(), "held-modifiers");
+  for (const auto key : {0xA0, 0xA2, 0xA4}) {  // Left Shift, Ctrl and Alt.
+    input::testing::send_keyboard_packet(first, key, 0, 0, false);
+    NV_KEYBOARD_PACKET release {};
+    release.keyCode = key;
+    queue_input_packet(first, release, KEY_UP_EVENT_MAGIC);
+  }
+  ASSERT_EQ(input::testing::queued_input_packet_count(first), 3);
+  input::reset(first);
+  input::testing::process_queued_messages(first);
+
+  auto resumed = input::alloc(std::make_shared<safe::mail_raw_t>(), "held-modifiers");
+  ASSERT_EQ(first, resumed);
+  ASSERT_NE(context().keyboard, nullptr);
+  const auto expect_synthetic_modifiers = [&]() {
+    const auto before = context().keyboard->submit_count();
+    input::testing::send_keyboard_packet(resumed, 'C', MODIFIER_SHIFT | MODIFIER_CTRL | MODIFIER_ALT, 0, false);
+    // Each modifier must be pressed and released around the C press.
+    EXPECT_EQ(context().keyboard->submit_count(), before + 7);
+    input::testing::send_keyboard_packet(resumed, 'C', 0, 0, true);
+  };
+  expect_synthetic_modifiers();
+  // Stale left-side state would keep the aggregate flags set after releasing the right side.
+  for (const auto key : {0xA1, 0xA3, 0xA5}) {
+    input::testing::send_keyboard_packet(resumed, key, 0, 0, false);
+    input::testing::send_keyboard_packet(resumed, key, 0, 0, true);
+  }
+  expect_synthetic_modifiers();
+  input::reset(resumed);
+}
+
+/**
+ * @brief Cancel active native contacts, pen buttons and tools when queued releases are discarded.
+ */
+TEST_F(InputGamepadSessionTest, CancelsNativeTouchAndPenOnDisconnect) {
+  input::testing::set_input_task_sink([](auto) {
+  });
+  auto session_mail = std::make_shared<safe::mail_raw_t>();
+  auto stream_input = input::alloc(session_mail, "held-pointers");
+  auto &client = platf::virtualhid::get_client_context(input::testing::client_context(stream_input));
+  ASSERT_NE(client.touch, nullptr);
+  ASSERT_NE(client.pen, nullptr);
+  session_mail->event<input::touch_port_t>(mail::touch_port)->raise(input::touch_port_t {
+    {0, 0, 1920, 1080, 1920, 1080},
+    1920,
+    1080,
+    0.0F,
+    0.0F,
+    1.0F,
+    1.0F,
+    1920,
+    1080,
+  });
+
+  SS_TOUCH_PACKET touch {};
+  touch.eventType = LI_TOUCH_EVENT_DOWN;
+  touch.pointerId = util::endian::little<std::uint32_t>(42);
+  SS_PEN_PACKET pen {};
+  pen.eventType = LI_TOUCH_EVENT_DOWN;
+  pen.toolType = LI_TOOL_TYPE_PEN;
+  pen.penButtons = LI_PEN_BUTTON_PRIMARY;
+  queue_input_packet(stream_input, touch, SS_TOUCH_MAGIC);
+  queue_input_packet(stream_input, pen, SS_PEN_MAGIC);
+  input::testing::process_queued_messages(stream_input);
+  ASSERT_TRUE(client.active_touches.contains(42));
+  ASSERT_TRUE(client.pressed_pen_buttons.contains(lvh::PenButton::primary));
+  ASSERT_EQ(client.pen->last_submitted_tool().transition, lvh::PointerTransition::update);
+
+  touch.eventType = LI_TOUCH_EVENT_UP;
+  pen.eventType = LI_TOUCH_EVENT_UP;
+  pen.penButtons = 0;
+  queue_input_packet(stream_input, touch, SS_TOUCH_MAGIC);
+  queue_input_packet(stream_input, pen, SS_PEN_MAGIC);
+  ASSERT_EQ(input::testing::queued_input_packet_count(stream_input), 2);
+  input::reset(stream_input);
+  input::testing::process_queued_messages(stream_input);
+  EXPECT_TRUE(client.active_touches.empty());
+  EXPECT_TRUE(client.pressed_pen_buttons.empty());
+  EXPECT_EQ(client.pen->last_submitted_tool().transition, lvh::PointerTransition::cancel);
+
+  // A hovering pen also needs cancellation, even without a pressed button.
+  auto resumed = input::alloc(session_mail, "held-pointers");
+  pen.eventType = LI_TOUCH_EVENT_HOVER;
+  queue_input_packet(resumed, pen, SS_PEN_MAGIC);
+  input::testing::process_queued_messages(resumed);
+  ASSERT_EQ(client.pen->last_submitted_tool().transition, lvh::PointerTransition::update);
+  input::reset(resumed);
+  EXPECT_EQ(client.pen->last_submitted_tool().transition, lvh::PointerTransition::cancel);
+
+  const auto submissions = client.pen->submit_count();
+  input::reset(input::alloc(session_mail, "held-pointers"));
+  EXPECT_EQ(client.pen->submit_count(), submissions);
+}
+
+/**
+ * @brief A previous transport timing out must not discard packets from the same client's new transport.
+ */
+TEST_F(InputGamepadSessionTest, PreservesQueuedInputAcrossOverlappingConnectionsForOneClient) {
+  input::testing::set_input_task_sink([](auto) {
+  });
+  const auto previous = input::alloc(std::make_shared<safe::mail_raw_t>(), "same-client");
+  auto current = input::alloc(std::make_shared<safe::mail_raw_t>(), "same-client");
+  ASSERT_EQ(previous, current);
+  ASSERT_NE(context().keyboard, nullptr);
+  const auto keyboard_id = context().keyboard->device_id();
+
+  NV_KEYBOARD_PACKET packet {};
+  packet.keyCode = 'A';
+  queue_input_packet(current, packet, KEY_DOWN_EVENT_MAGIC);
+  queue_input_packet(current, packet, KEY_UP_EVENT_MAGIC);
+  input::reset(previous);
+  ASSERT_NE(context().keyboard, nullptr);
+  EXPECT_EQ(context().keyboard->device_id(), keyboard_id);
+  EXPECT_EQ(input::testing::queued_input_packet_count(current), 2);
+  input::testing::process_queued_messages(current);
+  EXPECT_EQ(context().keyboard->submit_count(), 2);
+  EXPECT_EQ(context().keyboard->last_submitted_event().key_code, 'A');
+  EXPECT_FALSE(context().keyboard->last_submitted_event().pressed);
+
+  input::reset(current);
+  EXPECT_EQ(context().keyboard, nullptr);
+  EXPECT_EQ(context().mouse, nullptr);
+}
+
+/**
+ * @brief A resumed connection needs a fresh worker task even if an old packet task hasn't run yet.
+ */
+TEST_F(InputGamepadSessionTest, SchedulesFreshPacketTaskOnImmediateResume) {
+  std::size_t scheduled = 0;
+  input::testing::set_input_task_sink([&scheduled](auto) {
+    ++scheduled;
+  });
+  auto first = input::alloc(std::make_shared<safe::mail_raw_t>(), "rapid-resume");
+  NV_KEYBOARD_PACKET packet {};
+  packet.keyCode = 'X';
+  queue_input_packet(first, packet, KEY_DOWN_EVENT_MAGIC);
+  ASSERT_EQ(scheduled, 1);
+  input::reset(first);
+
+  auto resumed = input::alloc(std::make_shared<safe::mail_raw_t>(), "rapid-resume");
+  ASSERT_EQ(first, resumed);
+  packet.keyCode = 'A';
+  queue_input_packet(resumed, packet, KEY_DOWN_EVENT_MAGIC);
+  queue_input_packet(resumed, packet, KEY_UP_EVENT_MAGIC);
+  EXPECT_EQ(scheduled, 2);
+  input::testing::process_queued_messages(resumed);
+  ASSERT_NE(context().keyboard, nullptr);
+  EXPECT_EQ(context().keyboard->submit_count(), 2);
+  EXPECT_EQ(context().keyboard->last_submitted_event().key_code, 'A');
   input::reset(resumed);
 }
 
@@ -1088,11 +1257,7 @@ TEST_F(InputGamepadSessionTest, RetargetsNativeTouchAndPenWithoutApplyingTheMoni
     std::memcpy(target, &bits, sizeof(bits));
   };
   const auto send_packet = [&]<typename Packet>(Packet &packet, std::uint32_t magic) {
-    packet.header.size = util::endian::big<std::uint32_t>(sizeof(packet) - sizeof(packet.header.size));
-    packet.header.magic = util::endian::little(magic);
-    std::vector<std::uint8_t> bytes(sizeof(packet));
-    std::memcpy(bytes.data(), &packet, sizeof(packet));
-    input::passthrough(stream_input, std::move(bytes));
+    queue_input_packet(stream_input, packet, magic);
     static_cast<void>(input::testing::process_queued_messages(stream_input));
   };
   SS_TOUCH_PACKET touch {};

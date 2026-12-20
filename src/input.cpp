@@ -328,9 +328,25 @@ namespace input {
     safe::mail_raw_t::event_t<input::touch_port_t> touch_port_event;  ///< Touch port event.
     platf::feedback_queue_t feedback_queue;  ///< Queue used to deliver controller feedback to the platform backend.
 
+    std::size_t active_connections = 0;  ///< Transports sharing this client, guarded by the retained input mutex.
     std::list<std::vector<uint8_t>> input_queue;  ///< Validated input packets waiting for processing.
     std::mutex input_queue_lock;  ///< Input queue lock.
+    std::size_t pending_resets = 0;  ///< Disconnects queued ahead of the next stream's packets, guarded by input_queue_lock.
     bool input_task_scheduled {};  ///< Whether one worker task owns packet dispatch for this stream; guarded by input_queue_lock.
+
+    /**
+     * @brief Check under input_queue_lock whether this task should keep processing packets.
+     *
+     * @return False for an empty queue or a task that predates a pending reset.
+     */
+    bool continue_input_task() {
+      if (pending_resets != 0) {
+        // The resumed connection owns its own task, queued after reset and rebind.
+        return false;
+      }
+      input_task_scheduled = !input_queue.empty();
+      return input_task_scheduled;
+    }
 
     thread_pool_util::ThreadPool::task_id_t mouse_left_button_timeout {};  ///< Mouse left button timeout.
 
@@ -2160,7 +2176,7 @@ namespace input {
   void passthrough_queued_messages(std::shared_ptr<input_t> input);
 
   /**
-   * @brief Queue one packet-processing task for a stream.
+   * @brief Queue a packet task while holding input_queue_lock to order it with disconnects.
    *
    * @param input Retained stream input state.
    */
@@ -2178,7 +2194,7 @@ namespace input {
    * @brief Process one queued input packet for a stream.
    *
    * @param input Retained stream input state.
-   * @return True if a packet was processed, or false when the stream queue is empty.
+   * @return True if a packet was processed, or false when the queue is empty or reset.
    */
   bool passthrough_next_message(std::shared_ptr<input_t> &input) {
     // 'entry' backs the 'payload' pointer, so they must remain in scope together
@@ -2191,9 +2207,7 @@ namespace input {
     {
       std::scoped_lock lg(input->input_queue_lock);
 
-      // If all entries have already been processed, nothing to do
-      if (input->input_queue.empty()) {
-        input->input_task_scheduled = false;
+      if (!input->continue_input_task()) {
         return false;
       }
 
@@ -2290,17 +2304,9 @@ namespace input {
       }
     }
 
-    // Keep ownership until the next task is queued. New packets arriving meanwhile
-    // see input_task_scheduled and do not create a competing worker.
-    bool has_more;
-    {
-      std::lock_guard lock {input->input_queue_lock};
-      has_more = !input->input_queue.empty();
-      if (!has_more) {
-        input->input_task_scheduled = false;
-      }
-    }
-    if (has_more) {
+    // A disconnect must not queue its reset between checking the batch and posting the next task.
+    std::lock_guard lock {input->input_queue_lock};
+    if (input->continue_input_task()) {
       schedule_input_packet_task(input);
     }
   }
@@ -2325,16 +2331,10 @@ namespace input {
       return;
     }
 
-    bool schedule_task = false;
-    {
-      std::lock_guard lock {input->input_queue_lock};
-      input->input_queue.push_back(std::move(input_data));
-      if (!input->input_task_scheduled) {
-        input->input_task_scheduled = true;
-        schedule_task = true;
-      }
-    }
-    if (schedule_task) {
+    std::lock_guard lock {input->input_queue_lock};
+    input->input_queue.push_back(std::move(input_data));
+    if (!input->input_task_scheduled) {
+      input->input_task_scheduled = true;
       schedule_input_packet_task(input);
     }
   }
@@ -2393,34 +2393,56 @@ namespace input {
   }
 
   /**
-   * @brief Reset all pressed input state for a disconnected stream.
+   * @brief Release held input on the worker when the last transport for a client disconnects.
    *
    * @param input Retained stream input state to reset.
    */
   void reset_input_state(const std::shared_ptr<input_t> &input) {
+    task_pool.cancel(key_press_repeat_id);
+    key_press_repeat_id = nullptr;
+    task_pool.cancel(input->mouse_left_button_timeout);
+    input->mouse_left_button_timeout = nullptr;
+
     reset_mouse_buttons();
     reset_keyboard_keys();
-    if (platf_input) {
-      platf::virtualhid::get_input_context(platf_input).stop_stream();
-    }
+    input->shortcutFlags = 0;
+    input->shift_keys = {};
+    input->control_keys = {};
+    input->alt_keys = {};
+
+    platf::virtualhid::get_client_context(input->client_context.get()).cancel_pointers(input->touch_port);
     reset_gamepads(input);
   }
 
   /**
-   * @brief Discard pending packets and reset the disconnected stream on the input worker.
+   * @brief Balance every stream start, preserving input shared with a newer connection.
    */
   void reset(const std::shared_ptr<input_t> &input) {
-    task_pool.cancel(key_press_repeat_id);
-    task_pool.cancel(input->mouse_left_button_timeout);
-
-    // Processing yields between batches. Discard packets that could otherwise
-    // reach another stream or a resumed session after the reset.
-    {
-      std::lock_guard lock {input->input_queue_lock};
-      input->input_queue.clear();
+    // Order the disconnect with alloc() so a rapid resume queues its rebind after this reset.
+    std::lock_guard lock {retained_input_state().mutex};
+    if (input->active_connections == 0) {
+      return;
     }
-    dispatch_input_task([input]() {
-      reset_input_state(input);
+
+    --input->active_connections;
+    const bool last_connection = input->active_connections == 0;
+    if (last_connection) {
+      std::lock_guard queue_lock {input->input_queue_lock};
+      input->input_queue.clear();
+      // A fast reconnect needs its own packet task behind the reset and rebind.
+      input->input_task_scheduled = false;
+      ++input->pending_resets;
+    }
+
+    dispatch_input_task([input, last_connection]() {
+      if (last_connection) {
+        reset_input_state(input);
+        std::lock_guard queue_lock {input->input_queue_lock};
+        --input->pending_resets;
+      }
+      if (platf_input) {
+        platf::virtualhid::get_input_context(platf_input).stop_stream();
+      }
     });
   }
 
@@ -2531,16 +2553,17 @@ namespace input {
         );
         state.inputs.try_emplace(std::move(session_id), input);
       }
-    }
 
-    dispatch_input_task([input, mail = std::move(mail), resumed]() {
-      if (platf_input) {
-        platf::virtualhid::get_input_context(platf_input).start_stream();
-      }
-      if (resumed) {
-        rebind_input(input, mail);
-      }
-    });
+      ++input->active_connections;
+      dispatch_input_task([input, mail = std::move(mail), resumed]() {
+        if (platf_input) {
+          platf::virtualhid::get_input_context(platf_input).start_stream();
+        }
+        if (resumed) {
+          rebind_input(input, mail);
+        }
+      });
+    }
 
     // Workaround to ensure new frames will be captured when a client connects
     task_pool.pushDelayed([]() {
