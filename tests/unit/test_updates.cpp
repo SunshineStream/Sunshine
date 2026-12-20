@@ -14,14 +14,18 @@
 
 #ifdef _WIN32
   // standard includes
+  #include <array>
+  #include <filesystem>
   #include <sstream>
 
   // lib includes
   #include <boost/make_shared.hpp>
+  #include <boost/program_options/parsers.hpp>
 
   // local includes
   // Boost.Process must bring in Winsock2 before Windows.h.
   #include <src/compat/boost_process.h>
+  #include <src/platform/windows/utf_utils.h>
 
   // platform includes
   #include <Windows.h>
@@ -60,19 +64,44 @@ TEST(UpdateCheck, AnnouncesEachNewVersionOncePerSession) {
 }
 
 /**
- * @brief Use the exact available version for installers and reject unsafe or repeated results.
+ * @brief Use the exact available version for custom commands and reject unsafe or repeated results.
  */
-TEST(UpdateCheck, PinsInstallerToTheValidatedRelease) {
-  constexpr auto installer = "msiexec.exe /i https://example.org/download/{tag}/Sunshine-Windows-ARM64-installer.msi /passive /norestart";
+TEST(UpdateCheck, PinsCommandToTheValidatedRelease) {
+  constexpr auto installer = "upgrade --version {tag}";
   updates::monitor_t monitor;
   const auto result = monitor.evaluate("2026.101.9", stable);
-  EXPECT_EQ(result.action_command(installer), "msiexec.exe /i https://example.org/download/v2026.101.10/Sunshine-Windows-ARM64-installer.msi /passive /norestart");
+  EXPECT_EQ(result.action_command(installer), "upgrade --version v2026.101.10");
   EXPECT_EQ(result.action_command("notify"), "notify");
   EXPECT_TRUE(result.action_command("").empty());
   EXPECT_TRUE(monitor.evaluate("2026.101.9", stable).action_command(installer).empty());
   const updates::result_t malformed {status_e::available, "v2026.101.10 /extra"};
   EXPECT_TRUE(malformed.action_command(installer).empty());
 }
+
+#ifdef _WIN32
+/**
+ * @brief The packaged Windows command uses the local script and avoids the shell search path.
+ */
+TEST(UpdateCheck, RunsBundledUpdaterForValidatedTagOnly) {
+  constexpr auto updater = "scripts/sunshine-update.ps1 {tag}";
+  updates::monitor_t monitor;
+  const auto result = monitor.evaluate("2026.101.9", stable);
+  const auto args = boost::program_options::split_winmain(utf_utils::from_utf8(result.action_command(updater)));
+  ASSERT_EQ(args.size(), 7U);
+  std::array<wchar_t, MAX_PATH> system_dir;
+  ASSERT_NE(GetSystemDirectoryW(system_dir.data(), system_dir.size()), 0U);
+  EXPECT_EQ(std::filesystem::path {args[0]}, std::filesystem::path {system_dir.data()} / L"WindowsPowerShell/v1.0/powershell.exe");
+  EXPECT_EQ(args[1], L"-NoProfile");
+  EXPECT_EQ(args[2], L"-NonInteractive");
+  EXPECT_EQ(args[3], L"-File");
+  EXPECT_EQ(std::filesystem::path {args[4]}, platf::appdata().parent_path() / L"scripts/sunshine-update.ps1");
+  EXPECT_EQ(args[5], L"-Tag");
+  EXPECT_EQ(args[6], L"v2026.101.10");
+  EXPECT_TRUE(monitor.evaluate("2026.101.9", stable).action_command(updater).empty());
+  const updates::result_t malformed {status_e::available, "v2026.101.10 -extra"};
+  EXPECT_TRUE(malformed.action_command(updater).empty());
+}
+#endif
 
 /**
  * @brief Only published pre-releases newer than both the stable and installed versions qualify.

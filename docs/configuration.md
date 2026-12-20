@@ -484,8 +484,13 @@ Choose a custom check if you need to verify your exact repository or system.
 </table>
 
 > [!WARNING]
-> On Windows, the default command installs the matching GitHub release with Windows Installer.
-> It leaves the portable (Lite) copy unchanged. After installation, close the portable copy and use the installed version.
+> On Windows, the default command <code>scripts/sunshine-update.ps1 {tag}</code> runs the PowerShell script
+> bundled with Sunshine. It downloads
+> <code>Sunshine-Windows-installer.exe</code> for the detected GitHub release.
+> The script checks the release asset's SHA-256 digest and Windows signature before starting setup.
+> If the installer or either check is unavailable, install the update manually.
+> Setup may prompt for administrator permission. It leaves the portable (Lite) copy unchanged.
+> After installation, close the portable copy and use the installed version.
 
 An upgrade may stop Sunshine and disconnect an active stream. Test the command as the account that runs
 Sunshine before enabling a schedule. Use a local wrapper to defer installation until the host is idle

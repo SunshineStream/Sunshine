@@ -203,7 +203,6 @@ jobs:
           # MSYSTEM is a built-in environment variable of MSYS2.
           # Do not use this environment variable name.
           MATRIX_MSYSTEM: ${{ matrix.msystem }}
-          WINDOWS_PACKAGE: ${{ matrix.name }}
           BRANCH: ${{ github.head_ref || github.ref_name }}
           BUILD_VERSION: ${{ inputs.release_version }}
           COMMIT: ${{ inputs.release_commit }}
@@ -213,7 +212,6 @@ jobs:
           export PATH="$PATH:$NODEJS_PATH"
 
           mkdir -p build
-          msi_url="https://github.com/SunshineStream/Sunshine/releases/download/{tag}/Sunshine-${WINDOWS_PACKAGE}-installer.msi"
           cmake \
             -B build \
             -G Ninja \
@@ -222,7 +220,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DSUNSHINE_ASSETS_DIR=assets \
             -DSUNSHINE_DEFAULT_UPDATE_SOURCE=github \
-            "-DSUNSHINE_DEFAULT_UPDATE_COMMAND=msiexec.exe /i ${msi_url} /passive /norestart" \
+            "-DSUNSHINE_DEFAULT_UPDATE_COMMAND=scripts/sunshine-update.ps1 {tag}" \
             -DSUNSHINE_PUBLISHER_NAME="LizardByte" \
             -DSUNSHINE_PUBLISHER_WEBSITE="https://app.lizardbyte.dev" \
             -DSUNSHINE_PUBLISHER_ISSUE_URL="https://app.lizardbyte.dev/support"

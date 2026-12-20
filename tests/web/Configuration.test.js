@@ -79,11 +79,16 @@ describe('package update defaults', () => {
   it('warns Windows Lite users before running the GitHub installer', async () => {
     const { wrapper, save } = await mountConfig({
       platform: 'windows',
-      update_defaults: { source: 'github', check_command: '', command: 'msiexec.exe /i package.msi' },
+      update_defaults: { source: 'github', check_command: '', command: 'scripts/sunshine-update.ps1 {tag}' },
     })
     expect(wrapper.get('#update_source').element.value).toBe('github')
     expect(wrapper.get('[role="note"]').text()).toBe('config.update_command_portable_warning')
+    expect(wrapper.get('#update_command_desc code').text()).toBe('scripts/sunshine-update.ps1 {tag}')
+    expect(wrapper.get('#update_command_enabled').element.checked).toBe(false)
     expect(await save()).toEqual({})
+    await wrapper.get('#update_command').setValue('notify')
+    expect(wrapper.find('[role="note"]').exists()).toBe(false)
+    await wrapper.get('#update_command').setValue('')
     await wrapper.get('#update_source').setValue('winget')
     expect(wrapper.find('[role="note"]').exists()).toBe(false)
     expect(await save()).toEqual({ update_source: 'winget' })

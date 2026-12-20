@@ -6,16 +6,44 @@
 // standard includes
 #include <algorithm>
 #include <charconv>
+#include <filesystem>
 #include <format>
 
 // lib includes
 #include <nlohmann/json.hpp>
+
+#ifdef _WIN32
+  // platform includes
+  #include <Windows.h>
+
+  // local includes
+  #include "platform/windows/utf_utils.h"
+#endif
 
 // local includes
 #include "updates.h"
 
 namespace updates {
   namespace {
+#ifdef _WIN32
+    /**
+     * @brief Pin the packaged updater and PowerShell to their absolute paths, independent of the launch directory.
+     * @param tag Validated release tag.
+     * @return Command for the local update script, or empty if either path is unavailable.
+     */
+    std::string windows_update_command(const std::string &tag) {
+      std::array<wchar_t, MAX_PATH> system_dir;
+      std::array<wchar_t, MAX_PATH> executable;
+      const auto system_length = GetSystemDirectoryW(system_dir.data(), system_dir.size());
+      const auto exe_length = GetModuleFileNameW(nullptr, executable.data(), executable.size());
+      if (!system_length || system_length >= system_dir.size() || !exe_length || exe_length >= executable.size()) {
+        return {};
+      }
+      const auto directory = std::filesystem::path {executable.data()}.parent_path();
+      return utf_utils::to_utf8(std::format(LR"("{}\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File "{}\scripts\sunshine-update.ps1" -Tag {})", system_dir.data(), directory.native(), std::wstring {tag.begin(), tag.end()}));
+    }
+#endif
+
     using version_t = std::array<unsigned, 3>;  ///< Numeric components of a Sunshine release.
 
     /**
@@ -180,6 +208,11 @@ namespace updates {
     if (status != status_e::available || command.empty() || !parse_version(tag)) {
       return {};
     }
+#ifdef _WIN32
+    if (command == "scripts/sunshine-update.ps1 {tag}") {
+      return windows_update_command(tag);
+    }
+#endif
     // Expand only the numeric release tag. Never substitute a URL supplied by a feed.
     constexpr std::string_view placeholder = "{tag}";
     if (const auto pos = command.find(placeholder); pos != std::string::npos) {
