@@ -7,6 +7,7 @@
 // standard includes
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -161,5 +162,14 @@ namespace stream {
      * @return The sessions to stop, whether the broadcast survives, and whether the placeholder must be restored.
      */
     app_exit_plan_t plan_app_exit(const std::vector<bool> &session_is_input_only);
+
+    /**
+     * @brief Collect the client identities whose virtual gamepads must be released after sessions stop.
+     *
+     * @param stopped_ids Client identities of the sessions that were stopped.
+     * @param kept_ids Client identities of the sessions that remain active.
+     * @return Non-empty stopped identities absent from kept_ids, each returned once in first-seen order.
+     */
+    std::vector<std::string> gamepads_to_release(const std::vector<std::string> &stopped_ids, const std::vector<std::string> &kept_ids);
   }  // namespace session
 }  // namespace stream

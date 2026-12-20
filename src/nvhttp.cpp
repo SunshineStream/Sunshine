@@ -1632,6 +1632,11 @@ namespace nvhttp {
     // silently upgrade into a full desktop-capture session. The placeholder is recognized
     // even if input-only mode was turned off after it started.
     launch_session->input_only = resume_state.input_only;
+    if (resume_state.input_only) {
+      // Remember the placeholder instance so an abandoned resume (client never completes
+      // the RTSP handshake) can reclaim it instead of leaving it resumable forever.
+      launch_session->input_only_instance = proc::proc.input_only_instance();
+    }
 
     if (no_active_sessions) {
       // We want to prepare display only if there are no active sessions at

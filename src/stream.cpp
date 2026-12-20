@@ -1458,6 +1458,8 @@ namespace stream {
       if (proc::proc.running() == 0 && !proc::proc.launch_in_progress() && !has_session_awaiting_peer) {
         session::app_exit_plan_t plan;
         std::vector<bool> session_is_input_only;
+        std::vector<std::string> stopped_input_session_ids;
+        std::vector<std::string> kept_input_session_ids;
         std::uint64_t restored_instance {};
         bool restore_failed = false;
         {
@@ -1474,10 +1476,20 @@ namespace stream {
             // cannot be destroyed while still referenced here.
             for (auto index : plan.stop) {
               auto session = (*server->_sessions)[index];
+              stopped_input_session_ids.push_back(session->input_session_id);
               send_termination_packet(server, session);
               session::stop(*session);
             }
+            for (std::size_t index = 0; index < server->_sessions->size(); ++index) {
+              if (std::find(plan.stop.begin(), plan.stop.end(), index) == plan.stop.end()) {
+                kept_input_session_ids.push_back((*server->_sessions)[index]->input_session_id);
+              }
+            }
           }
+        }
+
+        for (const auto &id : session::gamepads_to_release(stopped_input_session_ids, kept_input_session_ids)) {
+          input::terminate_gamepads(id);
         }
 
         if (!plan.keep_running) {
@@ -2459,6 +2471,26 @@ namespace stream {
       plan.keep_running = has_input_only;
       plan.restore_placeholder = has_input_only;
       return plan;
+    }
+
+    /**
+     * @brief Collect the client identities whose virtual gamepads must be released after sessions stop.
+     */
+    std::vector<std::string> gamepads_to_release(const std::vector<std::string> &stopped_ids, const std::vector<std::string> &kept_ids) {
+      std::vector<std::string> release;
+      for (const auto &id : stopped_ids) {
+        if (id.empty()) {
+          continue;
+        }
+        if (std::find(kept_ids.begin(), kept_ids.end(), id) != kept_ids.end()) {
+          continue;
+        }
+        if (std::find(release.begin(), release.end(), id) != release.end()) {
+          continue;
+        }
+        release.push_back(id);
+      }
+      return release;
     }
 
     /**
