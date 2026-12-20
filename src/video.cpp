@@ -1799,8 +1799,7 @@ namespace video {
   ) {
     std::vector<capture_ctx_t> capture_ctxs;
 
-    /**
-     * @brief Select the config the capture display must be (re)initialized with.
+    /* @brief Select the config the capture display must be (re)initialized with.
      * @details Prefers a running video session's config so input-only sessions cannot pin the display's pacing.
      *   Stopped sessions are ignored unless none are running, preserving the old front-config fallback.
      *
@@ -3748,14 +3747,6 @@ namespace video {
     }
   }
 
-  /**
-   * @brief Fill the throwaway frame used to probe an encoder configuration.
-   *
-   * @param disp Display supplying the probe frame.
-   * @param img Image to fill.
-   * @param input_only Whether the configuration being probed is input-only.
-   * @return 0 on success, nonzero when the selected frame source fails.
-   */
   int fill_probe_image(platf::display_t &disp, platf::img_t *img, bool input_only) {
     return input_only ? disp.blank_img(img) : disp.dummy_img(img);
   }

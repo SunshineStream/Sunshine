@@ -471,14 +471,6 @@ namespace proc {
     return _launch_serial;
   }
 
-  /**
-   * @brief Decide whether terminating a process must also destroy virtual gamepads.
-   *
-   * @param terminating_input_only Whether the terminated app is the Input Only placeholder.
-   * @param running_sessions Number of streaming sessions still running.
-   * @param running_input_only_sessions Number of Input Only streaming sessions still running.
-   * @return True when virtual gamepads must be terminated.
-   */
   bool should_terminate_gamepads(bool terminating_input_only, std::uint32_t running_sessions, std::uint32_t running_input_only_sessions) {
     return terminating_input_only ? running_sessions == 0 : running_input_only_sessions == 0;
   }
