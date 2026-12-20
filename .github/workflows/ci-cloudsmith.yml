@@ -38,7 +38,7 @@ jobs:
             --pattern '*.rpm'
 
       - name: Upload packages to Cloudsmith
-        uses: LizardByte/actions/actions/cloudsmith_upload@81873587bacc6842098865a35bbb32f2f21cee3b  # v2026.1123.33249
+        uses: LizardByte/actions/actions/cloudsmith_upload@7132daf65066fbdeac666008a3b3ae87c8311d86  # v2026.1213.30823
         with:
           api_key: ${{ secrets.CLOUDSMITH_API_KEY }}
           owner: lizardbyte
