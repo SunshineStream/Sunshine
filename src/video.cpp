@@ -4048,7 +4048,7 @@ namespace video {
     }
 
     auto max_ref_frames_h264 = probe_h264_viability(disp, encoder, expect_failure, config_max_ref_frames, config_autoselect);
-    if (!max_ref_frames_h264) {
+    if (!max_ref_frames_h264.has_value()) {
       return false;
     }
 
