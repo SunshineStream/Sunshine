@@ -239,20 +239,50 @@ TEST(ProcessTest, ResolvesRelativeCommandsFromTheChildPath) {
 #endif
 
 TEST(ProcessTest, PrepareCommand) {
+  const boost::process::v1::environment env;
 #ifdef SUNSHINE_BUILD_FLATPAK
-  EXPECT_EQ(proc::prepare_command("steam"), "flatpak-spawn --host steam");
-  EXPECT_EQ(proc::prepare_command("flatpak-spawn --host steam"), "flatpak-spawn --host steam");
-  EXPECT_EQ(proc::prepare_command("  flatpak-spawn --host steam  "), "flatpak-spawn --host steam");
-  EXPECT_EQ(proc::prepare_command("  steam  "), "flatpak-spawn --host steam");
-  EXPECT_EQ(proc::prepare_command(""), "");
-  EXPECT_EQ(proc::prepare_command("  \t"), "");
+  EXPECT_EQ(proc::prepare_command("steam", env), "flatpak-spawn --host steam");
+  EXPECT_EQ(proc::prepare_command("flatpak-spawn --host steam", env), "flatpak-spawn --host steam");
+  EXPECT_EQ(proc::prepare_command("  flatpak-spawn --host steam  ", env), "flatpak-spawn --host steam");
+  EXPECT_EQ(proc::prepare_command("  steam  ", env), "flatpak-spawn --host steam");
+  EXPECT_EQ(proc::prepare_command("", env), "");
+  EXPECT_EQ(proc::prepare_command("  \t", env), "");
 #else
-  EXPECT_EQ(proc::prepare_command("steam"), "steam");
-  EXPECT_EQ(proc::prepare_command("  steam  "), "  steam  ");
-  EXPECT_EQ(proc::prepare_command("flatpak-spawn --host steam"), "flatpak-spawn --host steam");
-  EXPECT_EQ(proc::prepare_command(""), "");
+  EXPECT_EQ(proc::prepare_command("steam", env), "steam");
+  EXPECT_EQ(proc::prepare_command("  steam  ", env), "  steam  ");
+  EXPECT_EQ(proc::prepare_command("flatpak-spawn --host steam", env), "flatpak-spawn --host steam");
+  EXPECT_EQ(proc::prepare_command("", env), "");
 #endif
 }
+
+TEST(ProcessTest, PrepareCommandPreservesClientDisplaySettings) {
+  boost::process::v1::environment env;
+  env["SUNSHINE_CLIENT_WIDTH"] = "1920";
+  env["SUNSHINE_CLIENT_HEIGHT"] = "1080";
+  env["SUNSHINE_CLIENT_FPS"] = "60";
+  env["SUNSHINE_CLIENT_NAME"] = "Living Room";
+  env["DBUS_SESSION_BUS_ADDRESS"] = "sandbox";
+  const std::string command = R"(sh -c "kscreen-doctor output.DP-1.mode.${SUNSHINE_CLIENT_WIDTH}x${SUNSHINE_CLIENT_HEIGHT}@${SUNSHINE_CLIENT_FPS}")";
+
+#ifdef SUNSHINE_BUILD_FLATPAK
+  const auto expected = "flatpak-spawn --host --env=SUNSHINE_CLIENT_WIDTH=1920 --env=SUNSHINE_CLIENT_HEIGHT=1080 --env=SUNSHINE_CLIENT_FPS=60 " + command;
+  EXPECT_EQ(proc::prepare_command(command, env), expected);
+  EXPECT_EQ(proc::prepare_command("flatpak-spawn --host " + command, env), expected);
+  EXPECT_EQ(proc::prepare_command("  ", env), "");
+#else
+  EXPECT_EQ(proc::prepare_command(command, env), command);
+#endif
+}
+
+#ifdef SUNSHINE_BUILD_FLATPAK
+TEST(ProcessTest, PrepareCommandOmitsMissingOrInvalidDisplaySettings) {
+  boost::process::v1::environment env;
+  env["SUNSHINE_CLIENT_WIDTH"] = "1920 --clear-env";
+  env["SUNSHINE_CLIENT_HEIGHT"] = "";
+
+  EXPECT_EQ(proc::prepare_command("display-tool", env), "flatpak-spawn --host display-tool");
+}
+#endif
 
 class ProcessPNGTest: public BaseTest {  // NOSONAR(cpp:S3656): protected members are intentional for test fixture subclassing
 protected:
