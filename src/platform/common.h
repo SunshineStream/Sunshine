@@ -580,6 +580,20 @@ namespace platf {
     std::optional<std::chrono::steady_clock::time_point> frame_timestamp;  ///< Capture timestamp associated with the frame.
 
     /**
+     * @brief Report whether `data` points to a CPU-writable image buffer.
+     *
+     * Backends that expose an opaque GPU resource through `data` (for example the
+     * D3D11 VRAM capture path, where `data` is an `ID3D11Texture2D *`) return false
+     * so CPU-side pixel writes are skipped. Such backends produce blank frames
+     * through their own conversion path instead.
+     *
+     * @return True when pixels can be written directly through `data`.
+     */
+    virtual bool is_cpu_buffer() const {
+      return true;
+    }
+
+    /**
      * @brief Destroy the image.
      */
     virtual ~img_t() = default;
@@ -835,6 +849,21 @@ namespace platf {
      * @return Capture status reported to the streaming pipeline.
      */
     virtual int dummy_img(img_t *img) = 0;
+
+    /**
+     * @brief Populate an owned black frame without performing real capture.
+     *
+     * Used to seed input-only sessions and encoder probe frames, which must never
+     * depend on a live capture source. Backends that can synthesize a frame without
+     * capture override this; the default forwards to `dummy_img()` so behavior is
+     * unchanged until a backend opts in.
+     *
+     * @param img Image to populate with the blank frame.
+     * @return 0 on success; nonzero when no blank frame could be produced.
+     */
+    virtual int blank_img(img_t *img) {
+      return dummy_img(img);
+    }
 
     /**
      * @brief Create AVCodec encode device.

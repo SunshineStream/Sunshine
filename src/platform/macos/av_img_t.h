@@ -76,6 +76,15 @@ namespace platf {
   struct av_img_t: img_t {
     std::shared_ptr<av_sample_buf_t> sample_buffer;  ///< Retained AVFoundation sample buffer for the captured frame.
     std::shared_ptr<av_pixel_buf_t> pixel_buffer;  ///< Retained CoreVideo pixel buffer extracted from the sample.
+
+    /**
+     * @brief Report that `data` points into a CoreVideo buffer locked read-only.
+     *
+     * @return Always false; CPU-side pixel writes such as video::fill_blank_image() must be skipped.
+     */
+    bool is_cpu_buffer() const override {
+      return false;
+    }
   };
 
   /**

@@ -13,11 +13,18 @@
 #endif
 
 // standard includes
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <functional>
+#include <mutex>
 #include <optional>
+#include <string>
 #include <unordered_map>
 
 // local includes
 #include "config.h"
+#include "logging.h"
 #include "platform/common.h"
 #include "rtsp.h"
 #include "src/compat/boost_process.h"
@@ -30,6 +37,11 @@
 #define DEFAULT_APP_IMAGE_PATH SUNSHINE_ASSETS_DIR "/box.png"
 
 namespace proc {
+  /**
+   * @brief Maximum time session teardown waits for the process lifecycle mutex.
+   */
+  inline constexpr std::chrono::seconds PROC_LIFECYCLE_LOCK_TIMEOUT {2};
+
   /**
    * @brief Boost.Process pipe stream used for child-process I/O.
    */
@@ -79,6 +91,7 @@ namespace proc {
     bool auto_detach;  ///< Whether the process should detach automatically.
     bool wait_all;  ///< Whether Sunshine waits for all child processes.
     std::chrono::seconds exit_timeout;  ///< Exit timeout.
+    bool input_only = false;  ///< Synthetic app that streams no captured video while keeping input and audio active.
   };
 
   /**
@@ -86,7 +99,31 @@ namespace proc {
    */
   class proc_t {
   public:
-    KITTY_DEFAULT_CONSTR_MOVE_THROW(proc_t)
+    /**
+     * @brief Default constructor for the generated type.
+     */
+    proc_t() = default;
+
+    /**
+     * @brief Move-construct a process manager.
+     *
+     * The lifecycle mutex is deliberately not moved: the destination starts with an
+     * uncontended mutex because a moved-from mutex may still be held by another thread.
+     *
+     * @param other Process manager to move state from.
+     */
+    proc_t(proc_t &&other) noexcept;
+
+    /**
+     * @brief Move-assign a process manager.
+     *
+     * This instance keeps its own lifecycle mutex for the same reason as the move
+     * constructor.
+     *
+     * @param other Process manager to move state from.
+     * @return Reference to this instance.
+     */
+    proc_t &operator=(proc_t &&other) noexcept;
 
     /**
      * @brief Construct a process manager.
@@ -117,6 +154,100 @@ namespace proc {
      */
     int running();
 
+    /**
+     * @brief Check whether a process launch is currently being prepared.
+     *
+     * This stays true from the start of execute() until it returns, including while prep
+     * commands are running before the launched process exists.
+     *
+     * @return true while execute() is in progress.
+     */
+    bool launch_in_progress() const {
+      return _launch_in_progress.load(std::memory_order_acquire);
+    }
+
+    /**
+     * @brief Check whether the running app is the synthetic "Input Only" placeholder.
+     *
+     * Unlike the configured app ID, this stays valid for the lifetime of the session even if
+     * `input.enable_input_only_mode` is turned off while the placeholder is still running.
+     *
+     * @return true if an input-only session is currently running.
+     */
+    bool is_input_only_running() const;
+
+    /**
+     * @brief Get the launch instance serial of the running input-only placeholder.
+     *
+     * A session stores this serial at start so its teardown can verify the placeholder it
+     * was started over has not been replaced by a launched app in the meantime.
+     *
+     * @return The current launch serial while the input-only placeholder is running, otherwise 0.
+     */
+    std::uint64_t input_only_instance();
+
+    /**
+     * @brief Terminate the input-only placeholder if it is still the running instance.
+     *
+     * The instance check, the running placeholder recheck, and the termination happen
+     * under the lifecycle mutex, so a concurrent app replacement via `execute()` can neither
+     * interleave nor be terminated by this teardown.
+     *
+     * @param instance Placeholder launch serial observed by the session when it started.
+     * @param still_unused Called under the lifecycle mutex; returning false keeps the placeholder.
+     * @return true when the placeholder instance was still current and got terminated.
+     */
+    bool terminate_input_only_instance(std::uint64_t instance, const std::function<bool()> &still_unused);
+
+    /**
+     * @brief Terminate the current input-only placeholder instance using a test seam.
+     *
+     * Tests use the hook to model a launch racing the teardown: the hook runs under the
+     * lifecycle mutex after the checks passed, so a replacement `execute()` started from it
+     * must block until this call finishes.
+     *
+     * @param instance Placeholder launch serial observed by the session when it started.
+     * @param still_unused Called under the lifecycle mutex; returning false keeps the placeholder.
+     * @param after_checks_hook Called under the lifecycle mutex after the checks passed and
+     *        before the placeholder is terminated.
+     * @return true when the placeholder instance was still current and got terminated.
+     */
+    template<typename Hook>
+    bool terminate_input_only_instance(std::uint64_t instance, const std::function<bool()> &still_unused, const Hook &after_checks_hook) {
+      if (instance == 0) {
+        return false;
+      }
+
+      std::unique_lock lock {_proc_lifecycle_mutex, std::defer_lock};
+      if (!lock.try_lock_for(PROC_LIFECYCLE_LOCK_TIMEOUT)) {
+        BOOST_LOG(debug) << "Skipping input-only placeholder teardown: process lifecycle lock is busy";
+        return false;
+      }
+
+      if (instance != _launch_serial || !is_input_only_running()) {
+        return false;
+      }
+      if (!still_unused()) {
+        return false;
+      }
+
+      after_checks_hook();
+      terminate_locked();
+      return true;
+    }
+
+    /**
+     * @brief Reinstall the Input Only placeholder after a tracked real app exited.
+     *
+     * Used when Input Only sessions outlive the tracked app: the placeholder is installed
+     * as a placebo without running prep commands and without a launch session, so those
+     * clients keep streaming and `/resume` keeps reporting the input-only app. Nothing
+     * may be installed when this is called, and no process is terminated.
+     *
+     * @return The new launch serial of the restored placeholder, or 0 when it cannot be restored.
+     */
+    std::uint64_t restore_input_only_placeholder();
+
     ~proc_t();
 
     /**
@@ -146,6 +277,9 @@ namespace proc {
     std::string get_last_run_app_name();
     /**
      * @brief Terminate the launched application process.
+     *
+     * Takes the lifecycle mutex for the whole cleanup, so it serializes with `execute()`
+     * and placeholder teardown via `terminate_input_only_instance()`.
      */
     void terminate();
 
@@ -170,6 +304,18 @@ namespace proc {
 #endif
 
   private:
+    /**
+     * @brief Terminate the launched application process. The lifecycle mutex must be held.
+     *
+     * Only call this while holding `_proc_lifecycle_mutex`; use the public `terminate()`
+     * from everywhere else.
+     */
+    void terminate_locked();
+
+    std::timed_mutex _proc_lifecycle_mutex;  ///< Serializes app replacement against placeholder teardown.
+    std::uint64_t _launch_serial {};  ///< Serial incremented by every execute() to identify the launched instance.
+    std::atomic_bool _launch_in_progress {};  ///< True while execute() is preparing a launch.
+
     int _app_id;
 
     boost::process::v1::environment _env;
@@ -187,6 +333,20 @@ namespace proc {
     std::vector<cmd_t>::const_iterator _app_prep_it;
     std::vector<cmd_t>::const_iterator _app_prep_begin;
   };
+
+  /**
+   * @brief Decide whether terminating a process must also destroy virtual gamepads.
+   *
+   * An Input Only placeholder being replaced by a real app keeps the gamepads of its
+   * connected Input Only clients; a tracked real app exiting keeps gamepads while any
+   * Input Only session is still running.
+   *
+   * @param terminating_input_only Whether the terminated app is the Input Only placeholder.
+   * @param running_sessions Number of streaming sessions still running.
+   * @param running_input_only_sessions Number of Input Only streaming sessions still running.
+   * @return True when virtual gamepads must be terminated.
+   */
+  bool should_terminate_gamepads(bool terminating_input_only, std::uint32_t running_sessions, std::uint32_t running_input_only_sessions);
 
   /**
    * @brief Calculate a stable id based on name and image data
@@ -243,4 +403,20 @@ namespace proc {
   void terminate_process_group(boost::process::v1::child &child_process, boost::process::v1::group &group, std::chrono::seconds exit_timeout);
 
   extern proc_t proc;
+
+  /**
+   * @brief Get a consistent copy of the synthetic "Input Only" application ID.
+   *
+   * @return The ID string, or an empty string when input-only mode is disabled.
+   */
+  std::string
+    get_input_only_app_id();
+
+  /**
+   * @brief Set the synthetic "Input Only" application ID.
+   *
+   * @param id The new application ID; an empty string clears the cached ID.
+   */
+  void
+    set_input_only_app_id(std::string id);
 }  // namespace proc

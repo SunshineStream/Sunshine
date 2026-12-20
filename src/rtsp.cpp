@@ -29,6 +29,7 @@ extern "C" {
 #include "logging.h"
 #include "network.h"
 #include "nvhttp.h"
+#include "process.h"
 #include "rtsp.h"
 #include "stream.h"
 #include "sync.h"
@@ -577,6 +578,7 @@ namespace rtsp_stream {
           auto discarded = launch_event.pop(0s);
           if (discarded) {
             BOOST_LOG(debug) << "Event timeout: "sv << discarded->unique_id;
+            reclaim_abandoned_launch(*discarded);
           }
         }
       });
@@ -717,6 +719,26 @@ namespace rtsp_stream {
 
   void launch_session_clear(uint32_t launch_session_id) {
     server.session_clear(launch_session_id);
+  }
+
+  bool reclaim_abandoned_launch(const launch_session_t &launch_session) {
+    if (!launch_session.input_only || launch_session.input_only_instance == 0) {
+      return false;
+    }
+
+    // Only the stream session count may be checked here: rtsp_stream::session_count() joins
+    // sessions and would deadlock when called under the proc lifecycle mutex.
+    const bool reclaimed = proc::proc.terminate_input_only_instance(
+      launch_session.input_only_instance,
+      []() {
+        return stream::session::running_session_count() == 0;
+      }
+    );
+
+    if (reclaimed) {
+      BOOST_LOG(info) << "Reclaimed input-only placeholder of abandoned launch session "sv << launch_session.unique_id;
+    }
+    return reclaimed;
   }
 
   int session_count() {
@@ -1170,6 +1192,7 @@ namespace rtsp_stream {
       config.monitor.dynamicRange = (int) util::from_view(args.at("x-nv-video[0].dynamicRangeMode"sv));
       config.monitor.chromaSamplingType = (int) util::from_view(args.at("x-ss-video[0].chromaSamplingType"sv));
       config.monitor.enableIntraRefresh = (int) util::from_view(args.at("x-ss-video[0].intraRefresh"sv));
+      config.monitor.input_only = session.input_only;
 
       configuredBitrateKbps = util::from_view(args.at("x-ml-video.configuredBitrateKbps"sv));
     } catch (std::out_of_range &) {

@@ -571,6 +571,8 @@ namespace stream {
     std::string client_cert;  ///< PEM certificate for the paired client owning the stream.
     std::string input_session_id;  ///< Stable client identity used to retain input devices across resume.
 
+    std::atomic<std::uint64_t> proc_instance {};  ///< Launch serial of the input-only placeholder this session started over, or 0 when there was none.
+
     safe::mail_raw_t::event_t<bool> shutdown_event;  ///< Event raised when the stream should shut down.
     safe::signal_t controlEnd;  ///< Signal raised when the control channel exits.
 
@@ -1204,6 +1206,110 @@ namespace stream {
   }
 
   /**
+   * @brief Send the graceful termination packet to a session over the control channel.
+   *
+   * Raises no session exit signals: callers own the session lifecycle and must raise them
+   * only where erasing or keeping the session in `_sessions` is safe.
+   *
+   * @param server ENet control server used to deliver the termination packet.
+   * @param session Session to notify.
+   */
+  void send_termination_packet(control_server_t *server, session_t *session) {
+    // reason: graceful termination
+    std::uint32_t reason = 0x80030023;
+
+    control_terminate_t plaintext;
+    plaintext.header.type = packetTypes[IDX_TERMINATION];
+    plaintext.header.payloadLength = sizeof(plaintext.ec);
+    plaintext.ec = util::endian::big<uint32_t>(reason);
+
+    std::array<std::uint8_t, sizeof(control_encrypted_t) + crypto::cipher::round_to_pkcs7_padded(sizeof(plaintext)) + crypto::cipher::tag_size>
+      encrypted_payload;
+
+    // We may not have gotten far enough to have an ENet connection yet
+    if (session->control.peer) {
+      auto payload = encode_control(session, util::view(plaintext), encrypted_payload);
+
+      if (server->send(payload, session->control.peer)) {
+        TUPLE_2D(port, addr, platf::from_sockaddr_ex((sockaddr *) &session->control.peer->address.address));
+        BOOST_LOG(warning) << "Couldn't send termination code to ["sv << addr << ':' << port << ']';
+      }
+    }
+  }
+
+  /**
+   * @brief Handle a tracked app exit while the broadcast control loop is running.
+   *
+   * @param server ENet control server whose sessions are tracked.
+   * @return True if the broadcast loop should end.
+   */
+  static bool handle_tracked_app_exit(control_server_t *server) {
+    session::app_exit_plan_t plan;
+    std::vector<bool> session_is_input_only;
+    std::vector<std::string> stopped_input_session_ids;
+    std::vector<std::string> kept_input_session_ids;
+    std::uint64_t restored_instance {};
+    bool restore_failed = false;
+    {
+      auto lg = server->_sessions.lock();
+      for (auto session : *server->_sessions) {
+        session_is_input_only.push_back(session->config.monitor.input_only);
+      }
+
+      plan = session::plan_app_exit(session_is_input_only);
+      if (plan.keep_running) {
+        // Established Input Only sessions survive the tracked app: notify the video
+        // clients and stop them. The normal STOPPING path erases them on the next
+        // iteration and only raises controlEnd after the erase, so the sessions
+        // cannot be destroyed while still referenced here.
+        for (auto index : plan.stop) {
+          auto session = (*server->_sessions)[index];
+          stopped_input_session_ids.push_back(session->input_session_id);
+          send_termination_packet(server, session);
+          session::stop(*session);
+        }
+        for (std::size_t index = 0; index < server->_sessions->size(); ++index) {
+          if (std::find(plan.stop.begin(), plan.stop.end(), index) == plan.stop.end()) {
+            kept_input_session_ids.push_back((*server->_sessions)[index]->input_session_id);
+          }
+        }
+      }
+    }
+
+    for (const auto &id : session::gamepads_to_release(stopped_input_session_ids, kept_input_session_ids)) {
+      input::terminate_gamepads(id);
+    }
+
+    if (!plan.keep_running) {
+      BOOST_LOG(info) << "Process terminated"sv;
+      return true;
+    }
+
+    if (plan.restore_placeholder) {
+      // Restore the placeholder outside the session lock so a launch holding the
+      // lifecycle mutex cannot block control processing.
+      restored_instance = proc::proc.restore_input_only_placeholder();
+      restore_failed = restored_instance == 0;
+      if (!restore_failed) {
+        auto lg = server->_sessions.lock();
+        for (auto session : *server->_sessions) {
+          session->proc_instance = restored_instance;
+        }
+      }
+    }
+
+    if (restore_failed) {
+      // Without a placeholder the survivors would stream a dead app forever: fall back
+      // to today's behavior and terminate every remaining session.
+      BOOST_LOG(warning) << "Tracked app exited but the Input Only placeholder could not be restored; terminating all sessions"sv;
+      return true;
+    }
+
+    BOOST_LOG(info) << "Tracked app exited; keeping "sv << session_is_input_only.size() - plan.stop.size() << " Input Only session(s)";
+    return false;
+  }
+
+  /**
    * @brief Run the broadcast control-channel worker thread.
    *
    * @param server RTSP server instance handling the request.
@@ -1421,8 +1527,7 @@ namespace stream {
       }
 
       // Don't break until any pending sessions either expire or connect
-      if (proc::proc.running() == 0 && !has_session_awaiting_peer) {
-        BOOST_LOG(info) << "Process terminated"sv;
+      if (proc::proc.running() == 0 && !proc::proc.launch_in_progress() && !has_session_awaiting_peer && handle_tracked_app_exit(server)) {
         break;
       }
 
@@ -1430,30 +1535,11 @@ namespace stream {
     }
 
     // Let all remaining connections know the server is shutting down
-    // reason: graceful termination
-    std::uint32_t reason = 0x80030023;
-
-    control_terminate_t plaintext;
-    plaintext.header.type = packetTypes[IDX_TERMINATION];
-    plaintext.header.payloadLength = sizeof(plaintext.ec);
-    plaintext.ec = util::endian::big<uint32_t>(reason);
-
-    std::array<std::uint8_t, sizeof(control_encrypted_t) + crypto::cipher::round_to_pkcs7_padded(sizeof(plaintext)) + crypto::cipher::tag_size>
-      encrypted_payload;
-
     auto lg = server->_sessions.lock();
     for (auto pos = std::begin(*server->_sessions); pos != std::end(*server->_sessions); ++pos) {
       auto session = *pos;
 
-      // We may not have gotten far enough to have an ENet connection yet
-      if (session->control.peer) {
-        auto payload = encode_control(session, util::view(plaintext), encrypted_payload);
-
-        if (server->send(payload, session->control.peer)) {
-          TUPLE_2D(port, addr, platf::from_sockaddr_ex((sockaddr *) &session->control.peer->address.address));
-          BOOST_LOG(warning) << "Couldn't send termination code to ["sv << addr << ':' << port << ']';
-        }
-      }
+      send_termination_packet(server, session);
 
       session->shutdown_event->raise(true);
       session->controlEnd.raise(true);
@@ -2332,6 +2418,16 @@ namespace stream {
     std::atomic_uint running_sessions;  ///< Running sessions.
 
     /**
+     * @brief Access the counter of running Input Only sessions.
+     *
+     * @return Reference to the function-local atomic counter.
+     */
+    std::atomic_uint &running_input_only_sessions_counter() {
+      static std::atomic_uint counter;  // Running Input Only sessions.
+      return counter;
+    }
+
+    /**
      * @brief Platform handle returned from stream setup.
      */
     state_e state(session_t &session) {
@@ -2343,6 +2439,78 @@ namespace stream {
      */
     const std::string &client_cert(session_t &session) {
       return session.client_cert;
+    }
+
+    /**
+     * @brief Return the number of streaming sessions that have not finished teardown.
+     */
+    std::uint32_t running_session_count() {
+      return running_sessions;
+    }
+
+    /**
+     * @brief Return the number of running Input Only streaming sessions.
+     */
+    std::uint32_t running_input_only_session_count() {
+      return running_input_only_sessions_counter();
+    }
+
+    /**
+     * @brief Decide what the host must do when the last streaming session ends.
+     */
+    last_session_actions_t last_session_actions(bool was_input_only, bool app_running, bool revert_on_disconnect) {
+      if (app_running) {
+        return {revert_on_disconnect, false};
+      }
+      if (was_input_only) {
+        // The input-only placeholder never configured the display, so there is nothing to
+        // revert on its account. There are no sessions left, so gamepads can go away too.
+        return {false, true};
+      }
+      // We have no app running and also no clients anymore.
+      return {true, true};
+    }
+
+    /**
+     * @brief Decide how to handle the tracked app process exiting while sessions remain.
+     */
+    app_exit_plan_t plan_app_exit(const std::vector<bool> &session_is_input_only) {
+      app_exit_plan_t plan;
+
+      bool has_input_only = false;
+      for (std::size_t index = 0; index < session_is_input_only.size(); ++index) {
+        if (session_is_input_only[index]) {
+          has_input_only = true;
+        } else {
+          plan.stop.push_back(index);
+        }
+      }
+
+      // Without an Input Only session there is nothing to keep: the loop already collected
+      // every session, so all of them are stopped and the broadcast shuts down.
+      plan.keep_running = has_input_only;
+      plan.restore_placeholder = has_input_only;
+      return plan;
+    }
+
+    /**
+     * @brief Collect the client identities whose virtual gamepads must be released after sessions stop.
+     */
+    std::vector<std::string> gamepads_to_release(const std::vector<std::string> &stopped_ids, const std::vector<std::string> &kept_ids) {
+      std::vector<std::string> release;
+      for (const auto &id : stopped_ids) {
+        if (id.empty()) {
+          continue;
+        }
+        if (std::find(kept_ids.begin(), kept_ids.end(), id) != kept_ids.end()) {
+          continue;
+        }
+        if (std::find(release.begin(), release.end(), id) != release.end()) {
+          continue;
+        }
+        release.push_back(id);
+      }
+      return release;
     }
 
     /**
@@ -2387,20 +2555,37 @@ namespace stream {
       BOOST_LOG(debug) << "Resetting Input..."sv;
       input::reset(session.input);
 
+      if (session.config.monitor.input_only) {
+        --running_input_only_sessions_counter();
+      }
+
       // If this is the last session, invoke the platform callbacks
       if (--running_sessions == 0) {
-        bool revert_display_config {config::video.dd.config_revert_on_disconnect};
+        // If the only thing running was the synthetic "Input Only" placeholder, there is
+        // no real app to keep alive once the last client disconnects. Terminate it so the
+        // host does not stay stuck reporting a phantom running app.
+        const bool was_input_only = proc::proc.terminate_input_only_instance(
+          session.proc_instance,
+          []() {
+            // running_session_count() is safe under the proc lifecycle lock because it never
+            // joins sessions. rtsp_stream::session_count() would deadlock here.
+            return running_session_count() == 0;
+          }
+        );
+
+        const auto actions = last_session_actions(was_input_only, proc::proc.running(), config::video.dd.config_revert_on_disconnect);
         if (proc::proc.running()) {
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
           system_tray::update_tray_pausing(proc::proc.get_last_run_app_name());
 #endif
-        } else {
-          // We have no app running and also no clients anymore.
-          revert_display_config = true;
+        }
+
+        // Without a running app and without clients, the platform no longer needs the virtual gamepads.
+        if (actions.terminate_gamepads) {
           input::terminate_gamepads();
         }
 
-        if (revert_display_config) {
+        if (actions.revert_display_config) {
           display_device::revert_configuration();
         }
 
@@ -2414,6 +2599,10 @@ namespace stream {
      * @brief Start the audio, video, and control workers for a streaming session.
      */
     int start(session_t &session, const std::string &addr_string) {
+      // Remember which placeholder instance, if any, this session started over so teardown
+      // can verify a launch has not replaced it before terminating it.
+      session.proc_instance = proc::proc.input_only_instance();
+
       session.input = input::alloc(session.mail, session.input_session_id);
 
       session.broadcast_ref = broadcast.ref();
@@ -2444,11 +2633,18 @@ namespace stream {
 
       session.state.store(state_e::RUNNING, std::memory_order_relaxed);
 
+      if (session.config.monitor.input_only) {
+        ++running_input_only_sessions_counter();
+      }
+
       // If this is the first session, invoke the platform callbacks
       if (++running_sessions == 1) {
         platf::streaming_will_start();
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
-        system_tray::update_tray_playing(proc::proc.get_last_run_app_name());
+        // The "Input Only" placeholder is not a real app, so don't announce it as playing.
+        if (!proc::proc.is_input_only_running()) {
+          system_tray::update_tray_playing(proc::proc.get_last_run_app_name());
+        }
 #endif
       }
 

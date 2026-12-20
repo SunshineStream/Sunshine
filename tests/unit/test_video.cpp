@@ -120,6 +120,127 @@ TEST(VideoFormatMappingTest, MapsSupportedPixelFormatsAndRejectsUnsupportedOnes)
 }
 
 /**
+ * @brief Probe configs use the fixed geometry and the requested codec, colorspace, range and sampling.
+ */
+TEST(EncoderProbeConfigTest, BuildsProbeConfigFromRequestedFields) {
+  const auto hevc_444_hdr = video::make_encoder_probe_config(video::format_hevc, 3, 1, 1, true);
+  EXPECT_EQ(1920, hevc_444_hdr.width);
+  EXPECT_EQ(1080, hevc_444_hdr.height);
+  EXPECT_EQ(60, hevc_444_hdr.framerate);
+  EXPECT_EQ(6000, hevc_444_hdr.framerateX100);
+  EXPECT_EQ(1000, hevc_444_hdr.bitrate);
+  EXPECT_EQ(1, hevc_444_hdr.slicesPerFrame);
+  EXPECT_EQ(0, hevc_444_hdr.numRefFrames);
+  EXPECT_EQ(3, hevc_444_hdr.encoderCscMode);
+  EXPECT_EQ(video::format_hevc, hevc_444_hdr.videoFormat);
+  EXPECT_EQ(1, hevc_444_hdr.dynamicRange);
+  EXPECT_EQ(1, hevc_444_hdr.chromaSamplingType);
+  EXPECT_EQ(0, hevc_444_hdr.enableIntraRefresh);
+  EXPECT_TRUE(hevc_444_hdr.input_only);
+
+  const auto h264_yuv444 = video::make_encoder_probe_config(video::format_h264, 1, 0, 1, false);
+  EXPECT_EQ(1, h264_yuv444.encoderCscMode);
+  EXPECT_EQ(video::format_h264, h264_yuv444.videoFormat);
+  EXPECT_EQ(0, h264_yuv444.dynamicRange);
+  EXPECT_EQ(1, h264_yuv444.chromaSamplingType);
+  EXPECT_FALSE(h264_yuv444.input_only);
+
+  const auto av1_420_hdr = video::make_encoder_probe_config(video::format_av1, 3, 1, 0, false);
+  EXPECT_EQ(3, av1_420_hdr.encoderCscMode);
+  EXPECT_EQ(video::format_av1, av1_420_hdr.videoFormat);
+  EXPECT_EQ(1, av1_420_hdr.dynamicRange);
+  EXPECT_EQ(0, av1_420_hdr.chromaSamplingType);
+  EXPECT_FALSE(av1_420_hdr.input_only);
+}
+
+/**
+ * @brief Parameterized coverage for encoder codec requirement checks.
+ */
+struct CodecRequirementTest: testing::TestWithParam<std::tuple<int, int, bool, bool, bool, bool, bool, bool, bool>> {};
+
+TEST_P(CodecRequirementTest, MeetsCodecRequirements) {
+  const auto &[hevc_mode, av1_mode, hevc_passed, hevc_dynamic_range, hevc_dynamic_range_yuv444, av1_passed, av1_dynamic_range, av1_dynamic_range_yuv444, expected] = GetParam();
+
+  video::encoder_t encoder {};
+  encoder.hevc[video::encoder_t::PASSED] = hevc_passed;
+  encoder.hevc[video::encoder_t::DYNAMIC_RANGE] = hevc_dynamic_range;
+  encoder.hevc[video::encoder_t::DYNAMIC_RANGE_YUV444] = hevc_dynamic_range_yuv444;
+  encoder.av1[video::encoder_t::PASSED] = av1_passed;
+  encoder.av1[video::encoder_t::DYNAMIC_RANGE] = av1_dynamic_range;
+  encoder.av1[video::encoder_t::DYNAMIC_RANGE_YUV444] = av1_dynamic_range_yuv444;
+
+  EXPECT_EQ(expected, video::encoder_meets_codec_requirements(encoder, hevc_mode, av1_mode));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+  CodecRequirementTests,
+  CodecRequirementTest,
+  testing::Values(
+    // Mode 2 requires PASSED for that codec.
+    std::make_tuple(2, 0, false, false, false, false, false, false, false),
+    std::make_tuple(0, 2, false, false, false, false, false, false, false),
+    std::make_tuple(2, 2, true, false, false, true, false, false, true),
+    // Mode 5 requires DYNAMIC_RANGE or DYNAMIC_RANGE_YUV444.
+    std::make_tuple(5, 0, true, false, false, false, false, false, false),
+    std::make_tuple(0, 5, false, false, false, true, false, false, false),
+    std::make_tuple(5, 0, true, true, false, false, false, false, true),
+    std::make_tuple(5, 0, true, false, true, false, false, false, true),
+    std::make_tuple(0, 5, false, false, false, true, true, false, true),
+    std::make_tuple(0, 5, false, false, false, true, false, true, true),
+    // Mode 4 requires DYNAMIC_RANGE_YUV444 only.
+    std::make_tuple(4, 0, true, true, false, false, false, false, false),
+    std::make_tuple(0, 4, false, false, false, true, false, false, false),
+    std::make_tuple(4, 0, true, false, true, false, false, false, true),
+    // Mode 3 requires DYNAMIC_RANGE only.
+    std::make_tuple(3, 0, true, false, false, false, false, false, false),
+    std::make_tuple(0, 3, false, false, false, true, false, false, false),
+    std::make_tuple(3, 0, true, true, false, false, false, false, true),
+    // Modes 0 and 1 never skip.
+    std::make_tuple(0, 0, false, false, false, false, false, false, true),
+    std::make_tuple(1, 1, false, false, false, false, false, false, true),
+    std::make_tuple(1, 0, false, false, false, false, false, false, true)
+  )
+);
+
+/**
+ * @brief Parameterized coverage for downgrading an unsupported codec mode.
+ */
+struct RelaxCodecModeTest: testing::TestWithParam<std::tuple<int, bool, bool, bool, int>> {};
+
+TEST_P(RelaxCodecModeTest, DowngradesUnsupportedModesOnly) {
+  auto [mode, passed, dynamic_range, dynamic_range_yuv444, expected_mode] = GetParam();
+
+  video::encoder_t encoder {};
+  encoder.hevc[video::encoder_t::PASSED] = passed;
+  encoder.hevc[video::encoder_t::DYNAMIC_RANGE] = dynamic_range;
+  encoder.hevc[video::encoder_t::DYNAMIC_RANGE_YUV444] = dynamic_range_yuv444;
+
+  video::relax_codec_mode(mode, encoder.hevc, "nvenc"sv, "HEVC"sv);
+
+  EXPECT_EQ(expected_mode, mode);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+  RelaxCodecModeTests,
+  RelaxCodecModeTest,
+  testing::Values(
+    std::make_tuple(5, true, false, false, 0),
+    std::make_tuple(5, true, true, false, 5),
+    std::make_tuple(5, true, false, true, 5),
+    std::make_tuple(5, false, true, false, 5),
+    std::make_tuple(4, true, false, false, 0),
+    std::make_tuple(4, false, false, true, 4),
+    std::make_tuple(4, true, false, true, 4),
+    std::make_tuple(3, true, false, false, 0),
+    std::make_tuple(3, true, true, false, 3),
+    std::make_tuple(2, false, false, false, 0),
+    std::make_tuple(2, true, false, false, 2),
+    std::make_tuple(1, false, false, false, 1),
+    std::make_tuple(0, false, false, false, 0)
+  )
+);
+
+/**
  * @brief Each supported video format selects its matching encoder codec descriptor.
  */
 TEST(VideoCodecSelectionTest, SelectsModernAndLegacyCodecDescriptors) {
@@ -606,6 +727,74 @@ INSTANTIATE_TEST_SUITE_P(
   )
 );
 
+namespace {
+  /**
+   * @brief Build a capture context config with the given framerate and input-only mode.
+   *
+   * @param framerate Requested integer framerate.
+   * @param input_only True for an Input Only session config.
+   * @return Config with only the capture-relevant fields populated.
+   */
+  video::config_t make_capture_config(int framerate, bool input_only) {
+    video::config_t config {};
+    config.framerate = framerate;
+    config.input_only = input_only;
+    return config;
+  }
+}  // namespace
+
+/**
+ * @brief Display initialization uses the first video session's config, not a front Input Only session's config.
+ */
+TEST(VideoCaptureInitConfigTest, PicksVideoConfigOverFrontInputOnly) {
+  const std::array<video::config_t, 3> configs {
+    make_capture_config(30, true),
+    make_capture_config(60, false),
+    make_capture_config(24, false)
+  };
+
+  const auto selected = video::capture_init_config(configs);
+  EXPECT_FALSE(selected.input_only);
+  EXPECT_EQ(60, selected.framerate);
+}
+
+/**
+ * @brief Display initialization falls back to the front config when every session is Input Only.
+ */
+TEST(VideoCaptureInitConfigTest, FallsBackToFrontWhenAllInputOnly) {
+  const std::array<video::config_t, 2> configs {
+    make_capture_config(30, true),
+    make_capture_config(60, true)
+  };
+
+  const auto selected = video::capture_init_config(configs);
+  EXPECT_TRUE(selected.input_only);
+  EXPECT_EQ(30, selected.framerate);
+}
+
+/**
+ * @brief The idle-to-video transition reinits a display that was initialized from an Input Only or mismatched config.
+ */
+TEST(VideoCaptureReinitOnVideoTest, ReinitializesUnlessDisplayAlreadyMatchesVideoConfig) {
+  const auto video_60 = make_capture_config(60, false);
+  auto video_60_other_encoder_settings = video_60;
+  video_60_other_encoder_settings.bitrate = 90000;
+  video_60_other_encoder_settings.videoFormat = video::format_hevc;
+
+  // A display initialized from the 30 FPS Input Only client must be reinitialized for the 60 FPS client
+  EXPECT_TRUE(video::needs_capture_reinit_on_video(make_capture_config(30, true), video_60));
+
+  // A display whose init config matches the video client needs no reinit
+  EXPECT_FALSE(video::needs_capture_reinit_on_video(video_60, video_60));
+  EXPECT_FALSE(video::needs_capture_reinit_on_video(video_60_other_encoder_settings, video_60));
+
+  // A display initialized from a different video cadence must be reinitialized
+  EXPECT_TRUE(video::needs_capture_reinit_on_video(make_capture_config(30, false), video_60));
+
+  // A display that was never initialized must be initialized with the video config
+  EXPECT_TRUE(video::needs_capture_reinit_on_video(std::nullopt, video_60));
+}
+
 /**
  * @brief Software encoder converts BGR0 and NV12 frames, including padded strides and
  *        backends that don't report the pixel pitch.
@@ -765,4 +954,190 @@ TEST_F(FrameTimestampQueueTest, ConsumesEntriesOnce) {
 
   EXPECT_EQ(ts(1), video::match_frame_timestamp(queue, 1));
   EXPECT_EQ(std::nullopt, video::match_frame_timestamp(queue, 1));
+}
+
+namespace {
+  /**
+   * @brief Point an image descriptor at a caller-owned buffer.
+   *
+   * @param img Descriptor to populate.
+   * @param data Buffer holding the image data.
+   * @param width Image width in pixels.
+   * @param height Image height in pixels.
+   * @param pixel_pitch Bytes per pixel reported by the capture backend.
+   * @param row_pitch Bytes between consecutive image rows.
+   */
+  void bind_image(platf::img_t &img, std::uint8_t *data, int width, int height, int pixel_pitch, int row_pitch) {
+    img.data = data;
+    img.width = width;
+    img.height = height;
+    img.pixel_pitch = pixel_pitch;
+    img.row_pitch = row_pitch;
+  }
+
+  /**
+   * @brief Image descriptor that exposes an opaque GPU resource through `data`.
+   */
+  struct gpu_backed_img_t: platf::img_t {
+    /**
+     * @brief Report that `data` is not a CPU-writable buffer.
+     *
+     * @return Always false.
+     */
+    bool is_cpu_buffer() const override {
+      return false;
+    }
+  };
+}  // namespace
+
+/**
+ * @brief A BGRA fill writes zero color with opaque alpha for every pixel.
+ */
+TEST(FillBlankImageTest, PacksOpaqueBlackForBgra) {
+  std::array<std::uint8_t, 2 * 2 * 4> buffer;
+  buffer.fill(0x11);
+
+  platf::img_t img;
+  bind_image(img, buffer.data(), 2, 2, 4, 2 * 4);
+
+  video::fill_blank_image(img);
+
+  for (size_t pixel = 0; pixel < 4; ++pixel) {
+    EXPECT_EQ(buffer[pixel * 4 + 0], 0x00);
+    EXPECT_EQ(buffer[pixel * 4 + 1], 0x00);
+    EXPECT_EQ(buffer[pixel * 4 + 2], 0x00);
+    EXPECT_EQ(buffer[pixel * 4 + 3], 0xFF);
+  }
+}
+
+/**
+ * @brief A BGRA fill stops at the last pixel of each row and leaves the row padding untouched.
+ */
+TEST(FillBlankImageTest, PreservesPaddingBytesAfterEachBgraRow) {
+  // Two rows of two BGRA pixels padded to 12 bytes: the trailing 4 bytes must stay untouched.
+  std::array<std::uint8_t, 2 * 12> buffer;
+  buffer.fill(0x5A);
+
+  platf::img_t img;
+  bind_image(img, buffer.data(), 2, 2, 4, 12);
+
+  video::fill_blank_image(img);
+
+  for (int row = 0; row < 2; ++row) {
+    EXPECT_EQ(buffer[row * 12 + 0], 0x00);
+    EXPECT_EQ(buffer[row * 12 + 7], 0xFF);
+    EXPECT_EQ(buffer[row * 12 + 8], 0x5A);
+    EXPECT_EQ(buffer[row * 12 + 11], 0x5A);
+  }
+}
+
+/**
+ * @brief An NV12 fill writes a black luma plane and a neutral-chroma UV plane.
+ */
+TEST(FillBlankImageTest, UsesNeutralChromaForNv12) {
+  // 2x2 NV12: a 4-byte Y plane followed by a 2-byte interleaved UV plane.
+  std::array<std::uint8_t, 2 * 2 + 2> buffer;
+  buffer.fill(0x33);
+
+  platf::img_t img;
+  bind_image(img, buffer.data(), 2, 2, 1, 2);
+
+  video::fill_blank_image(img);
+
+  EXPECT_EQ(buffer[0], 0x00);
+  EXPECT_EQ(buffer[1], 0x00);
+  EXPECT_EQ(buffer[2], 0x00);
+  EXPECT_EQ(buffer[3], 0x00);
+  EXPECT_EQ(buffer[4], 0x80);
+  EXPECT_EQ(buffer[5], 0x80);
+}
+
+/**
+ * @brief A zero pixel_pitch falls back to the row pitch so backends that omit it are still filled.
+ */
+TEST(FillBlankImageTest, InfersPixelPitchFromRowPitchWhenBackendOmitsIt) {
+  std::array<std::uint8_t, 8> buffer;
+  buffer.fill(0x77);
+
+  platf::img_t img;
+  bind_image(img, buffer.data(), 2, 1, 0, 8);
+
+  video::fill_blank_image(img);
+
+  EXPECT_EQ(buffer[0], 0x00);
+  EXPECT_EQ(buffer[3], 0xFF);
+  EXPECT_EQ(buffer[4], 0x00);
+  EXPECT_EQ(buffer[7], 0xFF);
+}
+
+/**
+ * @brief Unusable descriptors and unknown layouts are left untouched without dereferencing anything.
+ */
+TEST(FillBlankImageTest, LeavesUnusableDescriptorsAndUnknownLayoutsAlone) {
+  // An unsupported pixel pitch must not be guessed at.
+  std::array<std::uint8_t, 4> packed;
+  packed.fill(0x42);
+
+  platf::img_t img;
+  bind_image(img, packed.data(), 2, 2, 2, 4);
+
+  video::fill_blank_image(img);
+
+  EXPECT_EQ(packed[0], 0x42);
+  EXPECT_EQ(packed[3], 0x42);
+
+  // A descriptor without a buffer must be ignored rather than dereferenced.
+  platf::img_t without_data;
+  bind_image(without_data, nullptr, 2, 2, 4, 8);
+  video::fill_blank_image(without_data);
+
+  // Degenerate dimensions must not divide by zero or run off the row.
+  std::array<std::uint8_t, 4> guard;
+  guard.fill(0x42);
+
+  platf::img_t zero_width;
+  bind_image(zero_width, guard.data(), 0, 2, 0, 0);
+  video::fill_blank_image(zero_width);
+
+  platf::img_t zero_height;
+  bind_image(zero_height, guard.data(), 2, 0, 4, 8);
+  video::fill_blank_image(zero_height);
+
+  EXPECT_EQ(guard[0], 0x42);
+  EXPECT_EQ(guard[3], 0x42);
+
+  // A row pitch smaller than width * pixel_pitch would run past the buffer.
+  std::array<std::uint8_t, 8> tight;
+  tight.fill(0x42);
+
+  platf::img_t tight_bgra;
+  bind_image(tight_bgra, tight.data(), 2, 2, 4, 4);
+  video::fill_blank_image(tight_bgra);
+
+  platf::img_t tight_nv12;
+  bind_image(tight_nv12, tight.data(), 2, 2, 1, 1);
+  video::fill_blank_image(tight_nv12);
+
+  for (const auto byte : tight) {
+    EXPECT_EQ(byte, 0x42);
+  }
+}
+
+/**
+ * @brief Images whose data is an opaque GPU resource are skipped instead of written on the CPU.
+ */
+TEST(FillBlankImageTest, SkipsOpaqueGpuBackedImages) {
+  // On the Windows VRAM path `data` is an ID3D11Texture2D pointer, so writing pixels
+  // through it would corrupt the texture object instead of filling the frame.
+  std::array<std::uint8_t, 2 * 2 * 4> buffer;
+  buffer.fill(0x3C);
+
+  gpu_backed_img_t img;
+  bind_image(img, buffer.data(), 2, 2, 4, 2 * 4);
+
+  video::fill_blank_image(img);
+
+  for (const auto byte : buffer) {
+    EXPECT_EQ(byte, 0x3C);
+  }
 }

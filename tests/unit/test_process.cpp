@@ -6,11 +6,14 @@
 #include "../tests_common.h"
 
 // standard includes
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <optional>
+#include <string_view>
 #include <system_error>
 #include <thread>
 
@@ -27,6 +30,8 @@
 #endif
 
 // local includes
+#include <src/config.h>
+#include <src/nvhttp.h>
 #include <src/process.h>
 #include <src/utility.h>
 
@@ -79,6 +84,80 @@ namespace {
     return boost::process::v1::child("/bin/sh", "-c", command, ec);
 #endif
   }
+
+  /**
+   * @brief Holds the process lifecycle lock on a background thread until released.
+   */
+  class BusyLifecycleLockHolder {
+  public:
+    /**
+     * @brief Start a teardown that holds the lifecycle lock inside the input-only hook.
+     *
+     * @param process Process manager whose lifecycle lock is held.
+     * @param instance Input-only instance being terminated by the holder.
+     */
+    BusyLifecycleLockHolder(proc::proc_t &process, std::uint64_t instance) {
+      holder_ = std::jthread {[this, &process, instance]() {
+        holder_result_ = process.terminate_input_only_instance(
+          instance,
+          []() {
+            return true;
+          },
+          [this]() {
+            hook_entered_.store(true);
+            while (!release_hook_.load()) {
+              std::this_thread::sleep_for(std::chrono::milliseconds {1});
+            }
+          }
+        );
+      }};
+
+      for (int attempt = 0; attempt < 2000 && !hook_entered_.load(); ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds {1});
+      }
+    }
+
+    /**
+     * @brief Ensure the hook is released and the holder thread has finished.
+     */
+    ~BusyLifecycleLockHolder() {
+      release_and_join();
+    }
+
+    /**
+     * @brief Report whether the holder entered the hook that holds the lifecycle lock.
+     *
+     * @return True once the hook has been entered.
+     */
+    bool hook_entered() const {
+      return hook_entered_.load();
+    }
+
+    /**
+     * @brief Release the hook and wait for the holder teardown to finish.
+     */
+    void release_and_join() {
+      release_hook_.store(true);
+      if (holder_.joinable()) {
+        holder_.join();
+      }
+    }
+
+    /**
+     * @brief Get the result of the holder teardown after release_and_join().
+     *
+     * @return True if the holder's teardown succeeded.
+     */
+    bool holder_result() const {
+      return holder_result_;
+    }
+
+  private:
+    std::atomic<bool> hook_entered_ {false};  ///< Set once the hook holds the lifecycle lock.
+    std::atomic<bool> release_hook_ {false};  ///< Set to allow the hook to return.
+    bool holder_result_ = false;  ///< Result of the holder's teardown call.
+    std::jthread holder_;  ///< Thread running the holder teardown.
+  };
 }  // namespace
 
 TEST(ProcessTest, DesktopSkipsPermissionDeniedPrepLaunches) {
@@ -169,6 +248,22 @@ TEST(ProcessTest, PrepLaunchErrorsAbortDesktopLaunch) {
 
   EXPECT_EQ(process.execute(42, std::make_shared<rtsp_stream::launch_session_t>()), -1);
   EXPECT_EQ(process.running(), 0);
+}
+
+/**
+ * @brief Gamepads stay while Input Only sessions remain, and go once the applicable sessions are gone.
+ */
+TEST(ProcessTest, ShouldTerminateGamepadsFollowsSessionMode) {
+  // Placeholder replaced while 1 session runs -> false.
+  EXPECT_FALSE(proc::should_terminate_gamepads(true, 1, 1));
+  // Placeholder with 0 sessions -> true.
+  EXPECT_TRUE(proc::should_terminate_gamepads(true, 0, 0));
+  // Real app exits with 2 sessions of which 1 is Input Only -> false.
+  EXPECT_FALSE(proc::should_terminate_gamepads(false, 2, 1));
+  // Real app exits with 1 video session and 0 Input Only -> true.
+  EXPECT_TRUE(proc::should_terminate_gamepads(false, 1, 0));
+  // Real app exits with 0 sessions -> true.
+  EXPECT_TRUE(proc::should_terminate_gamepads(false, 0, 0));
 }
 
 #ifdef _WIN32
@@ -841,4 +936,576 @@ TEST_F(ProcessRefreshTest, FileTimeType_DefaultValueComparison) {
   // The actual correctness is verified by Refresh_ParsesFileOnFirstCall above —
   // if that test passes, the optional fix works regardless of platform behavior.
   SUCCEED();
+}
+
+/**
+ * @brief Test fixture for the synthetic "Input Only" app entry.
+ */
+class ProcessInputOnlyTest: public ProcessRefreshTest {  // NOSONAR(cpp:S3656): protected members are intentional for test fixture subclassing
+protected:
+  bool saved_enable_input_only_mode;  ///< Input-only mode setting restored after each test.
+  std::string saved_input_only_app_id;  ///< Cached placeholder app id restored after each test.
+
+  void SetUp() override {
+    ProcessRefreshTest::SetUp();
+    saved_enable_input_only_mode = config::input.enable_input_only_mode;
+    saved_input_only_app_id = proc::get_input_only_app_id();
+  }
+
+  void TearDown() override {
+    config::input.enable_input_only_mode = saved_enable_input_only_mode;
+    proc::set_input_only_app_id(saved_input_only_app_id);
+    ProcessRefreshTest::TearDown();
+  }
+
+  /**
+   * @brief Build a context matching the synthetic "Input Only" placeholder.
+   *
+   * @param id Identifier of the placeholder entry.
+   * @return Context that launches no command and streams no captured video.
+   */
+  static proc::ctx_t make_placeholder_ctx(std::string_view id) {
+    proc::ctx_t ctx;
+    ctx.name = "Input Only";
+    ctx.id = id;
+    ctx.auto_detach = true;
+    ctx.wait_all = true;
+    ctx.exit_timeout = std::chrono::seconds {5};
+    ctx.input_only = true;
+    return ctx;
+  }
+
+  /**
+   * @brief Build a context matching an ordinary application.
+   *
+   * @param id Identifier of the application entry.
+   * @return Context that launches no command and captures video normally.
+   */
+  static proc::ctx_t make_regular_ctx(std::string_view id) {
+    proc::ctx_t ctx;
+    ctx.name = "Desktop";
+    ctx.id = id;
+    return ctx;
+  }
+
+  /**
+   * @brief Create a process manager owning only the supplied application contexts.
+   *
+   * @param apps Application contexts owned by the manager.
+   * @return Process manager using the current environment and the supplied apps.
+   */
+  static proc::proc_t make_process(std::vector<proc::ctx_t> apps) {
+    boost::process::v1::environment env = boost::this_process::environment();
+    return proc::proc_t {std::move(env), std::move(apps)};
+  }
+};
+
+/**
+ * @brief Parsing adds the synthetic placeholder entry and caches its id when input-only mode is enabled.
+ */
+TEST_F(ProcessInputOnlyTest, Parse_AddsInputOnlyEntryWhenEnabled) {
+  config::input.enable_input_only_mode = true;
+  proc::set_input_only_app_id("");
+
+  const auto path = test_dir / "apps_input_only_enabled.json";
+  writeAppsJson(path, {"Game One", "Game Two"});
+
+  auto parsed = proc::parse(path.string());
+  ASSERT_TRUE(parsed.has_value());
+
+  const auto &apps = parsed->get_apps();
+  ASSERT_EQ(apps.size(), 3U);
+
+  const auto &entry = apps.back();
+  EXPECT_EQ(entry.name, "Input Only");
+  EXPECT_TRUE(entry.cmd.empty());
+  EXPECT_FALSE(entry.id.empty());
+  EXPECT_TRUE(entry.input_only);
+  EXPECT_EQ(proc::get_input_only_app_id(), entry.id);
+
+  // Existing apps keep stable IDs regardless of the input-only flag
+  EXPECT_EQ(apps[0].name, "Game One");
+  EXPECT_FALSE(apps[0].input_only);
+  EXPECT_EQ(apps[1].name, "Game Two");
+  EXPECT_FALSE(apps[1].input_only);
+}
+
+/**
+ * @brief Parsing omits the placeholder entry and clears the cached id when input-only mode is disabled.
+ */
+TEST_F(ProcessInputOnlyTest, Parse_OmitsInputOnlyEntryWhenDisabled) {
+  config::input.enable_input_only_mode = false;
+  proc::set_input_only_app_id("stale-id");
+
+  const auto path = test_dir / "apps_input_only_disabled.json";
+  writeAppsJson(path, {"Game One", "Game Two"});
+
+  auto parsed = proc::parse(path.string());
+  ASSERT_TRUE(parsed.has_value());
+
+  const auto &apps = parsed->get_apps();
+  ASSERT_EQ(apps.size(), 2U);
+  for (const auto &app : apps) {
+    EXPECT_NE(app.name, "Input Only");
+  }
+  EXPECT_TRUE(proc::get_input_only_app_id().empty());
+}
+
+/**
+ * @brief Toggling input-only mode does not renumber the ids of the apps parsed before the toggle.
+ */
+TEST_F(ProcessInputOnlyTest, Parse_KeepsExistingAppIdsStableWhenToggled) {
+  const auto path = test_dir / "apps_input_only_toggle.json";
+  writeAppsJson(path, {"Game One", "Game Two"});
+
+  config::input.enable_input_only_mode = false;
+  auto disabled = proc::parse(path.string());
+  ASSERT_TRUE(disabled.has_value());
+
+  config::input.enable_input_only_mode = true;
+  auto enabled = proc::parse(path.string());
+  ASSERT_TRUE(enabled.has_value());
+
+  const auto &disabled_apps = disabled->get_apps();
+  const auto &enabled_apps = enabled->get_apps();
+  ASSERT_EQ(enabled_apps.size(), disabled_apps.size() + 1);
+  for (size_t i = 0; i < disabled_apps.size(); ++i) {
+    EXPECT_EQ(enabled_apps[i].id, disabled_apps[i].id);
+  }
+}
+
+/**
+ * @brief The placeholder counts as running from execution until it is terminated.
+ */
+TEST_F(ProcessInputOnlyTest, IsInputOnlyRunning_FollowsPlaceholderLifetime) {
+  auto process = make_process({make_placeholder_ctx("777")});
+
+  EXPECT_FALSE(process.is_input_only_running());
+
+  ASSERT_EQ(process.execute(777, std::make_shared<rtsp_stream::launch_session_t>()), 0);
+
+  // The placeholder launches no command, so it stays running via the placebo flag
+  EXPECT_EQ(process.running(), 777);
+  EXPECT_TRUE(process.is_input_only_running());
+
+  process.terminate();
+
+  EXPECT_EQ(process.running(), 0);
+  EXPECT_FALSE(process.is_input_only_running());
+  EXPECT_TRUE(process.get_last_run_app_name().empty());
+}
+
+/**
+ * @brief A running regular application is never reported as the input-only placeholder.
+ */
+TEST_F(ProcessInputOnlyTest, IsInputOnlyRunning_FalseForRegularApp) {
+  auto process = make_process({make_regular_ctx("778")});
+
+  ASSERT_EQ(process.execute(778, std::make_shared<rtsp_stream::launch_session_t>()), 0);
+  EXPECT_EQ(process.running(), 778);
+  EXPECT_FALSE(process.is_input_only_running());
+
+  process.terminate();
+  EXPECT_FALSE(process.is_input_only_running());
+}
+
+/**
+ * @brief A running placeholder stays recognized when input-only mode is toggled off mid-session.
+ */
+TEST_F(ProcessInputOnlyTest, IsInputOnlyRunning_IgnoredWhenModeToggledOffMidSession) {
+  auto process = make_process({make_placeholder_ctx("779")});
+  ASSERT_EQ(process.execute(779, std::make_shared<rtsp_stream::launch_session_t>()), 0);
+  ASSERT_TRUE(process.is_input_only_running());
+
+  // Disabling the mode clears the cached id, but a running placeholder must stay recognized
+  config::input.enable_input_only_mode = false;
+  proc::set_input_only_app_id("");
+
+  EXPECT_TRUE(process.is_input_only_running());
+  EXPECT_TRUE(proc::get_input_only_app_id().empty());
+
+  process.terminate();
+  EXPECT_FALSE(process.is_input_only_running());
+}
+
+/**
+ * @brief Launching a real app over the placeholder terminates it and clears the input-only state.
+ */
+TEST_F(ProcessInputOnlyTest, ExecuteRealAppOverPlaceholderClearsInputOnlyState) {
+  std::vector<proc::ctx_t> apps;
+  apps.push_back(make_placeholder_ctx("780"));
+  apps.push_back(make_regular_ctx("781"));
+
+  auto process = make_process(std::move(apps));
+  ASSERT_EQ(process.execute(780, std::make_shared<rtsp_stream::launch_session_t>()), 0);
+  ASSERT_TRUE(process.is_input_only_running());
+
+  // Launching a real app terminates the placeholder, which must not leave the
+  // input-only state behind for the newly launched app.
+  ASSERT_EQ(process.execute(781, std::make_shared<rtsp_stream::launch_session_t>()), 0);
+  EXPECT_EQ(process.running(), 781);
+  EXPECT_FALSE(process.is_input_only_running());
+
+  process.terminate();
+  EXPECT_FALSE(process.is_input_only_running());
+}
+
+/**
+ * @brief Resume resolves the app state only after stopping-session cleanup removed the placeholder.
+ */
+TEST_F(ProcessInputOnlyTest, ResolveResumeState_SnapshotsAfterPlaceholderCleanup) {
+  auto saved_global_proc = std::move(proc::proc);
+  auto restore_global_proc = util::fail_guard([&saved_global_proc]() {
+    proc::proc = std::move(saved_global_proc);
+  });
+
+  auto process = make_process({make_placeholder_ctx("901")});
+  ASSERT_EQ(process.execute(901, std::make_shared<rtsp_stream::launch_session_t>()), 0);
+  proc::proc = std::move(process);
+
+  auto state = nvhttp::resolve_resume_state();
+  EXPECT_EQ(state.app_id, 901);
+  EXPECT_TRUE(state.input_only);
+  EXPECT_TRUE(state.can_resume());
+  EXPECT_FALSE(state.should_configure_display());
+
+  // Model a stopping session whose teardown terminates the placeholder while the state is
+  // being resolved. A snapshot taken before the cleanup would still report app 901 here
+  // and let /resume fall back to desktop capture.
+  state = nvhttp::resolve_resume_state([]() {
+    EXPECT_EQ(proc::proc.running(), 901);
+    EXPECT_TRUE(proc::proc.is_input_only_running());
+    proc::proc.terminate();
+    return true;
+  });
+
+  EXPECT_EQ(state.app_id, 0);
+  EXPECT_FALSE(state.input_only);
+  EXPECT_TRUE(state.no_active_sessions);
+  EXPECT_FALSE(state.can_resume());
+  EXPECT_FALSE(state.should_configure_display());
+}
+
+/**
+ * @brief A launch that joins the last stopping input-only session executes a replacement placeholder.
+ */
+TEST_F(ProcessInputOnlyTest, ResolveLaunchState_ReexecutesPlaceholderAfterCleanup) {
+  auto saved_global_proc = std::move(proc::proc);
+  auto restore_global_proc = util::fail_guard([&saved_global_proc]() {
+    proc::proc.terminate();
+    proc::proc = std::move(saved_global_proc);
+  });
+
+  auto process = make_process({make_placeholder_ctx("902")});
+  ASSERT_EQ(process.execute(902, std::make_shared<rtsp_stream::launch_session_t>()), 0);
+  proc::proc = std::move(process);
+
+  // Without stopping sessions the running placeholder stays and must not be executed again.
+  const auto kept = nvhttp::resolve_launch_state();
+  EXPECT_EQ(kept.app_id, 902);
+  EXPECT_FALSE(kept.should_execute_placeholder());
+
+  // Model the last input-only session being STOPPING while /launch counts sessions: its
+  // teardown terminates the placeholder. A decision made from the pre-cleanup snapshot
+  // would skip proc::proc.execute() and leave the new input-only session with nothing running.
+  const auto state = nvhttp::resolve_launch_state([]() {
+    EXPECT_EQ(proc::proc.running(), 902);
+    EXPECT_TRUE(proc::proc.is_input_only_running());
+    proc::proc.terminate();
+    return 0;
+  });
+
+  EXPECT_EQ(state.app_id, 0);
+  EXPECT_EQ(state.active_sessions, 0);
+  EXPECT_TRUE(state.should_execute_placeholder());
+
+  // The replacement placeholder /launch now executes runs, and keeps the session resumable as input-only.
+  ASSERT_EQ(proc::proc.execute(902, std::make_shared<rtsp_stream::launch_session_t>()), 0);
+  EXPECT_EQ(proc::proc.running(), 902);
+  EXPECT_TRUE(proc::proc.is_input_only_running());
+
+  const auto resume = nvhttp::resolve_resume_state();
+  EXPECT_EQ(resume.app_id, 902);
+  EXPECT_TRUE(resume.input_only);
+  EXPECT_TRUE(resume.can_resume());
+  EXPECT_FALSE(resume.should_configure_display());
+}
+
+/**
+ * @brief A stale placeholder instance observed before a launch leaves the replacement app running.
+ */
+TEST_F(ProcessInputOnlyTest, TerminateInputOnlyInstance_StaleInstanceKeepsReplacement) {
+  std::vector<proc::ctx_t> apps;
+  apps.push_back(make_placeholder_ctx("782"));
+  apps.push_back(make_regular_ctx("783"));
+
+  auto process = make_process(std::move(apps));
+  ASSERT_EQ(process.execute(782, std::make_shared<rtsp_stream::launch_session_t>()), 0);
+
+  const auto placeholder_instance = process.input_only_instance();
+  ASSERT_NE(placeholder_instance, 0U);
+
+  // A real app launch replaces the placeholder. The old read-then-terminate teardown had
+  // already observed the placeholder, so its terminate() killed this replacement app.
+  ASSERT_EQ(process.execute(783, std::make_shared<rtsp_stream::launch_session_t>()), 0);
+
+  EXPECT_FALSE(process.terminate_input_only_instance(placeholder_instance, []() {
+    return true;
+  }));
+  EXPECT_EQ(process.running(), 783);
+
+  process.terminate();
+}
+
+/**
+ * @brief A replacement launch that races the placeholder teardown waits on the registry lock and survives.
+ */
+TEST_F(ProcessInputOnlyTest, TerminateInputOnlyInstance_SerializesReplacementLaunch) {
+  std::vector<proc::ctx_t> apps;
+  apps.push_back(make_placeholder_ctx("784"));
+  apps.push_back(make_regular_ctx("785"));
+
+  auto process = make_process(std::move(apps));
+  ASSERT_EQ(process.execute(784, std::make_shared<rtsp_stream::launch_session_t>()), 0);
+
+  const auto placeholder_instance = process.input_only_instance();
+  ASSERT_NE(placeholder_instance, 0U);
+
+  std::jthread launcher;
+  std::atomic launch_finished {false};
+  int launch_result = -1;
+
+  const bool terminated = process.terminate_input_only_instance(
+    placeholder_instance,
+    []() {
+      return true;
+    },
+    [&process, &launcher, &launch_finished, &launch_result]() {
+      // Model the reviewer's race: a launch installing the real app arrives after the
+      // teardown observed the placeholder but before it terminates it.
+      launcher = std::jthread {
+        [&process, &launch_finished, &launch_result]() {
+          launch_result = process.execute(785, std::make_shared<rtsp_stream::launch_session_t>());
+          launch_finished.store(true);
+        }
+      };
+
+      // The replacement launch must be blocked by the lifecycle lock while the teardown
+      // still holds it, so the real app cannot be installed and killed here.
+      std::this_thread::sleep_for(std::chrono::milliseconds {100});
+      EXPECT_FALSE(launch_finished.load());
+    }
+  );
+
+  EXPECT_TRUE(terminated);
+  if (launcher.joinable()) {
+    launcher.join();
+  }
+
+  EXPECT_TRUE(launch_finished.load());
+  EXPECT_EQ(launch_result, 0);
+  EXPECT_EQ(process.running(), 785);
+
+  process.terminate();
+}
+
+/**
+ * @brief A placeholder whose session is still in use is kept, and terminated once it is not.
+ */
+TEST_F(ProcessInputOnlyTest, TerminateInputOnlyInstance_HonorsStillUnused) {
+  auto process = make_process({make_placeholder_ctx("786")});
+  EXPECT_EQ(process.input_only_instance(), 0U);
+
+  ASSERT_EQ(process.execute(786, std::make_shared<rtsp_stream::launch_session_t>()), 0);
+
+  const auto placeholder_instance = process.input_only_instance();
+  ASSERT_NE(placeholder_instance, 0U);
+
+  EXPECT_FALSE(process.terminate_input_only_instance(placeholder_instance, []() {
+    return false;
+  }));
+  EXPECT_EQ(process.running(), 786);
+  EXPECT_TRUE(process.is_input_only_running());
+
+  EXPECT_TRUE(process.terminate_input_only_instance(placeholder_instance, []() {
+    return true;
+  }));
+  EXPECT_EQ(process.running(), 0);
+  EXPECT_FALSE(process.is_input_only_running());
+  EXPECT_EQ(process.input_only_instance(), 0U);
+}
+
+/**
+ * @brief The placeholder is restored after the tracked real app exits and stays reclaimable by session teardown.
+ */
+TEST_F(ProcessInputOnlyTest, RestoreInputOnlyPlaceholderAfterRealAppExit) {
+  std::vector<proc::ctx_t> apps;
+  apps.push_back(make_placeholder_ctx("787"));
+  apps.push_back(make_regular_ctx("788"));
+
+  auto process = make_process(std::move(apps));
+  proc::set_input_only_app_id("787");
+
+  ASSERT_EQ(process.execute(788, std::make_shared<rtsp_stream::launch_session_t>()), 0);
+  ASSERT_EQ(process.running(), 788);
+  ASSERT_FALSE(process.is_input_only_running());
+
+  // Model the tracked app exiting normally while Input Only sessions are still connected.
+  process.terminate();
+  ASSERT_EQ(process.running(), 0);
+
+  const auto restored_instance = process.restore_input_only_placeholder();
+  ASSERT_NE(restored_instance, 0U);
+  EXPECT_TRUE(process.is_input_only_running());
+  EXPECT_EQ(process.running(), 787);
+  EXPECT_EQ(process.input_only_instance(), restored_instance);
+
+  auto saved_global_proc = std::move(proc::proc);
+  auto restore_global_proc = util::fail_guard([&saved_global_proc]() {
+    proc::proc = std::move(saved_global_proc);
+  });
+  proc::proc = std::move(process);
+
+  // A reconnecting Input Only client must find the restored placeholder resumable.
+  const auto state = nvhttp::make_resume_state(false);
+  EXPECT_EQ(state.app_id, 787);
+  EXPECT_TRUE(state.input_only);
+  EXPECT_TRUE(state.can_resume());
+  EXPECT_FALSE(state.should_configure_display());
+
+  // The last session's teardown reclaims the restored instance.
+  EXPECT_TRUE(proc::proc.terminate_input_only_instance(restored_instance, []() {
+    return true;
+  }));
+  EXPECT_FALSE(proc::proc.is_input_only_running());
+  EXPECT_EQ(proc::proc.running(), 0);
+}
+
+/**
+ * @brief Restoring the placeholder refuses while an app is installed or no placeholder can be identified.
+ */
+TEST_F(ProcessInputOnlyTest, RestoreInputOnlyPlaceholderRefusesWhenNotPossible) {
+  std::vector<proc::ctx_t> apps;
+  apps.push_back(make_placeholder_ctx("789"));
+  apps.push_back(make_regular_ctx("790"));
+
+  auto process = make_process(std::move(apps));
+  proc::set_input_only_app_id("789");
+
+  // A still-installed real app must never be replaced by the placebo restore.
+  ASSERT_EQ(process.execute(790, std::make_shared<rtsp_stream::launch_session_t>()), 0);
+  EXPECT_EQ(process.restore_input_only_placeholder(), 0U);
+  EXPECT_EQ(process.running(), 790);
+  process.terminate();
+
+  // Without a cached input-only app id the placeholder cannot be identified.
+  proc::set_input_only_app_id("");
+  EXPECT_EQ(process.restore_input_only_placeholder(), 0U);
+  EXPECT_EQ(process.running(), 0);
+
+  // A cached id that no longer matches any configured app cannot be installed either.
+  proc::set_input_only_app_id("gone");
+  EXPECT_EQ(process.restore_input_only_placeholder(), 0U);
+  EXPECT_EQ(process.running(), 0);
+}
+
+/**
+ * @brief A zero instance is rejected without waiting for a lifecycle lock held by another teardown.
+ */
+TEST_F(ProcessInputOnlyTest, TerminateInputOnlyInstance_ZeroInstanceSkipsBusyLifecycleLock) {
+  auto process = make_process({make_placeholder_ctx("791")});
+  ASSERT_EQ(process.execute(791, std::make_shared<rtsp_stream::launch_session_t>()), 0);
+
+  const auto placeholder_instance = process.input_only_instance();
+  ASSERT_NE(placeholder_instance, 0U);
+
+  BusyLifecycleLockHolder holder {process, placeholder_instance};
+  ASSERT_TRUE(holder.hook_entered());
+
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_FALSE(process.terminate_input_only_instance(0, []() {
+    return true;
+  }));
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+  EXPECT_LT(elapsed, std::chrono::milliseconds {500});
+
+  holder.release_and_join();
+  EXPECT_TRUE(holder.holder_result());
+  EXPECT_FALSE(process.is_input_only_running());
+}
+
+/**
+ * @brief A valid instance returns false after the lifecycle lock timeout instead of blocking forever.
+ */
+TEST_F(ProcessInputOnlyTest, TerminateInputOnlyInstance_TimesOutOnBusyLifecycleLock) {
+  auto process = make_process({make_placeholder_ctx("792")});
+  ASSERT_EQ(process.execute(792, std::make_shared<rtsp_stream::launch_session_t>()), 0);
+
+  const auto placeholder_instance = process.input_only_instance();
+  ASSERT_NE(placeholder_instance, 0U);
+
+  BusyLifecycleLockHolder holder {process, placeholder_instance};
+  ASSERT_TRUE(holder.hook_entered());
+
+  const auto timeout = std::chrono::duration_cast<std::chrono::steady_clock::duration>(proc::PROC_LIFECYCLE_LOCK_TIMEOUT);
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_FALSE(process.terminate_input_only_instance(placeholder_instance, []() {
+    return true;
+  }));
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+  EXPECT_GE(elapsed, timeout - std::chrono::milliseconds {200});
+  EXPECT_LT(elapsed, timeout + std::chrono::seconds {1});
+
+  holder.release_and_join();
+  EXPECT_TRUE(holder.holder_result());
+  EXPECT_FALSE(process.is_input_only_running());
+}
+
+#ifndef _WIN32
+/**
+ * @brief launch_in_progress() stays true while execute() waits on a slow prep command and clears afterward.
+ */
+TEST_F(ProcessInputOnlyTest, ExecuteReportsLaunchInProgressDuringPrepCommands) {
+  proc::ctx_t app = make_regular_ctx("793");
+  app.prep_cmds.emplace_back("sleep 1", "", false);
+  auto process = make_process({std::move(app)});
+  ASSERT_FALSE(process.launch_in_progress());
+
+  std::atomic execute_finished {false};
+  int execute_result = -2;
+  std::jthread executor {
+    [&execute_result, &execute_finished, &process]() {
+      execute_result = process.execute(793, std::make_shared<rtsp_stream::launch_session_t>());
+      execute_finished.store(true);
+    }
+  };
+  auto join_executor = util::fail_guard([&executor]() {
+    if (executor.joinable()) {
+      executor.join();
+    }
+  });
+
+  for (int attempt = 0; attempt < 2000 && !process.launch_in_progress(); ++attempt) {
+    std::this_thread::sleep_for(std::chrono::milliseconds {1});
+  }
+  ASSERT_TRUE(process.launch_in_progress());
+  EXPECT_FALSE(execute_finished.load());
+
+  executor.join();
+  EXPECT_EQ(execute_result, 0);
+  EXPECT_TRUE(execute_finished.load());
+  EXPECT_FALSE(process.launch_in_progress());
+  process.terminate();
+}
+#endif
+
+/**
+ * @brief launch_in_progress() clears on the 404 error return from execute().
+ */
+TEST_F(ProcessInputOnlyTest, ExecuteClearsLaunchInProgressOnNotFound) {
+  auto process = make_process({make_regular_ctx("794")});
+  ASSERT_FALSE(process.launch_in_progress());
+
+  EXPECT_EQ(process.execute(999, std::make_shared<rtsp_stream::launch_session_t>()), 404);
+  EXPECT_FALSE(process.launch_in_progress());
 }

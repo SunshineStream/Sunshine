@@ -1423,6 +1423,7 @@ namespace confighttp {
 
     print_req(request);
 
+    rtsp_stream::terminate_sessions();
     proc::proc.terminate();
 
     nlohmann::json output_tree;
@@ -1598,6 +1599,7 @@ namespace confighttp {
       output_tree["status"] = removed;
 
       if (removed && nvhttp::get_all_clients().empty()) {
+        rtsp_stream::terminate_sessions();
         proc::proc.terminate();
       }
 
@@ -1628,6 +1630,7 @@ namespace confighttp {
     print_req(request);
 
     nvhttp::erase_all_clients();
+    rtsp_stream::terminate_sessions();
     proc::proc.terminate();
 
     nlohmann::json output_tree;

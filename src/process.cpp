@@ -33,6 +33,7 @@
 #include "logging.h"
 #include "platform/common.h"
 #include "process.h"
+#include "stream.h"
 #include "system_tray.h"
 #include "utility.h"
 
@@ -49,6 +50,45 @@ namespace proc {
   namespace pt = boost::property_tree;
 
   proc_t proc;  ///< Global process registry used to track and terminate child processes.
+
+  namespace {
+    /**
+     * @brief Storage for the synthetic "Input Only" application ID.
+     */
+    struct input_only_app_id_storage_t {
+      std::mutex mutex;  ///< Guards app_id, which is written on config refresh and read from request handlers.
+      std::string app_id;  ///< Application ID of the synthetic "Input Only" app entry, or empty when input-only mode is disabled.
+    };
+
+    /**
+     * @brief Access the process-wide input-only application ID storage.
+     *
+     * @return Mutable reference to the storage created on first use.
+     */
+    input_only_app_id_storage_t &input_only_app_id_storage() {
+      static input_only_app_id_storage_t storage;
+      return storage;
+    }
+  }  // namespace
+
+  std::string
+    get_input_only_app_id() {
+    auto &storage = input_only_app_id_storage();
+    std::scoped_lock lock(storage.mutex);
+    return storage.app_id;
+  }
+
+  /**
+   * @brief Set the synthetic "Input Only" application ID.
+   *
+   * @param id The new application ID; an empty string clears the cached ID.
+   */
+  void
+    set_input_only_app_id(std::string id) {
+    auto &storage = input_only_app_id_storage();
+    std::scoped_lock lock(storage.mutex);
+    storage.app_id = std::move(id);
+  }
 
   /**
    * @brief RAII helper that runs shutdown cleanup when destroyed.
@@ -213,8 +253,21 @@ namespace proc {
   }
 
   int proc_t::execute(int app_id, std::shared_ptr<rtsp_stream::launch_session_t> launch_session) {
+    _launch_in_progress.store(true, std::memory_order_release);
+    auto launch_in_progress_guard = util::fail_guard([this]() {
+      _launch_in_progress.store(false, std::memory_order_release);
+    });
+
+    // Serialize the whole replacement against session teardown reading and clearing the
+    // placeholder state (see terminate_input_only_instance()).
+    std::lock_guard lock {_proc_lifecycle_mutex};
+
+    // Every launch gets a fresh instance serial so a teardown that observed an older
+    // placeholder can never terminate this app.
+    ++_launch_serial;
+
     // Ensure starting from a clean slate
-    terminate();
+    terminate_locked();
 
     auto iter = std::find_if(_apps.begin(), _apps.end(), [&app_id](const auto app) {
       return app.id == std::to_string(app_id);
@@ -273,7 +326,7 @@ namespace proc {
     std::error_code ec;
     // Executed when returning from function
     auto fg = util::fail_guard([this]() {
-      terminate();
+      terminate_locked();
     });
 
     for (; _app_prep_it != std::end(_app.prep_cmds); ++_app_prep_it) {
@@ -368,8 +421,78 @@ namespace proc {
     return 0;
   }
 
+  bool proc_t::is_input_only_running() const {
+    return (_app_id > 0 || placebo) && _app.input_only;
+  }
+
+  std::uint64_t proc_t::input_only_instance() {
+    std::unique_lock lock {_proc_lifecycle_mutex, std::defer_lock};
+    if (!lock.try_lock_for(PROC_LIFECYCLE_LOCK_TIMEOUT)) {
+      BOOST_LOG(debug) << "Could not read input-only instance: process lifecycle lock is busy"sv;
+      return 0;
+    }
+    return is_input_only_running() ? _launch_serial : 0;
+  }
+
+  bool proc_t::terminate_input_only_instance(std::uint64_t instance, const std::function<bool()> &still_unused) {
+    return terminate_input_only_instance(instance, still_unused, []() {
+      // Intentionally empty: production teardown has no test hook.
+    });
+  }
+
+  std::uint64_t proc_t::restore_input_only_placeholder() {
+    std::lock_guard lock {_proc_lifecycle_mutex};
+
+    // Only a cleared slot can host the placeholder again; a still-installed app keeps its
+    // own instance until it exits.
+    if (_app_id > 0 || placebo) {
+      return 0;
+    }
+
+    const auto input_only_id = get_input_only_app_id();
+    if (input_only_id.empty()) {
+      return 0;
+    }
+
+    auto iter = std::find_if(_apps.begin(), _apps.end(), [&input_only_id](const auto &app) {
+      return app.id == input_only_id;
+    });
+    if (iter == _apps.end()) {
+      return 0;
+    }
+
+    // Install the placeholder as a placebo: no prep commands, no launch, no output pipe.
+    _app_id = (int) util::from_view(input_only_id);
+    _app = *iter;
+    _app_prep_begin = std::begin(_app.prep_cmds);
+    _app_prep_it = _app_prep_begin;
+    placebo = true;
+    ++_launch_serial;
+
+    return _launch_serial;
+  }
+
+  bool should_terminate_gamepads(bool terminating_input_only, std::uint32_t running_sessions, std::uint32_t running_input_only_sessions) {
+    return terminating_input_only ? running_sessions == 0 : running_input_only_sessions == 0;
+  }
+
   void proc_t::terminate() {
-    input::terminate_gamepads();
+    std::lock_guard lock {_proc_lifecycle_mutex};
+    terminate_locked();
+  }
+
+  void proc_t::terminate_locked() {
+    // Gamepads of an input-only client must survive the placeholder being replaced by a real
+    // app and the tracked real app exiting while those sessions remain, but there is nothing
+    // left to keep once no Input Only session remains.
+    //
+    // This must not use rtsp_stream::session_count(): it joins stopping sessions, which
+    // deadlocks when terminate() is reached from a session teardown thread.
+    const bool input_only = _app.input_only;
+    if (should_terminate_gamepads(input_only, stream::session::running_session_count(), stream::session::running_input_only_session_count())) {
+      input::terminate_gamepads();
+    }
+
     std::error_code ec;
     placebo = false;
     terminate_process_group(_process, _process_group, _app.exit_timeout);
@@ -408,7 +531,9 @@ namespace proc {
 
     // Only show the Stopped notification if we actually have an app to stop
     // Since terminate() is always run when a new app has started
-    if (proc::proc.get_last_run_app_name().length() > 0 && has_run) {
+    // The input-only placeholder is not a real app: it never configured the display, so
+    // reverting here would clobber the configuration applied for an app launched over it.
+    if (proc::proc.get_last_run_app_name().length() > 0 && has_run && !input_only) {
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
       system_tray::update_tray_stopped(proc::proc.get_last_run_app_name());
 #endif
@@ -417,6 +542,11 @@ namespace proc {
     }
 
     _app_id = -1;
+    _app = {};
+
+    // The cleared app owns the container these iterators pointed into
+    _app_prep_it = {};
+    _app_prep_begin = {};
   }
 
   const std::vector<ctx_t> &proc_t::get_apps() const {
@@ -456,6 +586,39 @@ namespace proc {
     }
     _env = std::move(other._env);
     _apps = std::move(other._apps);
+  }
+
+  proc_t::proc_t(proc_t &&other) noexcept:
+      _launch_serial {other._launch_serial},
+      _launch_in_progress {other._launch_in_progress.load()},
+      _app_id {other._app_id},
+      _env {std::move(other._env)},
+      _apps {std::move(other._apps)},
+      _app {std::move(other._app)},
+      _app_launch_time {other._app_launch_time},
+      placebo {other.placebo},
+      _process {std::move(other._process)},
+      _process_group {std::move(other._process_group)},
+      _pipe {std::move(other._pipe)},
+      _app_prep_it {other._app_prep_it},
+      _app_prep_begin {other._app_prep_begin} {
+  }
+
+  proc_t &proc_t::operator=(proc_t &&other) noexcept {
+    _app_id = other._app_id;
+    _env = std::move(other._env);
+    _apps = std::move(other._apps);
+    _app = std::move(other._app);
+    _app_launch_time = other._app_launch_time;
+    placebo = other.placebo;
+    _process = std::move(other._process);
+    _process_group = std::move(other._process_group);
+    _pipe = std::move(other._pipe);
+    _app_prep_it = other._app_prep_it;
+    _app_prep_begin = other._app_prep_begin;
+    _launch_serial = other._launch_serial;
+    _launch_in_progress.store(other._launch_in_progress.load());
+    return *this;
   }
 
   proc_t::~proc_t() {
@@ -848,6 +1011,36 @@ namespace proc {
         ctx.detached = std::move(detached);
 
         apps.emplace_back(std::move(ctx));
+      }
+
+      // Synthetic "Input Only" entry. Launching it starts a session where video capture is
+      // skipped (a single blank frame is sent to keep the stream alive) while input and
+      // audio keep working normally. Added last so enabling the mode never changes the
+      // generated app IDs of existing apps.
+      if (config::input.enable_input_only_mode) {
+        proc::ctx_t ctx;
+        ctx.name = "Input Only";
+        ctx.elevated = false;
+        ctx.auto_detach = true;
+        ctx.wait_all = true;
+        ctx.exit_timeout = std::chrono::seconds {5};
+        ctx.input_only = true;
+
+        auto [preferred_id, indexed_id] = calculate_app_id(ctx.name, ctx.image_path, i++);
+        if (!ids.contains(preferred_id)) {
+          // Avoid using index to generate id if possible
+          ctx.id = preferred_id;
+        } else {
+          // Fallback to include index on collision
+          ctx.id = indexed_id;
+        }
+        ids.insert(ctx.id);
+
+        set_input_only_app_id(ctx.id);
+
+        apps.emplace_back(std::move(ctx));
+      } else {
+        set_input_only_app_id("");
       }
 
       return proc::proc_t {

@@ -9,6 +9,7 @@
 // standard includes
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -40,6 +41,52 @@ namespace stream {
      */
     int max_data_shards(int percentage);
   }  // namespace fec
+
+  namespace session {
+    /**
+     * @brief Actions the host must perform when the last streaming session ends.
+     */
+    struct last_session_actions_t {
+      bool revert_display_config;  ///< True when the display configuration must be reverted.
+      bool terminate_gamepads;  ///< True when virtual gamepads must be terminated.
+    };
+
+    /**
+     * @brief Decide what the host must do when the last streaming session ends.
+     *
+     * @param was_input_only True when only the synthetic Input Only placeholder ran.
+     * @param app_running True when a real application is still running.
+     * @param revert_on_disconnect Value of the display device config_revert_on_disconnect setting.
+     * @return The actions to perform for the last session.
+     */
+    last_session_actions_t last_session_actions(bool was_input_only, bool app_running, bool revert_on_disconnect);
+
+    /**
+     * @brief Plan for the tracked app process exiting while sessions remain.
+     */
+    struct app_exit_plan_t {
+      std::vector<std::size_t> stop;  ///< Indices of the sessions that must be stopped.
+      bool keep_running;  ///< True when the broadcast must keep running for the Input Only sessions.
+      bool restore_placeholder;  ///< True when the Input Only placeholder must be restored for the survivors.
+    };
+
+    /**
+     * @brief Decide how to handle the tracked app exiting while sessions remain.
+     *
+     * @param session_is_input_only Input-only flag of each tracked session, in session order.
+     * @return The sessions to stop, whether the broadcast survives, and whether the placeholder must be restored.
+     */
+    app_exit_plan_t plan_app_exit(const std::vector<bool> &session_is_input_only);
+
+    /**
+     * @brief Collect the client identities whose virtual gamepads must be released after sessions stop.
+     *
+     * @param stopped_ids Client identities of the sessions that were stopped.
+     * @param kept_ids Client identities of the sessions that remain active.
+     * @return Non-empty stopped identities absent from kept_ids, each returned once in first-seen order.
+     */
+    std::vector<std::string> gamepads_to_release(const std::vector<std::string> &stopped_ids, const std::vector<std::string> &kept_ids);
+  }  // namespace session
 }  // namespace stream
 
 /**
@@ -173,4 +220,122 @@ TEST(ControlPacketTests, AcceptsTypeAndPayload) {
   ASSERT_TRUE(message);
   EXPECT_EQ(message->first, 0x0206);
   EXPECT_EQ(message->second, "abc");
+}
+
+/**
+ * @brief A running app keeps the configured revert behavior and keeps the gamepads alive.
+ */
+TEST(StreamLastSessionTests, AppRunningFollowsSettingAndKeepsGamepads) {
+  const auto on = stream::session::last_session_actions(false, true, true);
+  EXPECT_TRUE(on.revert_display_config);
+  EXPECT_FALSE(on.terminate_gamepads);
+
+  const auto off = stream::session::last_session_actions(false, true, false);
+  EXPECT_FALSE(off.revert_display_config);
+  EXPECT_FALSE(off.terminate_gamepads);
+}
+
+/**
+ * @brief A normal last session with no app running always reverts and terminates gamepads.
+ */
+TEST(StreamLastSessionTests, NothingRunningRevertsAndTerminatesGamepads) {
+  const auto actions = stream::session::last_session_actions(false, false, false);
+  EXPECT_TRUE(actions.revert_display_config);
+  EXPECT_TRUE(actions.terminate_gamepads);
+}
+
+/**
+ * @brief An Input Only last session terminates gamepads without a display revert.
+ */
+TEST(StreamLastSessionTests, InputOnlyTerminatesGamepadsWithoutRevert) {
+  const auto actions = stream::session::last_session_actions(true, false, false);
+  EXPECT_FALSE(actions.revert_display_config);
+  EXPECT_TRUE(actions.terminate_gamepads);
+}
+
+/**
+ * @brief An Input Only last session never starts a display revert even when revert-on-disconnect is enabled.
+ */
+TEST(StreamLastSessionTests, InputOnlyWithRevertOnDisconnectSkipsDisplayRevert) {
+  const auto actions = stream::session::last_session_actions(true, false, true);
+  EXPECT_FALSE(actions.revert_display_config);
+  EXPECT_TRUE(actions.terminate_gamepads);
+}
+
+/**
+ * @brief A mixed session set stops only the video sessions while the Input Only client keeps the broadcast alive.
+ */
+TEST(StreamAppExitTests, KeepsInputOnlySessionsWhenTrackedAppExits) {
+  const auto plan = stream::session::plan_app_exit({false, true, false});
+
+  EXPECT_EQ(plan.stop, (std::vector<std::size_t> {0, 2}));
+  EXPECT_TRUE(plan.keep_running);
+  EXPECT_TRUE(plan.restore_placeholder);
+}
+
+/**
+ * @brief A session set without Input Only clients keeps today's shutdown behavior.
+ */
+TEST(StreamAppExitTests, StopsEverySessionWhenNoInputOnlyRemains) {
+  const auto plan = stream::session::plan_app_exit({false, false});
+
+  EXPECT_EQ(plan.stop, (std::vector<std::size_t> {0, 1}));
+  EXPECT_FALSE(plan.keep_running);
+  EXPECT_FALSE(plan.restore_placeholder);
+}
+
+/**
+ * @brief A session set of only Input Only clients stops nothing and keeps the broadcast alive.
+ */
+TEST(StreamAppExitTests, KeepsAllSessionsWhenOnlyInputOnlyRemains) {
+  const auto plan = stream::session::plan_app_exit({true, true});
+
+  EXPECT_TRUE(plan.stop.empty());
+  EXPECT_TRUE(plan.keep_running);
+  EXPECT_TRUE(plan.restore_placeholder);
+}
+
+/**
+ * @brief A stopped client with no surviving session releases its gamepads.
+ */
+TEST(StreamGamepadReleaseTests, ReleasesStoppedClientWithoutKeptSession) {
+  const auto released = stream::session::gamepads_to_release({"client-a"}, {});
+
+  EXPECT_EQ(released, (std::vector<std::string> {"client-a"}));
+}
+
+/**
+ * @brief A stopped client that still has a kept Input Only session keeps its gamepads.
+ */
+TEST(StreamGamepadReleaseTests, KeepsGamepadsWhenClientStillHasKeptSession) {
+  const auto released = stream::session::gamepads_to_release({"client-a"}, {"client-a"});
+
+  EXPECT_TRUE(released.empty());
+}
+
+/**
+ * @brief An empty client identity never releases gamepads.
+ */
+TEST(StreamGamepadReleaseTests, IgnoresEmptyClientId) {
+  const auto released = stream::session::gamepads_to_release({""}, {});
+
+  EXPECT_TRUE(released.empty());
+}
+
+/**
+ * @brief Duplicate stopped client identities release their gamepads only once.
+ */
+TEST(StreamGamepadReleaseTests, ReleasesDuplicateClientOnce) {
+  const auto released = stream::session::gamepads_to_release({"client-a", "client-a"}, {});
+
+  EXPECT_EQ(released, (std::vector<std::string> {"client-a"}));
+}
+
+/**
+ * @brief A kept client keeps its gamepads while the other stopped client releases them.
+ */
+TEST(StreamGamepadReleaseTests, ReleasesOnlyStoppedClientNotInKeptIds) {
+  const auto released = stream::session::gamepads_to_release({"client-a", "client-b"}, {"client-a"});
+
+  EXPECT_EQ(released, (std::vector<std::string> {"client-b"}));
 }

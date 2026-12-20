@@ -74,6 +74,16 @@ typedef bool (^FrameCallbackBlock)(CMSampleBufferRef);
 - (id)initWithDisplay:(CGDirectDisplayID)displayID frameRate:(int)frameRate;
 
 /**
+ * @brief Initialize AVFoundation capture for a display, optionally deferring session start.
+ *
+ * @param displayID Display ID.
+ * @param frameRate Frame rate.
+ * @param startImmediately YES to start the capture session now, NO to let capture:() start it later.
+ * @return Initialized AVVideo instance, or nil on failure.
+ */
+- (id)initWithDisplay:(CGDirectDisplayID)displayID frameRate:(int)frameRate startImmediately:(BOOL)startImmediately;
+
+/**
  * @brief Set frame width frame height.
  *
  * @param frameWidth Frame width.
