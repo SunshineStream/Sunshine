@@ -563,6 +563,8 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
         <td>Description</td>
         <td colspan="2">
             Whether to allow keyboard input from the client.
+            When enabled, Sunshine creates the virtual keyboard when the first stream starts
+            and releases it when the last stream disconnects.
         </td>
     </tr>
     <tr>
@@ -688,6 +690,9 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
         <td>Description</td>
         <td colspan="2">
             Whether to allow mouse input from the client.
+            When enabled, Sunshine creates the virtual mouse when the first stream starts
+            and releases it when the last stream disconnects.
+            Disable mouse input if a game or emulator mistakes the virtual mouse for a lightgun.
         </td>
     </tr>
     <tr>
