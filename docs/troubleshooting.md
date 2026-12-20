@@ -346,6 +346,21 @@ launchctl load -w /Library/LaunchAgents/org.freedesktop.dbus-session.plist
 
 ## Windows
 
+### AMD driver times out when Windows starts
+If the Web UI stays offline at boot and restarting the Sunshine service fixes it, check the Sunshine log.
+If it stops while testing the AMD encoder, try **Automatic (Delayed Start)** for **Sunshine Service** in
+the Windows Services app.
+
+If the driver still needs more time, you can delay the first launch of Sunshine without changing when
+other services start. In Registry Editor as an administrator, open or create
+`HKEY_LOCAL_MACHINE\SOFTWARE\LizardByte\Sunshine` and add a **DWORD (32-bit)** value named
+`ServiceStartupDelaySeconds`. Select **Decimal** and enter a delay from 4 to 300 seconds. For example,
+try 180 seconds and restart Windows to test.
+
+The wait starts when Windows automatically starts the service, including after a delayed automatic start.
+Streaming and the Web UI are unavailable during the wait. Manual starts, retries and session changes
+keep the usual three-second interval. Delete the value to restore the default for automatic starts.
+
 ### No gamepad detected
 Sunshine supports two virtual gamepad backends on Windows. You can install the
 [Virtual HID Broker](https://github.com/LizardByte/libvirtualhid/releases/latest) separately as an optional paid upgrade.

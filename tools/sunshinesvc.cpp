@@ -6,11 +6,18 @@
 #include <array>
 #include <format>
 #include <string>
+#include <utility>
 #include <Windows.h>
 #include <WtsApi32.h>
 
 // local includes
 #include "src/logging.h"
+#include "src/platform/windows/service_start.h"
+
+#ifdef __MINGW32__
+// MinGW provides the import and start reason flags, but not the function declaration.
+extern "C" __declspec(dllimport) BOOL WINAPI QueryServiceDynamicInformation(SERVICE_STATUS_HANDLE, DWORD, PVOID *);
+#endif
 
 // PROC_THREAD_ATTRIBUTE_JOB_LIST is currently missing from MinGW headers
 #ifndef PROC_THREAD_ATTRIBUTE_JOB_LIST
@@ -23,6 +30,28 @@ HANDLE stop_event;
 HANDLE session_change_event;
 
 constexpr auto SERVICE_NAME = "SunshineService";
+
+/**
+ * @brief Read the optional boot delay without loading the user's Sunshine configuration as SYSTEM.
+ * @return First launch timeout in milliseconds, falling back to the usual retry interval.
+ */
+static DWORD InitialLaunchDelay() {
+  DWORD seconds {};
+  DWORD size = sizeof(seconds);
+  if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\LizardByte\\Sunshine", L"ServiceStartupDelaySeconds", RRF_RT_REG_DWORD, nullptr, &seconds, &size) != ERROR_SUCCESS) {
+    return service_start::retry_delay_ms;
+  }
+
+  PVOID info = nullptr;
+  if (!QueryServiceDynamicInformation(service_status_handle, SERVICE_DYNAMIC_INFORMATION_LEVEL_START_REASON, &info) || !info) {
+    return service_start::retry_delay_ms;
+  }
+
+  // SERVICE_START_REASON contains a single DWORD and is missing from MinGW headers.
+  const auto reason = *static_cast<const DWORD *>(info);
+  LocalFree(info);
+  return service_start::initial_delay_ms(reason, seconds);
+}
 
 /**
  * @brief Handle service control and console-session events from the Windows service manager.
@@ -271,8 +300,9 @@ VOID WINAPI ServiceMain(DWORD, LPTSTR *) {
   service_status.dwCurrentState = SERVICE_RUNNING;
   SetServiceStatus(service_status_handle, &service_status);
 
-  // Loop every 3 seconds until the stop event is set or Sunshine.exe is running
-  while (WaitForSingleObject(stop_event, 3000) != WAIT_OBJECT_0) {
+  // Keep the first wait interruptible. Session changes and retries use the normal interval.
+  auto launch_delay = InitialLaunchDelay();
+  while (WaitForSingleObject(stop_event, std::exchange(launch_delay, service_start::retry_delay_ms)) == WAIT_TIMEOUT) {
     auto console_session_id = WTSGetActiveConsoleSessionId();
     if (console_session_id == 0xFFFFFFFF) {
       // No console session yet
