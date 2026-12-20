@@ -436,6 +436,7 @@ namespace proc {
 
   bool proc_t::terminate_input_only_instance(std::uint64_t instance, const std::function<bool()> &still_unused) {
     return terminate_input_only_instance(instance, still_unused, []() {
+      // Intentionally empty: production teardown has no test hook.
     });
   }
 
@@ -587,7 +588,7 @@ namespace proc {
     _apps = std::move(other._apps);
   }
 
-  proc_t::proc_t(proc_t &&other):
+  proc_t::proc_t(proc_t &&other) noexcept:
       _launch_serial {other._launch_serial},
       _launch_in_progress {other._launch_in_progress.load()},
       _app_id {other._app_id},
@@ -603,7 +604,7 @@ namespace proc {
       _app_prep_begin {other._app_prep_begin} {
   }
 
-  proc_t &proc_t::operator=(proc_t &&other) {
+  proc_t &proc_t::operator=(proc_t &&other) noexcept {
     _app_id = other._app_id;
     _env = std::move(other._env);
     _apps = std::move(other._apps);

@@ -84,6 +84,80 @@ namespace {
     return boost::process::v1::child("/bin/sh", "-c", command, ec);
 #endif
   }
+
+  /**
+   * @brief Holds the process lifecycle lock on a background thread until released.
+   */
+  class BusyLifecycleLockHolder {
+  public:
+    /**
+     * @brief Start a teardown that holds the lifecycle lock inside the input-only hook.
+     *
+     * @param process Process manager whose lifecycle lock is held.
+     * @param instance Input-only instance being terminated by the holder.
+     */
+    BusyLifecycleLockHolder(proc::proc_t &process, std::uint64_t instance) {
+      holder_ = std::jthread {[this, &process, instance]() {
+        holder_result_ = process.terminate_input_only_instance(
+          instance,
+          []() {
+            return true;
+          },
+          [this]() {
+            hook_entered_.store(true);
+            while (!release_hook_.load()) {
+              std::this_thread::sleep_for(std::chrono::milliseconds {1});
+            }
+          }
+        );
+      }};
+
+      for (int attempt = 0; attempt < 2000 && !hook_entered_.load(); ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds {1});
+      }
+    }
+
+    /**
+     * @brief Ensure the hook is released and the holder thread has finished.
+     */
+    ~BusyLifecycleLockHolder() {
+      release_and_join();
+    }
+
+    /**
+     * @brief Report whether the holder entered the hook that holds the lifecycle lock.
+     *
+     * @return True once the hook has been entered.
+     */
+    bool hook_entered() const {
+      return hook_entered_.load();
+    }
+
+    /**
+     * @brief Release the hook and wait for the holder teardown to finish.
+     */
+    void release_and_join() {
+      release_hook_.store(true);
+      if (holder_.joinable()) {
+        holder_.join();
+      }
+    }
+
+    /**
+     * @brief Get the result of the holder teardown after release_and_join().
+     *
+     * @return True if the holder's teardown succeeded.
+     */
+    bool holder_result() const {
+      return holder_result_;
+    }
+
+  private:
+    std::atomic<bool> hook_entered_ {false};  ///< Set once the hook holds the lifecycle lock.
+    std::atomic<bool> release_hook_ {false};  ///< Set to allow the hook to return.
+    bool holder_result_ = false;  ///< Result of the holder's teardown call.
+    std::jthread holder_;  ///< Thread running the holder teardown.
+  };
 }  // namespace
 
 TEST(ProcessTest, DesktopSkipsPermissionDeniedPrepLaunches) {
@@ -1197,8 +1271,8 @@ TEST_F(ProcessInputOnlyTest, TerminateInputOnlyInstance_SerializesReplacementLau
   const auto placeholder_instance = process.input_only_instance();
   ASSERT_NE(placeholder_instance, 0U);
 
-  std::thread launcher;
-  std::atomic<bool> launch_finished {false};
+  std::jthread launcher;
+  std::atomic launch_finished {false};
   int launch_result = -1;
 
   const bool terminated = process.terminate_input_only_instance(
@@ -1209,7 +1283,7 @@ TEST_F(ProcessInputOnlyTest, TerminateInputOnlyInstance_SerializesReplacementLau
     [&process, &launcher, &launch_finished, &launch_result]() {
       // Model the reviewer's race: a launch installing the real app arrives after the
       // teardown observed the placeholder but before it terminates it.
-      launcher = std::thread {
+      launcher = std::jthread {
         [&process, &launch_finished, &launch_result]() {
           launch_result = process.execute(785, std::make_shared<rtsp_stream::launch_session_t>());
           launch_finished.store(true);
@@ -1345,36 +1419,8 @@ TEST_F(ProcessInputOnlyTest, TerminateInputOnlyInstance_ZeroInstanceSkipsBusyLif
   const auto placeholder_instance = process.input_only_instance();
   ASSERT_NE(placeholder_instance, 0U);
 
-  std::atomic<bool> hook_entered {false};
-  std::atomic<bool> release_hook {false};
-  bool holder_result = false;
-  std::thread holder {
-    [&]() {
-      holder_result = process.terminate_input_only_instance(
-        placeholder_instance,
-        []() {
-          return true;
-        },
-        [&]() {
-          hook_entered.store(true, std::memory_order_release);
-          while (!release_hook.load(std::memory_order_acquire)) {
-            std::this_thread::sleep_for(std::chrono::milliseconds {1});
-          }
-        }
-      );
-    }
-  };
-  auto release_and_join = util::fail_guard([&]() {
-    release_hook.store(true, std::memory_order_release);
-    if (holder.joinable()) {
-      holder.join();
-    }
-  });
-
-  for (int attempt = 0; attempt < 2000 && !hook_entered.load(std::memory_order_acquire); ++attempt) {
-    std::this_thread::sleep_for(std::chrono::milliseconds {1});
-  }
-  ASSERT_TRUE(hook_entered.load(std::memory_order_acquire));
+  BusyLifecycleLockHolder holder {process, placeholder_instance};
+  ASSERT_TRUE(holder.hook_entered());
 
   const auto start = std::chrono::steady_clock::now();
   EXPECT_FALSE(process.terminate_input_only_instance(0, []() {
@@ -1383,9 +1429,8 @@ TEST_F(ProcessInputOnlyTest, TerminateInputOnlyInstance_ZeroInstanceSkipsBusyLif
   const auto elapsed = std::chrono::steady_clock::now() - start;
   EXPECT_LT(elapsed, std::chrono::milliseconds {500});
 
-  release_hook.store(true, std::memory_order_release);
-  holder.join();
-  EXPECT_TRUE(holder_result);
+  holder.release_and_join();
+  EXPECT_TRUE(holder.holder_result());
   EXPECT_FALSE(process.is_input_only_running());
 }
 
@@ -1399,36 +1444,8 @@ TEST_F(ProcessInputOnlyTest, TerminateInputOnlyInstance_TimesOutOnBusyLifecycleL
   const auto placeholder_instance = process.input_only_instance();
   ASSERT_NE(placeholder_instance, 0U);
 
-  std::atomic<bool> hook_entered {false};
-  std::atomic<bool> release_hook {false};
-  bool holder_result = false;
-  std::thread holder {
-    [&]() {
-      holder_result = process.terminate_input_only_instance(
-        placeholder_instance,
-        []() {
-          return true;
-        },
-        [&]() {
-          hook_entered.store(true, std::memory_order_release);
-          while (!release_hook.load(std::memory_order_acquire)) {
-            std::this_thread::sleep_for(std::chrono::milliseconds {1});
-          }
-        }
-      );
-    }
-  };
-  auto release_and_join = util::fail_guard([&]() {
-    release_hook.store(true, std::memory_order_release);
-    if (holder.joinable()) {
-      holder.join();
-    }
-  });
-
-  for (int attempt = 0; attempt < 2000 && !hook_entered.load(std::memory_order_acquire); ++attempt) {
-    std::this_thread::sleep_for(std::chrono::milliseconds {1});
-  }
-  ASSERT_TRUE(hook_entered.load(std::memory_order_acquire));
+  BusyLifecycleLockHolder holder {process, placeholder_instance};
+  ASSERT_TRUE(holder.hook_entered());
 
   const auto timeout = std::chrono::duration_cast<std::chrono::steady_clock::duration>(proc::PROC_LIFECYCLE_LOCK_TIMEOUT);
   const auto start = std::chrono::steady_clock::now();
@@ -1439,9 +1456,8 @@ TEST_F(ProcessInputOnlyTest, TerminateInputOnlyInstance_TimesOutOnBusyLifecycleL
   EXPECT_GE(elapsed, timeout - std::chrono::milliseconds {200});
   EXPECT_LT(elapsed, timeout + std::chrono::seconds {1});
 
-  release_hook.store(true, std::memory_order_release);
-  holder.join();
-  EXPECT_TRUE(holder_result);
+  holder.release_and_join();
+  EXPECT_TRUE(holder.holder_result());
   EXPECT_FALSE(process.is_input_only_running());
 }
 
@@ -1455,15 +1471,15 @@ TEST_F(ProcessInputOnlyTest, ExecuteReportsLaunchInProgressDuringPrepCommands) {
   auto process = make_process({std::move(app)});
   ASSERT_FALSE(process.launch_in_progress());
 
-  std::atomic<bool> execute_finished {false};
+  std::atomic execute_finished {false};
   int execute_result = -2;
-  std::thread executor {
-    [&]() {
+  std::jthread executor {
+    [&execute_result, &execute_finished, &process]() {
       execute_result = process.execute(793, std::make_shared<rtsp_stream::launch_session_t>());
-      execute_finished.store(true, std::memory_order_release);
+      execute_finished.store(true);
     }
   };
-  auto join_executor = util::fail_guard([&]() {
+  auto join_executor = util::fail_guard([&executor]() {
     if (executor.joinable()) {
       executor.join();
     }
@@ -1473,11 +1489,11 @@ TEST_F(ProcessInputOnlyTest, ExecuteReportsLaunchInProgressDuringPrepCommands) {
     std::this_thread::sleep_for(std::chrono::milliseconds {1});
   }
   ASSERT_TRUE(process.launch_in_progress());
-  EXPECT_FALSE(execute_finished.load(std::memory_order_acquire));
+  EXPECT_FALSE(execute_finished.load());
 
   executor.join();
   EXPECT_EQ(execute_result, 0);
-  EXPECT_TRUE(execute_finished.load(std::memory_order_acquire));
+  EXPECT_TRUE(execute_finished.load());
   EXPECT_FALSE(process.launch_in_progress());
   process.terminate();
 }

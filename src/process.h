@@ -112,7 +112,7 @@ namespace proc {
      *
      * @param other Process manager to move state from.
      */
-    proc_t(proc_t &&other);
+    proc_t(proc_t &&other) noexcept;
 
     /**
      * @brief Move-assign a process manager.
@@ -123,7 +123,7 @@ namespace proc {
      * @param other Process manager to move state from.
      * @return Reference to this instance.
      */
-    proc_t &operator=(proc_t &&other);
+    proc_t &operator=(proc_t &&other) noexcept;
 
     /**
      * @brief Construct a process manager.

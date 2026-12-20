@@ -1238,6 +1238,78 @@ namespace stream {
   }
 
   /**
+   * @brief Handle a tracked app exit while the broadcast control loop is running.
+   *
+   * @param server ENet control server whose sessions are tracked.
+   * @return True if the broadcast loop should end.
+   */
+  static bool handle_tracked_app_exit(control_server_t *server) {
+    session::app_exit_plan_t plan;
+    std::vector<bool> session_is_input_only;
+    std::vector<std::string> stopped_input_session_ids;
+    std::vector<std::string> kept_input_session_ids;
+    std::uint64_t restored_instance {};
+    bool restore_failed = false;
+    {
+      auto lg = server->_sessions.lock();
+      for (auto session : *server->_sessions) {
+        session_is_input_only.push_back(session->config.monitor.input_only);
+      }
+
+      plan = session::plan_app_exit(session_is_input_only);
+      if (plan.keep_running) {
+        // Established Input Only sessions survive the tracked app: notify the video
+        // clients and stop them. The normal STOPPING path erases them on the next
+        // iteration and only raises controlEnd after the erase, so the sessions
+        // cannot be destroyed while still referenced here.
+        for (auto index : plan.stop) {
+          auto session = (*server->_sessions)[index];
+          stopped_input_session_ids.push_back(session->input_session_id);
+          send_termination_packet(server, session);
+          session::stop(*session);
+        }
+        for (std::size_t index = 0; index < server->_sessions->size(); ++index) {
+          if (std::find(plan.stop.begin(), plan.stop.end(), index) == plan.stop.end()) {
+            kept_input_session_ids.push_back((*server->_sessions)[index]->input_session_id);
+          }
+        }
+      }
+    }
+
+    for (const auto &id : session::gamepads_to_release(stopped_input_session_ids, kept_input_session_ids)) {
+      input::terminate_gamepads(id);
+    }
+
+    if (!plan.keep_running) {
+      BOOST_LOG(info) << "Process terminated"sv;
+      return true;
+    }
+
+    if (plan.restore_placeholder) {
+      // Restore the placeholder outside the session lock so a launch holding the
+      // lifecycle mutex cannot block control processing.
+      restored_instance = proc::proc.restore_input_only_placeholder();
+      restore_failed = restored_instance == 0;
+      if (!restore_failed) {
+        auto lg = server->_sessions.lock();
+        for (auto session : *server->_sessions) {
+          session->proc_instance = restored_instance;
+        }
+      }
+    }
+
+    if (restore_failed) {
+      // Without a placeholder the survivors would stream a dead app forever: fall back
+      // to today's behavior and terminate every remaining session.
+      BOOST_LOG(warning) << "Tracked app exited but the Input Only placeholder could not be restored; terminating all sessions"sv;
+      return true;
+    }
+
+    BOOST_LOG(info) << "Tracked app exited; keeping "sv << session_is_input_only.size() - plan.stop.size() << " Input Only session(s)";
+    return false;
+  }
+
+  /**
    * @brief Run the broadcast control-channel worker thread.
    *
    * @param server RTSP server instance handling the request.
@@ -1455,69 +1527,8 @@ namespace stream {
       }
 
       // Don't break until any pending sessions either expire or connect
-      if (proc::proc.running() == 0 && !proc::proc.launch_in_progress() && !has_session_awaiting_peer) {
-        session::app_exit_plan_t plan;
-        std::vector<bool> session_is_input_only;
-        std::vector<std::string> stopped_input_session_ids;
-        std::vector<std::string> kept_input_session_ids;
-        std::uint64_t restored_instance {};
-        bool restore_failed = false;
-        {
-          auto lg = server->_sessions.lock();
-          for (auto session : *server->_sessions) {
-            session_is_input_only.push_back(session->config.monitor.input_only);
-          }
-
-          plan = session::plan_app_exit(session_is_input_only);
-          if (plan.keep_running) {
-            // Established Input Only sessions survive the tracked app: notify the video
-            // clients and stop them. The normal STOPPING path erases them on the next
-            // iteration and only raises controlEnd after the erase, so the sessions
-            // cannot be destroyed while still referenced here.
-            for (auto index : plan.stop) {
-              auto session = (*server->_sessions)[index];
-              stopped_input_session_ids.push_back(session->input_session_id);
-              send_termination_packet(server, session);
-              session::stop(*session);
-            }
-            for (std::size_t index = 0; index < server->_sessions->size(); ++index) {
-              if (std::find(plan.stop.begin(), plan.stop.end(), index) == plan.stop.end()) {
-                kept_input_session_ids.push_back((*server->_sessions)[index]->input_session_id);
-              }
-            }
-          }
-        }
-
-        for (const auto &id : session::gamepads_to_release(stopped_input_session_ids, kept_input_session_ids)) {
-          input::terminate_gamepads(id);
-        }
-
-        if (!plan.keep_running) {
-          BOOST_LOG(info) << "Process terminated"sv;
-          break;
-        }
-
-        if (plan.restore_placeholder) {
-          // Restore the placeholder outside the session lock so a launch holding the
-          // lifecycle mutex cannot block control processing.
-          restored_instance = proc::proc.restore_input_only_placeholder();
-          restore_failed = restored_instance == 0;
-          if (!restore_failed) {
-            auto lg = server->_sessions.lock();
-            for (auto session : *server->_sessions) {
-              session->proc_instance = restored_instance;
-            }
-          }
-        }
-
-        if (restore_failed) {
-          // Without a placeholder the survivors would stream a dead app forever: fall back
-          // to today's behavior and terminate every remaining session.
-          BOOST_LOG(warning) << "Tracked app exited but the Input Only placeholder could not be restored; terminating all sessions"sv;
-          break;
-        }
-
-        BOOST_LOG(info) << "Tracked app exited; keeping "sv << session_is_input_only.size() - plan.stop.size() << " Input Only session(s)";
+      if (proc::proc.running() == 0 && !proc::proc.launch_in_progress() && !has_session_awaiting_peer && handle_tracked_app_exit(server)) {
+        break;
       }
 
       server->iterate(150ms);
@@ -2405,7 +2416,16 @@ namespace stream {
 
   namespace session {
     std::atomic_uint running_sessions;  ///< Running sessions.
-    std::atomic_uint running_input_only_sessions;  ///< Running Input Only sessions.
+
+    /**
+     * @brief Access the counter of running Input Only sessions.
+     *
+     * @return Reference to the function-local atomic counter.
+     */
+    std::atomic_uint &running_input_only_sessions_counter() {
+      static std::atomic_uint counter;  // Running Input Only sessions.
+      return counter;
+    }
 
     /**
      * @brief Platform handle returned from stream setup.
@@ -2432,7 +2452,7 @@ namespace stream {
      * @brief Return the number of running Input Only streaming sessions.
      */
     std::uint32_t running_input_only_session_count() {
-      return running_input_only_sessions;
+      return running_input_only_sessions_counter();
     }
 
     /**
@@ -2536,7 +2556,7 @@ namespace stream {
       input::reset(session.input);
 
       if (session.config.monitor.input_only) {
-        --running_input_only_sessions;
+        --running_input_only_sessions_counter();
       }
 
       // If this is the last session, invoke the platform callbacks
@@ -2614,7 +2634,7 @@ namespace stream {
       session.state.store(state_e::RUNNING, std::memory_order_relaxed);
 
       if (session.config.monitor.input_only) {
-        ++running_input_only_sessions;
+        ++running_input_only_sessions_counter();
       }
 
       // If this is the first session, invoke the platform callbacks
