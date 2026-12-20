@@ -287,6 +287,20 @@ namespace video {
   std::shared_ptr<platf::img_t> make_input_only_seed(platf::display_t &disp);
 
   /**
+   * @brief Fill the throwaway frame used to probe an encoder configuration.
+   *
+   * Input-only probing uses the synthetic blank frame so it does not require capture
+   * permissions, while normal streaming probing uses `dummy_img()` so platform
+   * permission checks still apply.
+   *
+   * @param disp Display supplying the probe frame.
+   * @param img Image to fill.
+   * @param input_only Whether the configuration being probed is input-only.
+   * @return 0 on success, nonzero when the selected frame source fails.
+   */
+  int fill_probe_image(platf::display_t &disp, platf::img_t *img, bool input_only);
+
+  /**
    * @brief Pixel formats supported by one encoder backend.
    */
   struct encoder_platform_formats_t {

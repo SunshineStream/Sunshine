@@ -1455,14 +1455,14 @@ namespace stream {
       }
 
       // Don't break until any pending sessions either expire or connect
-      if (proc::proc.running() == 0 && !has_session_awaiting_peer) {
+      if (proc::proc.running() == 0 && !proc::proc.launch_in_progress() && !has_session_awaiting_peer) {
         session::app_exit_plan_t plan;
         std::vector<bool> session_is_input_only;
         std::uint64_t restored_instance {};
         bool restore_failed = false;
         {
           auto lg = server->_sessions.lock();
-          for (auto session: *server->_sessions) {
+          for (auto session : *server->_sessions) {
             session_is_input_only.push_back(session->config.monitor.input_only);
           }
 
@@ -1472,24 +1472,10 @@ namespace stream {
             // clients and stop them. The normal STOPPING path erases them on the next
             // iteration and only raises controlEnd after the erase, so the sessions
             // cannot be destroyed while still referenced here.
-            for (auto index: plan.stop) {
+            for (auto index : plan.stop) {
               auto session = (*server->_sessions)[index];
               send_termination_packet(server, session);
               session::stop(*session);
-            }
-
-            if (plan.restore_placeholder) {
-              // Restore the placeholder so the survivors stay resumable and `running()`
-              // turns nonzero again, preventing this branch from re-stopping sessions.
-              restored_instance = proc::proc.restore_input_only_placeholder();
-              restore_failed = restored_instance == 0;
-              if (!restore_failed) {
-                for (auto session: *server->_sessions) {
-                  if (session->config.monitor.input_only) {
-                    session->proc_instance = restored_instance;
-                  }
-                }
-              }
             }
           }
         }
@@ -1497,6 +1483,19 @@ namespace stream {
         if (!plan.keep_running) {
           BOOST_LOG(info) << "Process terminated"sv;
           break;
+        }
+
+        if (plan.restore_placeholder) {
+          // Restore the placeholder outside the session lock so a launch holding the
+          // lifecycle mutex cannot block control processing.
+          restored_instance = proc::proc.restore_input_only_placeholder();
+          restore_failed = restored_instance == 0;
+          if (!restore_failed) {
+            auto lg = server->_sessions.lock();
+            for (auto session : *server->_sessions) {
+              session->proc_instance = restored_instance;
+            }
+          }
         }
 
         if (restore_failed) {
@@ -2394,6 +2393,7 @@ namespace stream {
 
   namespace session {
     std::atomic_uint running_sessions;  ///< Running sessions.
+    std::atomic_uint running_input_only_sessions;  ///< Running Input Only sessions.
 
     /**
      * @brief Platform handle returned from stream setup.
@@ -2414,6 +2414,13 @@ namespace stream {
      */
     std::uint32_t running_session_count() {
       return running_sessions;
+    }
+
+    /**
+     * @brief Return the number of running Input Only streaming sessions.
+     */
+    std::uint32_t running_input_only_session_count() {
+      return running_input_only_sessions;
     }
 
     /**
@@ -2496,6 +2503,10 @@ namespace stream {
       BOOST_LOG(debug) << "Resetting Input..."sv;
       input::reset(session.input);
 
+      if (session.config.monitor.input_only) {
+        --running_input_only_sessions;
+      }
+
       // If this is the last session, invoke the platform callbacks
       if (--running_sessions == 0) {
         // If the only thing running was the synthetic "Input Only" placeholder, there is
@@ -2569,6 +2580,10 @@ namespace stream {
       session.videoThread = std::jthread {videoThread, &session};
 
       session.state.store(state_e::RUNNING, std::memory_order_relaxed);
+
+      if (session.config.monitor.input_only) {
+        ++running_input_only_sessions;
+      }
 
       // If this is the first session, invoke the platform callbacks
       if (++running_sessions == 1) {

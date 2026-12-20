@@ -7,6 +7,7 @@
 
 // standard includes
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
@@ -173,6 +174,22 @@ TEST(ProcessTest, PrepLaunchErrorsAbortDesktopLaunch) {
 
   EXPECT_EQ(process.execute(42, std::make_shared<rtsp_stream::launch_session_t>()), -1);
   EXPECT_EQ(process.running(), 0);
+}
+
+/**
+ * @brief Gamepads stay while Input Only sessions remain, and go once the applicable sessions are gone.
+ */
+TEST(ProcessTest, ShouldTerminateGamepadsFollowsSessionMode) {
+  // Placeholder replaced while 1 session runs -> false.
+  EXPECT_FALSE(proc::should_terminate_gamepads(true, 1, 1));
+  // Placeholder with 0 sessions -> true.
+  EXPECT_TRUE(proc::should_terminate_gamepads(true, 0, 0));
+  // Real app exits with 2 sessions of which 1 is Input Only -> false.
+  EXPECT_FALSE(proc::should_terminate_gamepads(false, 2, 1));
+  // Real app exits with 1 video session and 0 Input Only -> true.
+  EXPECT_TRUE(proc::should_terminate_gamepads(false, 1, 0));
+  // Real app exits with 0 sessions -> true.
+  EXPECT_TRUE(proc::should_terminate_gamepads(false, 0, 0));
 }
 
 #ifdef _WIN32
@@ -1316,4 +1333,163 @@ TEST_F(ProcessInputOnlyTest, RestoreInputOnlyPlaceholderRefusesWhenNotPossible) 
   proc::set_input_only_app_id("gone");
   EXPECT_EQ(process.restore_input_only_placeholder(), 0U);
   EXPECT_EQ(process.running(), 0);
+}
+
+/**
+ * @brief A zero instance is rejected without waiting for a lifecycle lock held by another teardown.
+ */
+TEST_F(ProcessInputOnlyTest, TerminateInputOnlyInstance_ZeroInstanceSkipsBusyLifecycleLock) {
+  auto process = make_process({make_placeholder_ctx("791")});
+  ASSERT_EQ(process.execute(791, std::make_shared<rtsp_stream::launch_session_t>()), 0);
+
+  const auto placeholder_instance = process.input_only_instance();
+  ASSERT_NE(placeholder_instance, 0U);
+
+  std::atomic<bool> hook_entered {false};
+  std::atomic<bool> release_hook {false};
+  bool holder_result = false;
+  std::thread holder {
+    [&]() {
+      holder_result = process.terminate_input_only_instance(
+        placeholder_instance,
+        []() {
+          return true;
+        },
+        [&]() {
+          hook_entered.store(true, std::memory_order_release);
+          while (!release_hook.load(std::memory_order_acquire)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds {1});
+          }
+        }
+      );
+    }
+  };
+  auto release_and_join = util::fail_guard([&]() {
+    release_hook.store(true, std::memory_order_release);
+    if (holder.joinable()) {
+      holder.join();
+    }
+  });
+
+  for (int attempt = 0; attempt < 2000 && !hook_entered.load(std::memory_order_acquire); ++attempt) {
+    std::this_thread::sleep_for(std::chrono::milliseconds {1});
+  }
+  ASSERT_TRUE(hook_entered.load(std::memory_order_acquire));
+
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_FALSE(process.terminate_input_only_instance(0, []() {
+    return true;
+  }));
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+  EXPECT_LT(elapsed, std::chrono::milliseconds {500});
+
+  release_hook.store(true, std::memory_order_release);
+  holder.join();
+  EXPECT_TRUE(holder_result);
+  EXPECT_FALSE(process.is_input_only_running());
+}
+
+/**
+ * @brief A valid instance returns false after the lifecycle lock timeout instead of blocking forever.
+ */
+TEST_F(ProcessInputOnlyTest, TerminateInputOnlyInstance_TimesOutOnBusyLifecycleLock) {
+  auto process = make_process({make_placeholder_ctx("792")});
+  ASSERT_EQ(process.execute(792, std::make_shared<rtsp_stream::launch_session_t>()), 0);
+
+  const auto placeholder_instance = process.input_only_instance();
+  ASSERT_NE(placeholder_instance, 0U);
+
+  std::atomic<bool> hook_entered {false};
+  std::atomic<bool> release_hook {false};
+  bool holder_result = false;
+  std::thread holder {
+    [&]() {
+      holder_result = process.terminate_input_only_instance(
+        placeholder_instance,
+        []() {
+          return true;
+        },
+        [&]() {
+          hook_entered.store(true, std::memory_order_release);
+          while (!release_hook.load(std::memory_order_acquire)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds {1});
+          }
+        }
+      );
+    }
+  };
+  auto release_and_join = util::fail_guard([&]() {
+    release_hook.store(true, std::memory_order_release);
+    if (holder.joinable()) {
+      holder.join();
+    }
+  });
+
+  for (int attempt = 0; attempt < 2000 && !hook_entered.load(std::memory_order_acquire); ++attempt) {
+    std::this_thread::sleep_for(std::chrono::milliseconds {1});
+  }
+  ASSERT_TRUE(hook_entered.load(std::memory_order_acquire));
+
+  const auto timeout = std::chrono::duration_cast<std::chrono::steady_clock::duration>(proc::PROC_LIFECYCLE_LOCK_TIMEOUT);
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_FALSE(process.terminate_input_only_instance(placeholder_instance, []() {
+    return true;
+  }));
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+  EXPECT_GE(elapsed, timeout - std::chrono::milliseconds {200});
+  EXPECT_LT(elapsed, timeout + std::chrono::seconds {1});
+
+  release_hook.store(true, std::memory_order_release);
+  holder.join();
+  EXPECT_TRUE(holder_result);
+  EXPECT_FALSE(process.is_input_only_running());
+}
+
+#ifndef _WIN32
+/**
+ * @brief launch_in_progress() stays true while execute() waits on a slow prep command and clears afterward.
+ */
+TEST_F(ProcessInputOnlyTest, ExecuteReportsLaunchInProgressDuringPrepCommands) {
+  proc::ctx_t app = make_regular_ctx("793");
+  app.prep_cmds.emplace_back("sleep 1", "", false);
+  auto process = make_process({std::move(app)});
+  ASSERT_FALSE(process.launch_in_progress());
+
+  std::atomic<bool> execute_finished {false};
+  int execute_result = -2;
+  std::thread executor {
+    [&]() {
+      execute_result = process.execute(793, std::make_shared<rtsp_stream::launch_session_t>());
+      execute_finished.store(true, std::memory_order_release);
+    }
+  };
+  auto join_executor = util::fail_guard([&]() {
+    if (executor.joinable()) {
+      executor.join();
+    }
+  });
+
+  for (int attempt = 0; attempt < 2000 && !process.launch_in_progress(); ++attempt) {
+    std::this_thread::sleep_for(std::chrono::milliseconds {1});
+  }
+  ASSERT_TRUE(process.launch_in_progress());
+  EXPECT_FALSE(execute_finished.load(std::memory_order_acquire));
+
+  executor.join();
+  EXPECT_EQ(execute_result, 0);
+  EXPECT_TRUE(execute_finished.load(std::memory_order_acquire));
+  EXPECT_FALSE(process.launch_in_progress());
+  process.terminate();
+}
+#endif
+
+/**
+ * @brief launch_in_progress() clears on the 404 error return from execute().
+ */
+TEST_F(ProcessInputOnlyTest, ExecuteClearsLaunchInProgressOnNotFound) {
+  auto process = make_process({make_regular_ctx("794")});
+  ASSERT_FALSE(process.launch_in_progress());
+
+  EXPECT_EQ(process.execute(999, std::make_shared<rtsp_stream::launch_session_t>()), 404);
+  EXPECT_FALSE(process.launch_in_progress());
 }

@@ -253,6 +253,11 @@ namespace proc {
   }
 
   int proc_t::execute(int app_id, std::shared_ptr<rtsp_stream::launch_session_t> launch_session) {
+    _launch_in_progress.store(true, std::memory_order_release);
+    auto launch_in_progress_guard = util::fail_guard([this]() {
+      _launch_in_progress.store(false, std::memory_order_release);
+    });
+
     // Serialize the whole replacement against session teardown reading and clearing the
     // placeholder state (see terminate_input_only_instance()).
     std::lock_guard lock {_proc_lifecycle_mutex};
@@ -421,12 +426,17 @@ namespace proc {
   }
 
   std::uint64_t proc_t::input_only_instance() {
-    std::lock_guard lock {_proc_lifecycle_mutex};
+    std::unique_lock lock {_proc_lifecycle_mutex, std::defer_lock};
+    if (!lock.try_lock_for(PROC_LIFECYCLE_LOCK_TIMEOUT)) {
+      BOOST_LOG(debug) << "Could not read input-only instance: process lifecycle lock is busy"sv;
+      return 0;
+    }
     return is_input_only_running() ? _launch_serial : 0;
   }
 
   bool proc_t::terminate_input_only_instance(std::uint64_t instance, const std::function<bool()> &still_unused) {
-    return terminate_input_only_instance(instance, still_unused, []() {});
+    return terminate_input_only_instance(instance, still_unused, []() {
+    });
   }
 
   std::uint64_t proc_t::restore_input_only_placeholder() {
@@ -461,6 +471,18 @@ namespace proc {
     return _launch_serial;
   }
 
+  /**
+   * @brief Decide whether terminating a process must also destroy virtual gamepads.
+   *
+   * @param terminating_input_only Whether the terminated app is the Input Only placeholder.
+   * @param running_sessions Number of streaming sessions still running.
+   * @param running_input_only_sessions Number of Input Only streaming sessions still running.
+   * @return True when virtual gamepads must be terminated.
+   */
+  bool should_terminate_gamepads(bool terminating_input_only, std::uint32_t running_sessions, std::uint32_t running_input_only_sessions) {
+    return terminating_input_only ? running_sessions == 0 : running_input_only_sessions == 0;
+  }
+
   void proc_t::terminate() {
     std::lock_guard lock {_proc_lifecycle_mutex};
     terminate_locked();
@@ -468,12 +490,13 @@ namespace proc {
 
   void proc_t::terminate_locked() {
     // Gamepads of an input-only client must survive the placeholder being replaced by a real
-    // app, but there is nothing left to keep once every session is gone.
+    // app and the tracked real app exiting while those sessions remain, but there is nothing
+    // left to keep once no Input Only session remains.
     //
     // This must not use rtsp_stream::session_count(): it joins stopping sessions, which
     // deadlocks when terminate() is reached from a session teardown thread.
     const bool input_only = _app.input_only;
-    if (!input_only || stream::session::running_session_count() == 0) {
+    if (should_terminate_gamepads(input_only, stream::session::running_session_count(), stream::session::running_input_only_session_count())) {
       input::terminate_gamepads();
     }
 
@@ -574,6 +597,7 @@ namespace proc {
 
   proc_t::proc_t(proc_t &&other):
       _launch_serial {other._launch_serial},
+      _launch_in_progress {other._launch_in_progress.load()},
       _app_id {other._app_id},
       _env {std::move(other._env)},
       _apps {std::move(other._apps)},
@@ -600,6 +624,7 @@ namespace proc {
     _app_prep_it = other._app_prep_it;
     _app_prep_begin = other._app_prep_begin;
     _launch_serial = other._launch_serial;
+    _launch_in_progress.store(other._launch_in_progress.load());
     return *this;
   }
 

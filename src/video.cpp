@@ -3749,6 +3749,18 @@ namespace video {
   }
 
   /**
+   * @brief Fill the throwaway frame used to probe an encoder configuration.
+   *
+   * @param disp Display supplying the probe frame.
+   * @param img Image to fill.
+   * @param input_only Whether the configuration being probed is input-only.
+   * @return 0 on success, nonzero when the selected frame source fails.
+   */
+  int fill_probe_image(platf::display_t &disp, platf::img_t *img, bool input_only) {
+    return input_only ? disp.blank_img(img) : disp.dummy_img(img);
+  }
+
+  /**
    * @brief Enumerates supported validate flag options.
    */
   enum validate_flag_e {
@@ -3775,10 +3787,11 @@ namespace video {
     }
 
     {
-      // Image buffers are large, so we use a separate scope to free it immediately after convert()
-      // Probing only needs a throwaway black frame, so ask for a synthetic one via blank_img().
+      // Image buffers are large, so we use a separate scope to free it immediately after convert().
+      // Input-only probing uses a synthetic blank frame, while normal probing keeps the platform
+      // dummy_img() permission check.
       auto img = disp->alloc_img();
-      if (!img || disp->blank_img(img.get()) || session->convert(*img)) {
+      if (!img || fill_probe_image(*disp, img.get(), config.input_only) || session->convert(*img)) {
         return -1;
       }
     }

@@ -13,6 +13,8 @@
 #endif
 
 // standard includes
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -22,6 +24,7 @@
 
 // local includes
 #include "config.h"
+#include "logging.h"
 #include "platform/common.h"
 #include "rtsp.h"
 #include "src/compat/boost_process.h"
@@ -34,6 +37,11 @@
 #define DEFAULT_APP_IMAGE_PATH SUNSHINE_ASSETS_DIR "/box.png"
 
 namespace proc {
+  /**
+   * @brief Maximum time session teardown waits for the process lifecycle mutex.
+   */
+  inline constexpr std::chrono::seconds PROC_LIFECYCLE_LOCK_TIMEOUT {2};
+
   /**
    * @brief Boost.Process pipe stream used for child-process I/O.
    */
@@ -147,6 +155,18 @@ namespace proc {
     int running();
 
     /**
+     * @brief Check whether a process launch is currently being prepared.
+     *
+     * This stays true from the start of execute() until it returns, including while prep
+     * commands are running before the launched process exists.
+     *
+     * @return true while execute() is in progress.
+     */
+    bool launch_in_progress() const {
+      return _launch_in_progress.load(std::memory_order_acquire);
+    }
+
+    /**
      * @brief Check whether the running app is the synthetic "Input Only" placeholder.
      *
      * Unlike the configured app ID, this stays valid for the lifetime of the session even if
@@ -194,9 +214,17 @@ namespace proc {
      */
     template<typename Hook>
     bool terminate_input_only_instance(std::uint64_t instance, const std::function<bool()> &still_unused, const Hook &after_checks_hook) {
-      std::lock_guard lock {_proc_lifecycle_mutex};
+      if (instance == 0) {
+        return false;
+      }
 
-      if (instance == 0 || instance != _launch_serial || !is_input_only_running()) {
+      std::unique_lock lock {_proc_lifecycle_mutex, std::defer_lock};
+      if (!lock.try_lock_for(PROC_LIFECYCLE_LOCK_TIMEOUT)) {
+        BOOST_LOG(debug) << "Skipping input-only placeholder teardown: process lifecycle lock is busy";
+        return false;
+      }
+
+      if (instance != _launch_serial || !is_input_only_running()) {
         return false;
       }
       if (!still_unused()) {
@@ -284,8 +312,9 @@ namespace proc {
      */
     void terminate_locked();
 
-    std::mutex _proc_lifecycle_mutex;  ///< Serializes app replacement against placeholder teardown.
+    std::timed_mutex _proc_lifecycle_mutex;  ///< Serializes app replacement against placeholder teardown.
     std::uint64_t _launch_serial {};  ///< Serial incremented by every execute() to identify the launched instance.
+    std::atomic_bool _launch_in_progress {};  ///< True while execute() is preparing a launch.
 
     int _app_id;
 
@@ -304,6 +333,20 @@ namespace proc {
     std::vector<cmd_t>::const_iterator _app_prep_it;
     std::vector<cmd_t>::const_iterator _app_prep_begin;
   };
+
+  /**
+   * @brief Decide whether terminating a process must also destroy virtual gamepads.
+   *
+   * An Input Only placeholder being replaced by a real app keeps the gamepads of its
+   * connected Input Only clients; a tracked real app exiting keeps gamepads while any
+   * Input Only session is still running.
+   *
+   * @param terminating_input_only Whether the terminated app is the Input Only placeholder.
+   * @param running_sessions Number of streaming sessions still running.
+   * @param running_input_only_sessions Number of Input Only streaming sessions still running.
+   * @return True when virtual gamepads must be terminated.
+   */
+  bool should_terminate_gamepads(bool terminating_input_only, std::uint32_t running_sessions, std::uint32_t running_input_only_sessions);
 
   /**
    * @brief Calculate a stable id based on name and image data

@@ -108,6 +108,16 @@ namespace stream {
     std::uint32_t running_session_count();
 
     /**
+     * @brief Return the number of running Input Only streaming sessions.
+     *
+     * This is a non-blocking snapshot that is safe to call from a session teardown
+     * thread, unlike rtsp_stream::session_count() which joins stopping sessions.
+     *
+     * @return Number of live Input Only streaming sessions.
+     */
+    std::uint32_t running_input_only_session_count();
+
+    /**
      * @brief Actions the host must perform when the last streaming session ends.
      */
     struct last_session_actions_t {

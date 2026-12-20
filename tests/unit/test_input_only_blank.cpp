@@ -114,6 +114,7 @@ namespace {
      * @return Zero on success, nonzero for a malformed image descriptor.
      */
     int blank_img(platf::img_t *image) override {
+      ++blank_img_calls;
       if (image == nullptr || image->data == nullptr || image->width <= 0 || image->height <= 0 || image->row_pitch <= 0) {
         return 1;
       }
@@ -138,6 +139,7 @@ namespace {
 
     int capture_calls {};  ///< Number of refused capture() calls.
     int dummy_img_calls {};  ///< Number of refused dummy_img() calls.
+    int blank_img_calls {};  ///< Number of blank_img() calls.
 
   private:
     std::vector<std::uint8_t> buffer;  ///< Owned BGRA pixel buffer shared with allocated images.
@@ -259,4 +261,21 @@ TEST(DefaultBlankImgTest, ForwardsToDummyImg) {
   platf::img_t image;
   EXPECT_EQ(display.blank_img(&image), 7);
   EXPECT_EQ(display.dummy_img_calls, 1);
+}
+
+/**
+ * @brief Encoder probing keeps dummy_img() for normal streaming and blank_img() for Input Only.
+ */
+TEST(ProbeImageTest, SelectsFrameSourceByInputOnlyFlag) {
+  failing_capture_display_t display;
+  auto image = display.alloc_img();
+  ASSERT_TRUE(image);
+
+  EXPECT_EQ(video::fill_probe_image(display, image.get(), false), 1);
+  EXPECT_EQ(display.dummy_img_calls, 1);
+  EXPECT_EQ(display.blank_img_calls, 0);
+
+  EXPECT_EQ(video::fill_probe_image(display, image.get(), true), 0);
+  EXPECT_EQ(display.dummy_img_calls, 1);
+  EXPECT_EQ(display.blank_img_calls, 1);
 }
