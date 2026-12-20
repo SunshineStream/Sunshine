@@ -8,6 +8,7 @@
 // standard includes
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <functional>
 #include <limits>
 #include <optional>
@@ -23,6 +24,7 @@
 // ffmpeg includes
 extern "C" {
 #include <libavutil/frame.h>
+#include <libavutil/imgutils.h>
 #include <libavutil/pixfmt.h>
 }
 
@@ -632,10 +634,9 @@ TEST(VideoEncoderTeardownTest, DrainsOnlyStartedEncodersAfterSuccessfulEncoding)
   frame->format = context->pix_fmt;
   frame->pts = 0;
   ASSERT_EQ(av_frame_get_buffer(frame.get(), 0), 0);
-  for (int plane = 0; plane < 3; ++plane) {
-    const auto height = plane == 0 ? frame->height : frame->height / 2;
-    std::fill_n(frame->data[plane], frame->linesize[plane] * height, plane == 0 ? 16 : 128);
-  }
+  std::array<std::ptrdiff_t, 4> strides {};
+  std::copy_n(frame->linesize, strides.size(), strides.begin());
+  ASSERT_EQ(av_image_fill_black(frame->data, strides.data(), context->pix_fmt, AVCOL_RANGE_MPEG, frame->width, frame->height), 0);
   ASSERT_EQ(avcodec_send_frame(context.get(), frame.get()), 0);
   ASSERT_GT(context->frame_num, 0);
 
