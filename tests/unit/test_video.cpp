@@ -120,6 +120,127 @@ TEST(VideoFormatMappingTest, MapsSupportedPixelFormatsAndRejectsUnsupportedOnes)
 }
 
 /**
+ * @brief Probe configs use the fixed geometry and the requested codec, colorspace, range and sampling.
+ */
+TEST(EncoderProbeConfigTest, BuildsProbeConfigFromRequestedFields) {
+  const auto hevc_444_hdr = video::make_encoder_probe_config(video::format_hevc, 3, 1, 1, true);
+  EXPECT_EQ(1920, hevc_444_hdr.width);
+  EXPECT_EQ(1080, hevc_444_hdr.height);
+  EXPECT_EQ(60, hevc_444_hdr.framerate);
+  EXPECT_EQ(6000, hevc_444_hdr.framerateX100);
+  EXPECT_EQ(1000, hevc_444_hdr.bitrate);
+  EXPECT_EQ(1, hevc_444_hdr.slicesPerFrame);
+  EXPECT_EQ(0, hevc_444_hdr.numRefFrames);
+  EXPECT_EQ(3, hevc_444_hdr.encoderCscMode);
+  EXPECT_EQ(video::format_hevc, hevc_444_hdr.videoFormat);
+  EXPECT_EQ(1, hevc_444_hdr.dynamicRange);
+  EXPECT_EQ(1, hevc_444_hdr.chromaSamplingType);
+  EXPECT_EQ(0, hevc_444_hdr.enableIntraRefresh);
+  EXPECT_TRUE(hevc_444_hdr.input_only);
+
+  const auto h264_yuv444 = video::make_encoder_probe_config(video::format_h264, 1, 0, 1, false);
+  EXPECT_EQ(1, h264_yuv444.encoderCscMode);
+  EXPECT_EQ(video::format_h264, h264_yuv444.videoFormat);
+  EXPECT_EQ(0, h264_yuv444.dynamicRange);
+  EXPECT_EQ(1, h264_yuv444.chromaSamplingType);
+  EXPECT_FALSE(h264_yuv444.input_only);
+
+  const auto av1_420_hdr = video::make_encoder_probe_config(video::format_av1, 3, 1, 0, false);
+  EXPECT_EQ(3, av1_420_hdr.encoderCscMode);
+  EXPECT_EQ(video::format_av1, av1_420_hdr.videoFormat);
+  EXPECT_EQ(1, av1_420_hdr.dynamicRange);
+  EXPECT_EQ(0, av1_420_hdr.chromaSamplingType);
+  EXPECT_FALSE(av1_420_hdr.input_only);
+}
+
+/**
+ * @brief Parameterized coverage for encoder codec requirement checks.
+ */
+struct CodecRequirementTest: testing::TestWithParam<std::tuple<int, int, bool, bool, bool, bool, bool, bool, bool>> {};
+
+TEST_P(CodecRequirementTest, MeetsCodecRequirements) {
+  const auto &[hevc_mode, av1_mode, hevc_passed, hevc_dynamic_range, hevc_dynamic_range_yuv444, av1_passed, av1_dynamic_range, av1_dynamic_range_yuv444, expected] = GetParam();
+
+  video::encoder_t encoder {};
+  encoder.hevc[video::encoder_t::PASSED] = hevc_passed;
+  encoder.hevc[video::encoder_t::DYNAMIC_RANGE] = hevc_dynamic_range;
+  encoder.hevc[video::encoder_t::DYNAMIC_RANGE_YUV444] = hevc_dynamic_range_yuv444;
+  encoder.av1[video::encoder_t::PASSED] = av1_passed;
+  encoder.av1[video::encoder_t::DYNAMIC_RANGE] = av1_dynamic_range;
+  encoder.av1[video::encoder_t::DYNAMIC_RANGE_YUV444] = av1_dynamic_range_yuv444;
+
+  EXPECT_EQ(expected, video::encoder_meets_codec_requirements(encoder, hevc_mode, av1_mode));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+  CodecRequirementTests,
+  CodecRequirementTest,
+  testing::Values(
+    // Mode 2 requires PASSED for that codec.
+    std::make_tuple(2, 0, false, false, false, false, false, false, false),
+    std::make_tuple(0, 2, false, false, false, false, false, false, false),
+    std::make_tuple(2, 2, true, false, false, true, false, false, true),
+    // Mode 5 requires DYNAMIC_RANGE or DYNAMIC_RANGE_YUV444.
+    std::make_tuple(5, 0, true, false, false, false, false, false, false),
+    std::make_tuple(0, 5, false, false, false, true, false, false, false),
+    std::make_tuple(5, 0, true, true, false, false, false, false, true),
+    std::make_tuple(5, 0, true, false, true, false, false, false, true),
+    std::make_tuple(0, 5, false, false, false, true, true, false, true),
+    std::make_tuple(0, 5, false, false, false, true, false, true, true),
+    // Mode 4 requires DYNAMIC_RANGE_YUV444 only.
+    std::make_tuple(4, 0, true, true, false, false, false, false, false),
+    std::make_tuple(0, 4, false, false, false, true, false, false, false),
+    std::make_tuple(4, 0, true, false, true, false, false, false, true),
+    // Mode 3 requires DYNAMIC_RANGE only.
+    std::make_tuple(3, 0, true, false, false, false, false, false, false),
+    std::make_tuple(0, 3, false, false, false, true, false, false, false),
+    std::make_tuple(3, 0, true, true, false, false, false, false, true),
+    // Modes 0 and 1 never skip.
+    std::make_tuple(0, 0, false, false, false, false, false, false, true),
+    std::make_tuple(1, 1, false, false, false, false, false, false, true),
+    std::make_tuple(1, 0, false, false, false, false, false, false, true)
+  )
+);
+
+/**
+ * @brief Parameterized coverage for downgrading an unsupported codec mode.
+ */
+struct RelaxCodecModeTest: testing::TestWithParam<std::tuple<int, bool, bool, bool, int>> {};
+
+TEST_P(RelaxCodecModeTest, DowngradesUnsupportedModesOnly) {
+  auto [mode, passed, dynamic_range, dynamic_range_yuv444, expected_mode] = GetParam();
+
+  video::encoder_t encoder {};
+  encoder.hevc[video::encoder_t::PASSED] = passed;
+  encoder.hevc[video::encoder_t::DYNAMIC_RANGE] = dynamic_range;
+  encoder.hevc[video::encoder_t::DYNAMIC_RANGE_YUV444] = dynamic_range_yuv444;
+
+  video::relax_codec_mode(mode, encoder.hevc, "nvenc"sv, "HEVC"sv);
+
+  EXPECT_EQ(expected_mode, mode);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+  RelaxCodecModeTests,
+  RelaxCodecModeTest,
+  testing::Values(
+    std::make_tuple(5, true, false, false, 0),
+    std::make_tuple(5, true, true, false, 5),
+    std::make_tuple(5, true, false, true, 5),
+    std::make_tuple(5, false, true, false, 5),
+    std::make_tuple(4, true, false, false, 0),
+    std::make_tuple(4, false, false, true, 4),
+    std::make_tuple(4, true, false, true, 4),
+    std::make_tuple(3, true, false, false, 0),
+    std::make_tuple(3, true, true, false, 3),
+    std::make_tuple(2, false, false, false, 0),
+    std::make_tuple(2, true, false, false, 2),
+    std::make_tuple(1, false, false, false, 1),
+    std::make_tuple(0, false, false, false, 0)
+  )
+);
+
+/**
  * @brief Each supported video format selects its matching encoder codec descriptor.
  */
 TEST(VideoCodecSelectionTest, SelectsModernAndLegacyCodecDescriptors) {

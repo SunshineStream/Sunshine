@@ -3860,6 +3860,159 @@ namespace video {
     return nullptr;
   }
 
+  config_t make_encoder_probe_config(int video_format, int encoderCscMode, int dynamicRange, int chromaSamplingType, bool input_only) {
+    return config_t {1920, 1080, 60, 6000, 1000, 1, 0, encoderCscMode, video_format, dynamicRange, chromaSamplingType, 0, input_only};
+  }
+
+  /**
+   * @brief Packet flags copied from probe results into codec capabilities.
+   */
+  static const std::array<std::pair<validate_flag_e, encoder_t::flag_e>, 1> packet_deficiencies {std::pair {VUI_PARAMS, encoder_t::VUI_PARAMETERS}};
+
+  /**
+   * @brief Probe H.264 viability, including the max and autoselect reference-frame configurations.
+   *
+   * @param disp Display connection or display handle.
+   * @param encoder Encoder configuration or encoder instance.
+   * @param expect_failure Expect failure.
+   * @param config_max_ref_frames Configuration with the maximum number of reference frames.
+   * @param config_autoselect Configuration with autoselected reference frames.
+   * @return The max-reference-frames probe result, or `std::nullopt` when the autoselect probe failed.
+   */
+  static std::optional<int> probe_h264_viability(
+    std::shared_ptr<platf::display_t> disp,
+    encoder_t &encoder,
+    bool expect_failure,
+    const config_t &config_max_ref_frames,
+    const config_t &config_autoselect
+  ) {
+    // If we're expecting failure, use the autoselect ref config first since that will always succeed
+    // if the encoder is available.
+    auto max_ref_frames_h264 = expect_failure ? -1 : validate_config(disp, encoder, config_max_ref_frames);
+    auto autoselect_h264 = max_ref_frames_h264 >= 0 ? max_ref_frames_h264 : validate_config(disp, encoder, config_autoselect);
+    if (autoselect_h264 < 0) {
+      return std::nullopt;
+    } else if (expect_failure) {
+      // We expected failure, but actually succeeded. Do the max_ref_frames probe we skipped.
+      max_ref_frames_h264 = validate_config(disp, encoder, config_max_ref_frames);
+    }
+
+    for (auto [validate_flag, encoder_flag] : packet_deficiencies) {
+      encoder.h264[encoder_flag] = (max_ref_frames_h264 & validate_flag && autoselect_h264 & validate_flag);
+    }
+
+    encoder.h264[encoder_t::REF_FRAMES_RESTRICT] = max_ref_frames_h264 >= 0;
+    encoder.h264[encoder_t::PASSED] = true;
+    return max_ref_frames_h264;
+  }
+
+  /**
+   * @brief Probe a modern codec other than H.264 with the max and autoselect reference-frame configurations.
+   *
+   * @param disp Display connection or display handle.
+   * @param encoder Encoder configuration or encoder instance.
+   * @param codec Codec capabilities to probe and update.
+   * @param format GameStream wire identifier for the codec.
+   * @param config_max_ref_frames Configuration with the maximum number of reference frames.
+   * @param config_autoselect Configuration with autoselected reference frames.
+   * @param max_ref_frames_h264 Result of the H.264 max-reference-frames probe.
+   */
+  static void probe_modern_codec(
+    std::shared_ptr<platf::display_t> disp,
+    encoder_t &encoder,
+    encoder_t::codec_t &codec,
+    int format,
+    config_t &config_max_ref_frames,
+    config_t &config_autoselect,
+    int max_ref_frames_h264
+  ) {
+    config_max_ref_frames.videoFormat = format;
+    config_autoselect.videoFormat = format;
+
+    if (!disp->is_codec_supported(codec.name, config_autoselect)) {
+      BOOST_LOG(info) << "Encoder ["sv << codec.name << "] is not supported on this GPU"sv;
+      codec.capabilities.reset();
+      return;
+    }
+
+    auto max_ref_frames = validate_config(disp, encoder, config_max_ref_frames);
+
+    // If H.264 succeeded with max ref frames specified, assume that we can count on
+    // this codec to also succeed with max ref frames specified if it is supported.
+    auto autoselect = (max_ref_frames >= 0 || max_ref_frames_h264 >= 0) ? max_ref_frames : validate_config(disp, encoder, config_autoselect);
+
+    for (auto [validate_flag, encoder_flag] : packet_deficiencies) {
+      codec[encoder_flag] = (max_ref_frames & validate_flag && autoselect & validate_flag);
+    }
+
+    codec[encoder_t::REF_FRAMES_RESTRICT] = max_ref_frames >= 0;
+    codec[encoder_t::PASSED] = max_ref_frames >= 0 || autoselect >= 0;
+  }
+
+  /**
+   * @brief Chroma or dynamic-range variant to probe for a codec.
+   */
+  struct chroma_probe_t {
+    int encoderCscMode;  ///< Requested color range and SDR colorspace.
+    int dynamicRange;  ///< Encoding color depth: 0 = 8-bit, 1 = 10-bit.
+    int chromaSamplingType;  ///< Chroma sampling type: 0 = 4:2:0, 1 = 4:4:4.
+    encoder_t::flag_e flag;  ///< Capability flag to set from the probe result.
+    bool require_yuv444_support;  ///< Require the encoder to advertise YUV444 support.
+  };
+
+  /**
+   * @brief Probe one chroma or dynamic-range variant for a codec.
+   *
+   * @param disp Display connection or display handle, replaced by `reset_display`.
+   * @param encoder Encoder configuration or encoder instance.
+   * @param output_name Display output name used when recreating the display.
+   * @param flag_map Codec capabilities to probe and update.
+   * @param video_format GameStream wire identifier for the requested video codec.
+   * @param variant Chroma or dynamic-range variant to probe.
+   * @param input_only Probe as if for an input-only session.
+   */
+  static void probe_codec_chroma_mode(
+    std::shared_ptr<platf::display_t> &disp,
+    encoder_t &encoder,
+    const std::string &output_name,
+    encoder_t::codec_t &flag_map,
+    int video_format,
+    const chroma_probe_t &variant,
+    bool input_only
+  ) {
+    const auto config = make_encoder_probe_config(video_format, variant.encoderCscMode, variant.dynamicRange, variant.chromaSamplingType, input_only);
+
+    reset_display(disp, encoder.platform_formats->dev_type, output_name, config);
+    if (!disp) {
+      return;
+    }
+    if (!flag_map[encoder_t::PASSED]) {
+      return;
+    }
+
+    auto encoder_codec_name = encoder.codec_from_config(config).name;
+
+    flag_map[variant.flag] = (!variant.require_yuv444_support || (encoder.flags & YUV444_SUPPORT)) && disp->is_codec_supported(encoder_codec_name, config) && validate_config(disp, encoder, config) >= 0;
+  }
+
+  /**
+   * @brief Apply the forced video header replace policy to VUI parameter capabilities.
+   *
+   * @param encoder Encoder configuration or encoder instance.
+   * @param force_video_header_replace Replace video headers inside video data.
+   */
+  static void apply_vui_parameters(encoder_t &encoder, bool force_video_header_replace) {
+    encoder.h264[encoder_t::VUI_PARAMETERS] = encoder.h264[encoder_t::VUI_PARAMETERS] && !force_video_header_replace;
+    encoder.hevc[encoder_t::VUI_PARAMETERS] = encoder.hevc[encoder_t::VUI_PARAMETERS] && !force_video_header_replace;
+
+    if (!encoder.h264[encoder_t::VUI_PARAMETERS]) {
+      BOOST_LOG(warning) << encoder.name << ": h264 missing sps->vui parameters"sv;
+    }
+    if (encoder.hevc[encoder_t::PASSED] && !encoder.hevc[encoder_t::VUI_PARAMETERS]) {
+      BOOST_LOG(warning) << encoder.name << ": hevc missing sps->vui parameters"sv;
+    }
+  }
+
   /**
    * @brief Validate encoder before it is used.
    */
@@ -3894,168 +4047,39 @@ namespace video {
       return false;
     }
 
-    // If we're expecting failure, use the autoselect ref config first since that will always succeed
-    // if the encoder is available.
-    auto max_ref_frames_h264 = expect_failure ? -1 : validate_config(disp, encoder, config_max_ref_frames);
-    auto autoselect_h264 = max_ref_frames_h264 >= 0 ? max_ref_frames_h264 : validate_config(disp, encoder, config_autoselect);
-    if (autoselect_h264 < 0) {
+    auto max_ref_frames_h264 = probe_h264_viability(disp, encoder, expect_failure, config_max_ref_frames, config_autoselect);
+    if (!max_ref_frames_h264) {
       return false;
-    } else if (expect_failure) {
-      // We expected failure, but actually succeeded. Do the max_ref_frames probe we skipped.
-      max_ref_frames_h264 = validate_config(disp, encoder, config_max_ref_frames);
     }
-
-    std::vector<std::pair<validate_flag_e, encoder_t::flag_e>> packet_deficiencies {
-      {VUI_PARAMS, encoder_t::VUI_PARAMETERS},
-    };
-
-    for (auto [validate_flag, encoder_flag] : packet_deficiencies) {
-      encoder.h264[encoder_flag] = (max_ref_frames_h264 & validate_flag && autoselect_h264 & validate_flag);
-    }
-
-    encoder.h264[encoder_t::REF_FRAMES_RESTRICT] = max_ref_frames_h264 >= 0;
-    encoder.h264[encoder_t::PASSED] = true;
 
     if (test_hevc) {
-      config_max_ref_frames.videoFormat = format_hevc;
-      config_autoselect.videoFormat = format_hevc;
-
-      if (disp->is_codec_supported(encoder.hevc.name, config_autoselect)) {
-        auto max_ref_frames_hevc = validate_config(disp, encoder, config_max_ref_frames);
-
-        // If H.264 succeeded with max ref frames specified, assume that we can count on
-        // HEVC to also succeed with max ref frames specified if HEVC is supported.
-        auto autoselect_hevc = (max_ref_frames_hevc >= 0 || max_ref_frames_h264 >= 0) ?
-                                 max_ref_frames_hevc :
-                                 validate_config(disp, encoder, config_autoselect);
-
-        for (auto [validate_flag, encoder_flag] : packet_deficiencies) {
-          encoder.hevc[encoder_flag] = (max_ref_frames_hevc & validate_flag && autoselect_hevc & validate_flag);
-        }
-
-        encoder.hevc[encoder_t::REF_FRAMES_RESTRICT] = max_ref_frames_hevc >= 0;
-        encoder.hevc[encoder_t::PASSED] = max_ref_frames_hevc >= 0 || autoselect_hevc >= 0;
-      } else {
-        BOOST_LOG(info) << "Encoder ["sv << encoder.hevc.name << "] is not supported on this GPU"sv;
-        encoder.hevc.capabilities.reset();
-      }
+      probe_modern_codec(disp, encoder, encoder.hevc, format_hevc, config_max_ref_frames, config_autoselect, *max_ref_frames_h264);
     } else {
       // Clear all cap bits for HEVC if we didn't probe it
       encoder.hevc.capabilities.reset();
     }
 
     if (test_av1) {
-      config_max_ref_frames.videoFormat = format_av1;
-      config_autoselect.videoFormat = format_av1;
-
-      if (disp->is_codec_supported(encoder.av1.name, config_autoselect)) {
-        auto max_ref_frames_av1 = validate_config(disp, encoder, config_max_ref_frames);
-
-        // If H.264 succeeded with max ref frames specified, assume that we can count on
-        // AV1 to also succeed with max ref frames specified if AV1 is supported.
-        auto autoselect_av1 = (max_ref_frames_av1 >= 0 || max_ref_frames_h264 >= 0) ?
-                                max_ref_frames_av1 :
-                                validate_config(disp, encoder, config_autoselect);
-
-        for (auto [validate_flag, encoder_flag] : packet_deficiencies) {
-          encoder.av1[encoder_flag] = (max_ref_frames_av1 & validate_flag && autoselect_av1 & validate_flag);
-        }
-
-        encoder.av1[encoder_t::REF_FRAMES_RESTRICT] = max_ref_frames_av1 >= 0;
-        encoder.av1[encoder_t::PASSED] = max_ref_frames_av1 >= 0 || autoselect_av1 >= 0;
-      } else {
-        BOOST_LOG(info) << "Encoder ["sv << encoder.av1.name << "] is not supported on this GPU"sv;
-        encoder.av1.capabilities.reset();
-      }
+      probe_modern_codec(disp, encoder, encoder.av1, format_av1, config_max_ref_frames, config_autoselect, *max_ref_frames_h264);
     } else {
       // Clear all cap bits for AV1 if we didn't probe it
       encoder.av1.capabilities.reset();
     }
 
     // Test HDR and YUV444 support
-    {
-      auto test_yuv444 = [&](auto &flag_map, auto video_format) {
-        const config_t config = {1920, 1080, 60, 6000, 1000, 1, 0, 1, video_format, 0, 1, 0, input_only};
+    probe_codec_chroma_mode(disp, encoder, output_name, encoder.h264, format_h264, chroma_probe_t {1, 0, 1, encoder_t::YUV444, true}, input_only);
+    // HDR is not supported with H.264. Don't bother even trying it.
+    encoder.h264[encoder_t::DYNAMIC_RANGE] = false;
+    encoder.h264[encoder_t::DYNAMIC_RANGE_YUV444] = false;
 
-        reset_display(disp, encoder.platform_formats->dev_type, output_name, config);
-        if (!disp) {
-          return;
-        }
-        if (!flag_map[encoder_t::PASSED]) {
-          return;
-        }
+    probe_codec_chroma_mode(disp, encoder, output_name, encoder.hevc, format_hevc, chroma_probe_t {1, 0, 1, encoder_t::YUV444, true}, input_only);
+    probe_codec_chroma_mode(disp, encoder, output_name, encoder.hevc, format_hevc, chroma_probe_t {3, 1, 0, encoder_t::DYNAMIC_RANGE, false}, input_only);
+    probe_codec_chroma_mode(disp, encoder, output_name, encoder.hevc, format_hevc, chroma_probe_t {3, 1, 1, encoder_t::DYNAMIC_RANGE_YUV444, true}, input_only);
+    probe_codec_chroma_mode(disp, encoder, output_name, encoder.av1, format_av1, chroma_probe_t {1, 0, 1, encoder_t::YUV444, true}, input_only);
+    probe_codec_chroma_mode(disp, encoder, output_name, encoder.av1, format_av1, chroma_probe_t {3, 1, 0, encoder_t::DYNAMIC_RANGE, false}, input_only);
+    probe_codec_chroma_mode(disp, encoder, output_name, encoder.av1, format_av1, chroma_probe_t {3, 1, 1, encoder_t::DYNAMIC_RANGE_YUV444, true}, input_only);
 
-        auto encoder_codec_name = encoder.codec_from_config(config).name;
-
-        if ((encoder.flags & YUV444_SUPPORT) && disp->is_codec_supported(encoder_codec_name, config) && validate_config(disp, encoder, config) >= 0) {
-          flag_map[encoder_t::YUV444] = true;
-        } else {
-          flag_map[encoder_t::YUV444] = false;
-        }
-      };
-
-      auto test_yuv420_hdr = [&](auto &flag_map, auto video_format) {
-        const config_t config = {1920, 1080, 60, 6000, 1000, 1, 0, 3, video_format, 1, 0, 0, input_only};
-
-        reset_display(disp, encoder.platform_formats->dev_type, output_name, config);
-        if (!disp) {
-          return;
-        }
-        if (!flag_map[encoder_t::PASSED]) {
-          return;
-        }
-
-        auto encoder_codec_name = encoder.codec_from_config(config).name;
-
-        if (disp->is_codec_supported(encoder_codec_name, config) && validate_config(disp, encoder, config) >= 0) {
-          flag_map[encoder_t::DYNAMIC_RANGE] = true;
-        } else {
-          flag_map[encoder_t::DYNAMIC_RANGE] = false;
-        }
-      };
-
-      auto test_yuv444_hdr = [&](auto &flag_map, auto video_format) {
-        const config_t config = {1920, 1080, 60, 6000, 1000, 1, 0, 3, video_format, 1, 1, 0, input_only};
-
-        reset_display(disp, encoder.platform_formats->dev_type, output_name, config);
-        if (!disp) {
-          return;
-        }
-        if (!flag_map[encoder_t::PASSED]) {
-          return;
-        }
-
-        auto encoder_codec_name = encoder.codec_from_config(config).name;
-
-        if ((encoder.flags & YUV444_SUPPORT) && disp->is_codec_supported(encoder_codec_name, config) && validate_config(disp, encoder, config) >= 0) {
-          flag_map[encoder_t::DYNAMIC_RANGE_YUV444] = true;
-        } else {
-          flag_map[encoder_t::DYNAMIC_RANGE_YUV444] = false;
-        }
-      };
-
-      test_yuv444(encoder.h264, 0);
-      // HDR is not supported with H.264. Don't bother even trying it.
-      encoder.h264[encoder_t::DYNAMIC_RANGE] = false;
-      encoder.h264[encoder_t::DYNAMIC_RANGE_YUV444] = false;
-
-      test_yuv444(encoder.hevc, format_hevc);
-      test_yuv420_hdr(encoder.hevc, format_hevc);
-      test_yuv444_hdr(encoder.hevc, format_hevc);
-      test_yuv444(encoder.av1, format_av1);
-      test_yuv420_hdr(encoder.av1, format_av1);
-      test_yuv444_hdr(encoder.av1, format_av1);
-    }
-
-    encoder.h264[encoder_t::VUI_PARAMETERS] = encoder.h264[encoder_t::VUI_PARAMETERS] && !config::sunshine.flags[config::flag::FORCE_VIDEO_HEADER_REPLACE];
-    encoder.hevc[encoder_t::VUI_PARAMETERS] = encoder.hevc[encoder_t::VUI_PARAMETERS] && !config::sunshine.flags[config::flag::FORCE_VIDEO_HEADER_REPLACE];
-
-    if (!encoder.h264[encoder_t::VUI_PARAMETERS]) {
-      BOOST_LOG(warning) << encoder.name << ": h264 missing sps->vui parameters"sv;
-    }
-    if (encoder.hevc[encoder_t::PASSED] && !encoder.hevc[encoder_t::VUI_PARAMETERS]) {
-      BOOST_LOG(warning) << encoder.name << ": hevc missing sps->vui parameters"sv;
-    }
+    apply_vui_parameters(encoder, config::sunshine.flags[config::flag::FORCE_VIDEO_HEADER_REPLACE]);
 
     fg.disable();
     return true;
@@ -4109,6 +4133,299 @@ namespace video {
     return encoder && !(encoder->flags & ALWAYS_REPROBE);
   }
 
+  void relax_codec_mode(int &mode, const encoder_t::codec_t &codec, std::string_view encoder_name, std::string_view codec_label) {
+    // If we can't satisfy both the encoder and codec requirement, prefer the encoder over codec support
+    if (mode == 5 && !codec[encoder_t::DYNAMIC_RANGE] && !codec[encoder_t::DYNAMIC_RANGE_YUV444]) {
+      BOOST_LOG(warning) << "Encoder ["sv << encoder_name << "] does not support "sv << codec_label << " Main10 Rext10_444 on this system"sv;
+      mode = 0;
+    } else if (mode == 4 && !codec[encoder_t::DYNAMIC_RANGE_YUV444]) {
+      BOOST_LOG(warning) << "Encoder ["sv << encoder_name << "] does not support "sv << codec_label << " Rext10_444 on this system"sv;
+      mode = 0;
+    } else if (mode == 3 && !codec[encoder_t::DYNAMIC_RANGE]) {
+      BOOST_LOG(warning) << "Encoder ["sv << encoder_name << "] does not support "sv << codec_label << " Main10 on this system"sv;
+      mode = 0;
+    } else if (mode == 2 && !codec[encoder_t::PASSED]) {
+      BOOST_LOG(warning) << "Encoder ["sv << encoder_name << "] does not support "sv << codec_label << " on this system"sv;
+      mode = 0;
+    }
+  }
+
+  /**
+   * @brief Check whether one codec satisfies its requested mode.
+   *
+   * @param codec Codec capabilities to check.
+   * @param mode Requested codec mode.
+   * @return True when the codec meets the requested mode, false when it should be skipped.
+   */
+  static bool codec_meets_mode(const encoder_t::codec_t &codec, int mode) {
+    if (mode >= 2 && !codec[encoder_t::PASSED]) {
+      return false;
+    }
+    if (mode == 5 && !codec[encoder_t::DYNAMIC_RANGE] && !codec[encoder_t::DYNAMIC_RANGE_YUV444]) {
+      return false;
+    }
+    if (mode == 4 && !codec[encoder_t::DYNAMIC_RANGE_YUV444]) {
+      return false;
+    }
+    if (mode == 3 && !codec[encoder_t::DYNAMIC_RANGE]) {
+      return false;
+    }
+    return true;
+  }
+
+  bool encoder_meets_codec_requirements(const encoder_t &encoder, int hevc_mode, int av1_mode) {
+    return codec_meets_mode(encoder.hevc, hevc_mode) && codec_meets_mode(encoder.av1, av1_mode);
+  }
+
+  /**
+   * @brief Find the encoder named by configuration, if it passes validation.
+   *
+   * @param encoder_list Candidate encoders, updated by erasing a failed named encoder.
+   * @param previous_encoder Encoder used by the previous probe, or nullptr.
+   * @param input_only Probe as if for an input-only session.
+   * @return The named encoder when it validates, or nullptr otherwise.
+   */
+  static encoder_t *find_named_encoder(std::vector<encoder_t *> &encoder_list, encoder_t *previous_encoder, bool input_only) {
+    auto pos = std::begin(encoder_list);
+    while (pos != std::end(encoder_list)) {
+      auto encoder = *pos;
+
+      if (encoder->name == config::video.encoder) {
+        // Remove the encoder from the list entirely if it fails validation
+        if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder, input_only)) {
+          pos = encoder_list.erase(pos);
+          break;
+        }
+
+        // We will return an encoder here even if it fails one of the codec requirements specified by the user
+        relax_codec_mode(active_hevc_mode, encoder->hevc, encoder->name, "HEVC"sv);
+        relax_codec_mode(active_av1_mode, encoder->av1, encoder->name, "AV1"sv);
+        return encoder;
+      }
+
+      pos++;
+    }
+    return nullptr;
+  }
+
+  /**
+   * @brief Find the first validating encoder that meets the requested codec modes.
+   *
+   * @param encoder_list Candidate encoders, updated by erasing failed encoders.
+   * @param previous_encoder Encoder used by the previous probe, or nullptr.
+   * @param input_only Probe as if for an input-only session.
+   * @return The first encoder meeting the codec requirements, or nullptr otherwise.
+   */
+  static encoder_t *find_codec_requirement_encoder(std::vector<encoder_t *> &encoder_list, encoder_t *previous_encoder, bool input_only) {
+    auto pos = std::begin(encoder_list);
+    while (pos != std::end(encoder_list)) {
+      auto encoder = *pos;
+
+      // Remove the encoder from the list entirely if it fails validation
+      if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder, input_only)) {
+        pos = encoder_list.erase(pos);
+        continue;
+      }
+
+      if (!encoder_meets_codec_requirements(*encoder, active_hevc_mode, active_av1_mode)) {
+        pos++;
+        continue;
+      }
+
+      return encoder;
+    }
+    return nullptr;
+  }
+
+  /**
+   * @brief Find the first validating encoder, relaxing codec modes it cannot satisfy.
+   *
+   * @param encoder_list Candidate encoders, updated by erasing failed encoders.
+   * @param previous_encoder Encoder used by the previous probe, or nullptr.
+   * @param input_only Probe as if for an input-only session.
+   * @return The first validating encoder, or nullptr otherwise.
+   */
+  static encoder_t *find_any_encoder(std::vector<encoder_t *> &encoder_list, encoder_t *previous_encoder, bool input_only) {
+    auto pos = std::begin(encoder_list);
+    while (pos != std::end(encoder_list)) {
+      auto encoder = *pos;
+
+      // If we've used a previous encoder and it's not this one, we expect this encoder to
+      // fail to validate. It will use a slightly different order of checks to more quickly
+      // eliminate failing encoders.
+      if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder, input_only)) {
+        pos = encoder_list.erase(pos);
+        continue;
+      }
+
+      // We will return an encoder here even if it fails one of the codec requirements specified by the user
+      relax_codec_mode(active_hevc_mode, encoder->hevc, encoder->name, "HEVC"sv);
+      relax_codec_mode(active_av1_mode, encoder->av1, encoder->name, "AV1"sv);
+      return encoder;
+    }
+    return nullptr;
+  }
+
+  /**
+   * @brief Publish the chosen encoder for every modern video format it supports.
+   *
+   * @param codec_encoders Selected encoder for each wire codec, updated in place.
+   * @param chosen Selected encoder, or nullptr when no encoder was found.
+   */
+  static void publish_chosen_encoder_formats(std::array<encoder_t *, VIDEO_FORMAT_COUNT> &codec_encoders, encoder_t *chosen) {
+    if (chosen) {
+      for (int format : {format_h264, format_hevc, format_av1}) {
+        if (encoder_supports_video_format(*chosen, format)) {
+          codec_encoders[format] = chosen;
+        }
+      }
+    }
+  }
+
+  /**
+   * @brief Move a candidate to the front of the legacy candidate list, if present.
+   *
+   * @param legacy_candidates Candidate encoders in preference order.
+   * @param encoder Encoder to prioritize.
+   */
+  static void prioritize_legacy_encoder(std::vector<encoder_t *> &legacy_candidates, encoder_t *encoder) {
+    const auto position = std::find(legacy_candidates.begin(), legacy_candidates.end(), encoder);
+    if (position != legacy_candidates.end()) {
+      std::rotate(legacy_candidates.begin(), position, std::next(position));
+    }
+  }
+
+  /**
+   * @brief Probe the legacy MPEG-2 and H.263+ encoders, preferring the chosen and configured encoders.
+   *
+   * @param codec_encoders Selected encoder for each wire codec, updated in place.
+   * @param modes Baseline and legacy codec modes, updated in place when a legacy codec is unavailable.
+   */
+  static void probe_legacy_encoders(std::array<encoder_t *, VIDEO_FORMAT_COUNT> &codec_encoders, probed_codec_modes_t &modes) {
+    // A failed modern probe must not remove a valid legacy encoder from consideration.
+    std::vector<encoder_t *> legacy_candidates(std::begin(encoders), std::end(encoders));
+    prioritize_legacy_encoder(legacy_candidates, chosen_encoder);
+    for (auto *encoder : encoders) {
+      if (encoder->name == config::video.encoder) {
+        prioritize_legacy_encoder(legacy_candidates, encoder);
+        break;
+      }
+    }
+    for (const auto &[format, mode] : {std::pair {format_mpeg2, &modes.mpeg2}, std::pair {format_h263p, &modes.h263p}}) {
+      if (*mode == 2) {
+        codec_encoders[format] = select_legacy_encoder(legacy_candidates, format, validate_legacy_codec);
+        if (!codec_encoders[format]) {
+          BOOST_LOG(warning) << "No encoder supports legacy video format [" << format << ']';
+          *mode = 1;
+        }
+      }
+    }
+  }
+
+  /**
+   * @brief Check whether probing found neither a modern nor a legacy encoder.
+   *
+   * @param codec_encoders Selected encoder for each wire codec.
+   * @return True when no encoder of any kind was selected.
+   */
+  static bool no_encoder_found(const std::array<encoder_t *, VIDEO_FORMAT_COUNT> &codec_encoders) {
+    return !chosen_encoder && !codec_encoders[format_mpeg2] && !codec_encoders[format_h263p];
+  }
+
+  /**
+   * @brief Log the fatal startup message for a probe that found no encoder at all.
+   */
+  static void log_no_encoder_failure() {
+    const auto output_name {display_device::map_output_name(config::video.output_name)};
+    BOOST_LOG(fatal) << "Unable to find display or encoder during startup."sv;
+    if (!config::video.adapter_name.empty() || !output_name.empty()) {
+      BOOST_LOG(fatal) << "Please ensure your manually chosen GPU and monitor are connected and powered on."sv;
+    } else {
+      BOOST_LOG(fatal) << "Please check that a display is connected and powered on."sv;
+    }
+  }
+
+  /**
+   * @brief Dump the debug capability flags for one codec.
+   *
+   * @param label Short codec label printed in the header, such as "h264".
+   * @param codec Codec capabilities to dump.
+   */
+  static void log_codec_flags(std::string_view label, const encoder_t::codec_t &codec) {
+    BOOST_LOG(debug) << "------  "sv << label << " ------"sv;
+    for (int x = 0; x < encoder_t::MAX_FLAGS; ++x) {
+      auto flag = static_cast<encoder_t::flag_e>(x);
+      BOOST_LOG(debug) << encoder_t::from_flag(flag) << (codec[flag] ? ": supported"sv : ": unsupported"sv);
+    }
+    BOOST_LOG(debug) << "-------------------"sv;
+  }
+
+  /**
+   * @brief Publish and log the selected encoder's capabilities and found codecs.
+   *
+   * @param encoder Selected encoder, already validated.
+   */
+  static void log_selected_encoder(const encoder_t &encoder) {
+    record_encoder_probe_results(encoder);
+
+    log_codec_flags("h264", encoder.h264);
+    BOOST_LOG(info) << "Found H.264 encoder: "sv << encoder.h264.name << " ["sv << encoder.name << ']';
+
+    if (encoder.hevc[encoder_t::PASSED]) {
+      log_codec_flags("hevc", encoder.hevc);
+      BOOST_LOG(info) << "Found HEVC encoder: "sv << encoder.hevc.name << " ["sv << encoder.name << ']';
+    }
+
+    if (encoder.av1[encoder_t::PASSED]) {
+      log_codec_flags("av1", encoder.av1);
+      BOOST_LOG(info) << "Found AV1 encoder: "sv << encoder.av1.name << " ["sv << encoder.name << ']';
+    }
+
+    if (active_hevc_mode == 0) {
+      active_hevc_mode = auto_codec_mode(encoder.hevc);
+      BOOST_LOG(debug) << "ENCODER STATUS ACTIVE_HEVC_MODE: "sv << active_hevc_mode;
+    }
+
+    if (active_av1_mode == 0) {
+      active_av1_mode = auto_codec_mode(encoder.av1);
+      BOOST_LOG(debug) << "ENCODER STATUS ACTIVE_AV1_MODE: "sv << active_av1_mode;
+    }
+  }
+
+  /**
+   * @brief Report probe results: found encoders, legacy backends and final mode defaults.
+   *
+   * @param codec_encoders Selected encoder for each wire codec.
+   * @param modes Baseline and legacy codec modes, updated in place for zero modes.
+   */
+  static void report_probe_results(const std::array<encoder_t *, VIDEO_FORMAT_COUNT> &codec_encoders, probed_codec_modes_t &modes) {
+    BOOST_LOG(info);
+    BOOST_LOG(info) << "// Ignore any errors mentioned above, they are not relevant. //"sv;
+    BOOST_LOG(info);
+
+    if (chosen_encoder) {
+      log_selected_encoder(*chosen_encoder);
+    } else {
+      active_hevc_mode = 1;
+      active_av1_mode = 1;
+    }
+    for (int format : {format_mpeg2, format_h263p}) {
+      if (auto *backend = codec_encoders[format]) {
+        config_t config {};
+        config.videoFormat = format;
+        BOOST_LOG(info) << "Found legacy encoder: " << backend->codec_from_config(config).name << " [" << backend->name << ']';
+      }
+    }
+
+    if (modes.mpeg2 == 0) {
+      modes.mpeg2 = 1;
+    }
+
+    if (modes.h263p == 0) {
+      modes.h263p = 1;
+    }
+  }
+
   int probe_encoders(bool input_only) {
     if (!allow_encoder_probing(display_device::enumerate_devices())) {
       // Error already logged
@@ -4133,62 +4450,9 @@ namespace video {
     modes.h263p = config::video.h263p_mode;
     reset_encoder_probe_results();
 
-    auto adjust_encoder_constraints_hevc = [&](encoder_t *encoder) {
-      // If we can't satisfy both the encoder and codec requirement, prefer the encoder over codec support
-      if (active_hevc_mode == 5 && !encoder->hevc[encoder_t::DYNAMIC_RANGE] && !encoder->hevc[encoder_t::DYNAMIC_RANGE_YUV444]) {
-        BOOST_LOG(warning) << "Encoder ["sv << encoder->name << "] does not support HEVC Main10 Rext10_444 on this system"sv;
-        active_hevc_mode = 0;
-      } else if (active_hevc_mode == 4 && !encoder->hevc[encoder_t::DYNAMIC_RANGE_YUV444]) {
-        BOOST_LOG(warning) << "Encoder ["sv << encoder->name << "] does not support HEVC Rext10_444 on this system"sv;
-        active_hevc_mode = 0;
-      } else if (active_hevc_mode == 3 && !encoder->hevc[encoder_t::DYNAMIC_RANGE]) {
-        BOOST_LOG(warning) << "Encoder ["sv << encoder->name << "] does not support HEVC Main10 on this system"sv;
-        active_hevc_mode = 0;
-      } else if (active_hevc_mode == 2 && !encoder->hevc[encoder_t::PASSED]) {
-        BOOST_LOG(warning) << "Encoder ["sv << encoder->name << "] does not support HEVC on this system"sv;
-        active_hevc_mode = 0;
-      }
-    };
-
-    auto adjust_encoder_constraints_av1 = [&](encoder_t *encoder) {
-      // If we can't satisfy both the encoder and codec requirement, prefer the encoder over codec support
-      if (active_av1_mode == 5 && !encoder->av1[encoder_t::DYNAMIC_RANGE] && !encoder->av1[encoder_t::DYNAMIC_RANGE_YUV444]) {
-        BOOST_LOG(warning) << "Encoder ["sv << encoder->name << "] does not support AV1 Main10 Rext10_444 on this system"sv;
-        active_av1_mode = 0;
-      } else if (active_av1_mode == 4 && !encoder->av1[encoder_t::DYNAMIC_RANGE_YUV444]) {
-        BOOST_LOG(warning) << "Encoder ["sv << encoder->name << "] does not support AV1 Rext10_444 on this system"sv;
-        active_av1_mode = 0;
-      } else if (active_av1_mode == 3 && !encoder->av1[encoder_t::DYNAMIC_RANGE]) {
-        BOOST_LOG(warning) << "Encoder ["sv << encoder->name << "] does not support AV1 Main10 on this system"sv;
-        active_av1_mode = 0;
-      } else if (active_av1_mode == 2 && !encoder->av1[encoder_t::PASSED]) {
-        BOOST_LOG(warning) << "Encoder ["sv << encoder->name << "] does not support AV1 on this system"sv;
-        active_av1_mode = 0;
-      }
-    };
-
     if (!config::video.encoder.empty()) {
       // If there is a specific encoder specified, use it if it passes validation
-      KITTY_WHILE_LOOP(auto pos = std::begin(encoder_list), pos != std::end(encoder_list), {
-        auto encoder = *pos;
-
-        if (encoder->name == config::video.encoder) {
-          // Remove the encoder from the list entirely if it fails validation
-          if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder, input_only)) {
-            pos = encoder_list.erase(pos);
-            break;
-          }
-
-          // We will return an encoder here even if it fails one of the codec requirements specified by the user
-          adjust_encoder_constraints_hevc(encoder);
-          adjust_encoder_constraints_av1(encoder);
-
-          chosen_encoder = encoder;
-          break;
-        }
-
-        pos++;
-      });
+      chosen_encoder = find_named_encoder(encoder_list, previous_encoder, input_only);
 
       if (chosen_encoder == nullptr) {
         BOOST_LOG(error) << "Couldn't find any working encoder matching ["sv << config::video.encoder << ']';
@@ -4199,42 +4463,7 @@ namespace video {
 
     // If we haven't found an encoder yet, but we want one with specific codec support, search for that now.
     if (chosen_encoder == nullptr && (active_hevc_mode >= 2 || active_av1_mode >= 2)) {
-      KITTY_WHILE_LOOP(auto pos = std::begin(encoder_list), pos != std::end(encoder_list), {
-        auto encoder = *pos;
-
-        // Remove the encoder from the list entirely if it fails validation
-        if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder, input_only)) {
-          pos = encoder_list.erase(pos);
-          continue;
-        }
-
-        // Skip it if it doesn't support the specified codec at all
-        if ((active_hevc_mode >= 2 && !encoder->hevc[encoder_t::PASSED]) || (active_av1_mode >= 2 && !encoder->av1[encoder_t::PASSED])) {
-          pos++;
-          continue;
-        }
-
-        // Skip it if it doesn't support HDR on the specified codec
-        if ((active_hevc_mode == 5 && !encoder->hevc[encoder_t::DYNAMIC_RANGE] && !encoder->hevc[encoder_t::DYNAMIC_RANGE_YUV444]) || (active_av1_mode == 5 && !encoder->av1[encoder_t::DYNAMIC_RANGE] && !encoder->av1[encoder_t::DYNAMIC_RANGE_YUV444])) {
-          pos++;
-          continue;
-        }
-
-        // Skip it if it doesn't support HDR on the specified codec
-        if ((active_hevc_mode == 4 && !encoder->hevc[encoder_t::DYNAMIC_RANGE_YUV444]) || (active_av1_mode == 4 && !encoder->av1[encoder_t::DYNAMIC_RANGE_YUV444])) {
-          pos++;
-          continue;
-        }
-
-        // Skip it if it doesn't support HDR on the specified codec
-        if ((active_hevc_mode == 3 && !encoder->hevc[encoder_t::DYNAMIC_RANGE]) || (active_av1_mode == 3 && !encoder->av1[encoder_t::DYNAMIC_RANGE])) {
-          pos++;
-          continue;
-        }
-
-        chosen_encoder = encoder;
-        break;
-      });
+      chosen_encoder = find_codec_requirement_encoder(encoder_list, previous_encoder, input_only);
 
       if (chosen_encoder == nullptr) {
         BOOST_LOG(error) << "Couldn't find any working encoder that meets codec requirements"sv;
@@ -4244,138 +4473,18 @@ namespace video {
     // If no encoder was specified or the specified encoder was unusable, keep trying
     // the remaining encoders until we find one that passes validation.
     if (chosen_encoder == nullptr) {
-      KITTY_WHILE_LOOP(auto pos = std::begin(encoder_list), pos != std::end(encoder_list), {
-        auto encoder = *pos;
-
-        // If we've used a previous encoder and it's not this one, we expect this encoder to
-        // fail to validate. It will use a slightly different order of checks to more quickly
-        // eliminate failing encoders.
-        if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder, input_only)) {
-          pos = encoder_list.erase(pos);
-          continue;
-        }
-
-        // We will return an encoder here even if it fails one of the codec requirements specified by the user
-        adjust_encoder_constraints_hevc(encoder);
-        adjust_encoder_constraints_av1(encoder);
-
-        chosen_encoder = encoder;
-        break;
-      });
+      chosen_encoder = find_any_encoder(encoder_list, previous_encoder, input_only);
     }
 
-    if (chosen_encoder) {
-      for (int format : {format_h264, format_hevc, format_av1}) {
-        if (encoder_supports_video_format(*chosen_encoder, format)) {
-          codec_encoders[format] = chosen_encoder;
-        }
-      }
-    }
+    publish_chosen_encoder_formats(codec_encoders, chosen_encoder);
+    probe_legacy_encoders(codec_encoders, modes);
 
-    // A failed modern probe must not remove a valid legacy encoder from consideration.
-    std::vector<encoder_t *> legacy_candidates(std::begin(encoders), std::end(encoders));
-    auto prioritize = [&](encoder_t *encoder) {
-      const auto position = std::find(legacy_candidates.begin(), legacy_candidates.end(), encoder);
-      if (position != legacy_candidates.end()) {
-        std::rotate(legacy_candidates.begin(), position, std::next(position));
-      }
-    };
-    prioritize(chosen_encoder);
-    for (auto *encoder : encoders) {
-      if (encoder->name == config::video.encoder) {
-        prioritize(encoder);
-        break;
-      }
-    }
-    for (const auto &[format, mode] : {std::pair {format_mpeg2, &modes.mpeg2}, std::pair {format_h263p, &modes.h263p}}) {
-      if (*mode == 2) {
-        codec_encoders[format] = select_legacy_encoder(legacy_candidates, format, validate_legacy_codec);
-        if (!codec_encoders[format]) {
-          BOOST_LOG(warning) << "No encoder supports legacy video format [" << format << ']';
-          *mode = 1;
-        }
-      }
-    }
-
-    if (!chosen_encoder && !codec_encoders[format_mpeg2] && !codec_encoders[format_h263p]) {
-      const auto output_name {display_device::map_output_name(config::video.output_name)};
-      BOOST_LOG(fatal) << "Unable to find display or encoder during startup."sv;
-      if (!config::video.adapter_name.empty() || !output_name.empty()) {
-        BOOST_LOG(fatal) << "Please ensure your manually chosen GPU and monitor are connected and powered on."sv;
-      } else {
-        BOOST_LOG(fatal) << "Please check that a display is connected and powered on."sv;
-      }
+    if (no_encoder_found(codec_encoders)) {
+      log_no_encoder_failure();
       return -1;
     }
 
-    BOOST_LOG(info);
-    BOOST_LOG(info) << "// Ignore any errors mentioned above, they are not relevant. //"sv;
-    BOOST_LOG(info);
-
-    if (chosen_encoder) {
-      auto &encoder = *chosen_encoder;
-
-      record_encoder_probe_results(encoder);
-
-      BOOST_LOG(debug) << "------  h264 ------"sv;
-      for (int x = 0; x < encoder_t::MAX_FLAGS; ++x) {
-        auto flag = static_cast<encoder_t::flag_e>(x);
-        BOOST_LOG(debug) << encoder_t::from_flag(flag) << (encoder.h264[flag] ? ": supported"sv : ": unsupported"sv);
-      }
-      BOOST_LOG(debug) << "-------------------"sv;
-      BOOST_LOG(info) << "Found H.264 encoder: "sv << encoder.h264.name << " ["sv << encoder.name << ']';
-
-      if (encoder.hevc[encoder_t::PASSED]) {
-        BOOST_LOG(debug) << "------  hevc ------"sv;
-        for (int x = 0; x < encoder_t::MAX_FLAGS; ++x) {
-          auto flag = static_cast<encoder_t::flag_e>(x);
-          BOOST_LOG(debug) << encoder_t::from_flag(flag) << (encoder.hevc[flag] ? ": supported"sv : ": unsupported"sv);
-        }
-        BOOST_LOG(debug) << "-------------------"sv;
-
-        BOOST_LOG(info) << "Found HEVC encoder: "sv << encoder.hevc.name << " ["sv << encoder.name << ']';
-      }
-
-      if (encoder.av1[encoder_t::PASSED]) {
-        BOOST_LOG(debug) << "------  av1 ------"sv;
-        for (int x = 0; x < encoder_t::MAX_FLAGS; ++x) {
-          auto flag = static_cast<encoder_t::flag_e>(x);
-          BOOST_LOG(debug) << encoder_t::from_flag(flag) << (encoder.av1[flag] ? ": supported"sv : ": unsupported"sv);
-        }
-        BOOST_LOG(debug) << "-------------------"sv;
-
-        BOOST_LOG(info) << "Found AV1 encoder: "sv << encoder.av1.name << " ["sv << encoder.name << ']';
-      }
-
-      if (active_hevc_mode == 0) {
-        active_hevc_mode = auto_codec_mode(encoder.hevc);
-        BOOST_LOG(debug) << "ENCODER STATUS ACTIVE_HEVC_MODE: "sv << active_hevc_mode;
-      }
-
-      if (active_av1_mode == 0) {
-        active_av1_mode = auto_codec_mode(encoder.av1);
-        BOOST_LOG(debug) << "ENCODER STATUS ACTIVE_AV1_MODE: "sv << active_av1_mode;
-      }
-    } else {
-      active_hevc_mode = 1;
-      active_av1_mode = 1;
-    }
-    for (int format : {format_mpeg2, format_h263p}) {
-      if (auto *backend = codec_encoders[format]) {
-        config_t config {};
-        config.videoFormat = format;
-        BOOST_LOG(info) << "Found legacy encoder: " << backend->codec_from_config(config).name << " [" << backend->name << ']';
-      }
-    }
-
-    if (modes.mpeg2 == 0) {
-      modes.mpeg2 = 1;
-    }
-
-    if (modes.h263p == 0) {
-      modes.h263p = 1;
-    }
-
+    report_probe_results(codec_encoders, modes);
     return 0;
   }
 

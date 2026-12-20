@@ -910,6 +910,18 @@ namespace video {
   );
 
   /**
+   * @brief Build the fixed probe configuration used for chroma and dynamic-range checks.
+   *
+   * @param video_format GameStream wire identifier for the requested video codec.
+   * @param encoderCscMode Requested color range and SDR colorspace.
+   * @param dynamicRange Encoding color depth: 0 = 8-bit, 1 = 10-bit.
+   * @param chromaSamplingType Chroma sampling type: 0 = 4:2:0, 1 = 4:4:4.
+   * @param input_only Probe as if for an input-only session.
+   * @return Probe configuration with fixed 1920x1080 at 60 Hz, 1000 kbit/s and no reference frames.
+   */
+  config_t make_encoder_probe_config(int video_format, int encoderCscMode, int dynamicRange, int chromaSamplingType, bool input_only);
+
+  /**
    * @brief Validate encoder before it is used.
    *
    * @param encoder Encoder configuration or encoder instance.
@@ -926,6 +938,28 @@ namespace video {
    * @return True when the backend's results can be cached.
    */
   bool is_encoder_probe_cacheable(const encoder_t *encoder);
+
+  /**
+   * @brief Downgrade a codec mode to 0 when the encoder lacks the capability that mode requires.
+   * @details Prefer the encoder over codec support: if the requested mode cannot be satisfied, the
+   *          mode is cleared and a warning naming the missing capability is logged.
+   *
+   * @param mode Codec mode to downgrade when unsupported, updated in place.
+   * @param codec Codec capabilities of the selected encoder.
+   * @param encoder_name Name of the encoder, used in the warning.
+   * @param codec_label Short codec name (for example, "HEVC" or "AV1"), used in the warning.
+   */
+  void relax_codec_mode(int &mode, const encoder_t::codec_t &codec, std::string_view encoder_name, std::string_view codec_label);
+
+  /**
+   * @brief Check whether an encoder satisfies the requested HEVC and AV1 modes.
+   *
+   * @param encoder Encoder whose codec capabilities should be checked.
+   * @param hevc_mode Requested HEVC mode.
+   * @param av1_mode Requested AV1 mode.
+   * @return True when the encoder meets both requested modes, false when it should be skipped.
+   */
+  bool encoder_meets_codec_requirements(const encoder_t &encoder, int hevc_mode, int av1_mode);
 
   /**
    * @brief Probe encoders and select the preferred encoder.
