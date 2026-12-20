@@ -13,6 +13,7 @@
   #include <array>
   #include <bit>
   #include <optional>
+  #include <span>
   #include <string>
   #include <string_view>
   #include <vector>
@@ -26,6 +27,24 @@ extern "C" {
 
   // local includes
   #include "src/platform/linux/vulkan_encode.h"
+
+/**
+ * @brief Only probe AV1 separately for a device with an encode queue and AV1 but no H.264.
+ */
+TEST(VulkanEncoderTest, DetectsAv1EncodingWithoutH264) {
+  constexpr std::array<const char *, 4> extensions {
+    nullptr,
+    VK_KHR_VIDEO_ENCODE_QUEUE_EXTENSION_NAME,
+    VK_KHR_VIDEO_ENCODE_AV1_EXTENSION_NAME,
+    VK_KHR_VIDEO_ENCODE_H264_EXTENSION_NAME,
+  };
+  const std::span enabled {extensions};
+  EXPECT_TRUE(vk::needs_separate_av1_probe(enabled.first<3>()));
+  EXPECT_FALSE(vk::needs_separate_av1_probe(enabled));
+  EXPECT_FALSE(vk::needs_separate_av1_probe(enabled.first<2>()));
+  EXPECT_FALSE(vk::needs_separate_av1_probe(enabled.subspan<2, 1>()));
+  EXPECT_FALSE(vk::needs_separate_av1_probe({}));
+}
 
 namespace {
   /**

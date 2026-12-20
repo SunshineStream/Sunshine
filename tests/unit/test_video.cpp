@@ -366,6 +366,57 @@ struct EncoderProbeResultsTest: testing::Test {
   }
 };
 
+/**
+ * @brief An AV1-only Vulkan device can serve newer clients alongside software H.264.
+ */
+TEST_F(EncoderProbeResultsTest, RoutesAv1SeparatelyWithoutReplacingSoftwareH264) {
+  video::encoder_t primary {"software"sv, {}, {}, {}, {}, {}, {}, 0};
+  video::encoder_t candidate {"vulkan"sv, {}, {}, {}, {}, {}, {}, 0};
+  primary.h264[video::encoder_t::PASSED] = true;
+  candidate.av1.capabilities.set();
+  const auto probe = [&candidate](video::encoder_t &encoder, int format) {
+    EXPECT_EQ(&encoder, &candidate);
+    EXPECT_EQ(format, video::format_av1);
+    EXPECT_TRUE(encoder.av1.capabilities.none());
+    encoder.av1[video::encoder_t::PASSED] = true;
+    encoder.av1[video::encoder_t::DYNAMIC_RANGE] = true;
+    return true;
+  };
+
+  for (auto requested : {""sv, "vulkan"sv}) {
+    const auto *selected = video::select_av1_encoder(primary, candidate, requested, 0, probe);
+    ASSERT_EQ(selected, &candidate);
+    video::record_encoder_probe_results(primary, selected);
+    EXPECT_TRUE(video::probed_codec_modes().h264);
+    EXPECT_FALSE(primary.av1[video::encoder_t::PASSED]);
+    EXPECT_TRUE(video::last_encoder_probe_supported_dynamic_range_for_codec[video::format_av1]);
+    EXPECT_FALSE(video::last_encoder_probe_supported_yuv444_for_codec[video::format_av1]);
+    EXPECT_FALSE(video::last_encoder_probe_supported_dynamic_range_yuv444_for_codec[video::format_av1]);
+  }
+}
+
+/**
+ * @brief Preserve explicit choices and never reuse flags from an unsuccessful Vulkan probe.
+ */
+TEST_F(EncoderProbeResultsTest, HonorsDisabledAv1AndExplicitEncoderChoices) {
+  video::encoder_t primary {"software"sv, {}, {}, {}, {}, {}, {}, 0};
+  video::encoder_t candidate {"vulkan"sv, {}, {}, {}, {}, {}, {}, 0};
+  int probes = 0;
+  const auto reject = [&probes](auto &, int) {
+    ++probes;
+    return false;
+  };
+  candidate.av1.capabilities.set();
+  EXPECT_EQ(video::select_av1_encoder(primary, candidate, {}, 1, reject), nullptr);
+  EXPECT_EQ(video::select_av1_encoder(primary, candidate, "software"sv, 0, reject), nullptr);
+  EXPECT_EQ(video::select_av1_encoder(primary, candidate, "vaapi"sv, 0, reject), nullptr);
+  EXPECT_EQ(video::select_av1_encoder(candidate, primary, {}, 0, reject), &candidate);
+  EXPECT_EQ(probes, 0);
+  EXPECT_EQ(video::select_av1_encoder(primary, candidate, {}, 2, reject), nullptr);
+  EXPECT_EQ(probes, 1);
+  EXPECT_TRUE(candidate.av1.capabilities.none());
+}
+
 TEST_F(EncoderProbeResultsTest, FailedCodecProbeDoesNotPublishCapabilities) {
   video::encoder_t encoder {"test"sv, {}, {}, {}, {}, {}, {}, 0};
   for (auto *codec : {&encoder.h264, &encoder.hevc, &encoder.av1}) {
