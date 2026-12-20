@@ -72,14 +72,15 @@ namespace {
    * @param stream_input Stream receiving the packet.
    * @param packet Packet payload to serialize.
    * @param magic Protocol packet type identifier.
+   * @param source Optional mailbox identifying the sending transport.
    */
   template<class Packet>
-  void queue_input_packet(std::shared_ptr<input::input_t> &stream_input, Packet packet, std::uint32_t magic) {
+  void queue_input_packet(const std::shared_ptr<input::input_t> &stream_input, Packet packet, std::uint32_t magic, const safe::mail_t &source = {}) {
     packet.header.size = util::endian::big<std::uint32_t>(sizeof(packet) - sizeof(packet.header.size));
     packet.header.magic = util::endian::little(magic);
     std::vector<std::uint8_t> bytes(sizeof(packet));
     std::memcpy(bytes.data(), &packet, sizeof(packet));
-    input::passthrough(stream_input, std::move(bytes));
+    input::passthrough(stream_input, std::move(bytes), source);
   }
 
   /**
@@ -832,17 +833,23 @@ TEST_F(InputGamepadSessionTest, CancelsNativeTouchAndPenOnDisconnect) {
 TEST_F(InputGamepadSessionTest, PreservesQueuedInputAcrossOverlappingConnectionsForOneClient) {
   input::testing::set_input_task_sink([](auto) {
   });
-  const auto previous = input::alloc(std::make_shared<safe::mail_raw_t>(), "same-client");
-  auto current = input::alloc(std::make_shared<safe::mail_raw_t>(), "same-client");
+  const auto previous_mail = std::make_shared<safe::mail_raw_t>();
+  const auto current_mail = std::make_shared<safe::mail_raw_t>();
+  auto previous = input::alloc(previous_mail, "same-client");
+  NV_KEYBOARD_PACKET packet {};
+  packet.keyCode = 'W';
+  queue_input_packet(previous, packet, KEY_DOWN_EVENT_MAGIC, previous_mail);
+  auto current = input::alloc(current_mail, "same-client");
   ASSERT_EQ(previous, current);
   ASSERT_NE(context().keyboard, nullptr);
   const auto keyboard_id = context().keyboard->device_id();
 
-  NV_KEYBOARD_PACKET packet {};
+  // Neither an old queued press nor a late packet should reach the replacement.
+  queue_input_packet(previous, packet, KEY_DOWN_EVENT_MAGIC, previous_mail);
   packet.keyCode = 'A';
-  queue_input_packet(current, packet, KEY_DOWN_EVENT_MAGIC);
-  queue_input_packet(current, packet, KEY_UP_EVENT_MAGIC);
-  input::reset(previous);
+  queue_input_packet(current, packet, KEY_DOWN_EVENT_MAGIC, current_mail);
+  queue_input_packet(current, packet, KEY_UP_EVENT_MAGIC, current_mail);
+  input::reset(previous, previous_mail);
   ASSERT_NE(context().keyboard, nullptr);
   EXPECT_EQ(context().keyboard->device_id(), keyboard_id);
   EXPECT_EQ(input::testing::queued_input_packet_count(current), 2);
@@ -851,7 +858,7 @@ TEST_F(InputGamepadSessionTest, PreservesQueuedInputAcrossOverlappingConnections
   EXPECT_EQ(context().keyboard->last_submitted_event().key_code, 'A');
   EXPECT_FALSE(context().keyboard->last_submitted_event().pressed);
 
-  input::reset(current);
+  input::reset(current, current_mail);
   EXPECT_EQ(context().keyboard, nullptr);
   EXPECT_EQ(context().mouse, nullptr);
 }
@@ -900,6 +907,99 @@ TEST_F(InputGamepadSessionTest, RefreshesSharedVirtualInputAfterLicenseStateChan
   EXPECT_NE(context().mouse->device_id(), original_mouse_id);
   EXPECT_EQ(runtime().active_device_count(), active_devices);
   input::reset(stream_input);
+}
+
+/**
+ * @brief Deliver a delayed left-button release before leaving the shared mouse with another client.
+ */
+TEST_F(InputGamepadSessionTest, FlushesDeferredLeftReleaseOnDisconnect) {
+  ASSERT_FALSE(task_pool.running());
+  const auto other = input::alloc(std::make_shared<safe::mail_raw_t>(), "other");
+  for (const bool switch_to_relative : {false, true}) {
+    SCOPED_TRACE(switch_to_relative);
+    auto client = input::alloc(std::make_shared<safe::mail_raw_t>(), "left-button");
+    ASSERT_NE(context().mouse, nullptr);
+    input::testing::send_mouse_button_packet(client, BUTTON_LEFT, false);
+    input::testing::send_mouse_button_packet(client, BUTTON_LEFT, true);
+    ASSERT_TRUE(context().mouse->last_submitted_event().pressed);
+    if (switch_to_relative) {
+      // Switching modes must not overwrite the pending release timer.
+      input::testing::send_relative_mouse_packet(client, 4, 1);
+    }
+    const auto before = context().mouse->submit_count();
+
+    input::reset(client);
+    ASSERT_NE(context().mouse, nullptr);
+    EXPECT_EQ(context().mouse->submit_count(), before + 1);
+    const auto event = context().mouse->last_submitted_event();
+    EXPECT_EQ(event.kind, lvh::MouseEventKind::button);
+    EXPECT_EQ(event.button, lvh::MouseButton::left);
+    EXPECT_FALSE(event.pressed);
+  }
+  input::reset(other);
+}
+
+/**
+ * @brief A lost connection's keys must be released before its replacement starts typing.
+ */
+TEST_F(InputGamepadSessionTest, ReleasesHeldKeysBeforeProcessingReplacementInput) {
+  config::input.key_repeat_delay = std::chrono::milliseconds {0};
+  config::input.keybindings.clear();
+  std::vector<std::uint16_t> releases;
+  input::testing::set_keyboard_sink([&releases](const auto &event) {
+    if (event.release) {
+      releases.push_back(event.key_code);
+    }
+  });
+  auto cleanup = util::fail_guard([]() {
+    input::testing::set_keyboard_sink({});
+  });
+
+  auto previous = input::alloc(std::make_shared<safe::mail_raw_t>(), "same-client");
+  input::testing::send_keyboard_packet(previous, 'W', 0, 0, false);
+  auto current = input::alloc(std::make_shared<safe::mail_raw_t>(), "same-client");
+  EXPECT_EQ(releases, (std::vector<std::uint16_t> {'W'}));
+  input::testing::send_keyboard_packet(current, 'A', 0, 0, false);
+  input::reset(previous);
+  EXPECT_EQ(releases, (std::vector<std::uint16_t> {'W'}));
+  input::reset(current);
+  EXPECT_EQ(releases, (std::vector<std::uint16_t> {'W', 'A'}));
+}
+
+/**
+ * @brief A replacement can disconnect before the old transport times out.
+ */
+TEST_F(InputGamepadSessionTest, ReleasesReplacementKeysEvenIfPreviousTransportIsStillOpen) {
+  const auto previous_mail = std::make_shared<safe::mail_raw_t>();
+  const auto current_mail = std::make_shared<safe::mail_raw_t>();
+  auto previous = input::alloc(previous_mail, "same-client");
+  auto current = input::alloc(current_mail, "same-client");
+  input::testing::send_keyboard_packet(current, 'A', 0, 0, false);
+  input::reset(current, current_mail);
+  ASSERT_NE(context().keyboard, nullptr);
+  EXPECT_EQ(context().keyboard->last_submitted_event().key_code, 'A');
+  EXPECT_FALSE(context().keyboard->last_submitted_event().pressed);
+  input::reset(previous, previous_mail);
+  EXPECT_EQ(context().keyboard, nullptr);
+}
+
+/**
+ * @brief Retiring a connection must leave other clients' keys and mouse buttons held.
+ */
+TEST_F(InputGamepadSessionTest, PreservesAnotherClientsHeldInputDuringReconnect) {
+  auto other = input::alloc(std::make_shared<safe::mail_raw_t>(), "other");
+  auto previous = input::alloc(std::make_shared<safe::mail_raw_t>(), "same-client");
+  input::testing::send_keyboard_packet(other, 'B', 0, 0, false);
+  input::testing::send_mouse_button_packet(other, BUTTON_RIGHT, false);
+  const auto current = input::alloc(std::make_shared<safe::mail_raw_t>(), "same-client");
+
+  input::reset(previous);
+  input::reset(current);
+  ASSERT_NE(context().keyboard, nullptr);
+  ASSERT_NE(context().mouse, nullptr);
+  EXPECT_TRUE(context().keyboard->last_submitted_event().pressed);
+  EXPECT_TRUE(context().mouse->last_submitted_event().pressed);
+  input::reset(other);
 }
 
 /**

@@ -27,13 +27,14 @@ namespace input {
    */
   void print(void *input);
   /**
-   * @brief End one connection and reset its client state only after the client's last connection.
+   * @brief End a connection, preserving input from a newer connection for the same client.
    *
    * The shared keyboard and mouse stay available until all clients disconnect.
    *
    * @param input Shared stream input state to reset.
+   * @param source Mailbox identifying the ending transport. Without one, reset on the last disconnect.
    */
-  void reset(const std::shared_ptr<input_t> &input);
+  void reset(const std::shared_ptr<input_t> &input, const safe::mail_t &source = {});
 
   /**
    * @brief Destroy every retained virtual gamepad session.
@@ -53,7 +54,7 @@ namespace input {
   /**
    * @brief Queue a raw input message for platform passthrough.
    */
-  void passthrough(std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&input_data);
+  void passthrough(const std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&input_data, const safe::mail_t &source = {});
 
   /**
    * @brief Initialize global input resources and platform backends.

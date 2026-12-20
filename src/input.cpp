@@ -48,16 +48,6 @@ using namespace std::literals;
 namespace input {
 
   constexpr auto MAX_GAMEPADS = std::min((std::size_t) platf::MAX_GAMEPADS, sizeof(std::int16_t) * 8);  ///< Maximum gamepads representable by the active gamepad mask.
-/**
- * @def DISABLE_LEFT_BUTTON_DELAY
- * @brief Macro for DISABLE LEFT BUTTON DELAY.
- */
-#define DISABLE_LEFT_BUTTON_DELAY ((thread_pool_util::ThreadPool::task_id_t) 0x01)
-/**
- * @def ENABLE_LEFT_BUTTON_DELAY
- * @brief Macro for ENABLE LEFT BUTTON DELAY.
- */
-#define ENABLE_LEFT_BUTTON_DELAY nullptr
 
   constexpr auto VKEY_SHIFT = 0x10;  ///< Windows virtual-key code for shift.
   constexpr auto VKEY_LSHIFT = 0xA0;  ///< Windows virtual-key code for lshift.
@@ -174,18 +164,28 @@ namespace input {
   }
 
   static task_pool_util::TaskPool::task_id_t key_press_repeat_id {};
+  static std::weak_ptr<input_t> repeat_owner;  ///< Client that scheduled the active key repeat.
+
+  /**
+   * @brief Stop the active key repeat and forget its owner.
+   */
+  void cancel_key_repeat() {
+    task_pool.cancel(key_press_repeat_id);
+    key_press_repeat_id = nullptr;
+    repeat_owner.reset();
+  }
 
   /**
    * @brief Press state retained so releases and repeats use the key's original identity.
    */
   struct key_press_state_t {
-    bool pressed = false;  ///< Whether the key is held.
+    std::weak_ptr<input_t> owner;  ///< Client holding the key, empty when released.
     bool extended = false;  ///< Whether its press identified an extended key.
   };
 
   static std::unordered_map<key_press_id_t, key_press_state_t> key_press {};
   // Indexed by the Moonlight button ID (BUTTON_LEFT = 1 through BUTTON_X2 = 5); slot 0 is unused.
-  static std::array<std::uint8_t, BUTTON_X2 + 1> mouse_press {};
+  static std::array<std::weak_ptr<input_t>, BUTTON_X2 + 1> mouse_press {};
 
   static platf::input_t platf_input;
 #ifdef SUNSHINE_TESTS
@@ -329,6 +329,7 @@ namespace input {
     platf::feedback_queue_t feedback_queue;  ///< Queue used to deliver controller feedback to the platform backend.
 
     std::size_t active_connections = 0;  ///< Transports sharing this client, guarded by the retained input mutex.
+    safe::mail_t active_mail;  ///< Current transport, changed under both the retained input and queue locks.
     std::list<std::vector<uint8_t>> input_queue;  ///< Validated input packets waiting for processing.
     std::mutex input_queue_lock;  ///< Input queue lock.
     std::size_t pending_resets = 0;  ///< Disconnects queued ahead of the next stream's packets, guarded by input_queue_lock.
@@ -348,7 +349,8 @@ namespace input {
       return input_task_scheduled;
     }
 
-    thread_pool_util::ThreadPool::task_id_t mouse_left_button_timeout {};  ///< Mouse left button timeout.
+    bool delay_left_button_release = true;  ///< Delay left-button releases for absolute pointer input.
+    thread_pool_util::ThreadPool::task_id_t mouse_left_button_timeout {};  ///< Pending button-up, independent of changes in pointer mode.
 
     input::touch_port_t touch_port {{0, 0, 0, 0, 0, 0}, 0, 0, 0.0f, 0.0f, 1.0f, 1.0f, 0, 0};  ///< Touch coordinate bounds for the current stream.
 
@@ -833,7 +835,7 @@ namespace input {
       return;
     }
 
-    input->mouse_left_button_timeout = DISABLE_LEFT_BUTTON_DELAY;
+    input->delay_left_button_release = false;
     refresh_touch_port(input);
     if (input->touch_port) {
       platf::move_mouse(
@@ -943,9 +945,7 @@ namespace input {
       return;
     }
 
-    if (input->mouse_left_button_timeout == DISABLE_LEFT_BUTTON_DELAY) {
-      input->mouse_left_button_timeout = ENABLE_LEFT_BUTTON_DELAY;
-    }
+    input->delay_left_button_release = true;
 
     float x = util::endian::big(packet->x);
     float y = util::endian::big(packet->y);
@@ -973,6 +973,28 @@ namespace input {
   }
 
   /**
+   * @brief Track the client holding a shared keyboard key or mouse button.
+   *
+   * @param owner Client that pressed this control, empty when released.
+   * @param input Client sending this event.
+   * @param release Whether the client released the control.
+   * @return True if the event changes the host's pressed state.
+   */
+  bool update_press_owner(std::weak_ptr<input_t> &owner, const std::shared_ptr<input_t> &input, bool release) {
+    if (release) {
+      if (owner.lock() != input) {
+        return false;
+      }
+      owner.reset();
+    } else if (owner.expired()) {
+      owner = input;
+    } else {
+      return false;
+    }
+    return true;
+  }
+
+  /**
    * @brief Called to pass a mouse button message to the platform backend.
    *
    * @param input The input context pointer.
@@ -985,13 +1007,8 @@ namespace input {
 
     auto release = util::endian::little(packet->header.magic) == MOUSE_BUTTON_UP_EVENT_MAGIC_GEN5;
     auto button = util::endian::big(packet->button);
-    if (button > 0 && button < mouse_press.size()) {
-      if (mouse_press[button] != release) {
-        // button state is already what we want
-        return;
-      }
-
-      mouse_press[button] = !release;
+    if (button > 0 && button < mouse_press.size() && !update_press_owner(mouse_press[button], input, release)) {
+      return;
     }
     /**
      * When Moonlight sends mouse input through absolute coordinates,
@@ -1003,34 +1020,24 @@ namespace input {
      * absolute mouse coordinates have been sent.
      *
      * Try to make sure BUTTON_RIGHT gets called before BUTTON_LEFT is released.
-     *
-     * input->mouse_left_button_timeout can only be nullptr
-     * when the last mouse coordinates were absolute
      */
-    if (button == BUTTON_LEFT && release && !input->mouse_left_button_timeout) {
+    if (button == BUTTON_LEFT && release && input->delay_left_button_release && !input->mouse_left_button_timeout) {
       auto f = [input, release]() {
-        if (auto left_released = mouse_press[BUTTON_LEFT]; left_released) {
-          // Already released left button
-          return;
-        }
-        platf::button_mouse(platf_input, BUTTON_LEFT, release);
-
-        mouse_press[BUTTON_LEFT] = false;
         input->mouse_left_button_timeout = nullptr;
+        if (mouse_press[BUTTON_LEFT].expired()) {
+          platf::button_mouse(platf_input, BUTTON_LEFT, release);
+        }
       };
 
       input->mouse_left_button_timeout = task_pool.pushDelayed(std::move(f), 10ms).task_id;
 
       return;
     }
-    if (
-      button == BUTTON_RIGHT && !release &&
-      input->mouse_left_button_timeout > DISABLE_LEFT_BUTTON_DELAY
-    ) {
+    if (button == BUTTON_RIGHT && !release && input->mouse_left_button_timeout) {
       platf::button_mouse(platf_input, BUTTON_RIGHT, false);
       platf::button_mouse(platf_input, BUTTON_RIGHT, true);
 
-      mouse_press[BUTTON_RIGHT] = false;
+      mouse_press[BUTTON_RIGHT].reset();
 
       return;
     }
@@ -1234,9 +1241,10 @@ namespace input {
    */
   void repeat_key(uint16_t key_code, uint8_t flags, std::byte synthetic_modifiers) {
     // If key no longer pressed, stop repeating
-    const auto state = key_press[make_kpid(key_code, flags)];
-    if (!state.pressed) {
+    const auto &state = key_press[make_kpid(key_code, flags)];
+    if (state.owner.expired()) {
       key_press_repeat_id = nullptr;
+      repeat_owner.reset();
       return;
     }
 
@@ -1313,33 +1321,23 @@ namespace input {
     }
 
     auto &state = key_press[make_kpid(keyCode, packet->flags)];
-    if (!state.pressed) {
-      if (!release) {
-        // A new key has been pressed down, we need to check for key combo's
-        // If a key-combo has been pressed down, don't pass it through
-        if (input->shortcutFlags == input_t::SHORTCUT && apply_shortcut(keyCode) > 0) {
-          return;
-        }
-
-        state.extended = (modifiers & MODIFIER_EXTENDED) != 0;
-
-        if (key_press_repeat_id) {
-          task_pool.cancel(key_press_repeat_id);
-        }
-
-        if (config::input.key_repeat_delay.count() > 0) {
-          key_press_repeat_id = task_pool.pushDelayed(repeat_key, config::input.key_repeat_delay, keyCode, packet->flags, synthetic_modifiers).task_id;
-        }
-      } else {
-        // Already released
-        return;
-      }
-    } else if (!release) {
-      // Already pressed down key
+    if (!release && state.owner.expired() && input->shortcutFlags == input_t::SHORTCUT && apply_shortcut(keyCode) > 0) {
+      return;
+    }
+    if (!update_press_owner(state.owner, input, release)) {
       return;
     }
 
-    state.pressed = !release;
+    if (!release) {
+      state.extended = (modifiers & MODIFIER_EXTENDED) != 0;
+      if (key_press_repeat_id) {
+        cancel_key_repeat();
+      }
+      if (config::input.key_repeat_delay.count() > 0) {
+        repeat_owner = input;
+        key_press_repeat_id = task_pool.pushDelayed(repeat_key, config::input.key_repeat_delay, keyCode, packet->flags, synthetic_modifiers).task_id;
+      }
+    }
 
     send_key_and_modifiers(keyCode, release, packet->flags, synthetic_modifiers, state.extended);
 
@@ -2315,8 +2313,9 @@ namespace input {
    * @brief Called on the control stream thread to queue an input message.
    * @param input The input context pointer.
    * @param input_data The input message.
+   * @param source Mailbox identifying the sending transport.
    */
-  void passthrough(std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&input_data) {
+  void passthrough(const std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&input_data, const safe::mail_t &source) {
     NV_INPUT_HEADER header {};
     if (!validate_input_packet(input_data, &header)) {
       if (input_data.size() >= sizeof(header)) {
@@ -2332,6 +2331,10 @@ namespace input {
     }
 
     std::lock_guard lock {input->input_queue_lock};
+    if (source && source != input->active_mail) {
+      // An older transport can still deliver packets until its timeout expires.
+      return;
+    }
     input->input_queue.push_back(std::move(input_data));
     if (!input->input_task_scheduled) {
       input->input_task_scheduled = true;
@@ -2340,30 +2343,37 @@ namespace input {
   }
 
   /**
-   * @brief Release every pressed mouse button tracked by Sunshine.
+   * @brief Release held mouse buttons for a client or for the entire device.
+   *
+   * @param input Client to reset, or empty to release every button.
    */
-  void reset_mouse_buttons() {
+  void reset_mouse_buttons(const std::shared_ptr<input_t> &input = {}) {
     for (int button = 0; button < mouse_press.size(); ++button) {
-      if (mouse_press[button]) {
+      if (const auto owner = mouse_press[button].lock(); owner && (!input || owner == input)) {
         platf::button_mouse(platf_input, button, true);
-        mouse_press[button] = false;
+        mouse_press[button].reset();
       }
     }
   }
 
   /**
-   * @brief Release every pressed keyboard key tracked by Sunshine.
+   * @brief Stop key repeat and release held keys for a client or for the entire keyboard.
+   *
+   * @param input Client to reset, or empty to release every key.
    */
-  void reset_keyboard_keys() {
+  void reset_keyboard_keys(const std::shared_ptr<input_t> &input = {}) {
+    if (!input || repeat_owner.lock() == input) {
+      cancel_key_repeat();
+    }
     for (auto &[key, state] : key_press) {
-      if (state.pressed) {
+      if (const auto owner = state.owner.lock(); owner && (!input || owner == input)) {
         // key_press is keyed on the client's unmapped virtual-key code, but the press was
         // emitted through map_keycode(). Release the host key that actually went down,
         // otherwise a remapped modifier stays latched after the client disconnects.
         // The full 16-bit code is preserved so the Undo/Cut/Copy/Paste keycodes
         // (0x0100-0x0103) are released with the same code they were pressed with.
         emit_keyboard_update(map_keycode(vk_from_kpid(key)), true, flags_from_kpid(key), state.extended);
-        state.pressed = false;
+        state.owner.reset();
       }
     }
   }
@@ -2393,18 +2403,20 @@ namespace input {
   }
 
   /**
-   * @brief Release held input on the worker when the last transport for a client disconnects.
+   * @brief Release the outgoing connection's input before processing a replacement's packets.
    *
    * @param input Retained stream input state to reset.
    */
   void reset_input_state(const std::shared_ptr<input_t> &input) {
-    task_pool.cancel(key_press_repeat_id);
-    key_press_repeat_id = nullptr;
-    task_pool.cancel(input->mouse_left_button_timeout);
+    if (task_pool.cancel(input->mouse_left_button_timeout) && mouse_press[BUTTON_LEFT].expired()) {
+      // The delayed button-up already cleared its owner, but the host still sees the press.
+      mouse_press[BUTTON_LEFT] = input;
+    }
     input->mouse_left_button_timeout = nullptr;
+    input->delay_left_button_release = true;
 
-    reset_mouse_buttons();
-    reset_keyboard_keys();
+    reset_mouse_buttons(input);
+    reset_keyboard_keys(input);
     input->shortcutFlags = 0;
     input->shift_keys = {};
     input->control_keys = {};
@@ -2412,12 +2424,34 @@ namespace input {
 
     platf::virtualhid::get_client_context(input->client_context.get()).cancel_pointers(input->touch_port);
     reset_gamepads(input);
+
+    std::lock_guard queue_lock {input->input_queue_lock};
+    --input->pending_resets;
+  }
+
+  /**
+   * @brief Switch the client's packet source and retire any previous connection's queued input.
+   *
+   * @param input Retained client, with the retained input mutex held.
+   * @param next Mailbox of the replacement transport, or empty on disconnect.
+   * @return True when the worker must release the outgoing connection's held input.
+   */
+  bool switch_input_connection(input_t &input, const safe::mail_t &next) {
+    std::lock_guard queue_lock {input.input_queue_lock};
+    const bool replacing = static_cast<bool>(input.active_mail);
+    input.active_mail = next;
+    if (replacing) {
+      input.input_queue.clear();
+      input.input_task_scheduled = false;
+      ++input.pending_resets;
+    }
+    return replacing;
   }
 
   /**
    * @brief Balance every stream start, preserving input shared with a newer connection.
    */
-  void reset(const std::shared_ptr<input_t> &input) {
+  void reset(const std::shared_ptr<input_t> &input, const safe::mail_t &source) {
     // Order the disconnect with alloc() so a rapid resume queues its rebind after this reset.
     std::lock_guard lock {retained_input_state().mutex};
     if (input->active_connections == 0) {
@@ -2425,20 +2459,12 @@ namespace input {
     }
 
     --input->active_connections;
-    const bool last_connection = input->active_connections == 0;
-    if (last_connection) {
-      std::lock_guard queue_lock {input->input_queue_lock};
-      input->input_queue.clear();
-      // A fast reconnect needs its own packet task behind the reset and rebind.
-      input->input_task_scheduled = false;
-      ++input->pending_resets;
-    }
+    const bool ending_current = source ? source == input->active_mail : input->active_connections == 0;
+    const bool release_input = ending_current && switch_input_connection(*input, {});
 
-    dispatch_input_task([input, last_connection]() {
-      if (last_connection) {
+    dispatch_input_task([input, release_input]() {
+      if (release_input) {
         reset_input_state(input);
-        std::lock_guard queue_lock {input->input_queue_lock};
-        --input->pending_resets;
       }
       if (platf_input) {
         platf::virtualhid::get_input_context(platf_input).stop_stream();
@@ -2522,8 +2548,6 @@ namespace input {
   void refresh_virtual_input() {
     dispatch_input_task([]() {
       if (platf_input) {
-        task_pool.cancel(key_press_repeat_id);
-        key_press_repeat_id = nullptr;
         reset_mouse_buttons();
         reset_keyboard_keys();
         auto &context = platf::virtualhid::get_input_context(platf_input);
@@ -2554,8 +2578,13 @@ namespace input {
         state.inputs.try_emplace(std::move(session_id), input);
       }
 
+      // The previous transport can time out after the replacement has already started typing.
+      const bool replacing = switch_input_connection(*input, mail);
       ++input->active_connections;
-      dispatch_input_task([input, mail = std::move(mail), resumed]() {
+      dispatch_input_task([input, mail = std::move(mail), resumed, replacing]() {
+        if (replacing) {
+          reset_input_state(input);
+        }
         if (platf_input) {
           platf::virtualhid::get_input_context(platf_input).start_stream();
         }
@@ -2653,8 +2682,7 @@ namespace input {
     }
 
     void reset_keyboard_state() {
-      task_pool.cancel(key_press_repeat_id);
-      key_press_repeat_id = nullptr;
+      cancel_key_repeat();
       key_press.clear();
     }
 
