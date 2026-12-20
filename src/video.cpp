@@ -430,6 +430,19 @@ namespace video {
     FIXED_GOP_SIZE = 1 << 12,  ///< Use fixed small GOP size (encoder doesn't support on-demand IDR frames)
   };
 
+  void drain_avcodec(AVCodecContext *ctx, int encode_status) {
+    // Sending a null frame re-enters the encoder. After a VA-API failure, FFmpeg
+    // can retry the failed picture and assert while adding its references again.
+    if (!ctx || encode_status != 0 || ctx->frame_num == 0) {
+      return;
+    }
+
+    if (avcodec_send_frame(ctx, nullptr) == 0) {
+      packet_raw_avcodec pkt;
+      while (avcodec_receive_packet(ctx, pkt.av_packet) == 0);
+    }
+  }
+
   /**
    * @brief FFmpeg AVCodec encode session and parameter-set rewriting state.
    */
@@ -458,11 +471,7 @@ namespace video {
     avcodec_encode_session_t(avcodec_encode_session_t &&other) noexcept = default;
 
     ~avcodec_encode_session_t() {
-      // Flush any remaining frames in the encoder if the encoder started up (frame num > 0)
-      if (avcodec_ctx->frame_num > 0 && avcodec_send_frame(avcodec_ctx.get(), nullptr) == 0) {
-        packet_raw_avcodec pkt;
-        while (avcodec_receive_packet(avcodec_ctx.get(), pkt.av_packet) == 0);
-      }
+      drain_avcodec(avcodec_ctx.get(), encode_status);
 
       // Order matters here because the context relies on the hwdevice still being valid
       avcodec_ctx.reset();
@@ -485,6 +494,7 @@ namespace video {
       frame_timestamps = std::move(other.frame_timestamps);
 
       inject = other.inject;
+      encode_status = other.encode_status;
 
       return *this;
     }
@@ -536,6 +546,7 @@ namespace video {
     }
 
     avcodec_ctx_t avcodec_ctx;  ///< FFmpeg codec context owned by the encode session.
+    int encode_status = 0;  ///< Result of the last frame submission and packet retrieval.
     std::unique_ptr<platf::avcodec_encode_device_t> device;  ///< Platform device used by the FFmpeg hardware encoder.
 
     std::vector<packet_raw_t::replace_t> replacements;  ///< NAL-unit byte ranges that must be replaced before packet send.
@@ -2227,7 +2238,8 @@ namespace video {
    */
   int encode(int64_t frame_nr, encode_session_t &session, safe::mail_raw_t::queue_t<packet_t> &packets, stream::session_t *channel_data, std::optional<std::chrono::steady_clock::time_point> frame_timestamp) {
     if (auto avcodec_session = dynamic_cast<avcodec_encode_session_t *>(&session)) {
-      return encode_avcodec(frame_nr, *avcodec_session, packets, channel_data, frame_timestamp);
+      avcodec_session->encode_status = encode_avcodec(frame_nr, *avcodec_session, packets, channel_data, frame_timestamp);
+      return avcodec_session->encode_status;
     } else if (auto nvenc_session = dynamic_cast<nvenc_encode_session_t *>(&session)) {
       return encode_nvenc(frame_nr, *nvenc_session, packets, channel_data, frame_timestamp);
     } else if (auto vt_session = dynamic_cast<vt_encode_session_t *>(&session)) {

@@ -607,6 +607,50 @@ INSTANTIATE_TEST_SUITE_P(
 );
 
 /**
+ * @brief Use a delayed software frame to observe whether teardown sent an end-of-stream marker.
+ */
+TEST(VideoEncoderTeardownTest, DrainsOnlyStartedEncodersAfterSuccessfulEncoding) {
+  const auto *codec = avcodec_find_encoder_by_name("libx264");
+  ASSERT_NE(codec, nullptr);
+  video::avcodec_ctx_t context {avcodec_alloc_context3(codec)};
+  ASSERT_NE(context.get(), nullptr);
+  context->width = 64;
+  context->height = 64;
+  context->pix_fmt = AV_PIX_FMT_YUV420P;
+  context->time_base = {1, 30};
+  context->max_b_frames = 2;
+  context->thread_count = 1;
+  ASSERT_EQ(avcodec_open2(context.get(), codec, nullptr), 0);
+
+  video::drain_avcodec(nullptr, 0);
+  video::drain_avcodec(context.get(), 0);
+
+  video::avcodec_frame_t frame {av_frame_alloc()};
+  ASSERT_NE(frame.get(), nullptr);
+  frame->width = context->width;
+  frame->height = context->height;
+  frame->format = context->pix_fmt;
+  frame->pts = 0;
+  ASSERT_EQ(av_frame_get_buffer(frame.get(), 0), 0);
+  for (int plane = 0; plane < 3; ++plane) {
+    const auto height = plane == 0 ? frame->height : frame->height / 2;
+    std::fill_n(frame->data[plane], frame->linesize[plane] * height, plane == 0 ? 16 : 128);
+  }
+  ASSERT_EQ(avcodec_send_frame(context.get(), frame.get()), 0);
+  ASSERT_GT(context->frame_num, 0);
+
+  // Simulate a send or receive error after the first frame. Neither may start a drain.
+  video::packet_raw_avcodec packet;
+  for (const int status : {-1, AVERROR_EXTERNAL}) {
+    video::drain_avcodec(context.get(), status);
+    EXPECT_EQ(avcodec_receive_packet(context.get(), packet.av_packet), AVERROR(EAGAIN));
+  }
+
+  video::drain_avcodec(context.get(), 0);
+  EXPECT_EQ(avcodec_receive_packet(context.get(), packet.av_packet), AVERROR_EOF);
+}
+
+/**
  * @brief Software encoder converts BGR0 and NV12 frames, including padded strides and
  *        backends that don't report the pixel pitch.
  */
