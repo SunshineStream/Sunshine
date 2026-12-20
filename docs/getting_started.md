@@ -192,17 +192,42 @@ sudo apt install sunshine
 
 ##### Install from GitHub releases
 
-Download `sunshine_{version}-1+{distro}{distro-version}_{arch}.deb` and run the following command.
-```bash
-sudo apt install ./sunshine_{version}-1+{distro}{distro-version}_{arch}.deb
+On the host that will run Sunshine, print the filename suffix for your distribution and architecture.
+
+```sh
+(
+    . /etc/os-release
+    arch=$(dpkg --print-architecture)
+    case "$ID" in
+        ubuntu) echo "+ubuntu${VERSION_ID}_${arch}.deb" ;;
+        debian) echo "+debian${VERSION_CODENAME}_${arch}.deb" ;;
+        *) echo "Check which Debian or Ubuntu release your distribution is based on." ;;
+    esac
+)
 ```
 
-> [!NOTE]
-> The `{version}` is the Sunshine version. The `1+{distro}{distro-version}` suffix is the Debian package revision and
-> identifies the distro used to build it. The `{arch}` is the architecture of your operating system.
+From the [release assets][latest-release], download the `sunshine_` file that ends with the exact suffix shown.
+Ubuntu 26.04 on x86_64 needs `+ubuntu26.04_amd64.deb`. Debian packages use the release codename, for example
+`+debiantrixie_arm64.deb` for Debian 13 on ARM64.
 
-> [!TIP]
-> You can double-click the deb file to see details about the package and begin installation.
+Double-click the downloaded package to open it in your graphical installer, or run this command in the download
+directory, replacing `PACKAGE.deb` with the full filename.
+
+```sh
+sudo apt install ./PACKAGE.deb
+```
+
+##### Recover from a package for the wrong release
+
+If `dpkg` left Sunshine unconfigured because of unmet dependencies, check the filename first. For example, the
+Ubuntu 26.10 package requires `libssl4`, which Ubuntu 26.04 does not provide.
+
+Download the matching package for your host. Use its full filename in the command below. APT may list Sunshine
+as a downgrade when correcting the package revision. Review the proposed changes before confirming.
+
+```sh
+sudo apt --fix-broken install ./PACKAGE.deb
+```
 
 ##### Uninstall
 ```bash
