@@ -31,12 +31,13 @@ namespace updates {
      * @param tag Validated release tag.
      * @return Command for the local update script, or empty if either path is unavailable.
      */
-    std::string windows_update_command(const std::string &tag) {
+    std::string windows_update_command(std::string_view tag) {
       std::array<wchar_t, MAX_PATH> system_dir;
+      if (const auto system_length = GetSystemDirectoryW(system_dir.data(), system_dir.size()); !system_length || system_length >= system_dir.size()) {
+        return {};
+      }
       std::array<wchar_t, MAX_PATH> executable;
-      const auto system_length = GetSystemDirectoryW(system_dir.data(), system_dir.size());
-      const auto exe_length = GetModuleFileNameW(nullptr, executable.data(), executable.size());
-      if (!system_length || system_length >= system_dir.size() || !exe_length || exe_length >= executable.size()) {
+      if (const auto exe_length = GetModuleFileNameW(nullptr, executable.data(), executable.size()); !exe_length || exe_length >= executable.size()) {
         return {};
       }
       const auto directory = std::filesystem::path {executable.data()}.parent_path();
