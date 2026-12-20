@@ -21,11 +21,6 @@
 // lib includes
 #include <lizardbyte/common/env.h>
 
-#ifdef _WIN32
-  // platform includes
-  #include <Windows.h>
-#endif
-
 // local includes
 #include "src/config.h"
 #include "src/logging.h"
@@ -507,18 +502,32 @@ namespace platf::virtualhid {
       runtime {create_runtime(backend)} {
     if (!runtime) {
       BOOST_LOG(warning) << "Unable to create libvirtualhid runtime"sv;
+    }
+  }
+
+  void input_context_t::start_stream() {
+    ++active_streams;
+    if (active_streams == 1) {
+      refresh_keyboard();
+      refresh_mouse();
+    }
+  }
+
+  void input_context_t::stop_stream() {
+    if (active_streams == 0) {
       return;
     }
 
-    refresh_keyboard();
-#ifndef _WIN32
-    refresh_mouse({}, {});
-#endif
+    --active_streams;
+    if (active_streams == 0) {
+      keyboard.reset();
+      mouse.reset();
+    }
   }
 
   void input_context_t::refresh_keyboard() {
     keyboard.reset();
-    if (!runtime || !runtime->capabilities().supports_keyboard) {
+    if (active_streams == 0 || !config::input.keyboard || !runtime || !runtime->capabilities().supports_keyboard) {
       return;
     }
 
@@ -535,55 +544,14 @@ namespace platf::virtualhid {
   }
 
   void input_context_t::refresh_mouse() {
-    if (mouse_requested) {
-      refresh_mouse({}, {});
-    }
-  }
-
-  bool input_context_t::ensure_mouse() {
-    if (!mouse_requested) {
-      refresh_mouse({}, {});
-    }
-    return mouse != nullptr;
-  }
-
-  void input_context_t::release_mouse() {
-    mouse.reset();
-    mouse_requested = false;
-  }
-
-  void input_context_t::wake_display() {
-#ifdef _WIN32
-    if (!config::input.mouse) {
-      return;
-    }
-    if (!mouse) {
-      // The capture workaround is not client input. Using the driver here registers
-      // a persistent Raw Input pointer that some emulators interpret as a lightgun.
-      if (!runtime || runtime->backend_kind() != lvh::BackendKind::platform_default) {
-        return;
-      }
-      std::array<INPUT, 2> moves {};
-      moves[0].type = INPUT_MOUSE;
-      moves[0].mi = {1, 1, 0, MOUSEEVENTF_MOVE, 0, 0};
-      moves[1].type = INPUT_MOUSE;
-      moves[1].mi = {-1, -1, 0, MOUSEEVENTF_MOVE, 0, 0};
-      if (SendInput(moves.size(), moves.data(), sizeof(INPUT)) != moves.size()) {
-        BOOST_LOG(debug) << "Unable to prompt a capture frame with mouse movement"sv;
-      }
-      return;
-    }
-#endif
-    move_mouse(*this, 1, 1);
-    move_mouse(*this, -1, -1);
+    refresh_mouse({}, {});
   }
 
   void input_context_t::refresh_mouse(const lvh::PointerViewport &desktop, const lvh::PointerViewport &viewport) {
-    mouse_requested = true;
     mouse.reset();
     mouse_desktop = desktop;
     mouse_viewport = viewport;
-    if (!runtime || !runtime->capabilities().supports_mouse) {
+    if (active_streams == 0 || !config::input.mouse || !runtime || !runtime->capabilities().supports_mouse) {
       return;
     }
 
@@ -603,7 +571,7 @@ namespace platf::virtualhid {
 
   void input_context_t::update_mouse_viewport(const touch_port_t &touch_port) {
     const auto [desktop, viewport] = pointer_viewports(touch_port);
-    if (mouse_requested && pointer_viewports_equal(mouse_desktop, desktop) && pointer_viewports_equal(mouse_viewport, viewport)) {
+    if (mouse && pointer_viewports_equal(mouse_desktop, desktop) && pointer_viewports_equal(mouse_viewport, viewport)) {
       return;
     }
 
@@ -962,20 +930,25 @@ namespace platf::virtualhid {
   }
 
   void move_mouse(input_context_t &context, int delta_x, int delta_y) {
-    if ((delta_x || delta_y) && context.ensure_mouse()) {
+    if (context.mouse) {
       log_failure("submit libvirtualhid mouse movement"sv, context.mouse->move_relative(delta_x, delta_y));
     }
   }
 
   void move_mouse(input_context_t &context, const touch_port_t &touch_port, int delta_x, int delta_y) {
-    if (!delta_x && !delta_y) {
+    if (!context.mouse) {
       return;
     }
+
     context.update_mouse_viewport(touch_port);
     move_mouse(context, delta_x, delta_y);
   }
 
   void abs_mouse(input_context_t &context, const touch_port_t &touch_port, float x, float y) {
+    if (!context.mouse) {
+      return;
+    }
+
     context.update_mouse_viewport(touch_port);
     if (!context.mouse) {
       return;
@@ -993,23 +966,24 @@ namespace platf::virtualhid {
   }
 
   void button_mouse(input_context_t &context, int button, bool release) {
-    const auto converted = mouse_button(button);
-    if (!converted || (release && !context.mouse)) {
-      return;
-    }
-    if (context.ensure_mouse()) {
+    if (context.mouse) {
+      const auto converted = mouse_button(button);
+      if (!converted) {
+        return;
+      }
+
       log_failure("submit libvirtualhid mouse button"sv, context.mouse->button(*converted, !release));
     }
   }
 
   void scroll(input_context_t &context, int high_res_distance) {
-    if (high_res_distance && context.ensure_mouse()) {
+    if (context.mouse) {
       log_failure("submit libvirtualhid vertical scroll"sv, context.mouse->vertical_scroll(high_res_distance));
     }
   }
 
   void hscroll(input_context_t &context, int high_res_distance) {
-    if (high_res_distance && context.ensure_mouse()) {
+    if (context.mouse) {
       log_failure("submit libvirtualhid horizontal scroll"sv, context.mouse->horizontal_scroll(high_res_distance));
     }
   }

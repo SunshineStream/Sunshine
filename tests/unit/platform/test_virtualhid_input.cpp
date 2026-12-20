@@ -155,7 +155,10 @@ namespace {
      */
     void SetUp() override {
       original_input = config::input;
+      config::input.keyboard = true;
+      config::input.mouse = true;
       context_ = std::make_unique<platf::virtualhid::input_context_t>(lvh::BackendKind::fake);
+      context_->start_stream();
       client_ = std::make_unique<platf::virtualhid::client_context_t>(*context_);
       const auto *test_info = ::testing::UnitTest::GetInstance()->current_test_info();
       const std::string queue_name = std::string {"virtualhid-input-test-"} + test_info->test_suite_name() + '-' + test_info->name();
@@ -163,7 +166,6 @@ namespace {
 
       ASSERT_NE(context_->runtime, nullptr);
       ASSERT_NE(context_->keyboard, nullptr);
-      ASSERT_TRUE(context_->ensure_mouse());
       ASSERT_NE(context_->mouse, nullptr);
       ASSERT_NE(client_->touch, nullptr);
       ASSERT_NE(client_->pen, nullptr);
@@ -286,7 +288,10 @@ namespace {
       }
       original_input_ = config::input;
       ASSERT_EQ(lizardbyte::common::set_env("XDG_SEAT", "seat1"), 0);
+      config::input.keyboard = true;
+      config::input.mouse = true;
       context_ = std::make_unique<platf::virtualhid::input_context_t>(lvh::BackendKind::fake);
+      context_->start_stream();
       client_ = std::make_unique<platf::virtualhid::client_context_t>(*context_);
       feedback_queue_ = mail::man->queue<platf::gamepad_feedback_msg_t>("virtualhid-input-test-seat");
     }
@@ -319,7 +324,6 @@ namespace {
 
 TEST_F(VirtualHidSeatDeviceTest, ScopesEveryDeviceNameToTargetSeat) {
   ASSERT_NE(context_->keyboard, nullptr);
-  ASSERT_TRUE(context_->ensure_mouse());
   ASSERT_NE(context_->mouse, nullptr);
   ASSERT_NE(client_->touch, nullptr);
   ASSERT_NE(client_->pen, nullptr);
@@ -468,8 +472,7 @@ TEST_F(VirtualHidDeviceTest, RejectsUnavailableAndInvalidGamepadSlots) {
 
   platf::virtualhid::input_context_t no_runtime {lvh::BackendKind::fake};
   no_runtime.runtime.reset();
-  no_runtime.refresh_keyboard();
-  no_runtime.refresh_mouse();
+  no_runtime.start_stream();
   EXPECT_EQ(no_runtime.keyboard, nullptr);
   EXPECT_EQ(no_runtime.mouse, nullptr);
   EXPECT_EQ(platf::virtualhid::alloc_gamepad(no_runtime, valid_id, metadata, nullptr), -1);
@@ -839,41 +842,6 @@ TEST_F(VirtualHidDeviceTest, PreservesAuxiliaryGamepadStateAcrossControlUpdates)
   EXPECT_EQ(state.battery->percentage, 75);
 }
 
-#ifdef _WIN32
-/**
- * @brief Only actionable mouse packets create a device, including wheel or positioned motion as the first packet.
- */
-TEST(VirtualHidMouseTest, OpensDirectlyForFirstMouseEvent) {
-  using namespace platf::virtualhid;
-  input_context_t context {lvh::BackendKind::fake};
-  const platf::touch_port_t viewport {0, 0, 1280, 720, 1280, 720};
-  move_mouse(context, 0, 0);
-  move_mouse(context, viewport, 0, 0);
-  button_mouse(context, BUTTON_LEFT, true);
-  button_mouse(context, 999, false);
-  scroll(context, 0);
-  hscroll(context, 0);
-  EXPECT_EQ(context.mouse, nullptr);
-
-  scroll(context, 120);
-  ASSERT_NE(context.mouse, nullptr);
-  EXPECT_EQ(context.mouse->last_submitted_event().high_resolution_scroll, 120);
-  context.release_mouse();
-  hscroll(context, -120);
-  ASSERT_NE(context.mouse, nullptr);
-  EXPECT_EQ(context.mouse->last_submitted_event().high_resolution_scroll, -120);
-  context.release_mouse();
-  abs_mouse(context, viewport, 100.0F, 200.0F);
-  ASSERT_NE(context.mouse, nullptr);
-  EXPECT_EQ(context.mouse->last_submitted_event().width, 1280);
-  context.release_mouse();
-  move_mouse(context, viewport, 2, -3);
-  ASSERT_NE(context.mouse, nullptr);
-  EXPECT_EQ(context.mouse->last_submitted_event().x, 2);
-  EXPECT_EQ(context.mouse_viewport.height, 720);
-}
-#endif
-
 TEST_F(VirtualHidDeviceTest, TranslatesMouseAndKeyboardInput) {
   platf::virtualhid::move_mouse(*context(), -4, 7);
   auto mouse_event = context()->mouse->last_submitted_event();
@@ -964,8 +932,7 @@ TEST_F(VirtualHidDeviceTest, TranslatesMouseAndKeyboardInput) {
   ASSERT_TRUE(context()->keyboard->close().ok());
   platf::virtualhid::move_mouse(*context(), 1, 1);
   platf::virtualhid::keyboard_update(*context(), 0x41, false, 0);
-  context()->mouse.reset();
-  context()->keyboard.reset();
+  context()->stop_stream();
   platf::virtualhid::move_mouse(*context(), 1, 1);
   platf::virtualhid::move_mouse(*context(), viewport, 1, 1);
   platf::virtualhid::abs_mouse(*context(), viewport, 1.0F, 1.0F);
@@ -974,6 +941,8 @@ TEST_F(VirtualHidDeviceTest, TranslatesMouseAndKeyboardInput) {
   platf::virtualhid::hscroll(*context(), 1);
   platf::virtualhid::keyboard_update(*context(), 0x41, false, 0);
   platf::virtualhid::unicode(*context(), text.data(), static_cast<int>(text.size()));
+  EXPECT_EQ(context()->mouse, nullptr);
+  EXPECT_EQ(context()->keyboard, nullptr);
 }
 
 TEST_F(VirtualHidDeviceTest, RetargetsAbsoluteMouseWhenStreamedViewportChanges) {
@@ -1198,11 +1167,12 @@ TEST_F(VirtualHidDeviceTest, PlatformWrappersForwardToVirtualHidContext) {
   ASSERT_TRUE(platform_input);
   auto &platform_context = platf::virtualhid::get_input_context(platform_input);
   platform_context = platf::virtualhid::input_context_t {lvh::BackendKind::fake};
+  platform_context.start_stream();
+  ASSERT_NE(platform_context.mouse, nullptr);
   ASSERT_NE(platform_context.keyboard, nullptr);
 
   const platf::touch_port_t viewport {0, 0, 1280, 720, 1280, 720};
   platf::move_mouse(platform_input, 2, 3);
-  ASSERT_NE(platform_context.mouse, nullptr);
   EXPECT_EQ(platform_context.mouse->last_submitted_event().kind, lvh::MouseEventKind::relative_motion);
   platf::abs_mouse(platform_input, viewport, 40.0F, 50.0F);
   EXPECT_EQ(platform_context.mouse->last_submitted_event().kind, lvh::MouseEventKind::absolute_motion);

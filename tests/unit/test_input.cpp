@@ -108,6 +108,7 @@ namespace {
     void SetUp() override {
       original_input_ = config::input;
       config::input.controller = true;
+      config::input.keyboard = true;
       config::input.mouse = true;
       config::input.gamepad = "xseries";
 
@@ -623,50 +624,67 @@ TEST_F(InputGamepadSessionTest, ReportsMissingRetainedBackendOnArrival) {
   EXPECT_EQ(input::testing::alloc_gamepad(stream_input, 0, metadata), -1);
 }
 
-#ifdef _WIN32
 /**
- * @brief A controller-only stream must not advertise a VHF mouse to Raw Input consumers.
+ * @brief Create enabled devices at stream start even before the first input packet.
  */
-TEST_F(InputGamepadSessionTest, LeavesMouseAbsentUntilClientInput) {
+TEST_F(InputGamepadSessionTest, CreatesKeyboardAndMouseOnlyWhileStreaming) {
+  EXPECT_EQ(context().keyboard, nullptr);
   EXPECT_EQ(context().mouse, nullptr);
-  auto stream_input = input::alloc(std::make_shared<safe::mail_raw_t>(), "controller-only");
-  const platf::gamepad_arrival_t metadata {LI_CTYPE_XBOX, 0, 0};
-  ASSERT_GE(input::testing::alloc_gamepad(stream_input, 0, metadata), 0);
-  context().wake_display();
   input::refresh_virtual_input();
+  EXPECT_EQ(context().keyboard, nullptr);
   EXPECT_EQ(context().mouse, nullptr);
 
-  config::input.mouse = false;
-  context().wake_display();
-  input::testing::send_relative_mouse_packet(stream_input, 3, 4);
-  EXPECT_EQ(context().mouse, nullptr);
+  const auto stream_input = input::alloc(std::make_shared<safe::mail_raw_t>(), "no-packets");
+  ASSERT_NE(stream_input, nullptr);
+  EXPECT_NE(context().keyboard, nullptr);
+  EXPECT_NE(context().mouse, nullptr);
 
-  config::input.mouse = true;
-  input::testing::send_relative_mouse_packet(stream_input, 3, 4);
-  ASSERT_NE(context().mouse, nullptr);
-  const auto event = context().mouse->last_submitted_event();
-  EXPECT_EQ(event.x, 3);
-  EXPECT_EQ(event.y, 4);
-  EXPECT_EQ(context().mouse->submit_count(), 1);
-  context().wake_display();
-  EXPECT_EQ(context().mouse->submit_count(), 3);
+  input::reset(stream_input);
+  EXPECT_EQ(context().keyboard, nullptr);
+  EXPECT_EQ(context().mouse, nullptr);
+  input::refresh_virtual_input();
+  EXPECT_EQ(context().keyboard, nullptr);
+  EXPECT_EQ(context().mouse, nullptr);
 }
 
 /**
- * @brief Keep a shared mouse during concurrent streams, then drop it without destroying retained gamepads.
+ * @brief Respect the keyboard and mouse settings independently at startup and on refresh.
  */
-TEST_F(InputGamepadSessionTest, ReleasesMouseAfterLastStreamAndDefersItOnResume) {
+TEST_F(InputGamepadSessionTest, CreatesOnlyEnabledDevices) {
+  for (const bool keyboard : {false, true}) {
+    for (const bool mouse : {false, true}) {
+      config::input.keyboard = keyboard;
+      config::input.mouse = mouse;
+      const auto stream_input = input::alloc(std::make_shared<safe::mail_raw_t>(), "input-settings");
+      EXPECT_EQ(context().keyboard != nullptr, keyboard);
+      EXPECT_EQ(context().mouse != nullptr, mouse);
+      input::refresh_virtual_input();
+      EXPECT_EQ(context().keyboard != nullptr, keyboard);
+      EXPECT_EQ(context().mouse != nullptr, mouse);
+      input::reset(stream_input);
+    }
+  }
+}
+
+/**
+ * @brief Overlapping streams share devices. Only the gamepad survives the last disconnect.
+ */
+TEST_F(InputGamepadSessionTest, SharesKeyboardAndMouseUntilLastDisconnectAndRecreatesOnResume) {
   const auto first = input::alloc(std::make_shared<safe::mail_raw_t>(), "first");
+  ASSERT_NE(context().keyboard, nullptr);
+  ASSERT_NE(context().mouse, nullptr);
+  const auto keyboard_id = context().keyboard->device_id();
+  const auto mouse_id = context().mouse->device_id();
+
   auto second = input::alloc(std::make_shared<safe::mail_raw_t>(), "second");
   const platf::gamepad_arrival_t metadata {LI_CTYPE_XBOX, 0, 0};
   const auto id = input::testing::alloc_gamepad(second, 0, metadata);
   ASSERT_GE(id, 0);
-  input::testing::send_mouse_button_packet(second, BUTTON_RIGHT, false);
+  input::reset(first);
+  ASSERT_NE(context().keyboard, nullptr);
   ASSERT_NE(context().mouse, nullptr);
-  const auto original_id = context().mouse->device_id();
-  input::reset(first, false);
-  ASSERT_NE(context().mouse, nullptr);
-  EXPECT_EQ(context().mouse->device_id(), original_id);
+  EXPECT_EQ(context().keyboard->device_id(), keyboard_id);
+  EXPECT_EQ(context().mouse->device_id(), mouse_id);
 
   std::shared_ptr<input::input_t> queued;
   input::testing::set_input_task_sink([&queued](auto input) {
@@ -682,23 +700,24 @@ TEST_F(InputGamepadSessionTest, ReleasesMouseAfterLastStreamAndDefersItOnResume)
   input::testing::set_input_task_sink({});
   ASSERT_EQ(queued, second);
   ASSERT_EQ(input::testing::queued_input_packet_count(second), 1);
-  input::reset(second, true);
+  input::reset(second);
   EXPECT_EQ(input::testing::queued_input_packet_count(second), 0);
   input::testing::process_queued_messages(queued);
+  EXPECT_EQ(context().keyboard, nullptr);
   EXPECT_EQ(context().mouse, nullptr);
 
-  auto resumed = input::alloc(std::make_shared<safe::mail_raw_t>(), "second");
+  const auto resumed = input::alloc(std::make_shared<safe::mail_raw_t>(), "second");
   EXPECT_EQ(input::testing::gamepad_id(resumed, 0), id);
-  EXPECT_EQ(context().mouse, nullptr);
-  input::testing::send_relative_mouse_packet(resumed, 1, -1);
+  ASSERT_NE(context().keyboard, nullptr);
   ASSERT_NE(context().mouse, nullptr);
-  EXPECT_NE(context().mouse->device_id(), original_id);
+  EXPECT_NE(context().keyboard->device_id(), keyboard_id);
+  EXPECT_NE(context().mouse->device_id(), mouse_id);
+  input::reset(resumed);
 }
-#endif
 
 TEST_F(InputGamepadSessionTest, RefreshesSharedVirtualInputAfterLicenseStateChanges) {
+  const auto stream_input = input::alloc(std::make_shared<safe::mail_raw_t>(), "license-refresh");
   ASSERT_NE(context().keyboard, nullptr);
-  ASSERT_TRUE(context().ensure_mouse());
   ASSERT_NE(context().mouse, nullptr);
   const auto original_keyboard_id = context().keyboard->device_id();
   const auto original_mouse_id = context().mouse->device_id();
@@ -711,6 +730,7 @@ TEST_F(InputGamepadSessionTest, RefreshesSharedVirtualInputAfterLicenseStateChan
   EXPECT_NE(context().keyboard->device_id(), original_keyboard_id);
   EXPECT_NE(context().mouse->device_id(), original_mouse_id);
   EXPECT_EQ(runtime().active_device_count(), active_devices);
+  input::reset(stream_input);
 }
 
 /**
@@ -719,6 +739,8 @@ TEST_F(InputGamepadSessionTest, RefreshesSharedVirtualInputAfterLicenseStateChan
 TEST_F(InputGamepadSessionTest, ReleasesEveryHeldMouseButtonOnDisconnect) {
   auto stream_input = input::alloc(std::make_shared<safe::mail_raw_t>(), "held-mouse-buttons");
   ASSERT_NE(stream_input, nullptr);
+  ASSERT_NE(context().mouse, nullptr);
+
   const std::array<std::pair<std::uint8_t, lvh::MouseButton>, 5> buttons {{
     {BUTTON_LEFT, lvh::MouseButton::left},
     {BUTTON_MIDDLE, lvh::MouseButton::middle},
@@ -730,7 +752,6 @@ TEST_F(InputGamepadSessionTest, ReleasesEveryHeldMouseButtonOnDisconnect) {
   for (const auto &[button, expected] : buttons) {
     SCOPED_TRACE(button);
     input::testing::send_mouse_button_packet(stream_input, button, false);
-    ASSERT_NE(context().mouse, nullptr);
     auto event = context().mouse->last_submitted_event();
     ASSERT_EQ(event.kind, lvh::MouseEventKind::button);
     EXPECT_EQ(event.button, expected);
@@ -773,7 +794,7 @@ TEST_F(InputGamepadSessionTest, RetargetsRelativeMouseFromLatestStreamGeometry) 
     1080,
   };
 
-  ASSERT_TRUE(context().ensure_mouse());
+  ASSERT_NE(context().mouse, nullptr);
   const auto initial_mouse_id = context().mouse->device_id();
   session_mail->event<input::touch_port_t>(mail::touch_port)->raise(left_viewport);
   input::testing::send_relative_mouse_packet(stream_input, 12, -7);

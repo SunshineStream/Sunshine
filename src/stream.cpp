@@ -2385,11 +2385,10 @@ namespace stream {
       session.controlEnd.view();
       // Reset input on session stop to avoid stuck repeated keys
       BOOST_LOG(debug) << "Resetting Input..."sv;
-      const bool last_session = --running_sessions == 0;
-      input::reset(session.input, last_session);
+      input::reset(session.input);
 
       // If this is the last session, invoke the platform callbacks
-      if (last_session) {
+      if (--running_sessions == 0) {
         bool revert_display_config {config::video.dd.config_revert_on_disconnect};
         if (proc::proc.running()) {
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
@@ -2415,13 +2414,13 @@ namespace stream {
      * @brief Start the audio, video, and control workers for a streaming session.
      */
     int start(session_t &session, const std::string &addr_string) {
-      session.input = input::alloc(session.mail, session.input_session_id);
-
       session.broadcast_ref = broadcast.ref();
       if (!session.broadcast_ref) {
         return -1;
       }
 
+      const auto addr = boost::asio::ip::make_address(addr_string);
+      session.input = input::alloc(session.mail, session.input_session_id);
       session.control.expected_peer_address = addr_string;
       BOOST_LOG(debug) << "Expecting incoming session connections from "sv << addr_string;
 
@@ -2431,7 +2430,6 @@ namespace stream {
         session.broadcast_ref->control_server._sessions->push_back(&session);
       }
 
-      auto addr = boost::asio::ip::make_address(addr_string);
       session.video.peer.address(addr);
       session.video.peer.port(0);
 

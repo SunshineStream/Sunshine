@@ -27,12 +27,11 @@ namespace input {
    */
   void print(void *input);
   /**
-   * @brief Reset stream input state after a client disconnect or shutdown.
+   * @brief Reset a disconnected stream and release the shared keyboard and mouse after the last stream.
    *
-   * @param input Stream state to reset without replacing the caller's shared pointer.
-   * @param last_session True when no other streams are using shared input devices.
+   * @param input Shared stream input state to reset.
    */
-  void reset(const std::shared_ptr<input_t> &input, bool last_session);
+  void reset(const std::shared_ptr<input_t> &input);
 
   /**
    * @brief Destroy every retained virtual gamepad session.
@@ -69,7 +68,7 @@ namespace input {
   bool probe_gamepads();
 
   /**
-   * @brief Refresh the shared keyboard and any requested mouse after a license-state change.
+   * @brief Refresh enabled keyboard and mouse devices for active streams after a license-state change.
    *
    * The work is serialized with streamed input so both backends can switch
    * safely between the Windows HID and SendInput paths.
@@ -77,7 +76,9 @@ namespace input {
   void refresh_virtual_input();
 
   /**
-   * @brief Allocate and initialize platform input state for a stream.
+   * @brief Initialize stream input and create enabled keyboard and mouse devices for the first stream.
+   *
+   * Pair every allocation, including a resumed stream, with reset() on disconnect.
    *
    * @param mail Mailbox used to exchange messages with worker threads.
    * @param session_id Stable paired-client identity shared by launch and resume connections.

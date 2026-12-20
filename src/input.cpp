@@ -2396,38 +2396,31 @@ namespace input {
    * @brief Reset all pressed input state for a disconnected stream.
    *
    * @param input Retained stream input state to reset.
-   * @param last_session Whether the shared mouse can be released.
    */
-  void reset_input_state(const std::shared_ptr<input_t> &input, bool last_session) {
+  void reset_input_state(const std::shared_ptr<input_t> &input) {
     reset_mouse_buttons();
-#ifdef _WIN32
-    if (last_session && platf_input) {
-      platf::virtualhid::get_input_context(platf_input).release_mouse();
-    }
-#else
-    (void) last_session;
-#endif
     reset_keyboard_keys();
+    if (platf_input) {
+      platf::virtualhid::get_input_context(platf_input).stop_stream();
+    }
     reset_gamepads(input);
   }
 
   /**
-   * @brief Reset the object to its initial empty state.
+   * @brief Discard pending packets and reset the disconnected stream on the input worker.
    */
-  void reset(const std::shared_ptr<input_t> &input, bool last_session) {
+  void reset(const std::shared_ptr<input_t> &input) {
     task_pool.cancel(key_press_repeat_id);
     task_pool.cancel(input->mouse_left_button_timeout);
 
-#ifdef _WIN32
-    // Packet processing yields between batches. A queued follow-up batch must
-    // not recreate a device after the disconnected stream has been reset.
+    // Processing yields between batches. Discard packets that could otherwise
+    // reach another stream or a resumed session after the reset.
     {
       std::lock_guard lock {input->input_queue_lock};
       input->input_queue.clear();
     }
-#endif
-    dispatch_input_task([input, last_session]() {
-      reset_input_state(input, last_session);
+    dispatch_input_task([input]() {
+      reset_input_state(input);
     });
   }
 
@@ -2540,16 +2533,20 @@ namespace input {
       }
     }
 
-    if (resumed) {
-      dispatch_input_task([input, mail = std::move(mail)]() {
+    dispatch_input_task([input, mail = std::move(mail), resumed]() {
+      if (platf_input) {
+        platf::virtualhid::get_input_context(platf_input).start_stream();
+      }
+      if (resumed) {
         rebind_input(input, mail);
-      });
-    }
+      }
+    });
 
     // Workaround to ensure new frames will be captured when a client connects
     task_pool.pushDelayed([]() {
       if (platf_input) {
-        platf::virtualhid::get_input_context(platf_input).wake_display();
+        platf::move_mouse(platf_input, 1, 1);
+        platf::move_mouse(platf_input, -1, -1);
       }
     },
                           100ms);

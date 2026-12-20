@@ -5,6 +5,7 @@
 #pragma once
 
 // standard includes
+#include <cstddef>
 #include <memory>
 #include <optional>
 #include <set>
@@ -37,30 +38,24 @@ namespace platf::virtualhid {
     explicit input_context_t(lvh::BackendKind backend);
 
     /**
-     * @brief Recreate the shared keyboard using the runtime's current driver and license state.
+     * @brief Create enabled keyboard and mouse devices when the first stream starts.
+     */
+    void start_stream();
+
+    /**
+     * @brief Release the shared keyboard and mouse when the last stream stops.
+     */
+    void stop_stream();
+
+    /**
+     * @brief Recreate the enabled keyboard for active streams after a driver or license change.
      */
     void refresh_keyboard();
 
     /**
-     * @brief Refresh a previously requested mouse after a driver or license change.
+     * @brief Recreate the enabled mouse for active streams after a driver or license change.
      */
     void refresh_mouse();
-
-    /**
-     * @brief Open the shared mouse on first use, without retrying failed creation on every packet.
-     * @return True when mouse input can be submitted.
-     */
-    bool ensure_mouse();
-
-    /**
-     * @brief Drop the Windows Raw Input device when the last client disconnects.
-     */
-    void release_mouse();
-
-    /**
-     * @brief Prompt a new capture frame without registering a mouse for a controller-only client.
-     */
-    void wake_display();
 
     /**
      * @brief Recreate the shared mouse for a virtual desktop and target viewport.
@@ -79,11 +74,13 @@ namespace platf::virtualhid {
 
     std::unique_ptr<lvh::Runtime> runtime;  ///< libvirtualhid runtime.
     std::unique_ptr<lvh::Keyboard> keyboard;  ///< Shared virtual keyboard.
-    bool mouse_requested = false;  ///< A client has requested a mouse, even if creation failed.
     std::unique_ptr<lvh::Mouse> mouse;  ///< Shared virtual mouse.
     lvh::PointerViewport mouse_desktop;  ///< Virtual-desktop bounds used to create the shared mouse.
     lvh::PointerViewport mouse_viewport;  ///< Streamed display bounds used to create the shared mouse.
     std::vector<std::shared_ptr<struct gamepad_context_t>> gamepads {static_cast<std::size_t>(MAX_GAMEPADS)};  ///< Virtual gamepad slots.
+
+  private:
+    std::size_t active_streams = 0;  ///< Streams sharing input devices, counted on the input worker independently of retained gamepads.
   };
 
   /**
