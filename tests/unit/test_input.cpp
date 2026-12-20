@@ -940,6 +940,51 @@ TEST_F(InputGamepadSessionTest, FlushesDeferredLeftReleaseOnDisconnect) {
 }
 
 /**
+ * @brief Preserve a right-button hold in relative mode while an absolute left-button release is pending.
+ */
+TEST_F(InputGamepadSessionTest, KeepsRightButtonHeldAfterSwitchToRelative) {
+  ASSERT_FALSE(task_pool.running());
+  auto client = input::alloc(std::make_shared<safe::mail_raw_t>(), "mode-switch");
+  ASSERT_NE(context().mouse, nullptr);
+  input::testing::send_mouse_button_packet(client, BUTTON_LEFT, false);
+  input::testing::send_mouse_button_packet(client, BUTTON_LEFT, true);
+  ASSERT_TRUE(context().mouse->last_submitted_event().pressed);
+  input::testing::send_relative_mouse_packet(client, 4, 1);
+
+  const auto before = context().mouse->submit_count();
+  input::testing::send_mouse_button_packet(client, BUTTON_RIGHT, false);
+  EXPECT_EQ(context().mouse->submit_count(), before + 1);
+  EXPECT_EQ(context().mouse->last_submitted_event().button, lvh::MouseButton::right);
+  EXPECT_TRUE(context().mouse->last_submitted_event().pressed);
+
+  input::testing::send_mouse_button_packet(client, BUTTON_RIGHT, true);
+  EXPECT_EQ(context().mouse->submit_count(), before + 2);
+  EXPECT_EQ(context().mouse->last_submitted_event().button, lvh::MouseButton::right);
+  EXPECT_FALSE(context().mouse->last_submitted_event().pressed);
+  input::reset(client);
+}
+
+/**
+ * @brief An immediate right press during an absolute left-button release still produces a click.
+ */
+TEST_F(InputGamepadSessionTest, ClicksRightButtonDuringDeferredAbsoluteRelease) {
+  ASSERT_FALSE(task_pool.running());
+  auto client = input::alloc(std::make_shared<safe::mail_raw_t>(), "absolute-click");
+  ASSERT_NE(context().mouse, nullptr);
+  input::testing::send_mouse_button_packet(client, BUTTON_LEFT, false);
+  input::testing::send_mouse_button_packet(client, BUTTON_LEFT, true);
+
+  const auto before = context().mouse->submit_count();
+  input::testing::send_mouse_button_packet(client, BUTTON_RIGHT, false);
+  EXPECT_EQ(context().mouse->submit_count(), before + 2);
+  EXPECT_EQ(context().mouse->last_submitted_event().button, lvh::MouseButton::right);
+  EXPECT_FALSE(context().mouse->last_submitted_event().pressed);
+  input::testing::send_mouse_button_packet(client, BUTTON_RIGHT, true);
+  EXPECT_EQ(context().mouse->submit_count(), before + 2);
+  input::reset(client);
+}
+
+/**
  * @brief A lost connection's keys must be released before its replacement starts typing.
  */
 TEST_F(InputGamepadSessionTest, ReleasesHeldKeysBeforeProcessingReplacementInput) {

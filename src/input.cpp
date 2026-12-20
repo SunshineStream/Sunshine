@@ -164,7 +164,16 @@ namespace input {
   }
 
   static task_pool_util::TaskPool::task_id_t key_press_repeat_id {};
-  static std::weak_ptr<input_t> repeat_owner;  ///< Client that scheduled the active key repeat.
+
+  /**
+   * @brief Track which client scheduled the active key repeat.
+   *
+   * @return The input worker's weak reference to that client.
+   */
+  std::weak_ptr<input_t> &repeat_owner() {
+    static std::weak_ptr<input_t> owner;
+    return owner;
+  }
 
   /**
    * @brief Stop the active key repeat and forget its owner.
@@ -172,7 +181,7 @@ namespace input {
   void cancel_key_repeat() {
     task_pool.cancel(key_press_repeat_id);
     key_press_repeat_id = nullptr;
-    repeat_owner.reset();
+    repeat_owner().reset();
   }
 
   /**
@@ -1033,7 +1042,8 @@ namespace input {
 
       return;
     }
-    if (button == BUTTON_RIGHT && !release && input->mouse_left_button_timeout) {
+    // A pending release survives a switch to relative input, where a right press must stay held.
+    if (button == BUTTON_RIGHT && !release && input->delay_left_button_release && input->mouse_left_button_timeout) {
       platf::button_mouse(platf_input, BUTTON_RIGHT, false);
       platf::button_mouse(platf_input, BUTTON_RIGHT, true);
 
@@ -1244,7 +1254,7 @@ namespace input {
     const auto &state = key_press[make_kpid(key_code, flags)];
     if (state.owner.expired()) {
       key_press_repeat_id = nullptr;
-      repeat_owner.reset();
+      repeat_owner().reset();
       return;
     }
 
@@ -1334,7 +1344,7 @@ namespace input {
         cancel_key_repeat();
       }
       if (config::input.key_repeat_delay.count() > 0) {
-        repeat_owner = input;
+        repeat_owner() = input;
         key_press_repeat_id = task_pool.pushDelayed(repeat_key, config::input.key_repeat_delay, keyCode, packet->flags, synthetic_modifiers).task_id;
       }
     }
@@ -2362,7 +2372,7 @@ namespace input {
    * @param input Client to reset, or empty to release every key.
    */
   void reset_keyboard_keys(const std::shared_ptr<input_t> &input = {}) {
-    if (!input || repeat_owner.lock() == input) {
+    if (!input || repeat_owner().lock() == input) {
       cancel_key_repeat();
     }
     for (auto &[key, state] : key_press) {
@@ -2438,7 +2448,7 @@ namespace input {
    */
   bool switch_input_connection(input_t &input, const safe::mail_t &next) {
     std::lock_guard queue_lock {input.input_queue_lock};
-    const bool replacing = static_cast<bool>(input.active_mail);
+    const auto replacing = static_cast<bool>(input.active_mail);
     input.active_mail = next;
     if (replacing) {
       input.input_queue.clear();
