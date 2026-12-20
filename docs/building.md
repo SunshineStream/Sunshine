@@ -216,7 +216,6 @@ dependencies=(
 if [[ "${MSYSTEM}" == "UCRT64" ]]; then
   dependencies+=(
     "mingw-w64-${TOOLCHAIN}-MinHook"
-    "mingw-w64-${TOOLCHAIN}-nsis"
   )
 fi
 pacman -S "${dependencies[@]}"
@@ -277,10 +276,7 @@ ninja -C build
       ```}
   }}
   @tab{Windows |:| @tabs{
-    @tab{NSIS Installer |:| ```bash
-      cpack -G NSIS --config ./build/CPackConfig.cmake
-      ```}
-    @tab{WiX Installer |:| ```bash
+    @tab{WiX MSI |:| ```bash
       cpack -G WIX --config ./build/CPackConfig.cmake
       ```}
     @tab{Portable |:| ```bash
@@ -288,6 +284,28 @@ ninja -C build
       ```}
   }}
 }
+
+#### Unified Windows installer
+
+Build the WiX MSI separately on AMD64 and ARM64 from the same revision and version. The
+[Windows workflow](https://github.com/SunshineStream/Sunshine/blob/master/.github/workflows/ci-windows.yml)
+combines both packages into one offline executable with WiX Burn. For a local unsigned build, place the two MSIs
+in `packages/` at the repository root as `Sunshine-Windows-AMD64-installer.msi` and
+`Sunshine-Windows-ARM64-installer.msi`. Install the Visual Studio 2022 C++ build tools with x86 support.
+From the AMD64 checkout, run the following in PowerShell.
+
+```powershell
+cmake -G "Visual Studio 17 2022" -A Win32 -S tools/windows-installer -B cmake-build-setup
+cmake --build cmake-build-setup --config Release
+dotnet tool install --tool-path build/burn wix --version 4.0.6
+./build/burn/wix.exe extension add WixToolset.Bal.wixext/4.0.6
+./build/burn/wix.exe build -arch x86 -ext WixToolset.Bal.wixext `
+  -b cmake-build-setup/Release build/wix_packaging/sunshine-bundle.wxs -o build/Sunshine-Windows-installer.exe
+```
+
+The x86 WiX standard bootstrapper selects the native MSI and displays its setup screens during interactive
+installation. Its SunshineSetup extension allows switching between release and PR builds. A second independent
+setup exits with Windows Installer error 1618 while the first is running.
 
 ### Remote Build
 It may be beneficial to build remotely in some cases. This will enable easier building on different operating systems.
