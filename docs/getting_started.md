@@ -209,9 +209,6 @@ The commands below use the Ubuntu or Debian base named in `/etc/os-release` when
 `UBUNTU_CODENAME` or `DEBIAN_CODENAME`. For example, Pop!_OS 22.04 uses Ubuntu Jammy and Linux Mint 22.3 uses
 Ubuntu Noble. Otherwise, Cloudsmith detects your distribution and release automatically.
 
-If you previously configured a Linux Mint or Pop!_OS source, rerun the setup command for the same channel once
-to update the APT source.
-
 @tabs_grouped{release-channel|:|
   @tab{ Stable |:| ```bash
     (
