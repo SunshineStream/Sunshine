@@ -319,6 +319,33 @@ high as long as the encoder is used.
 ### Gamescope compatibility
 Some users have reported stuttering issues when streaming games running within Gamescope.
 
+#### Steam overlay missing in Game Mode
+
+If Steam's menu opens on the host but Moonlight still shows the game, Gamescope may be displaying the menu
+on a separate hardware plane. Sunshine's KMS capture reads one plane. You can ask Gamescope to combine the
+game and overlay before capture starts.
+
+Use this helper with a native Linux package and `xprop`. Skip it if you already force composition through
+Gamescope's startup options or scripts. In Sunshine, edit the streamed app under **Applications**.
+Add a pair under **Command Preparations** and leave elevation off.
+
+| Field | Command |
+|-------|---------|
+| Do Command | `sh /usr/share/sunshine/scripts/gamescope.sh do` |
+| Undo Command | `sh /usr/share/sunshine/scripts/gamescope.sh undo` |
+
+Use the path under your installation's assets directory if it differs. Check that
+`xprop -root GAMESCOPE_FOCUSED_APP` reports a CARDINAL property in the Gamescope session. If Sunshine
+runs as a service without the same `DISPLAY`, prefix **both** commands with the correct display, for example
+`env DISPLAY=:0 sh /usr/share/sunshine/scripts/gamescope.sh do`. A failed preparation command stops the launch.
+
+Quit the app in Moonlight and launch it again. Open the Steam menu and check that it appears in the stream.
+Disconnecting leaves the app running. Quitting runs Undo, which restores the previous
+`GAMESCOPE_COMPOSITE_FORCE` property if the helper changed it and it is still enabled.
+
+Forcing composition can increase GPU load. If colors look washed out, try SDR. To stop using the helper,
+quit the app before removing the command pair.
+
 ## macOS
 
 ### No gamepad detected
