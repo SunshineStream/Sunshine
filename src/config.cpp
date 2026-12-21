@@ -1821,8 +1821,7 @@ namespace config {
       if (is_explicitly_enabled(value)) {
         return true;
       }
-      constexpr std::array disabled_values {"disabled"sv, "disable"sv, "false"sv, "off"sv, "no"sv, "0"sv};
-      if (std::ranges::find(disabled_values, value) != disabled_values.end()) {
+      if (constexpr std::array disabled_values {"disabled"sv, "disable"sv, "false"sv, "off"sv, "no"sv, "0"sv}; std::ranges::find(disabled_values, value) != disabled_values.end()) {
         return false;
       }
       return std::nullopt;
