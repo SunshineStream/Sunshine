@@ -283,6 +283,14 @@ export KWIN_USE_OVERLAYS=0
 > [!NOTE]
 > Disabling overlays will reduce KWin's rendering efficiency. Consider using XDG Portal Capture instead.
 
+### Black screen on a VKMS virtual monitor
+If a virtual monitor streams a black screen and the host logs OpenGL error `00000505`, check that the
+selected KMS output belongs to the `vkms` driver. Look for a line such as `/dev/dri/card1 -> vkms` in the log.
+
+When copying frames into system memory, Sunshine reads linear XRGB8888 and ARGB8888 buffers directly
+if the GPU that supplied them allows CPU access. Other layouts and buffers that cannot be mapped still
+use OpenGL. If the screen stays black, try XDG Portal capture and select the virtual monitor when prompted.
+
 ### KMS streaming fails on Nvidia GPUs
 If KMS screen capture results in a black screen being streamed, you may need to
 set the parameter `modeset=1` for Nvidia's kernel module. This can be done by
