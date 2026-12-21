@@ -2002,14 +2002,16 @@ namespace config {
     bool_f(vars, "high_resolution_scrolling", input.high_resolution_scrolling);
     bool_f(vars, "native_pen_touch", input.native_pen_touch);
 
-    bool_f(vars, "notify_pre_releases", sunshine.notify_pre_releases);
+    // Both flags can affect which release gets installed. Keep legacy numeric shorthand out of update decisions.
+    const auto update_flag = [](std::string &value) {
+      value.erase(value.find_last_not_of(" \t") + 1);
+      return is_explicitly_enabled(value);
+    };
+    generic_f(vars, "notify_pre_releases", sunshine.notify_pre_releases, update_flag);
     string_f(vars, "update_source", sunshine.updates.source);
     string_f(vars, "update_check_command", sunshine.updates.check_command);
     int_between_f(vars, "update_check_interval", sunshine.updates.interval, {0, 8760});
-    generic_f(vars, "update_command_enabled", sunshine.updates.command_enabled, [](std::string &value) {
-      value.erase(value.find_last_not_of(" \t") + 1);
-      return is_explicitly_enabled(value);
-    });
+    generic_f(vars, "update_command_enabled", sunshine.updates.command_enabled, update_flag);
     string_f(vars, "update_command", sunshine.updates.command);
     bool_f(vars, "system_tray", sunshine.system_tray);
 
