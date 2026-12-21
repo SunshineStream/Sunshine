@@ -30,6 +30,8 @@ If you experience unusual mouse behavior, try attaching a physical mouse to the 
 For absolute-positioning problems, set **Configuration > Advanced > Log Level** to **Debug** and reproduce the issue.
 Sunshine forwards libvirtualhid diagnostics with a `[libvirtualhid]` prefix, including the streamed display viewport and
 full desktop bounds used for mouse coordinate mapping.
+If clicks work but the pointer stays in one place on X11,
+[check the absolute mouse mapping](#clicks-work-but-the-pointer-stays-in-one-place-on-x11).
 
 For native touch or pen input on KDE Wayland, Sunshine maps its virtual devices to the streamed display.
 Use Plasma 6.5.1 or later, which fixes changing a device's assigned output. Display layouts with monitors
@@ -232,6 +234,43 @@ If the input is still not working, you may need to add your user to the `input` 
 ```bash
 sudo usermod -aG input $USER
 ```
+
+#### Clicks work but the pointer stays in one place on X11
+
+If the `x` and `y` values change in Sunshine's `absolute mouse move packet` debug logs, the host is
+receiving coordinates. Use `xinput` to check how X11 maps them to the desktop. Skip these steps on
+Wayland, including Xwayland.
+
+Keep the stream active and run `xinput list --short` in a terminal on the host desktop. Find
+`libvirtualhid Mouse (Absolute)` or its seat-specific name, such as `libvirtualhid Mouse (seat1) (Absolute)`.
+Replace `ID` below with that device's numeric ID. Check it again after reconnecting.
+If the device is missing, stop here and check Sunshine's log for mouse creation errors.
+The XTest fallback does not create a separate absolute mouse.
+
+Run `xinput list-props ID` and save the output. If `Device Enabled` is `0` and you want to use this mouse,
+run `xinput enable ID`. Then watch the device while moving the pointer in Moonlight's absolute mouse mode.
+
+```bash
+xinput test-xi2 --root ID
+```
+
+Move diagonally across the screen, then press Ctrl+C. Compare several `RawMotion` events. In a line
+such as `0: 32768.00 (23315.00)`, the number in parentheses is the raw axis value. The number before it
+is the value after X11 applies the mapping.
+
+If the raw values change but the mapped values stay fixed, check the saved `Coordinate Transformation Matrix`.
+If it differs from the default below and you did not intend a custom mapping, try mapping the mouse to the full desktop.
+
+```bash
+xinput set-prop ID "Coordinate Transformation Matrix" 1 0 0 0 1 0 0 0 1
+```
+
+Repeat the motion test.
+To undo the change, run `xinput set-prop ID "Coordinate Transformation Matrix" VALUES`, replacing
+`VALUES` with the nine saved numbers separated by spaces, without commas.
+
+If the pointer still stays put, report the device name, enabled state, matrix and whether the raw and
+mapped values changed, along with the viewport and desktop bounds from Sunshine's debug log.
 
 #### Multiseat
 
