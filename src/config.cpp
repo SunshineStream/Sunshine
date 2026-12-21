@@ -30,6 +30,7 @@
 #include "nvhttp.h"
 #include "platform/common.h"
 #include "rtsp.h"
+#include "stream.h"
 #include "sunshine/update_defaults.h"
 #include "utility.h"
 
@@ -898,6 +899,7 @@ namespace config {
     platf::appdata().string() + "/sunshine.conf",  // config file
     {},  // cmd args
     47989,  // Base port number
+    "standard",  // Port profile
     "ipv4",  // Address family
     {},  // Bind address
     platf::appdata().string() + "/sunshine.log",  // log file
@@ -2015,9 +2017,11 @@ namespace config {
     string_f(vars, "update_command", sunshine.updates.command);
     bool_f(vars, "system_tray", sunshine.system_tray);
 
+    string_restricted_f(vars, "port_profile", sunshine.port_profile, {"standard"sv, "compact"sv});
+    const int highest_offset = sunshine.port_profile == "compact"sv ? stream::CONTROL_PORT : rtsp_stream::RTSP_SETUP_PORT;
     int port = sunshine.port;
-    int_between_f(vars, "port"s, port, {1024 + nvhttp::PORT_HTTPS, 65535 - rtsp_stream::RTSP_SETUP_PORT});
-    sunshine.port = (std::uint16_t) port;
+    int_between_f(vars, "port"s, port, {1024 - nvhttp::PORT_HTTPS, 65535 - highest_offset});
+    sunshine.port = static_cast<std::uint16_t>(port);
 
     // Now that we have the port, add web UI port-specific origins to CSRF allowed list
     // Web UI runs on port + 1 (PORT_HTTPS offset is 1 for confighttp)

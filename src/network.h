@@ -25,8 +25,8 @@ namespace net {
   void free_host(ENetHost *host);
 
   /**
-   * @brief Map a specified port based on the base port.
-   * @param port The port to map as a difference from the base port.
+   * @brief Resolve a standard service offset using the configured port profile and base.
+   * @param port Standard GameStream offset. The compact profile relocates RTSP and audio.
    * @return The mapped port number.
    * @examples
    * std::uint16_t mapped_port = net::map_port(1);

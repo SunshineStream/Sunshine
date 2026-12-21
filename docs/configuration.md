@@ -1970,7 +1970,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
     <tr>
         <td>Range</td>
-        <td colspan="2">1029-65514</td>
+        <td colspan="2">1029-65514 (standard) or 1029-65525 (compact)</td>
     </tr>
     <tr>
         <td>Example</td>
@@ -1979,6 +1979,38 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
             @endcode</td>
     </tr>
 </table>
+
+### port_profile
+
+The default `standard` profile keeps the usual GameStream ports. Choose `compact` if your ISP assigns
+a block of 16 consecutive ports, as on some MAP-E networks. Set `port` to the **first port in your block
+plus 5**. Restart Sunshine and add the host in Moonlight with its public address and that port.
+
+For example, for the block **50000–50015**, use the following settings.
+
+@code{}
+port_profile = compact
+port = 50005
+@endcode
+
+Forward only these ports to the same port numbers on the Sunshine host. Allow them through the host firewall.
+
+| Service | Protocol | Standard offset | Compact offset | Compact example |
+| --- | --- | --- | --- | --- |
+| Pairing HTTPS | TCP | −5 | −5 | 50000 |
+| GameStream HTTP | TCP | 0 | 0 | 50005 |
+| RTSP setup | TCP | +21 | +2 | 50007 |
+| Audio | UDP | +11 | +8 | 50013 |
+| Video | UDP | +9 | +9 | 50014 |
+| Control | UDP | +10 | +10 | 50015 |
+
+Keep the Web UI private. It stays at `port + 1` (50006 in this example). Avoid forwarding the whole block.
+
+Compact mode requires a client that reads the RTSP port from the launch or resume URL and the audio
+port from the RTSP SETUP response. A client that assumes fixed offsets may pair but fail to stream.
+To check your forwarding rules, pair from another network and start a stream. Confirm that video,
+sound and input work, then disconnect and resume. If your client requires the usual offsets, switch
+back to `standard` and update the forwarding rules.
 
 ### origin_web_ui_allowed
 
