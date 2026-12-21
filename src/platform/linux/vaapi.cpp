@@ -336,7 +336,7 @@ namespace va {
         codec_ctx->slices = slice_attr.value;
       }
 
-      // Use VBR with a single frame VBV when the user forces it and for known good cases:
+      // Prefer VBR and default to a single-frame VBV for these configurations:
       // - Intel GPUs
       // - AV1
       //
@@ -344,12 +344,8 @@ namespace va {
       // single frame VBV ensures that we don't have large bitrate overshoots (at least
       // as much as they can be avoided without pre-analysis).
       //
-      // When we have to resort to the default 1 second VBV for encoding quality reasons,
-      // we stick to CBR in order to avoid encoding huge frames after bitrate undershoots
-      // leave headroom available in the RC window.
-      //
-      // If a user-supplied rate control is detected, override the whitelist logic to allow
-      // full user control of both the rate control and strict VBV settings.
+      // Other configurations default to CBR with the standard VBV to limit bitrate spikes.
+      // An explicit buffer setting takes precedence independently of the rate control mode.
       auto auto_whitelist = false;
       auto rc_mode = config::video.vaapi.vaapi_rc_str;
       auto rc_vbv = "with standard VBV size";
@@ -378,7 +374,7 @@ namespace va {
         rc_val = VA_RC_CQP;
       }
 
-      if (config::video.vaapi.strict_rc_buffer || auto_whitelist) {
+      if (config::video.vaapi.strict_rc_buffer.value_or(auto_whitelist)) {
         codec_ctx->rc_buffer_size = codec_ctx->bit_rate * codec_ctx->framerate.den / codec_ctx->framerate.num;
         rc_vbv = "with single frame VBV size";
       }

@@ -3712,7 +3712,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
         <td colspan="2">
             The encoder rate control.
             @note{This option only applies when using the VA-API [encoder](#encoder).}
-            @warning{The automatic setting may override the driver-default rate control method to VBR and force [vaapi_strict_rc_buffer](#vaapi_strict_rc_buffer) enabled on certain configurations. Selecting another rate control manually will override this behaviour.}
+            @note{Automatic rate control prefers VBR on Intel GPUs and for AV1 when the driver supports it. You can set the [buffer size](#vaapi_strict_rc_buffer) independently.}
         </td>
     </tr>
     <tr>
@@ -3764,22 +3764,37 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>Description</td>
         <td colspan="2">
-            Enabling this option can avoid dropped frames over the network during scene changes, but video quality may
-            be reduced during motion.
-            @note{This option only applies for H.264 and HEVC when using VA-API [encoder](#encoder) on AMD GPUs (or when overriding the default rate control on other devices).}
+            Limits the VA-API encoder buffer to one frame. This can reduce bitrate spikes during scene changes,
+            but may reduce image quality during motion.
+            @tip{If H.264 looks blocky on an Intel GPU and the log shows `single frame VBV size`, try `disabled`.
+            Leave [vaapi_rc](#vaapi_rc) on `auto` and check for `standard VBV size` when the stream starts.}
         </td>
     </tr>
     <tr>
         <td>Default</td>
         <td colspan="2">@code{}
-            disabled
+            auto
             @endcode</td>
     </tr>
     <tr>
         <td>Example</td>
         <td colspan="2">@code{}
-            vaapi_strict_rc_buffer = enabled
+            vaapi_strict_rc_buffer = disabled
             @endcode</td>
+    </tr>
+    <tr>
+        <td rowspan="3">Choices</td>
+        <td>auto</td>
+        <td>Use a one-frame buffer on Intel GPUs and for AV1 with automatic rate control.
+            Use the standard buffer otherwise.</td>
+    </tr>
+    <tr>
+        <td>enabled</td>
+        <td>Request a one-frame buffer.</td>
+    </tr>
+    <tr>
+        <td>disabled</td>
+        <td>Use the standard buffer, including on Intel GPUs and for AV1.</td>
     </tr>
 </table>
 
