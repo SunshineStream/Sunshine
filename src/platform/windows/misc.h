@@ -42,7 +42,7 @@ namespace platf {
     /**
      * @brief Remember the current desktop of the calling thread.
      */
-    thread_desktop_t();
+    thread_desktop_t() = default;
 
     /**
      * @brief Return the thread to its original desktop and close the attached one.
@@ -71,7 +71,7 @@ namespace platf {
     HDESK get();
 
   private:
-    HDESK original_desktop;  ///< Desktop the thread used before. GetThreadDesktop() handles need no closing.
+    HDESK original_desktop {GetThreadDesktop(GetCurrentThreadId())};  ///< Desktop the thread used before. GetThreadDesktop() handles need no closing.
     desktop_t attached_desktop;  ///< Desktop the thread is attached to through this object.
   };
 

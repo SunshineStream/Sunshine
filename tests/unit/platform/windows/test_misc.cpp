@@ -90,7 +90,7 @@ namespace {
 /**
  * @brief Thread desktop tests with two private desktops, skipped if the window station doesn't allow creating them.
  */
-class WindowsThreadDesktopTest: public BaseTest {
+class WindowsThreadDesktopTest: public BaseTest {  // NOSONAR(cpp:S3656): TEST_F generates subclasses that access the shared fixture state.
 protected:
   /**
    * @brief Create the test desktops.
