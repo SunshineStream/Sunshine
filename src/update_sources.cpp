@@ -149,6 +149,33 @@ namespace updates {
     }
 
     /**
+     * @brief Ignore incomplete uploads and packages for other distributions or architectures.
+     * @param entry One result from the Cloudsmith package API.
+     * @param target Distribution, release and architecture selected by the package builder.
+     * @return Upstream version without the distribution revision, or an empty view.
+     */
+    std::string_view cloudsmith_version(const nlohmann::json &entry, std::string_view target) {
+      const auto name = field(entry, "name");
+      if ((name != "sunshine" && name != "Sunshine") || entry.value("is_sync_completed", nlohmann::json(false)) != true || entry.value("is_downloadable", nlohmann::json(false)) != true) {
+        return {};
+      }
+      const auto distro = entry.find("distro");
+      const auto release = entry.find("distro_version");
+      const auto architectures = entry.find("architectures");
+      if (distro == entry.end() || release == entry.end() || architectures == entry.end() || !architectures->is_array()) {
+        return {};
+      }
+      const auto matches = [&](const auto &arch) {
+        return std::format("{}/{}/{}", field(*distro, "slug"), field(*release, "slug"), field(arch, "name")) == target;
+      };
+      if (std::ranges::none_of(*architectures, matches)) {
+        return {};
+      }
+      const auto version = field(entry, "version");
+      return version.substr(0, version.find('-'));
+    }
+
+    /**
      * @brief Read the version from one package listing entry.
      * @param source Selected feed.
      * @param entry Listing entry.
@@ -230,8 +257,17 @@ namespace updates {
     return command;
   }
 
-  package_feed_t package_feed(std::string_view source, bool preview) {
-    // Each URL is fixed. Neither config values nor downloaded metadata become request URLs.
+  package_feed_t package_feed(std::string_view source, bool preview, std::string_view target) {
+    // Only the package builder supplies the target. Filter before pagination, then verify each result.
+    if (source == "cloudsmith") {
+      const auto separator = target.rfind('/');
+      if (separator == std::string_view::npos) {
+        return {};
+      }
+      return {std::format("https://api.cloudsmith.io/v1/packages/lizardbyte/{}/?query=name%3A%5Esunshine%24%20distribution%3A{}%20architecture%3A{}&page_size=10", preview ? "beta" : "stable", target.substr(0, separator), target.substr(separator + 1)), nullptr};
+    }
+
+    // Neither config values nor downloaded metadata become request URLs.
     struct feed_t {
       std::string_view name;  ///< Configuration value.
       const char *list;  ///< JSON array key, or nullptr for a top-level array.
@@ -254,7 +290,7 @@ namespace updates {
     return {preview && feed->beta ? feed->beta : feed->stable, feed->list};
   }
 
-  std::string parse_package_version(std::string_view source, bool preview, const char *list, std::string_view body) {
+  std::string parse_package_version(std::string_view source, bool preview, const char *list, std::string_view body, std::string_view target) {
     if (source == "homebrew") {
       const auto tag = formula_tag(body);
       return parse_version(tag) ? std::string(tag) : std::string {};
@@ -270,7 +306,7 @@ namespace updates {
     std::optional<version_t> latest;
     std::string tag;
     for (const auto &entry : entries) {
-      const auto candidate = entry_version(source, entry, preview);
+      const auto candidate = source == "cloudsmith" ? cloudsmith_version(entry, target) : entry_version(source, entry, preview);
       if (const auto version = parse_version(candidate); version > latest) {
         latest = version;
         tag = candidate;

@@ -49,6 +49,9 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Test package update helpers
+        run: bash tests/scripts/test_update_helpers.sh
+
       - name: Setup Dependencies Linux
         timeout-minutes: 5
         run: |

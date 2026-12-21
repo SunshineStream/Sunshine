@@ -148,12 +148,15 @@ function removeCmd(index) {
       <select id="update_source" class="form-select" v-model="config.update_source"
               @change="disableUpdateCommand" aria-describedby="update_source_desc">
         <option value="github">GitHub Releases</option>
-        <option value="winget">WinGet (LizardByte.Sunshine)</option>
-        <option value="homebrew">Homebrew (LizardByte/homebrew)</option>
-        <option value="pacman">LizardByte/pacman-repo</option>
-        <option value="aur">AUR (sunshine)</option>
-        <option value="flathub">Flathub</option>
-        <option value="copr">Copr (lizardbyte)</option>
+        <option v-if="platform === 'windows'" value="winget">WinGet (LizardByte.Sunshine)</option>
+        <option v-if="platform === 'macos' || platform === 'linux'" value="homebrew">Homebrew (LizardByte/homebrew)</option>
+        <template v-if="platform === 'linux'">
+          <option v-if="updateDefaults.source === 'cloudsmith'" value="cloudsmith">Cloudsmith (LizardByte)</option>
+          <option value="pacman">LizardByte/pacman-repo</option>
+          <option value="aur">AUR (sunshine)</option>
+          <option value="flathub">Flathub</option>
+          <option value="copr">Copr (lizardbyte)</option>
+        </template>
         <option value="custom">{{ $t('config.update_source_custom') }}</option>
       </select>
       <div id="update_source_desc" class="form-text">{{ $t('config.update_source_desc') }}</div>

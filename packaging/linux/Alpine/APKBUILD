@@ -121,6 +121,9 @@ build() {
 		-DCMAKE_INSTALL_PREFIX=/usr \
 		-DFFMPEG_RELEASE_ASSET_NAME="Alpine-$CARCH-ffmpeg-encode.tar.gz" \
 		-DSUNSHINE_ASSETS_DIR=share/sunshine \
+		-DSUNSHINE_DEFAULT_UPDATE_SOURCE=cloudsmith \
+		-DSUNSHINE_CLOUDSMITH_TARGET="alpine/v$(cut -d. -f1,2 /etc/alpine-release)/$CARCH" \
+		"-DSUNSHINE_DEFAULT_UPDATE_COMMAND=/sbin/apk upgrade --update-cache sunshine" \
 		-DSUNSHINE_ENABLE_CUDA=OFF \
 		-DCUDA_FAIL_ON_MISSING=OFF \
 		-DSUNSHINE_EXECUTABLE_PATH=/usr/bin/sunshine \

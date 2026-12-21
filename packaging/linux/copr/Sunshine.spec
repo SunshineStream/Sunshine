@@ -212,8 +212,7 @@ cmake_args=(
   "-DCMAKE_BUILD_TYPE=Release"
   "-DCMAKE_INSTALL_PREFIX=%{_prefix}"
   "-DSUNSHINE_ASSETS_DIR=%{_datadir}/sunshine"
-  "-DSUNSHINE_DEFAULT_UPDATE_SOURCE=copr"
-  "-DSUNSHINE_DEFAULT_UPDATE_COMMAND=%{_bindir}/dnf -y upgrade %{name}"
+  "-DSUNSHINE_DEFAULT_UPDATE_SOURCE=cloudsmith"
   "-DSUNSHINE_EXECUTABLE_PATH=%{_bindir}/sunshine"
   "-DSUNSHINE_ENABLE_DRM=ON"
   "-DSUNSHINE_ENABLE_KWIN=ON"
@@ -226,12 +225,20 @@ cmake_args=(
 )
 
 %if 0%{?fedora}
+cmake_args+=("-DSUNSHINE_CLOUDSMITH_TARGET=fedora/%{fedora}/${architecture}")
+cmake_args+=("-DSUNSHINE_DEFAULT_UPDATE_COMMAND=%{_bindir}/dnf --refresh -y upgrade %{name}")
 # uv installs Python and glad's Python dependencies into .venv before CMake runs.
 cmake_args+=("-DGLAD_SKIP_PIP_INSTALL=ON")
 cmake_args+=("-DPython_EXECUTABLE=%{_builddir}/Sunshine/.venv/bin/python")
 %endif
 
 %if 0%{?suse_version}
+source /etc/os-release
+if [ "$ID" = opensuse-tumbleweed ]; then
+  VERSION_ID=tumbleweed
+fi
+cmake_args+=("-DSUNSHINE_CLOUDSMITH_TARGET=opensuse/${VERSION_ID}/${architecture}")
+cmake_args+=("-DSUNSHINE_DEFAULT_UPDATE_COMMAND=%{_bindir}/zypper --non-interactive update %{name}")
 # Use the Python interpreter that owns the python313-Jinja2 BuildRequires.
 cmake_args+=("-DGLAD_SKIP_PIP_INSTALL=ON")
 cmake_args+=("-DPython_EXECUTABLE=/usr/bin/python3.13")

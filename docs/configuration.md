@@ -261,7 +261,8 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
         <td>Description</td>
         <td colspan="2">
             Leave disabled to check stable releases. Enable to include newer GitHub pre-releases
-            and select the beta feed for Homebrew, pacman and Copr. This does not switch the installed package.
+            and select the beta feed for Cloudsmith, Homebrew, pacman and Copr.
+            Match this setting to your installed package and repository. Sunshine does not switch them for you.
             WinGet, AUR and Flathub continue to report their stable packages.
         </td>
     </tr>
@@ -286,7 +287,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
         <td>Description</td>
         <td colspan="2">
             Where to check for an installable version from the tray or on a schedule.
-            Choose the source you used to install Sunshine. The default depends on the package.
+            The Web UI lists sources for the host operating system. Choose the source you used to install Sunshine.
             If GitHub publishes a newer release first,
             Sunshine reports the delay separately. The update command runs only for a newer version
             listed by the selected source. A failed lookup does not trigger an upgrade.
@@ -295,10 +296,10 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>Default</td>
         <td colspan="2">
-            Windows uses <code>github</code>, Homebrew uses <code>homebrew</code>,
-            the Arch package uses <code>pacman</code>, Flatpak uses <code>flathub</code>
-            and Copr uses <code>copr</code>. Other builds use <code>github</code>
-            unless the publisher supplies a different default.
+            Official DEB, APK and RPM packages use <code>cloudsmith</code>.
+            Homebrew uses <code>homebrew</code>, Arch uses <code>pacman</code> and Flatpak uses <code>flathub</code>.
+            Windows, the macOS DMG, FreeBSD and other builds use <code>github</code> unless the publisher
+            supplies a different default.
         </td>
     </tr>
     <tr>
@@ -308,17 +309,22 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
             @endcode</td>
     </tr>
     <tr>
-        <td rowspan="8">Choices</td>
+        <td rowspan="9">Choices</td>
         <td>github</td>
         <td>Sunshine releases on GitHub</td>
     </tr>
     <tr>
         <td>winget</td>
-        <td>Microsoft WinGet manifests for LizardByte.Sunshine</td>
+        <td>Windows only. Microsoft WinGet manifests for LizardByte.Sunshine</td>
     </tr>
     <tr>
         <td>homebrew</td>
-        <td>LizardByte/homebrew tap, sunshine or sunshine-beta</td>
+        <td>macOS and Linux. LizardByte/homebrew tap, sunshine or sunshine-beta</td>
+    </tr>
+    <tr>
+        <td>cloudsmith</td>
+        <td>Linux packages built for LizardByte's stable and beta repositories.
+            Checks published packages for the build's distribution, release and architecture.</td>
     </tr>
     <tr>
         <td>pacman</td>
@@ -456,7 +462,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>Default</td>
         <td colspan="2">
-            Windows, Homebrew, Arch, Flatpak and Copr packages supply a command to update Sunshine.
+            Windows, the macOS DMG, FreeBSD, Homebrew, Arch, Flatpak and Cloudsmith packages supply an update command.
             The Web UI shows the package command when its source is selected.
             Other sources have no command unless you supply one.
         </td>
@@ -501,6 +507,27 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
         </td>
     </tr>
     <tr>
+        <td>Cloudsmith</td>
+        <td colspan="2">
+            Configure the <a href="getting_started.md#linux">stable or beta repository</a> for your distribution first.
+            Debian and Ubuntu refresh APT and upgrade Sunshine only when the candidate matches the announced version.
+            Alpine uses <code>apk</code>, Fedora uses <code>dnf</code> and openSUSE uses <code>zypper</code>.
+            These tools use the repositories configured on the host. Selecting the separate <code>copr</code>
+            feed requires an explicit command if you want automatic upgrades.
+        </td>
+    </tr>
+    <tr>
+        <td>macOS DMG and FreeBSD</td>
+        <td colspan="2">
+            The bundled helper downloads the matching asset for the selected GitHub tag with curl and verifies
+            its SHA-256 digest. On macOS, install Sunshine in a writable Applications folder first.
+            The helper checks the app's signing team, bundle identifier, Gatekeeper assessment and version
+            before quitting Sunshine, replacing the app and relaunching it.
+            FreeBSD requires a package matching the host release and architecture and permission to run
+            <code>pkg install</code>. Restart Sunshine after the package upgrade.
+        </td>
+    </tr>
+    <tr>
         <td>Scheduling</td>
         <td colspan="2">
             Sunshine checks for active streams before starting the command. An upgrade already in progress
@@ -512,7 +539,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>Package managers</td>
         <td colspan="2">
-            Pacman and DNF normally require administrator privileges. Keep the Arch package database
+            System package managers normally require administrator privileges. Keep the Arch package database
             current through normal system upgrades. For Flatpak, follow the additional installation
             steps after updating. The optional
             <a href="https://learn.microsoft.com/en-us/windows/package-manager/winget/install">WinGet</a>

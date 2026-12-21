@@ -26,6 +26,7 @@
 #include "logging.h"
 #include "platform/common.h"
 #include "rtsp.h"
+#include "sunshine/update_defaults.h"
 #include "updates.h"
 #include "utility.h"
 
@@ -146,7 +147,7 @@ namespace updates {
       }
       std::optional<std::string> package;
       if (source != "github" && !stop.stop_requested()) {
-        package = source == "custom" ? custom_version(config::sunshine.updates.check_command, preview, stop) : package_version(source, preview, &fetch);
+        package = source == "custom" ? custom_version(config::sunshine.updates.check_command, preview, stop) : package_version(source, preview, &fetch, config::update_defaults::cloudsmith_target);
       }
       return session_monitor().evaluate(PROJECT_VERSION, stable, releases, package);
     }

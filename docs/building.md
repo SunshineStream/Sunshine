@@ -39,10 +39,14 @@ The same Web UI assets work with every package.
 | CMake setting                                      | Purpose                                                                           |
 |:---------------------------------------------------|:----------------------------------------------------------------------------------|
 | <code>SUNSHINE_DEFAULT_UPDATE_SOURCE</code>        | Select a preset from the configuration guide. Defaults to <code>github</code>.    |
+| <code>SUNSHINE_CLOUDSMITH_TARGET</code>            | Cloudsmith build target, for example <code>ubuntu/noble/amd64</code>.             |
 | <code>SUNSHINE_DEFAULT_UPDATE_CHECK_COMMAND</code> | Supply the local version probe required by the <code>custom</code> source.        |
 | <code>SUNSHINE_DEFAULT_UPDATE_COMMAND</code>       | Supply a command to upgrade this package. It applies only to the matching source. |
 
-For example, a package with a local helper can use these options.
+The `cloudsmith` source requires the distribution, release and architecture slugs used in the repository.
+For example, use `alpine/v3.24/aarch64` for Alpine 3.24 on ARM64.
+
+A package with a custom local helper can use these options.
 
 ```sh
 cmake -S . -B build \

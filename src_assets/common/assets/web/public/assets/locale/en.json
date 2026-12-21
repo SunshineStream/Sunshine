@@ -357,7 +357,7 @@
     "native_pen_touch": "Native Pen/Touch Support",
     "native_pen_touch_desc": "When enabled, Sunshine will pass through native pen/touch events from Moonlight clients. This can be useful to disable for older applications without native pen/touch support.",
     "notify_pre_releases": "Include pre-releases",
-    "notify_pre_releases_desc": "Include GitHub pre-releases and use the beta package on Homebrew, pacman or Copr. Leave this off for stable packages.",
+    "notify_pre_releases_desc": "Include GitHub pre-releases and check the beta channel where available. This does not switch your installed package or configured repositories.",
     "nvenc_h264_cavlc": "Prefer CAVLC over CABAC in H.264",
     "nvenc_h264_cavlc_desc": "Simpler form of entropy coding. CAVLC needs around 10% more bitrate for same quality. Only relevant for really old decoding devices.",
     "nvenc_latency_over_power": "Prefer lower encoding latency over power savings",

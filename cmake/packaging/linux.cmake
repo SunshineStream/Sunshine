@@ -54,6 +54,8 @@ set(CPACK_RPM_PACKAGE_LICENSE "GPLv3")
 set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
 if(DEFINED ENV{DEBIAN_PACKAGE_RELEASE})  # cmake-lint: disable=W0106
     set(CPACK_DEBIAN_PACKAGE_RELEASE "$ENV{DEBIAN_PACKAGE_RELEASE}")
+    install(PROGRAMS "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/misc/sunshine-update-apt.sh"
+            DESTINATION "${SUNSHINE_ASSETS_DIR}/scripts")
 endif()
 
 # FreeBSD specific
@@ -67,6 +69,8 @@ set(CPACK_RPM_POST_INSTALL_SCRIPT_FILE "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/misc
 
 # FreeBSD post install/deinstall scripts
 if(FREEBSD)
+    install(PROGRAMS "${SUNSHINE_SOURCE_ASSETS_DIR}/common/misc/sunshine-update.sh"
+            DESTINATION "${SUNSHINE_ASSETS_DIR}/scripts")
     # Note: CPack's FreeBSD generator does NOT natively support install/deinstall scripts
     # like CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA or CPACK_RPM_POST_INSTALL_SCRIPT_FILE.
     # This is a known limitation of the CPack FREEBSD generator.
@@ -128,6 +132,7 @@ list(APPEND CPACK_FREEBSD_PACKAGE_DEPS
         net/avahi
         net/miniupnpc
         security/openssl
+        textproc/jq
         x11/libX11
 )
 

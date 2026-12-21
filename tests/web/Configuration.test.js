@@ -76,6 +76,37 @@ describe('package update defaults', () => {
     wrapper.unmount()
   })
 
+  it.each([
+    ['windows', ['winget']],
+    ['macos', ['homebrew']],
+    ['linux', ['homebrew', 'pacman', 'aur', 'flathub', 'copr']],
+    ['freebsd', []],
+    ['unknown', []],
+  ])('offers update sources for the %s host', async (platform, sources) => {
+    const { wrapper } = await mountConfig({ platform })
+    expect(wrapper.findAll('#update_source option').map(option => option.element.value))
+      .toEqual(['github', ...sources, 'custom'])
+    wrapper.unmount()
+  })
+
+  it('keeps the native Cloudsmith preset available after selecting a different source', async () => {
+    const { wrapper, save } = await mountConfig({
+      update_defaults: { source: 'cloudsmith', check_command: '', command: 'apk upgrade --update-cache sunshine' },
+    })
+    const source = wrapper.get('#update_source')
+    const enabled = wrapper.get('#update_command_enabled')
+    expect(source.element.value).toBe('cloudsmith')
+    expect(wrapper.get('#update_command_desc code').text()).toBe('apk upgrade --update-cache sunshine')
+    await enabled.setValue(true)
+    await source.setValue('copr')
+    expect(enabled.element.checked).toBe(false)
+    expect(wrapper.find('#update_command_desc code').exists()).toBe(false)
+    expect(await save()).toEqual({ update_source: 'copr' })
+    await source.setValue('cloudsmith')
+    expect(await save()).toEqual({})
+    wrapper.unmount()
+  })
+
   it('warns Windows Lite users before running the GitHub installer', async () => {
     const { wrapper, save } = await mountConfig({
       platform: 'windows',
@@ -149,7 +180,7 @@ describe('configuration accessibility', () => {
     const source = wrapper.get('#update_source')
     expect(source.element.value).toBe('github')
     expect(source.findAll('option').map(option => option.element.value)).toEqual([
-      'github', 'winget', 'homebrew', 'pacman', 'aur', 'flathub', 'copr', 'custom',
+      'github', 'winget', 'custom',
     ])
     expect(wrapper.find('#update_check_command').exists()).toBe(false)
     await source.setValue('custom')

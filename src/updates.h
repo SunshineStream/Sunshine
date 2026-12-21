@@ -39,7 +39,7 @@ namespace updates {
    * @brief Fixed metadata endpoint and optional JSON array for a package source.
    */
   struct package_feed_t {
-    const char *url;  ///< HTTPS endpoint, or nullptr for an unknown preset.
+    std::string url;  ///< HTTPS endpoint, or empty for an unavailable preset.
     const char *list;  ///< JSON array key, or nullptr for a top-level response.
   };
 
@@ -47,9 +47,10 @@ namespace updates {
    * @brief Select a package feed without making any requests.
    * @param source Package preset.
    * @param preview Whether to prefer a separate beta feed.
+   * @param target Cloudsmith distro/release/architecture from the package build.
    * @return Endpoint and response layout for the selected channel.
    */
-  package_feed_t package_feed(std::string_view source, bool preview);
+  package_feed_t package_feed(std::string_view source, bool preview, std::string_view target);
 
   /**
    * @brief Extract the newest eligible release from a package feed.
@@ -57,23 +58,25 @@ namespace updates {
    * @param preview Whether to include beta releases.
    * @param list Optional JSON array key.
    * @param body Raw package metadata.
+   * @param target Expected Cloudsmith distro/release/architecture.
    * @return Version text, or an empty string when metadata is unavailable or invalid.
    */
-  std::string parse_package_version(std::string_view source, bool preview, const char *list, std::string_view body);
+  std::string parse_package_version(std::string_view source, bool preview, const char *list, std::string_view body, std::string_view target);
 
   /**
    * @brief Find the newest version published by a package source.
    * @param source Package preset from update_source.
    * @param preview Select the beta feed when available.
    * @param fetch Fetch a response body, or return an empty string on failure.
+   * @param target Cloudsmith distro/release/architecture, empty on other packages.
    * @return Version text or an empty string if the feed cannot be read.
    */
-  std::string package_version(std::string_view source, bool preview, const auto &fetch) {
-    const auto feed = package_feed(source, preview);
-    if (!feed.url) {
+  std::string package_version(std::string_view source, bool preview, const auto &fetch, std::string_view target = {}) {
+    const auto feed = package_feed(source, preview, target);
+    if (feed.url.empty()) {
       return {};
     }
-    return parse_package_version(source, preview, feed.list, fetch(feed.url));
+    return parse_package_version(source, preview, feed.list, fetch(feed.url.c_str()), target);
   }
 
   /**

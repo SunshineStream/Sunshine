@@ -286,6 +286,42 @@ TEST(UpdateCheck, SelectsLizardBytePackageChannels) {
 }
 
 /**
+ * @brief Keep the selected Cloudsmith channel, distribution release and CPU architecture together.
+ */
+TEST(UpdateCheck, SelectsPublishedCloudsmithPackagesForTheBuild) {
+  const auto packages = [](std::string_view url) {
+    EXPECT_TRUE(url.starts_with("https://api.cloudsmith.io/v1/packages/lizardbyte/"));
+    EXPECT_TRUE(url.contains("distribution%3Aubuntu/noble%20architecture%3Aamd64"));
+    if (url.contains("/stable/")) {
+      return R"([
+        {"name":"sunshine","is_sync_completed":true,"is_downloadable":true,"distro":{"slug":"ubuntu"},"distro_version":{"slug":"noble"},"architectures":[{"name":"amd64"}],"version":"1.10.0-1+ubuntu24.04"},
+        {"name":"sunshine","is_sync_completed":true,"is_downloadable":true,"distro":{"slug":"ubuntu"},"distro_version":{"slug":"noble"},"architectures":[{"name":"amd64"}],"version":"1.9.0-1+ubuntu24.04"}
+      ])";
+    }
+    EXPECT_TRUE(url.contains("/beta/"));
+    return R"([{"name":"sunshine","is_sync_completed":true,"is_downloadable":true,"distro":{"slug":"ubuntu"},"distro_version":{"slug":"noble"},"architectures":[{"name":"amd64"}],"version":"2.0.0-1+ubuntu24.04"}])";
+  };
+  constexpr auto target = "ubuntu/noble/amd64";
+  EXPECT_EQ(updates::package_version("cloudsmith", false, packages, target), "1.10.0");
+  EXPECT_EQ(updates::package_version("cloudsmith", true, packages, target), "2.0.0");
+  const auto feed = [](const char *) {
+    return R"([
+      null, {}, {"name":"other"},
+      {"name":"sunshine","is_sync_completed":false,"is_downloadable":true,"distro":{"slug":"alpine"},"distro_version":{"slug":"v3.24"},"architectures":[{"name":"aarch64"}],"version":"9.0.0-r0"},
+      {"name":"sunshine","is_sync_completed":true,"is_downloadable":false,"distro":{"slug":"alpine"},"distro_version":{"slug":"v3.24"},"architectures":[{"name":"aarch64"}],"version":"8.0.0-r0"},
+      {"name":"sunshine","is_sync_completed":true,"is_downloadable":true,"architectures":null},
+      {"name":"sunshine","is_sync_completed":true,"is_downloadable":true,"distro":{"slug":"alpine"},"distro_version":{"slug":"v3.24"},"architectures":[{"name":"aarch64"}],"version":"3.1.2-r0"},
+      {"name":"Sunshine","is_sync_completed":true,"is_downloadable":true,"distro":{"slug":"fedora"},"distro_version":{"slug":"44"},"architectures":[{"name":"x86_64"}],"version":"4.1.2-1.fc44"}
+    ])";
+  };
+  EXPECT_EQ(updates::package_version("cloudsmith", false, feed, "alpine/v3.24/aarch64"), "3.1.2");
+  EXPECT_EQ(updates::package_version("cloudsmith", false, feed, "fedora/44/x86_64"), "4.1.2");
+  EXPECT_TRUE(updates::package_version("cloudsmith", false, feed, "fedora/43/x86_64").empty());
+  EXPECT_TRUE(updates::package_version("cloudsmith", false, feed, "fedora/44/aarch64").empty());
+  EXPECT_TRUE(updates::package_version("cloudsmith", false, feed, "opensuse/44/x86_64").empty());
+}
+
+/**
  * @brief Do not accept invalid package responses or turn an unknown preset into an arbitrary request.
  */
 TEST(UpdateCheck, RejectsInvalidPackageFeeds) {
@@ -301,6 +337,7 @@ TEST(UpdateCheck, RejectsInvalidPackageFeeds) {
     return std::string {};
   };
   EXPECT_TRUE(updates::package_version("unknown", false, unexpected).empty());
+  EXPECT_TRUE(updates::package_version("cloudsmith", false, unexpected).empty());
 }
 
 /**
