@@ -50,6 +50,10 @@ qt6_deploy_runtime_dependencies(
             DESTINATION "${MAC_BUNDLE_RESOURCES}"
             COMPONENT Runtime)
 
+    install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/common/misc/sunshine-update.sh"
+            DESTINATION "${MAC_BUNDLE_RESOURCES}"
+            COMPONENT Runtime)
+
     # macOS-specific assets (apps.json, etc.)
     install(DIRECTORY "${SUNSHINE_SOURCE_ASSETS_DIR}/macos/assets/"
             DESTINATION "${MAC_BUNDLE_RESOURCES}/assets"

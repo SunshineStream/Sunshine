@@ -17,6 +17,7 @@
 #include <src/config.h>
 #include <src/file_handler.h>
 #include <src/utility.h>
+#include <sunshine/update_defaults.h>
 
 using namespace std::literals;
 
@@ -537,4 +538,65 @@ TEST_F(ConfigPersistenceTest, ParsesWebUiBasePathOption) {
   config::sunshine.web_ui_base_path = "/sunshine";
   config::apply_config_for_test("dscp_tagging = enabled\n");
   EXPECT_TRUE(config::sunshine.web_ui_base_path.empty());
+}
+
+/**
+ * @brief Package defaults can select a probe but cannot enable polling or upgrades.
+ */
+TEST(UpdateSettings, RequiresOptInForThePackageCommand) {
+  config::sunshine_t::updates_t settings;
+  EXPECT_EQ(settings.source, config::update_defaults::source);
+  EXPECT_EQ(settings.check_command, config::update_defaults::check_command);
+  EXPECT_EQ(settings.interval, 0);
+  EXPECT_FALSE(settings.command_enabled);
+  EXPECT_TRUE(settings.command.empty());
+  EXPECT_TRUE(settings.enabled_command().empty());
+
+  settings.command_enabled = true;
+  EXPECT_EQ(settings.enabled_command(), config::update_defaults::command);
+  settings.source = settings.source == "github" ? "homebrew" : "github";
+  EXPECT_TRUE(settings.enabled_command().empty());
+  settings.command = "local-notifier";
+  EXPECT_EQ(settings.enabled_command(), "local-notifier");
+  settings.command_enabled = false;
+  EXPECT_TRUE(settings.enabled_command().empty());
+}
+
+/**
+ * @brief Require explicit opt-in for pre-releases and upgrade commands, and reject invalid intervals.
+ */
+TEST_F(ConfigPersistenceTest, ReadsUpdateCheckSettings) {
+  const auto restore = util::fail_guard([original = config::sunshine.updates, preview = config::sunshine.notify_pre_releases]() {
+    config::sunshine.notify_pre_releases = preview;
+    config::sunshine.updates = original;
+  });
+  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
+  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
+  config::stream.file_apps = apps_file.string();
+
+  config::apply_config_for_test("update_source = custom\nupdate_check_command = probe --version\n");
+  EXPECT_EQ(config::sunshine.updates.source, "custom");
+  EXPECT_EQ(config::sunshine.updates.check_command, "probe --version");
+  config::apply_config_for_test("update_check_interval = 24\nupdate_command = notify --channel sunshine\n");
+  EXPECT_EQ(config::sunshine.updates.interval, 24);
+  EXPECT_EQ(config::sunshine.updates.command, "notify --channel sunshine");
+  EXPECT_TRUE(config::sunshine.updates.enabled_command().empty());
+  for (const auto *value : {"1", "TRUE", "yes", "ON", "enable", "Enabled \t", "true  # opt in"}) {
+    config::sunshine.notify_pre_releases = false;
+    config::sunshine.updates.command_enabled = false;
+    config::apply_config_for_test(std::format("notify_pre_releases = {0}\nupdate_command_enabled = {0}\n", value));
+    EXPECT_TRUE(config::sunshine.notify_pre_releases) << value;
+    EXPECT_EQ(config::sunshine.updates.enabled_command(), "notify --channel sunshine") << value;
+  }
+  for (const auto *value : {"-1", "10", "off1", "disabled", "true1", "01"}) {
+    config::sunshine.notify_pre_releases = true;
+    config::sunshine.updates.command_enabled = true;
+    config::apply_config_for_test(std::format("notify_pre_releases = {0}\nupdate_command_enabled = {0}\n", value));
+    EXPECT_FALSE(config::sunshine.notify_pre_releases) << value;
+    EXPECT_TRUE(config::sunshine.updates.enabled_command().empty()) << value;
+  }
+  config::apply_config_for_test("update_check_interval = 8761\n");
+  EXPECT_EQ(config::sunshine.updates.interval, 24);
+  config::apply_config_for_test("update_check_interval = 0\n");
+  EXPECT_EQ(config::sunshine.updates.interval, 0);
 }

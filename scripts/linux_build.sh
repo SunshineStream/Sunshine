@@ -846,6 +846,13 @@ function run_step_cmake() {
 
   if [[ "$appimage_build" == 1 ]]; then
     cmake_args+=("-DSUNSHINE_BUILD_APPIMAGE=ON")
+  elif [[ -n "${DEBIAN_PACKAGE_RELEASE:-}" && "$VERSION_CODENAME" != stonking ]]; then
+    # Ubuntu 26.10 DEBs are published only on GitHub and have no matching APT feed.
+    cmake_args+=(
+      "-DSUNSHINE_DEFAULT_UPDATE_SOURCE=cloudsmith"
+      "-DSUNSHINE_CLOUDSMITH_TARGET=$distro/$VERSION_CODENAME/$(dpkg --print-architecture)"
+      "-DSUNSHINE_DEFAULT_UPDATE_COMMAND=/usr/share/sunshine/scripts/sunshine-update-apt.sh {tag}"
+    )
   fi
 
   # Publisher metadata

@@ -76,17 +76,7 @@ protected:
       return {-1, "Failed to create temporary file for output"};
     }
 
-    // Run the command using the existing platf::run_command function
-    auto child = platf::run_command(
-      false,  // not elevated
-      false,  // not interactive
-      cmd,
-      effective_working_dir,
-      env,
-      temp_file,
-      ec,
-      nullptr  // no process group
-    );
+    auto child = platf::run_command(cmd, effective_working_dir, env, temp_file, ec);
 
     if (ec) {
       std::fclose(temp_file);
@@ -141,6 +131,20 @@ TEST_P(ExternalCommandTest, RunExternalCommand) {
   } else {
     HANDLE_XFAIL_ASSERT_NE(exit_code, 0, std::format("Command should have failed but succeeded\nOutput: {}", output));
   }
+}
+
+/**
+ * @brief Helper commands must not request elevation, a console or a process group by default.
+ */
+TEST(CommandLaunch, DefaultsToUnprivilegedBackgroundExecution) {
+  const platf::launch_options_t options;
+  EXPECT_FALSE(options.elevated);
+  EXPECT_FALSE(options.interactive);
+  EXPECT_FALSE(options.redact_command);
+  EXPECT_EQ(options.group, nullptr);
+#ifdef _WIN32
+  EXPECT_FALSE(options.inherit_job);
+#endif
 }
 
 // Platform-specific command strings

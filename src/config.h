@@ -52,7 +52,9 @@ namespace config {
    * @brief Configuration keys whose values must be hidden in logs.
    */
   inline constexpr std::array redacted_config = {
-    "csrf_allowed_origins"
+    "csrf_allowed_origins",
+    "update_check_command",
+    "update_command"
   };
 
   /**
@@ -405,6 +407,30 @@ namespace config {
 
     std::string log_file;  ///< Path to the configured log file.
     bool notify_pre_releases;  ///< Notify users about pre-release updates.
+
+    /**
+     * @brief Package selection and actions for manual and scheduled update checks.
+     */
+    struct updates_t {
+      /**
+       * @brief Load the package defaults before applying user settings.
+       */
+      updates_t();
+
+      /**
+       * @brief Select the action for a newly available update.
+       * @return Explicit override or matching package action, empty when disabled or unavailable.
+       */
+      [[nodiscard]] std::string enabled_command() const;
+
+      std::string source;  ///< Feed used to decide when an update is available.
+      std::string check_command;  ///< Local version probe for the custom feed.
+      int interval = 0;  ///< Hours between background checks, or zero for manual checks only.
+      bool command_enabled = false;  ///< Allow a tray or scheduled check to run an update action.
+      std::string command;  ///< Explicit action overriding the package default.
+    };
+
+    updates_t updates;  ///< Package update settings.
     bool system_tray;  ///< Enable the system tray integration.
     std::vector<prep_cmd_t> prep_cmds;  ///< Preparation commands executed around application launch.
 

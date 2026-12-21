@@ -43,6 +43,7 @@
 #include "platform/permissions.h"
 #include "process.h"
 #include "system_tray.h"
+#include "updates.h"
 #include "upnp.h"
 #include "video.h"
 
@@ -545,7 +546,9 @@ int main(int argc, char *argv[]) {
     });
   }
 
+  auto update_worker = updates::start(tray_is_enabled && config::sunshine.system_tray ? &system_tray::show_update_result : nullptr);
   mainThreadLoop(shutdown_event);
+  update_worker.request_stop();
 
   permission_watcher.request_stop();
   if (permission_watcher.joinable()) {
@@ -557,6 +560,9 @@ int main(int argc, char *argv[]) {
   }
 #endif
 
+  if (update_worker.joinable()) {
+    update_worker.join();
+  }
   httpThread.join();
   configThread.join();
   rtspThread.join();
