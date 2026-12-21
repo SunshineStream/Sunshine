@@ -1115,7 +1115,6 @@ namespace platf {
       return SUCCEEDED(outputs_status);
     });
 
-    // A partial list would make the caller switch away from displays it didn't see
     if (FAILED(outputs_status)) {
       BOOST_LOG(error) << "Failed to enumerate DXGI outputs [0x"sv << util::hex(outputs_status).to_string_view() << ']';
       return {};

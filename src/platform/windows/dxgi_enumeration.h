@@ -1,6 +1,9 @@
 /**
  * @file src/platform/windows/dxgi_enumeration.h
  * @brief DXGI adapter and output enumeration that stops on any failure.
+ *
+ * DXGI ends an enumeration with `DXGI_ERROR_NOT_FOUND`, but can also fail with other errors, for example in a
+ * session without a desktop.
  */
 #pragma once
 
@@ -10,9 +13,6 @@
 namespace platf::dxgi {
   /**
    * @brief Call a function for each adapter of a DXGI factory.
-   *
-   * DXGI ends the enumeration with `DXGI_ERROR_NOT_FOUND`, but it can also fail with other errors, for example in
-   * a session without a desktop, and returns no adapter then.
    *
    * @tparam Adapter Owning pointer type the adapters are passed in.
    * @param factory Factory whose adapters to enumerate.
@@ -35,9 +35,6 @@ namespace platf::dxgi {
 
   /**
    * @brief Call a function for each output of a DXGI adapter.
-   *
-   * DXGI ends the enumeration with `DXGI_ERROR_NOT_FOUND`, but it can also fail with other errors, for example in
-   * a session without a desktop, and returns no output then.
    *
    * @tparam Output Owning pointer type the outputs are passed in.
    * @param adapter Adapter whose outputs to enumerate.
