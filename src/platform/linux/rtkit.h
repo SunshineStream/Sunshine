@@ -4,10 +4,32 @@
  */
 #pragma once
 
+// standard includes
+#include <functional>
+
 // platform includes
 #include <gio/gio.h>
 
 namespace platf::rtkit {
+  /**
+   * @brief System operations used when applying a thread priority.
+   */
+  struct priority_ops_t {
+    /// Invoke a method on RealtimeKit, consuming its floating arguments. Empty without a system bus.
+    std::function<GVariant *(const char *, const char *, GVariant *, const GVariantType *, int, GError **)> call;
+    std::function<int(int)> set_nice;  ///< Set this thread's nice level with setpriority semantics.
+    std::function<int()> get_nice;  ///< Read this thread's nice level with getpriority semantics.
+  };
+
+  /**
+   * @brief Request the full boost first and only fall back to a smaller boost after access denial.
+   * @param tid Kernel thread ID for RealtimeKit.
+   * @param requested Nice level requested by Sunshine.
+   * @param ops System bus and scheduler operations for the calling thread.
+   * @return Zero on success, otherwise the original setpriority error number.
+   */
+  int set_priority(guint64 tid, gint32 requested, const priority_ops_t &ops);
+
   /**
    * @brief Try a smaller priority boost when RealtimeKit denied the requested nice level.
    *
