@@ -52,7 +52,8 @@ curl -u user:pass -H "X-CSRF-Token: your_token_here" \
 ## GET /api/audio-sinks
 @copydoc confighttp::getAudioSinks()
 
-On success, `sinks` maps each accepted `audio_sink` value to a display name.
+On success, `sinks` maps suggested `audio_sink` values to display names for detected devices.
+Other values can still be entered manually.
 An empty map means no devices were detected. When discovery fails, `status` is false and `sinks` is omitted.
 
 ## GET /api/browse

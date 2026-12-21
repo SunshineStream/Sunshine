@@ -156,7 +156,7 @@
     "audio_sink_desc_linux": "Select a detected sink or enter its name. Leave this field blank to capture from the default monitor. You can also look up the name with pacmd or copy the second column from pactl.",
     "audio_sink_desc_macos": "Leave this field blank for built-in system audio capture. To use a specific input, select it from the list or enter its name.",
     "audio_sink_desc_windows": "Leave this field blank for automatic device selection. Choosing a playback device from the list saves its device ID. You can also enter a name or look up an ID with the following command.",
-    "audio_sink_not_detected": "This device is not listed right now. Sunshine will use the value as entered.",
+    "audio_sink_not_detected": "This value is not in the suggestion list. Sunshine will use it as entered.",
     "audio_sink_placeholder_macos": "BlackHole 2ch",
     "audio_sink_placeholder_windows": "Speakers (High Definition Audio Device)",
     "av1_mode": "AV1 Support",
