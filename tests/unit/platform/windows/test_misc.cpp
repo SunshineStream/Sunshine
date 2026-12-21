@@ -9,7 +9,6 @@
 #ifdef _WIN32
   // standard includes
   #include <array>
-  #include <atomic>
   #include <format>
   #include <stdexcept>
   #include <string>
@@ -26,25 +25,17 @@
 
 namespace {
   /**
-   * @brief Create a desktop in the current window station for a test.
+   * @brief Get the name of a desktop.
    *
-   * @return The new desktop, or `nullptr` if the window station doesn't allow creating one.
+   * @param desktop Desktop handle.
+   * @return The desktop name, or an empty string if the handle isn't an open desktop.
    */
-  platf::desktop_t create_test_desktop() {
-    static std::atomic_int counter;
-    const auto name = std::format(L"sunshine-test-{}-{}", GetCurrentProcessId(), counter++);
-    return platf::desktop_t {CreateDesktopW(name.c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr)};
-  }
-
-  /**
-   * @brief Check whether a handle is still open in this process.
-   *
-   * @param handle Handle to check.
-   * @return `true` if the handle is open.
-   */
-  bool is_open(HANDLE handle) {
-    DWORD flags;
-    return GetHandleInformation(handle, &flags);
+  std::wstring desktop_name(HDESK desktop) {
+    std::array<wchar_t, 256> name {};
+    if (!GetUserObjectInformationW(desktop, UOI_NAME, name.data(), sizeof(name), nullptr)) {
+      return {};
+    }
+    return name.data();
   }
 
   /**
@@ -74,7 +65,52 @@ namespace {
   void run_on_new_thread(F &&function) {
     std::thread {std::forward<F>(function)}.join();
   }
+
+  /**
+   * @brief Desktop created for a test.
+   */
+  struct test_desktop_t {
+    platf::desktop_t desktop;  ///< Owning handle, moved into the code under test.
+    HDESK handle = nullptr;  ///< Handle value, kept after the owning handle is moved.
+    std::wstring name;  ///< Unique desktop name.
+
+    /**
+     * @brief Check whether the handle is still open.
+     *
+     * Comparing the name keeps a handle value Windows has reused for another object from counting as open.
+     *
+     * @return `true` if the handle still refers to this desktop.
+     */
+    bool is_open() const {
+      return desktop_name(handle) == name;
+    }
+  };
 }  // namespace
+
+/**
+ * @brief Thread desktop tests with two private desktops, skipped if the window station doesn't allow creating them.
+ */
+class WindowsThreadDesktopTest: public BaseTest {
+protected:
+  /**
+   * @brief Create the test desktops.
+   */
+  void SetUp() override {
+    BaseTest::SetUp();
+    static int counter = 0;
+    for (auto *desktop : {&first, &second}) {
+      desktop->name = std::format(L"sunshine-test-{}-{}", GetCurrentProcessId(), counter++);
+      desktop->desktop.reset(CreateDesktopW(desktop->name.c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr));
+      if (!desktop->desktop) {
+        GTEST_SKIP() << "Can't create a desktop [0x" << util::hex(GetLastError()).to_string_view() << ']';
+      }
+      desktop->handle = desktop->desktop.get();
+    }
+  }
+
+  test_desktop_t first;  ///< First test desktop.
+  test_desktop_t second;  ///< Second test desktop.
+};
 
 TEST(WindowsThreadPriorityTest, MapsEveryPriorityAndIgnoresUnknownValues) {
   using enum platf::thread_priority_e;
@@ -98,42 +134,30 @@ TEST(WindowsThreadPriorityTest, MapsEveryPriorityAndIgnoresUnknownValues) {
   EXPECT_EQ(GetThreadPriority(thread), THREAD_PRIORITY_HIGHEST);
 }
 
-TEST(WindowsThreadDesktopTest, RestoresOriginalDesktopBeforeClosingAttachedOne) {
-  auto desktop = create_test_desktop();
-  if (!desktop) {
-    GTEST_SKIP() << "Can't create a desktop [0x" << util::hex(GetLastError()).to_string_view() << ']';
-  }
-  const auto handle = desktop.get();
-
-  run_on_new_thread([&desktop, handle]() {
+TEST_F(WindowsThreadDesktopTest, RestoresOriginalDesktopBeforeClosingAttachedOne) {
+  run_on_new_thread([this]() {
     const auto original = current_desktop();
     {
       platf::thread_desktop_t thread_desktop;
       EXPECT_EQ(thread_desktop.get(), nullptr);
-      ASSERT_EQ(thread_desktop.attach(std::move(desktop)), ERROR_SUCCESS);
-      EXPECT_EQ(thread_desktop.get(), handle);
-      EXPECT_EQ(current_desktop(), handle);
+      ASSERT_EQ(thread_desktop.attach(std::move(first.desktop)), ERROR_SUCCESS);
+      EXPECT_EQ(thread_desktop.get(), first.handle);
+      EXPECT_EQ(current_desktop(), first.handle);
     }
     EXPECT_EQ(current_desktop(), original);
   });
 
   // Windows refuses to close a desktop a thread still uses
-  EXPECT_FALSE(is_open(handle));
+  EXPECT_FALSE(first.is_open());
 }
 
-TEST(WindowsThreadDesktopTest, RestoresOriginalDesktopWhenUnwinding) {
-  auto desktop = create_test_desktop();
-  if (!desktop) {
-    GTEST_SKIP() << "Can't create a desktop [0x" << util::hex(GetLastError()).to_string_view() << ']';
-  }
-  const auto handle = desktop.get();
-
-  run_on_new_thread([&desktop, handle]() {
+TEST_F(WindowsThreadDesktopTest, RestoresOriginalDesktopWhenUnwinding) {
+  run_on_new_thread([this]() {
     const auto original = current_desktop();
     EXPECT_THROW(
       {
         platf::thread_desktop_t thread_desktop;
-        ASSERT_EQ(thread_desktop.attach(std::move(desktop)), ERROR_SUCCESS);
+        ASSERT_EQ(thread_desktop.attach(std::move(first.desktop)), ERROR_SUCCESS);
         throw std::runtime_error("unwind");
       },
       std::runtime_error
@@ -141,23 +165,17 @@ TEST(WindowsThreadDesktopTest, RestoresOriginalDesktopWhenUnwinding) {
     EXPECT_EQ(current_desktop(), original);
   });
 
-  EXPECT_FALSE(is_open(handle));
+  EXPECT_FALSE(first.is_open());
 }
 
-TEST(WindowsThreadDesktopTest, ClosesDesktopThatCantBeAttached) {
-  auto desktop = create_test_desktop();
-  if (!desktop) {
-    GTEST_SKIP() << "Can't create a desktop [0x" << util::hex(GetLastError()).to_string_view() << ']';
-  }
-  const auto handle = desktop.get();
-
-  run_on_new_thread([&desktop]() {
+TEST_F(WindowsThreadDesktopTest, ClosesDesktopThatCantBeAttached) {
+  run_on_new_thread([this]() {
     const auto original = current_desktop();
     const auto window = create_window();
     ASSERT_NE(window, nullptr);
     {
       platf::thread_desktop_t thread_desktop;
-      EXPECT_NE(thread_desktop.attach(std::move(desktop)), ERROR_SUCCESS);
+      EXPECT_NE(thread_desktop.attach(std::move(first.desktop)), ERROR_SUCCESS);
       EXPECT_EQ(thread_desktop.get(), nullptr);
       EXPECT_EQ(current_desktop(), original);
     }
@@ -165,107 +183,95 @@ TEST(WindowsThreadDesktopTest, ClosesDesktopThatCantBeAttached) {
     DestroyWindow(window);
   });
 
-  EXPECT_FALSE(is_open(handle));
+  EXPECT_FALSE(first.is_open());
 }
 
-TEST(WindowsThreadDesktopTest, ClosesReplacedDesktopAfterSwitching) {
-  auto first = create_test_desktop();
-  auto second = create_test_desktop();
-  if (!first || !second) {
-    GTEST_SKIP() << "Can't create a desktop [0x" << util::hex(GetLastError()).to_string_view() << ']';
-  }
-  const auto first_handle = first.get();
-  const auto second_handle = second.get();
-
-  run_on_new_thread([&first, &second, first_handle, second_handle]() {
+TEST_F(WindowsThreadDesktopTest, ClosesReplacedDesktopAfterSwitching) {
+  run_on_new_thread([this]() {
     const auto original = current_desktop();
     {
       platf::thread_desktop_t thread_desktop;
-      ASSERT_EQ(thread_desktop.attach(std::move(first)), ERROR_SUCCESS);
-      ASSERT_EQ(thread_desktop.attach(std::move(second)), ERROR_SUCCESS);
-      EXPECT_EQ(thread_desktop.get(), second_handle);
-      EXPECT_EQ(current_desktop(), second_handle);
-      EXPECT_FALSE(is_open(first_handle));
+      ASSERT_EQ(thread_desktop.attach(std::move(first.desktop)), ERROR_SUCCESS);
+      ASSERT_EQ(thread_desktop.attach(std::move(second.desktop)), ERROR_SUCCESS);
+      EXPECT_EQ(thread_desktop.get(), second.handle);
+      EXPECT_EQ(current_desktop(), second.handle);
+      EXPECT_FALSE(first.is_open());
     }
     EXPECT_EQ(current_desktop(), original);
   });
 
-  EXPECT_FALSE(is_open(second_handle));
+  EXPECT_FALSE(second.is_open());
 }
 
-TEST(WindowsThreadDesktopTest, KeepsAttachedDesktopOpenWhileThreadCantLeaveIt) {
-  auto first = create_test_desktop();
-  auto second = create_test_desktop();
-  if (!first || !second) {
-    GTEST_SKIP() << "Can't create a desktop [0x" << util::hex(GetLastError()).to_string_view() << ']';
-  }
-  const auto first_handle = first.get();
-  const auto second_handle = second.get();
-
-  run_on_new_thread([&first, &second, first_handle]() {
+TEST_F(WindowsThreadDesktopTest, KeepsAttachedDesktopOpenWhileThreadCantLeaveIt) {
+  run_on_new_thread([this]() {
     const auto original = current_desktop();
     HWND window = nullptr;
     {
       platf::thread_desktop_t thread_desktop;
-      ASSERT_EQ(thread_desktop.attach(std::move(first)), ERROR_SUCCESS);
+      ASSERT_EQ(thread_desktop.attach(std::move(first.desktop)), ERROR_SUCCESS);
       window = create_window();
       ASSERT_NE(window, nullptr);
 
-      EXPECT_NE(thread_desktop.attach(std::move(second)), ERROR_SUCCESS);
-      EXPECT_EQ(thread_desktop.get(), first_handle);
-      EXPECT_EQ(current_desktop(), first_handle);
-      EXPECT_TRUE(is_open(first_handle));
+      EXPECT_NE(thread_desktop.attach(std::move(second.desktop)), ERROR_SUCCESS);
+      EXPECT_EQ(thread_desktop.get(), first.handle);
+      EXPECT_EQ(current_desktop(), first.handle);
+      EXPECT_TRUE(first.is_open());
     }
     // The window keeps the thread on the attached desktop, so its handle must stay valid
-    EXPECT_EQ(current_desktop(), first_handle);
-    EXPECT_TRUE(is_open(first_handle));
+    EXPECT_EQ(current_desktop(), first.handle);
+    EXPECT_TRUE(first.is_open());
 
     DestroyWindow(window);
     EXPECT_TRUE(SetThreadDesktop(original));
-    EXPECT_TRUE(CloseDesktop(first_handle));
+    EXPECT_TRUE(CloseDesktop(first.handle));
   });
 
-  EXPECT_FALSE(is_open(second_handle));
+  EXPECT_FALSE(second.is_open());
 }
 
-TEST(WindowsThreadDesktopTest, InputDesktopGuardRestoresThreadDesktop) {
+TEST(WindowsInputDesktopTest, GuardRestoresThreadDesktop) {
   HDESK input = nullptr;
+  std::wstring input_name;
 
-  run_on_new_thread([&input]() {
+  run_on_new_thread([&input, &input_name]() {
     const auto original = current_desktop();
     {
       platf::input_desktop_guard_t guard;
       input = guard.get();
+      input_name = desktop_name(input);
       EXPECT_EQ(current_desktop(), input ? input : original);
     }
     EXPECT_EQ(current_desktop(), original);
   });
 
   if (input) {
-    EXPECT_FALSE(is_open(input));
+    EXPECT_NE(desktop_name(input), input_name);
   }
 }
 
-TEST(WindowsThreadDesktopTest, SyncThreadDesktopReplacesInputDesktopAndClosesItAtThreadExit) {
+TEST(WindowsInputDesktopTest, SyncThreadDesktopReplacesInputDesktopAndClosesItAtThreadExit) {
   HDESK first = nullptr;
   HDESK second = nullptr;
+  std::wstring name;
 
-  run_on_new_thread([&first, &second]() {
+  run_on_new_thread([&first, &second, &name]() {
     first = platf::syncThreadDesktop();
     if (!first) {
       return;
     }
+    name = desktop_name(first);
     EXPECT_EQ(current_desktop(), first);
 
     second = platf::syncThreadDesktop();
     ASSERT_NE(second, nullptr);
     EXPECT_EQ(current_desktop(), second);
-    EXPECT_FALSE(is_open(first));
+    EXPECT_NE(desktop_name(first), name);
   });
 
   if (!first) {
     GTEST_SKIP() << "Can't attach to the input desktop";
   }
-  EXPECT_FALSE(is_open(second));
+  EXPECT_NE(desktop_name(second), name);
 }
 #endif
