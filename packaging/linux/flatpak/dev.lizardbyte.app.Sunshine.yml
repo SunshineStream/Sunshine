@@ -82,7 +82,7 @@ modules:
       - -DBUILD_WERROR=ON
       - -DCMAKE_BUILD_TYPE=Release
       - -DCMAKE_CUDA_COMPILER=/app/cuda/bin/nvcc
-      - -DCMAKE_TEST_LAUNCHER=xvfb-run;-a
+      - -DCMAKE_TEST_LAUNCHER=xvfb-run;-a;python3;/run/build/sunshine/tests/scripts/launch_tests.py;http
       - -DFFMPEG_PREPARED_BINARIES=/app/ffmpeg
       - -DSUNSHINE_TEST_FFMPEG_EXECUTABLE=/app/ffmpeg-tools/bin/ffmpeg
       - -DGLAD_SKIP_PIP_INSTALL=ON
@@ -119,7 +119,7 @@ modules:
     run-tests: true
     test-rule: ""  # empty to disable
     test-commands:
-      - npm run serve & ctest --output-on-failure --no-tests=error
+      - ctest --output-on-failure --no-tests=error
     sources:
       - generated-sources.json
       - type: git
