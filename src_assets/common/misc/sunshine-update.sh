@@ -11,6 +11,7 @@ umask 077
 tag=${1:?Expected the release tag}
 case "$tag" in
   *[!v0-9.]*) exit 1 ;;
+  *) : ;; # Check the version format below.
 esac
 printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || exit 1
 
@@ -56,8 +57,11 @@ trap 'exit 1' HUP INT TERM
 
 ## @brief Restrict both the initial request and GitHub asset redirects to HTTPS.
 download() {
+  timeout=$1
+  destination=$2
+  url=$3
   curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-    --connect-timeout 15 --max-time "$1" --output "$2" "$3"
+    --connect-timeout 15 --max-time "$timeout" --output "$destination" "$url"
 }
 
 repo=SunshineStream/Sunshine

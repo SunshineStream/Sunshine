@@ -29,6 +29,7 @@ if [[ $# -gt 0 ]]; then
       source "$root/src_assets/linux/misc/sunshine-update-apt.sh"
       exit 0
       ;;
+    *) : ;; # Exercise the FreeBSD and macOS helper below.
   esac
 
   os=FreeBSD
@@ -46,6 +47,7 @@ if [[ $# -gt 0 ]]; then
       -s) echo "$os" ;;
       -p) echo amd64 ;;
       -m) echo arm64 ;;
+      *) return 1 ;;
     esac
   }
   freebsd-version() { echo 15.1-RELEASE-p1; }
@@ -73,17 +75,19 @@ if [[ $# -gt 0 ]]; then
       *) return 1 ;;
     esac
   }
-  sha256() { sha256sum "$2" | cut -d' ' -f1; }
-  shasum() { sha256sum "$3"; }
+  sha256() { local file=$2; sha256sum "$file" | cut -d' ' -f1; }
+  shasum() { local file=$3; sha256sum "$file"; }
   pkg() {
-    [[ "$1 $2" == "install -y" && "${3##*/}" == "$expected" && -s "$3" ]] || return 1
-    echo "$3" > "$dest/installed"
+    local command=$1 flag=$2 file=$3
+    [[ "$command $flag" == "install -y" && "${file##*/}" == "$expected" && -s "$file" ]] || return 1
+    echo "$file" > "$dest/installed"
     [[ "$scenario" != install-failure ]]
   }
-  hdiutil() { echo "$1" >> "$dest/disk"; }
-  ditto() { mkdir -p "$2/Contents"; touch "$2/new"; }
+  hdiutil() { local action=$1; echo "$action" >> "$dest/disk"; }
+  ditto() { local bundle=$2; mkdir -p "$bundle/Contents"; touch "$bundle/new"; }
   codesign() {
-    if [[ "$1" == -dv ]]; then
+    local mode=$1
+    if [[ "$mode" == -dv ]]; then
       echo TeamIdentifier=ABCDE12345
     else
       [[ "$*" == *ABCDE12345* && "$scenario" != mac-signature ]]
@@ -97,10 +101,11 @@ if [[ $# -gt 0 ]]; then
     if [[ "$scenario" == mac-parent ]]; then echo /other/Sunshine; else echo "$PWD/Sunshine"; fi
   }
   kill() {
-    [[ "$1" == -TERM && "$2" == "$PPID" ]] || return 1
+    local signal=$1 pid=$2
+    [[ "$signal" == -TERM && "$pid" == "$PPID" ]] || return 1
     touch "$dest/stopped"
   }
-  open() { [[ "$scenario" != mac-rollback || ! -f "$1/new" ]]; }
+  open() { local bundle=$1; [[ "$scenario" != mac-rollback || ! -f "$bundle/new" ]]; }
   set -- v1.2.3
   [[ "$scenario" != invalid ]] || set -- 'v1.2.3/extra'
   # shellcheck source=/dev/null

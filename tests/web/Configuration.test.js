@@ -141,6 +141,21 @@ describe('package update defaults', () => {
     wrapper.unmount()
   })
 
+  it.each([
+    ['TRUE', 'true', 'false'],
+    ['Enabled', 'enabled', 'disabled'],
+    ['ON', 'on', 'off'],
+  ])('shows the active pre-release channel when enabling automatic updates with %s', async (value, enabled, disabled) => {
+    const { wrapper, save } = await mountConfig({ notify_pre_releases: value })
+    const preview = wrapper.get('#notify_pre_releases')
+    expect(preview.element.checked).toBe(true)
+    await wrapper.get('#update_command_enabled').setValue(true)
+    expect((await save()).notify_pre_releases).toBe(enabled)
+    await preview.setValue(false)
+    expect((await save()).notify_pre_releases ?? 'disabled').toBe(disabled)
+    wrapper.unmount()
+  })
+
   it('preserves explicit source and command overrides across unrelated saves', async () => {
     const settings = {
       update_source: 'github',

@@ -149,14 +149,13 @@ namespace updates {
     }
 
     /**
-     * @brief Ignore incomplete uploads and packages for other distributions or architectures.
+     * @brief Select downloadable Sunshine builds for the configured distribution, release and architecture.
      * @param entry One result from the Cloudsmith package API.
      * @param target Distribution, release and architecture selected by the package builder.
      * @return Upstream version without the distribution revision, or an empty view.
      */
     std::string_view cloudsmith_version(const nlohmann::json &entry, std::string_view target) {
-      const auto name = field(entry, "name");
-      if ((name != "sunshine" && name != "Sunshine") || entry.value("is_sync_completed", nlohmann::json(false)) != true || entry.value("is_downloadable", nlohmann::json(false)) != true) {
+      if (const auto name = field(entry, "name"); (name != "sunshine" && name != "Sunshine") || entry.value("is_sync_completed", nlohmann::json(false)) != true || entry.value("is_downloadable", nlohmann::json(false)) != true) {
         return {};
       }
       const auto distro = entry.find("distro");
@@ -165,10 +164,9 @@ namespace updates {
       if (distro == entry.end() || release == entry.end() || architectures == entry.end() || !architectures->is_array()) {
         return {};
       }
-      const auto matches = [&](const auto &arch) {
-        return std::format("{}/{}/{}", field(*distro, "slug"), field(*release, "slug"), field(arch, "name")) == target;
-      };
-      if (std::ranges::none_of(*architectures, matches)) {
+      if (std::ranges::none_of(*architectures, [&](const auto &arch) {
+            return std::format("{}/{}/{}", field(*distro, "slug"), field(*release, "slug"), field(arch, "name")) == target;
+          })) {
         return {};
       }
       const auto version = field(entry, "version");

@@ -278,8 +278,10 @@
             general.update_source = defaults.source;
             general.update_check_command = defaults.check_command;
           }
-          if (typeof settings.update_command_enabled === 'string') {
-            settings.update_command_enabled = settings.update_command_enabled.trim().toLowerCase();
+          for (const key of ['update_command_enabled', 'notify_pre_releases']) {
+            if (typeof settings[key] === 'string') {
+              settings[key] = settings[key].trim().toLowerCase();
+            }
           }
           this.config = settings;
           this.platform = this.config.platform;

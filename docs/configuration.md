@@ -296,7 +296,8 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>Default</td>
         <td colspan="2">
-            Official DEB, APK and RPM packages use <code>cloudsmith</code>.
+            Official DEB, APK and RPM packages use <code>cloudsmith</code>, except for Ubuntu 26.10.
+            Ubuntu 26.10 DEBs use <code>github</code> for notifications and have no default upgrade command.
             Homebrew uses <code>homebrew</code>, Arch uses <code>pacman</code> and Flatpak uses <code>flathub</code>.
             Windows, the macOS DMG, FreeBSD and other builds use <code>github</code> unless the publisher
             supplies a different default.
