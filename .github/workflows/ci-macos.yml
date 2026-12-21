@@ -72,6 +72,7 @@ jobs:
             cmake \
             doxygen \
             graphviz \
+            ninja \
             node \
             pkgconf \
             miniupnpc \
@@ -111,6 +112,7 @@ jobs:
           mkdir -p build
           cmake \
             -B build \
+            -G Ninja \
             -S . \
             -DBUILD_DOCS=ON \
             -DBUILD_WERROR=ON \
@@ -128,7 +130,7 @@ jobs:
       - name: Build
         run: |
           echo "::add-matcher::.github/matchers/gcc.json"
-          cmake --build build -j "$(sysctl -n hw.ncpu)"
+          cmake --build build --parallel "$(sysctl -n hw.ncpu)"
           echo "::remove-matcher owner=gcc::"
 
       - name: Package DMG
@@ -174,8 +176,7 @@ jobs:
 
       - name: Test
         id: test
-        working-directory: build/tests
-        run: ./test_sunshine --gtest_color=yes --gtest_output=xml:test_results.xml
+        run: ctest --test-dir build --output-on-failure --no-tests=error
 
       - name: Upload system tray screenshots
         if: >-

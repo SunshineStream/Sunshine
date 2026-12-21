@@ -52,12 +52,6 @@ jobs:
           useradd -m builder
           echo 'builder ALL=(ALL) NOPASSWD: ALL' >> /etc/sudoers
 
-      - name: Patch build flags
-        shell: bash
-        run: |
-          # shellcheck disable=SC2016
-          sed -i 's,#MAKEFLAGS="-j2",MAKEFLAGS="-j$(nproc)",g' /etc/makepkg.conf
-
       - name: Install dependencies
         shell: bash
         run: |
@@ -66,8 +60,7 @@ jobs:
             cmake \
             cuda \
             git \
-            namcap \
-            xorg-server-xvfb
+            namcap
           pacman -Scc --noconfirm
 
       - name: Checkout
@@ -120,8 +113,6 @@ jobs:
           tar -czf sunshine.pkg.tar.gz -C pkg .
 
       - name: Build PKGBUILD
-        env:
-          DISPLAY: :1
         id: build
         shell: bash
         working-directory: pkg
@@ -130,9 +121,6 @@ jobs:
           echo "::add-matcher::.github/matchers/gcc.json"
 
           source /etc/profile  # ensure cuda is in the PATH
-
-          # Run Xvfb for headless testing
-          Xvfb "${DISPLAY}" -screen 0 1024x768x24 &
 
           # Fail the build on PKGBUILD warnings and errors.
           report=$(sudo -u builder namcap -i PKGBUILD)

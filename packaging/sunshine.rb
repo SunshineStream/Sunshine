@@ -53,6 +53,7 @@ class Sunshine < Formula
   depends_on "cmake" => :build
   depends_on "doxygen" => :build if build.with? "docs"
   depends_on "graphviz" => :build if build.with? "docs"
+  depends_on "ninja" => :build
   depends_on "node" => :build
   depends_on "pkgconf" => :build
   depends_on "boost"
@@ -252,6 +253,10 @@ class Sunshine < Formula
     ensure_artifact_exists coverage_report
   end
 
+  ## @brief Normalize one source record from a Makefiles or Ninja build.
+  ## @param record LCOV record without its end marker.
+  ## @param source_prefixes Absolute source directories to map to src/.
+  ## @return A repository-relative record, or nil for files outside src/.
   def relative_lcov_record(record, source_prefixes)
     lines = record.lines
     source_index = lines.index { |line| line.start_with?("SF:") }
@@ -259,9 +264,11 @@ class Sunshine < Formula
 
     source_path = Pathname.new(lines[source_index].delete_prefix("SF:").strip).cleanpath.to_s
     # Homebrew remaps the formula build path to ".". LLVM may then resolve that
-    # relative path from CMake's compilation directory at "build/tests".
+    # relative path from the generator's compilation directory under "build".
     relative_source_path = if source_path.start_with?("build/tests/src/")
       source_path.delete_prefix("build/tests/")
+    elsif source_path.start_with?("build/src/")
+      source_path.delete_prefix("build/")
     elsif source_path.start_with?("src/")
       source_path
     else
@@ -425,12 +432,12 @@ class Sunshine < Formula
 
     add_cuda_args(args)
 
-    system "cmake", "-S", ".", "-B", "build", "-G", "Unix Makefiles",
+    system "cmake", "-S", ".", "-B", "build", "-G", "Ninja",
             *standard_args,
             *args
 
-    system "make", "-C", "build"
-    system "make", "-C", "build", "install"
+    system "cmake", "--build", "build"
+    system "cmake", "--install", "build"
 
     install_test_fixtures
 
@@ -535,6 +542,9 @@ class Sunshine < Formula
         SF:build/tests/src/remapped_from_compile_dir.cpp
         DA:1,1
         end_of_record
+        SF:build/src/remapped_from_ninja_compile_dir.cpp
+        DA:1,1
+        end_of_record
         SF:src/relative.cpp
         DA:1,1
         end_of_record
@@ -553,6 +563,9 @@ class Sunshine < Formula
         DA:1,1
         end_of_record
         SF:src/remapped_from_compile_dir.cpp
+        DA:1,1
+        end_of_record
+        SF:src/remapped_from_ninja_compile_dir.cpp
         DA:1,1
         end_of_record
         SF:src/relative.cpp
