@@ -194,6 +194,22 @@ namespace {
 }  // namespace
 
 /**
+ * @brief RAM capture uses software conversion and uploads frames to the selected Vulkan encoder.
+ */
+TEST(VulkanEncodeDeviceTest, RamCaptureKeepsVulkanDeviceAndEncoderOptions) {
+  quality_context_t context {quality_codecs[0]};
+  context.device = vk::make_avcodec_encode_device_ram(1920, 1080);
+  ASSERT_NE(context.device, nullptr);
+  EXPECT_FALSE(context.device->hardware);
+  EXPECT_EQ(context.device->init_hw_device, &vk::vulkan_init_avcodec_hardware_input_buffer);
+
+  config::video.vk.rc_mode = 4;
+  context.codec.rc_min_rate = 1000000;
+  EXPECT_EQ(context.initialize(), 1);
+  EXPECT_EQ(context.codec.rc_min_rate, 0);
+}
+
+/**
  * @brief Leave optional video encode image usage to FFmpeg's capability checks.
  */
 TEST(VulkanEncodeDeviceTest, DefersVideoEncodeImageUsageUntilDeviceSupportIsKnown) {

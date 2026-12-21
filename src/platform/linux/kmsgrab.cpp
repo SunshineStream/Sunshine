@@ -8,11 +8,13 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <future>
+#include <map>
 #include <ranges>
 #include <stdexcept>
 #include <thread>
 #include <unistd.h>
 #include <utility>
+#include <vector>
 
 // platform includes
 #include <drm_fourcc.h>
@@ -1137,6 +1139,12 @@ namespace platf {
           return -1;
         }
 
+        if (needs_ram_capture(encoder_modifiers, fb->pixel_format, fb->modifier)) {
+          BOOST_LOG(warning) << "Vulkan cannot sample KMS framebuffer modifier 0x"sv << std::hex << fb->modifier << std::dec
+                             << " on "sv << output.name << ". Using GPU -> RAM -> GPU"sv;
+          return -1;
+        }
+
         for (int i = 0; i < 4 && fb->handles[i]; ++i) {
           auto fb_fd = card.handleFD(fb->handles[i]);
           if (fb_fd.el < 0) {
@@ -1758,6 +1766,11 @@ namespace platf {
           return capture_e::capture_error;
         }
 
+        // A fullscreen surface can replace the compositor's framebuffer without a size change.
+        if (needs_ram_capture(encoder_modifiers, fb->pixel_format, fb->modifier)) {
+          return capture_e::reinit;
+        }
+
         for (int y = 0; y < 4; ++y) {
           if (!fb->handles[y]) {
             // setting sd->fds[y] to a negative value indicates that sd->offsets[y] and sd->pitches[y]
@@ -1798,6 +1811,7 @@ namespace platf {
       }
 
       mem_type_e mem_type;  ///< Mem type.
+      std::map<std::uint32_t, std::vector<std::uint64_t>> encoder_modifiers;  ///< Sampleable layouts for direct Vulkan capture, empty for other paths.
 
       std::chrono::nanoseconds delay;  ///< Delay before the timer task becomes eligible to run.
 
@@ -1902,6 +1916,12 @@ namespace platf {
 #ifdef SUNSHINE_BUILD_VAAPI
         if (mem_type == mem_type_e::vaapi) {
           return va::make_avcodec_encode_device(width, height, false);
+        }
+#endif
+
+#ifdef SUNSHINE_BUILD_VULKAN
+        if (mem_type == mem_type_e::vulkan) {
+          return vk::make_avcodec_encode_device_ram(width, height);
         }
 #endif
 
@@ -2182,6 +2202,13 @@ namespace platf {
        * @return 0 on success; nonzero or negative platform status on failure.
        */
       int init(const std::string &display_name, const ::video::config_t &config, const display_enumeration_t &enumeration) {
+#ifdef SUNSHINE_BUILD_VULKAN
+        // The modifier query can match render nodes, but a device name or index is resolved by FFmpeg.
+        if (mem_type == mem_type_e::vulkan && (config::video.adapter_name.empty() || config::video.adapter_name.starts_with('/'))) {
+          encoder_modifiers = vk::get_supported_capture_modifiers();
+        }
+#endif
+
         if (display_t::init(display_name, config, enumeration)) {
           return -1;
         }
