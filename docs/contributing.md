@@ -136,9 +136,6 @@ ctest --test-dir build --output-on-failure --no-tests=error
 On headless Linux with CMake 3.29 or newer, pass `'-DCMAKE_TEST_LAUNCHER=xvfb-run;-a'` when configuring
 the build. With older CMake versions, prefix the CTest command with `xvfb-run -a`.
 
-The FreeBSD CI and Flatpak builds configure their own test launchers. CTest starts Xvfb automatically
-and, for Flatpak, runs `npm run serve` on port 3000 for the HTTP fixtures.
-
 To select a subset of tests, set `GTEST_FILTER` (for example, `GTEST_FILTER='ConfigHttpTest.*'`).
 
 To list and select individual cases with CTest, configure with `-DSUNSHINE_DISCOVER_TESTS=ON` and rebuild.

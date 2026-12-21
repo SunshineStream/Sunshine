@@ -148,7 +148,6 @@ jobs:
             -DBUILD_WERROR=OFF \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INSTALL_PREFIX=/usr/local \
-            "-DCMAKE_TEST_LAUNCHER=python;${GITHUB_WORKSPACE}/tests/scripts/launch_tests.py;xvfb" \
             -DGLAD_SKIP_PIP_INSTALL=ON \
             -DPython_EXECUTABLE="${GITHUB_WORKSPACE}/.venv/bin/python" \
             -DSUNSHINE_ASSETS_DIR=share/assets \
@@ -217,7 +216,15 @@ jobs:
         shell: freebsd {0}
         run: |
           set -e
-          ctest --test-dir "${GITHUB_WORKSPACE}/build" --output-on-failure --no-tests=error
+          cd "${GITHUB_WORKSPACE}/build"
+
+          export DISPLAY=:1
+          # Do not reset the server when enumeration closes the last X11 connection.
+          Xvfb ${DISPLAY} -screen 0 1024x768x24 -noreset &
+          XVFB_PID=$!
+          trap 'kill "${XVFB_PID}" 2>/dev/null || true; wait "${XVFB_PID}" 2>/dev/null || true' EXIT
+
+          ctest --output-on-failure --no-tests=error
 
       - name: Generate gcov report
         id: test_report

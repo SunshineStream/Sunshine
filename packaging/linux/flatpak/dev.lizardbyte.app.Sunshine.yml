@@ -82,7 +82,14 @@ modules:
       - -DBUILD_WERROR=ON
       - -DCMAKE_BUILD_TYPE=Release
       - -DCMAKE_CUDA_COMPILER=/app/cuda/bin/nvcc
-      - -DCMAKE_TEST_LAUNCHER=xvfb-run;-a;python3;/run/build/sunshine/tests/scripts/launch_tests.py;http
+      # Run npm in its own process group so cleanup also stops the HTTP server it spawns.
+      - >-
+        -DCMAKE_TEST_LAUNCHER=xvfb-run;-a;bash;-c;
+        NO_UPDATE_CHECK=1 setsid npm run serve --prefix /run/build/sunshine -- --listen tcp://127.0.0.1:3000 >&2 &
+        server=$! &&
+        trap 'kill -- "-$server" && wait "$server"' EXIT &&
+        curl -fs --retry-connrefused --retry 5 --retry-delay 1 http://127.0.0.1:3000/hello.txt -o /dev/null &&
+        "$@";--
       - -DFFMPEG_PREPARED_BINARIES=/app/ffmpeg
       - -DSUNSHINE_TEST_FFMPEG_EXECUTABLE=/app/ffmpeg-tools/bin/ffmpeg
       - -DGLAD_SKIP_PIP_INSTALL=ON
