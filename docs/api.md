@@ -53,7 +53,7 @@ curl -u user:pass -H "X-CSRF-Token: your_token_here" \
 @copydoc confighttp::getAudioSinks()
 
 On success, `sinks` maps suggested `audio_sink` values to display names for detected devices.
-Other values can still be entered manually.
+On Windows, the same device IDs are also valid for `virtual_sink`. Other values can still be entered manually.
 An empty map means no devices were detected. When discovery fails, `status` is false and `sinks` is omitted.
 
 ## GET /api/browse

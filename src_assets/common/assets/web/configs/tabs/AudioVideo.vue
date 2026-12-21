@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import {$tp} from '../../platform-i18n'
 import PlatformLayout from '../../PlatformLayout.vue'
 import AdapterNameSelector from './audiovideo/AdapterNameSelector.vue'
+import AudioSinkSelector from './audiovideo/AudioSinkSelector.vue'
 import DisplayOutputSelector from './audiovideo/DisplayOutputSelector.vue'
 import DisplayDeviceOptions from "./audiovideo/DisplayDeviceOptions.vue";
 import DisplayModesSettings from "./audiovideo/DisplayModesSettings.vue";
@@ -15,14 +16,20 @@ const props = defineProps({
 
 const config = ref(props.config)
 const sinks = ref(null)
-const selectedName = computed(() => {
-  const value = config.value.audio_sink
-  if (!value || !sinks.value) return null
-  if (Object.hasOwn(sinks.value, value)) return sinks.value[value]
-  // Windows accepts endpoint names as well as IDs. Preserve existing names.
-  return props.platform === 'windows' && Object.values(sinks.value).includes(value) ? value : null
+const devices = computed(() => {
+  if (!sinks.value) return null
+
+  const counts = new Map()
+  for (const name of Object.values(sinks.value)) {
+    counts.set(name, (counts.get(name) ?? 0) + 1)
+  }
+
+  return Object.entries(sinks.value).map(([id, name]) => {
+    // Hide long Windows endpoint IDs unless they're needed to distinguish identical names.
+    const showId = id !== name && (props.platform !== 'windows' || counts.get(name) > 1)
+    return { id, name, label: showId ? `${name} (${id})` : name }
+  })
 })
-const showSinkHint = computed(() => sinks.value && config.value.audio_sink && selectedName.value !== config.value.audio_sink)
 
 onMounted(async () => {
   try {
@@ -31,7 +38,7 @@ onMounted(async () => {
       sinks.value = (await response.json()).sinks ?? null
     }
   } catch {
-    // The text field remains usable when discovery is unavailable.
+    // Automatic selection and manual entry still work without device discovery.
   }
 })
 </script>
@@ -40,19 +47,15 @@ onMounted(async () => {
   <div id="audio-video" class="config-page">
     <!-- Audio Sink -->
     <div class="mb-3">
-      <label for="audio_sink" class="form-label">{{ $t('config.audio_sink') }}</label>
-      <input type="text" class="form-control" id="audio_sink"
-             :placeholder="$tp('config.audio_sink_placeholder', 'alsa_output.pci-0000_09_00.3.analog-stereo')"
-             list="audio_sink_options" :aria-describedby="showSinkHint ? 'audio_sink_hint' : undefined"
-             v-model="config.audio_sink" />
-      <datalist id="audio_sink_options">
-        <option v-for="(name, id) in sinks" :key="id" :value="id" :label="name"></option>
-      </datalist>
-      <output v-if="showSinkHint" id="audio_sink_hint" for="audio_sink" class="form-text d-block">
-        {{ selectedName || $t('config.audio_sink_not_detected') }}
-      </output>
+      <AudioSinkSelector
+          id="audio_sink"
+          v-model="config.audio_sink"
+          :platform="platform"
+          :devices="devices"
+          :placeholder="$tp('config.audio_sink_placeholder', 'alsa_output.pci-0000_09_00.3.analog-stereo')"
+      />
       <div class="form-text">
-        {{ $tp('config.audio_sink_desc') }}<br>
+        {{ $tp('config.audio_sink_desc', $t('config.audio_sink_desc_linux')) }}<br>
         <PlatformLayout :platform="platform">
           <template #windows>
             <pre>tools\audio-info.exe</pre>
@@ -78,9 +81,13 @@ onMounted(async () => {
       <template #windows>
         <!-- Virtual Sink -->
         <div class="mb-3">
-          <label for="virtual_sink" class="form-label">{{ $t('config.virtual_sink') }}</label>
-          <input type="text" class="form-control" id="virtual_sink" :placeholder="$t('config.virtual_sink_placeholder')"
-                 v-model="config.virtual_sink" />
+          <AudioSinkSelector
+              id="virtual_sink"
+              v-model="config.virtual_sink"
+              :platform="platform"
+              :devices="devices"
+              :placeholder="$t('config.virtual_sink_placeholder')"
+          />
           <div class="form-text">{{ $t('config.virtual_sink_desc') }}</div>
         </div>
 

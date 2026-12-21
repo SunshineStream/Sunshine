@@ -1077,10 +1077,11 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>Description</td>
         <td colspan="2">
-            Select a detected device in the Audio Sink field or enter a value manually.
+            Choose **Automatic** in the Audio Sink menu to use the default, or select a detected device.
             Sunshine lists PulseAudio or PipeWire sink names on Linux and FreeBSD, input names on macOS,
             and active playback endpoints on Windows. Selecting a Windows endpoint saves its device ID.
-            You can enter a device that is currently disconnected or created only when a stream starts.
+            Choose **Enter manually** to specify a name or ID for a device that is disconnected or
+            created only when a stream starts. Sunshine preserves saved values even if discovery fails.
             Reopen the Audio/Video tab to refresh the list.
             @tip{To find the name of the audio sink follow these instructions.
             <br>
@@ -1104,7 +1105,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
             <br>
             **macOS:**
             <br>
-            Leave this field blank for built-in system audio capture. To capture from a virtual input, use
+            Choose **Automatic** for built-in system audio capture. To capture from a virtual input, use
             [Soundflower](https://github.com/mattingalls/Soundflower) or
             [BlackHole](https://github.com/ExistentialAudio/BlackHole).
             <br>
@@ -1117,8 +1118,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
             @endcode
             If you have multiple audio devices with identical names, use the Device ID instead.
             }
-            @attention{If you want to mute the host speakers, use
-            [virtual_sink](#virtual_sink) instead.}
+            @attention{On Windows, see [virtual_sink](#virtual_sink) to mute the host speakers while streaming.}
         </td>
     </tr>
     <tr>
@@ -1151,21 +1151,18 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>Description</td>
         <td colspan="2">
-            The audio device that's virtual, like Steam Streaming Speakers. This allows Sunshine to stream audio,
-            while muting the speakers.
-            @tip{See [audio_sink](#audio_sink)!}
-            @tip{These are some options for virtual sound devices.
-            * Stream Streaming Speakers (Linux, macOS, Windows)
-              * Steam must be installed.
-              * Enable [install_steam_audio_drivers](#install_steam_audio_drivers)
-                or use Steam Remote Play at least once to install the drivers.
-            * [Virtual Audio Cable](https://vb-audio.com/Cable) (macOS, Windows)
-            }
+            On Windows, Sunshine uses this device when the client requests that the host speakers be muted.
+            The Virtual Sink menu lists the same playback devices as [audio_sink](#audio_sink).
+            Each menu saves its own selection. Choose **Enter manually** to specify a name or device ID.
+            @attention{If you select physical speakers here, audio may still play on the host.}
+            @tip{With Steam installed, enable [install_steam_audio_drivers](#install_steam_audio_drivers)
+            or use Steam Remote Play at least once to install the drivers. You can also select another virtual
+            device such as [Virtual Audio Cable](https://vb-audio.com/Cable).}
         </td>
     </tr>
     <tr>
         <td>Default</td>
-        <td colspan="2">n/a</td>
+        <td colspan="2">Automatic uses Steam Streaming Speakers when available.</td>
     </tr>
     <tr>
         <td>Example</td>
