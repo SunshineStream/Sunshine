@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <iterator>
+#include <span>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -51,7 +52,7 @@ namespace fake_dxgi {
     /**
      * @brief Reject private data writes.
      */
-    HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID, UINT, const void *) override {
+    HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID, UINT, const void *) override {  // NOSONAR(cpp:S5008): Windows COM signature
       return E_NOTIMPL;
     }
 
@@ -65,7 +66,7 @@ namespace fake_dxgi {
     /**
      * @brief Reject private data reads.
      */
-    HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID, UINT *, void *) override {
+    HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID, UINT *, void *) override {  // NOSONAR(cpp:S5008): Windows COM signature
       return E_NOTIMPL;
     }
 
@@ -88,7 +89,7 @@ namespace fake_dxgi {
    * @return `S_OK`, or `end_status` past the last object.
    */
   template<class Object, class Interface>
-  HRESULT enumerate(const std::vector<Object *> &objects, HRESULT end_status, UINT index, Interface **object) {
+  HRESULT enumerate(std::span<Object *const> objects, HRESULT end_status, UINT index, Interface **object) {
     if (index >= objects.size()) {
       *object = nullptr;
       return end_status;
@@ -228,7 +229,7 @@ namespace fake_dxgi {
      */
     HRESULT STDMETHODCALLTYPE EnumOutputs(UINT index, IDXGIOutput **output) override {
       ++enum_outputs_calls;
-      return enumerate(outputs, outputs_end, index, output);
+      return enumerate<output_t>(outputs, outputs_end, index, output);
     }
 
     /**
@@ -311,7 +312,7 @@ namespace fake_dxgi {
      * @brief Return the configured adapters.
      */
     HRESULT STDMETHODCALLTYPE EnumAdapters1(UINT index, IDXGIAdapter1 **adapter) override {
-      return enumerate(adapters, adapters_end, index, adapter);
+      return enumerate<adapter_t>(adapters, adapters_end, index, adapter);
     }
 
     /**

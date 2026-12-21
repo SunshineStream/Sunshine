@@ -10,6 +10,8 @@
 
   // standard includes
   #include <string>
+  #include <string_view>
+  #include <utility>
   #include <vector>
 
   // local includes
@@ -29,8 +31,7 @@ namespace {
      *
      * @param name Adapter name to configure.
      */
-    explicit adapter_name_override_t(const std::string &name):
-        previous {config::video.adapter_name} {
+    explicit adapter_name_override_t(std::string_view name) {
       config::video.adapter_name = name;
     }
 
@@ -38,14 +39,14 @@ namespace {
      * @brief Restore the previous capture adapter.
      */
     ~adapter_name_override_t() {
-      config::video.adapter_name = previous;
+      config::video.adapter_name = std::move(previous);
     }
 
     adapter_name_override_t(const adapter_name_override_t &) = delete;
     adapter_name_override_t &operator=(const adapter_name_override_t &) = delete;
 
   private:
-    std::string previous;  ///< Capture adapter configured before the override.
+    std::string previous {config::video.adapter_name};  ///< Capture adapter configured before the override.
   };
 
   /**
