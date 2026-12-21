@@ -15,7 +15,6 @@
   // local includes
   #include <src/config.h>
   #include <src/platform/windows/display.h>
-  #include <src/utility.h>
 
 using namespace std::literals;
 
@@ -86,8 +85,8 @@ TEST(DisplayEnumerationTest, ListsOnlyDisplaysOfConfiguredAdapter) {
   EXPECT_EQ(names, std::vector {R"(\\.\DISPLAY2)"s});
   EXPECT_EQ(adapter_a.enum_outputs_calls, 0u);
   EXPECT_EQ(probe.probed, std::vector {LR"(\\.\DISPLAY2)"s});
-  for (const auto *object : {&adapter_a.references, &adapter_b.references, &output_a.references, &output_b.references}) {
-    EXPECT_EQ(*object, 1u);
+  for (const auto *references : {&adapter_a.references, &adapter_b.references, &output_a.references, &output_b.references}) {
+    EXPECT_EQ(*references, 1u);
   }
 }
 
