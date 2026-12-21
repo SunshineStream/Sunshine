@@ -1072,10 +1072,15 @@ namespace platf {
   std::vector<std::string> dxgi::enum_display_names(IDXGIFactory1 *factory, const output_probe_t &can_capture) {
     std::vector<std::string> display_names;
 
+    const auto adapter_name = utf_utils::from_utf8(config::video.adapter_name);
     auto outputs_status = S_OK;
     const HRESULT status = for_each_adapter<adapter_t>(factory, [&](adapter_t &adapter) {  // NOSONAR(cpp:S1188): the lambda is the body of the enumeration loop.
       DXGI_ADAPTER_DESC1 adapter_desc;
       adapter->GetDesc1(&adapter_desc);
+
+      if (!adapter_name.empty() && adapter_desc.Description != adapter_name) {
+        return true;
+      }
 
       BOOST_LOG(debug)
         << std::endl
