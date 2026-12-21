@@ -37,7 +37,7 @@ int main(int argc, char *argv[]) {
     return -1;
   }
 
-  status = platf::dxgi::for_each_adapter<dxgi::adapter_t>(factory.get(), [](dxgi::adapter_t &adapter) {
+  status = platf::dxgi::for_each_adapter<dxgi::adapter_t>(factory.get(), [](dxgi::adapter_t &adapter) {  // NOSONAR(cpp:S1188): the lambda is the body of the enumeration loop.
     DXGI_ADAPTER_DESC1 adapter_desc;
     adapter->GetDesc1(&adapter_desc);
 
