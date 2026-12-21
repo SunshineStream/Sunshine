@@ -25,6 +25,7 @@
 #include "config.h"
 #include "logging.h"
 #include "platform/common.h"
+#include "rtsp.h"
 #include "updates.h"
 #include "utility.h"
 
@@ -173,7 +174,10 @@ namespace updates {
         if (notify && (manual || result.status == available || !result.upstream.empty())) {
           notify(result);
         }
-        if (const auto action = result.action_command(command); !action.empty()) {
+        if (command.empty() || result.tag.empty()) {
+          return;
+        }
+        if (const auto action = session_monitor().take_action(result, command, rtsp_stream::session_count() > 0); !action.empty() && !stop.stop_requested()) {
           run_command(action, result.tag);
         }
       } catch (const std::exception &ex) {

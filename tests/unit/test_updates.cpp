@@ -70,12 +70,51 @@ TEST(UpdateCheck, PinsCommandToTheValidatedRelease) {
   constexpr auto installer = "upgrade --version {tag}";
   updates::monitor_t monitor;
   const auto result = monitor.evaluate("2026.101.9", stable);
-  EXPECT_EQ(result.action_command(installer), "upgrade --version v2026.101.10");
-  EXPECT_EQ(result.action_command("notify"), "notify");
-  EXPECT_TRUE(result.action_command("").empty());
-  EXPECT_TRUE(monitor.evaluate("2026.101.9", stable).action_command(installer).empty());
   const updates::result_t malformed {status_e::available, "v2026.101.10 /extra"};
-  EXPECT_TRUE(malformed.action_command(installer).empty());
+  EXPECT_TRUE(monitor.take_action(malformed, installer, false).empty());
+  EXPECT_EQ(monitor.take_action(result, installer, false), "upgrade --version v2026.101.10");
+  updates::monitor_t notifier;
+  const auto notice = notifier.evaluate("2026.101.9", stable);
+  EXPECT_TRUE(notifier.take_action(notice, "", false).empty());
+  EXPECT_EQ(notifier.take_action(notice, "notify", false), "notify");
+  EXPECT_TRUE(monitor.take_action(monitor.evaluate("2026.101.9", stable), installer, false).empty());
+}
+
+/**
+ * @brief Keep notifying during a stream and run a deferred command once after a fresh idle check.
+ */
+TEST(UpdateCheck, DefersActionWhileStreamingWithoutRepeatingTheNotice) {
+  constexpr auto installed = "2026.101.9";
+  constexpr auto command = "upgrade {tag}";
+  updates::monitor_t monitor;
+  const auto first = monitor.evaluate(installed, stable);
+  EXPECT_EQ(first.status, status_e::available);
+  EXPECT_TRUE(monitor.take_action(first, command, true).empty());
+  EXPECT_TRUE(monitor.take_action({status_e::failed, first.tag}, command, false).empty());
+  const auto busy = monitor.evaluate(installed, stable);
+  EXPECT_EQ(busy.status, status_e::reported);
+  EXPECT_TRUE(monitor.take_action(busy, command, true).empty());
+  EXPECT_TRUE(monitor.take_action(monitor.evaluate(installed, ""), command, false).empty());
+  const auto idle = monitor.evaluate(installed, stable);
+  EXPECT_EQ(idle.status, status_e::reported);
+  EXPECT_EQ(monitor.take_action(idle, command, false), "upgrade v2026.101.10");
+  EXPECT_TRUE(monitor.take_action(monitor.evaluate(installed, stable), command, false).empty());
+}
+
+/**
+ * @brief A deferred command must not install a superseded version if the feed rolls back.
+ */
+TEST(UpdateCheck, OnlyRunsTheNewestDeferredUpdate) {
+  constexpr auto newer = R"({"tag_name":"v2026.101.11"})";
+  updates::monitor_t monitor;
+  const auto action = [&monitor](std::string_view feed, bool streaming) {
+    return monitor.take_action(monitor.evaluate("2026.101.9", feed), "upgrade {tag}", streaming);
+  };
+  EXPECT_TRUE(action(stable, true).empty());
+  EXPECT_TRUE(action(newer, true).empty());
+  EXPECT_TRUE(action(stable, false).empty());
+  EXPECT_EQ(action(newer, false), "upgrade v2026.101.11");
+  EXPECT_TRUE(action(newer, false).empty());
 }
 
 #ifdef _WIN32
@@ -86,20 +125,22 @@ TEST(UpdateCheck, RunsBundledUpdaterForValidatedTagOnly) {
   constexpr auto updater = "scripts/sunshine-update.ps1 {tag}";
   updates::monitor_t monitor;
   const auto result = monitor.evaluate("2026.101.9", stable);
-  const auto args = boost::program_options::split_winmain(utf_utils::from_utf8(result.action_command(updater)));
-  ASSERT_EQ(args.size(), 7U);
+  const updates::result_t malformed {status_e::available, "v2026.101.10 -extra"};
+  EXPECT_TRUE(monitor.take_action(malformed, updater, false).empty());
+  const auto args = boost::program_options::split_winmain(utf_utils::from_utf8(monitor.take_action(result, updater, false)));
+  ASSERT_EQ(args.size(), 9U);
   std::array<wchar_t, MAX_PATH> system_dir;
   ASSERT_NE(GetSystemDirectoryW(system_dir.data(), system_dir.size()), 0U);
   EXPECT_EQ(std::filesystem::path {args[0]}, std::filesystem::path {system_dir.data()} / L"WindowsPowerShell/v1.0/powershell.exe");
   EXPECT_EQ(args[1], L"-NoProfile");
   EXPECT_EQ(args[2], L"-NonInteractive");
-  EXPECT_EQ(args[3], L"-File");
-  EXPECT_EQ(std::filesystem::path {args[4]}, platf::appdata().parent_path() / L"scripts/sunshine-update.ps1");
-  EXPECT_EQ(args[5], L"-Tag");
-  EXPECT_EQ(args[6], L"v2026.101.10");
-  EXPECT_TRUE(monitor.evaluate("2026.101.9", stable).action_command(updater).empty());
-  const updates::result_t malformed {status_e::available, "v2026.101.10 -extra"};
-  EXPECT_TRUE(malformed.action_command(updater).empty());
+  EXPECT_EQ(args[3], L"-ExecutionPolicy");
+  EXPECT_EQ(args[4], L"RemoteSigned");
+  EXPECT_EQ(args[5], L"-File");
+  EXPECT_EQ(std::filesystem::path {args[6]}, platf::appdata().parent_path() / L"scripts/sunshine-update.ps1");
+  EXPECT_EQ(args[7], L"-Tag");
+  EXPECT_EQ(args[8], L"v2026.101.10");
+  EXPECT_TRUE(monitor.take_action(monitor.evaluate("2026.101.9", stable), updater, false).empty());
 }
 #endif
 
@@ -353,7 +394,7 @@ TEST(UpdateCheck, RetainsProbeExitStatusWhileReapingChildren) {
   updates::monitor_t monitor;
   const auto result = monitor.evaluate("2026.101.9", stable, std::nullopt, probe.get());
   EXPECT_EQ(result.status, status_e::failed);
-  EXPECT_TRUE(result.action_command("upgrade").empty());
+  EXPECT_TRUE(monitor.take_action(result, "upgrade", false).empty());
 }
 #endif
 

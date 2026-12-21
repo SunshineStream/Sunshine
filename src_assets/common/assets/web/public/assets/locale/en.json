@@ -458,7 +458,7 @@
     "update_command": "Update command",
     "update_command_desc": "Leave blank to use the package command shown below. If no command is shown, enter your own. The command receives SUNSHINE_UPDATE_VERSION and SUNSHINE_UPDATE_URL.",
     "update_command_enabled": "Run the update command automatically",
-    "update_command_enabled_desc": "Run once per new version per session after a tray or background check. An upgrade can stop Sunshine and disconnect active streams.",
+    "update_command_enabled_desc": "Run once per new version per session. If you are streaming, Sunshine waits for a later tray or background check with no active streams.",
     "update_command_portable_warning": "Using portable Sunshine (Lite)? The Windows installer leaves your portable copy unchanged. After installation, close the portable copy and use the installed version.",
     "update_source": "Update source",
     "update_source_custom": "Custom command",

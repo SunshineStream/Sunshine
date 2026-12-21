@@ -28,6 +28,7 @@ namespace updates {
 #ifdef _WIN32
     /**
      * @brief Pin the packaged updater and PowerShell to their absolute paths, independent of the launch directory.
+     * Request RemoteSigned for this process so the local script can run on Windows clients with default settings.
      * @param tag Validated release tag.
      * @return Command for the local update script, or empty if either path is unavailable.
      */
@@ -41,7 +42,7 @@ namespace updates {
         return {};
       }
       const auto directory = std::filesystem::path {executable.data()}.parent_path();
-      return utf_utils::to_utf8(std::format(LR"("{}\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File "{}\scripts\sunshine-update.ps1" -Tag {})", system_dir.data(), directory.native(), std::wstring {tag.begin(), tag.end()}));
+      return utf_utils::to_utf8(std::format(LR"("{}\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "{}\scripts\sunshine-update.ps1" -Tag {})", system_dir.data(), directory.native(), std::wstring {tag.begin(), tag.end()}));
     }
 #endif
 
@@ -205,10 +206,17 @@ namespace updates {
     }
   }  // namespace
 
-  std::string result_t::action_command(std::string command) const {
-    if (status != status_e::available || command.empty() || !parse_version(tag)) {
+  std::string monitor_t::take_action(const result_t &result, std::string command, bool streaming) {
+    if (streaming || command.empty() || (result.status != status_e::available && result.status != status_e::reported)) {
       return {};
     }
+    // A later idle check must still offer the same release or a newer one.
+    const auto &tag = result.tag;
+    const auto version = parse_version(tag);
+    if (!version || *version != announced || *version <= attempted) {
+      return {};
+    }
+    attempted = *version;
 #ifdef _WIN32
     if (command == "scripts/sunshine-update.ps1 {tag}") {
       return windows_update_command(tag);

@@ -340,10 +340,14 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
         <td>custom</td>
         <td>Local program configured below</td>
     </tr>
+    <tr>
+        <td>Availability</td>
+        <td colspan="2">
+            Presets read published metadata. Local mirrors, package pins and OS compatibility can still
+            affect installation. Use a custom check to verify your exact repository or system.
+        </td>
+    </tr>
 </table>
-
-The presets read published metadata. Local mirrors, package pins and OS compatibility can still affect installation.
-Choose a custom check if you need to verify your exact repository or system.
 
 ### update_check_command
 
@@ -412,6 +416,9 @@ Choose a custom check if you need to verify your exact repository or system.
         <td colspan="2">
             Allow a manual or scheduled check to run the update command once for each new package version
             per Sunshine session. Leave disabled to receive notifications without installing updates.
+            If a stream is active, Sunshine still notifies you. It waits for another tray or scheduled
+            check with no active streams before starting the command. With background checks off,
+            select <b>Check for Updates</b> again after streaming.
             Setting a command or interval alone does not enable the action.
             Changing the source in the Web UI turns this option off.
         </td>
@@ -481,28 +488,40 @@ Choose a custom check if you need to verify your exact repository or system.
             update_command = /opt/homebrew/bin/brew upgrade lizardbyte/homebrew/sunshine
             @endcode</td>
     </tr>
+    <tr>
+        <td>Windows installer</td>
+        <td colspan="2">
+            The default command <code>scripts/sunshine-update.ps1 {tag}</code> runs the bundled script
+            in a Windows PowerShell session with <code>RemoteSigned</code>. Group Policy still applies.
+            The script downloads <code>Sunshine-Windows-installer.exe</code> for the detected GitHub release
+            and verifies the release asset's SHA-256 digest and Windows signature before starting setup.
+            Install manually if the installer or either check is unavailable.
+            Setup may prompt for administrator permission. It leaves the portable (Lite) copy unchanged.
+            After installation, close the portable copy and use the installed version.
+        </td>
+    </tr>
+    <tr>
+        <td>Scheduling</td>
+        <td colspan="2">
+            Sunshine checks for active streams before starting the command. An upgrade already in progress
+            can still interrupt a stream that starts later. Test the command as the account that runs Sunshine.
+            Use a local wrapper for additional idle checks or restarts. Package managers that require
+            confirmation or additional permissions may fail in the background.
+        </td>
+    </tr>
+    <tr>
+        <td>Package managers</td>
+        <td colspan="2">
+            Pacman and DNF normally require administrator privileges. Keep the Arch package database
+            current through normal system upgrades. For Flatpak, follow the additional installation
+            steps after updating. The optional
+            <a href="https://learn.microsoft.com/en-us/windows/package-manager/winget/install">WinGet</a>
+            and <a href="https://docs.brew.sh/Manpage.html">Homebrew</a> examples target stable packages.
+            Adjust the Homebrew path to match <code>command -v brew</code>. For an existing beta installation,
+            enable pre-release notifications and use <code>lizardbyte/homebrew/sunshine-beta</code> instead.
+        </td>
+    </tr>
 </table>
-
-> [!WARNING]
-> On Windows, the default command <code>scripts/sunshine-update.ps1 {tag}</code> runs the PowerShell script
-> bundled with Sunshine. It downloads
-> <code>Sunshine-Windows-installer.exe</code> for the detected GitHub release.
-> The script checks the release asset's SHA-256 digest and Windows signature before starting setup.
-> If the installer or either check is unavailable, install the update manually.
-> Setup may prompt for administrator permission. It leaves the portable (Lite) copy unchanged.
-> After installation, close the portable copy and use the installed version.
-
-An upgrade may stop Sunshine and disconnect an active stream. Test the command as the account that runs
-Sunshine before enabling a schedule. Use a local wrapper to defer installation until the host is idle
-or to handle any required restart. A package manager that needs confirmation or additional permissions
-may fail in the background. In particular, pacman and DNF normally require administrator
-privileges. The Arch command uses the existing package database. Keep it current through normal system
-upgrades. For Flatpak, follow the additional installation steps after updating.
-
-WinGet is an optional alternative on Windows. The [WinGet](https://learn.microsoft.com/en-us/windows/package-manager/winget/install) and
-[Homebrew](https://docs.brew.sh/Manpage.html) examples target stable packages.
-Adjust the Homebrew path to match the output of <code>command -v brew</code>. For an existing beta installation,
-enable pre-release notifications and use <code>lizardbyte/homebrew/sunshine-beta</code> instead.
 
 ### system_tray
 

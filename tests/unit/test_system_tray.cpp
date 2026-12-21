@@ -378,6 +378,7 @@ TEST_F(SystemTrayTest, DeliversPendingReleaseAfterInitialization) {
   constexpr auto release = R"({"tag_name":"v2026.101.10"})";
   const auto first = monitor.evaluate("2026.101.9", release);
   ASSERT_EQ(first.status, updates::status_e::available);
+  EXPECT_EQ(monitor.take_action(first, "upgrade", false), "upgrade");
   system_tray::show_update_result({updates::status_e::failed, {}});
   system_tray::show_update_result(first);
   EXPECT_EQ(system_tray::tray_data_for_testing().notification_text, nullptr);
@@ -418,7 +419,7 @@ TEST_F(SystemTrayTest, DeliversPendingReleaseAfterInitialization) {
 
   const auto repeat = monitor.evaluate("2026.101.9", release);
   EXPECT_EQ(repeat.status, updates::status_e::reported);
-  EXPECT_TRUE(repeat.action_command("upgrade").empty());
+  EXPECT_TRUE(monitor.take_action(repeat, "upgrade", false).empty());
 }
 
 TEST_F(SystemTrayTest, StreamUpdatesAreIgnoredBeforeInitialization) {

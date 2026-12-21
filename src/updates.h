@@ -33,13 +33,6 @@ namespace updates {
     status_e status;  ///< Outcome of the check.
     std::string tag;  ///< Validated release tag available from the selected source.
     std::string upstream {};  ///< Newly observed GitHub release ahead of the selected package.
-
-    /**
-     * @brief Prepare the action for a newly available, validated version.
-     * @param command Configured command with an optional {tag} placeholder.
-     * @return Command to launch, or empty when this check should only notify.
-     */
-    [[nodiscard]] std::string action_command(std::string command) const;
   };
 
   /**
@@ -120,11 +113,21 @@ namespace updates {
      */
     result_t evaluate(std::string_view installed, std::string_view stable, std::optional<std::string_view> releases = std::nullopt, std::optional<std::string_view> package = std::nullopt);
 
+    /**
+     * @brief Claim a command once per release, independently of tray notifications.
+     * @param result Latest check from this worker.
+     * @param command Enabled command with an optional {tag} placeholder.
+     * @param streaming Whether a streaming session is active at launch time.
+     * @return Command for the latest available release, or empty if no action should run now.
+     */
+    [[nodiscard]] std::string take_action(const result_t &result, std::string command, bool streaming);
+
   private:
     std::mutex mutex;  ///< Guards the pending request.
     std::condition_variable wake;  ///< Interruptible timer for manual requests and shutdown.
     bool pending = false;  ///< Coalesce repeated clicks before a check starts.
     std::array<unsigned, 3> announced_upstream {};  ///< Newest upstream release reported before package publication.
+    std::array<unsigned, 3> attempted {};  ///< Highest release claimed for an update command.
     std::array<unsigned, 3> announced {};  ///< Highest version announced during this session.
   };
 

@@ -36,11 +36,11 @@ AppImages use the same system libraries at runtime; they do not bundle libva.
 Publishers can pass the following CMake cache settings. These defaults apply when the user has no override.
 The same Web UI assets work with every package.
 
-| CMake setting | Purpose |
-|:---|:---|
-| <code>SUNSHINE_DEFAULT_UPDATE_SOURCE</code> | Select a preset from the configuration guide. Defaults to <code>github</code>. |
-| <code>SUNSHINE_DEFAULT_UPDATE_CHECK_COMMAND</code> | Supply the local version probe required by the <code>custom</code> source. |
-| <code>SUNSHINE_DEFAULT_UPDATE_COMMAND</code> | Supply a command to upgrade this package. It applies only to the matching source. |
+| CMake setting                                      | Purpose                                                                           |
+|:---------------------------------------------------|:----------------------------------------------------------------------------------|
+| <code>SUNSHINE_DEFAULT_UPDATE_SOURCE</code>        | Select a preset from the configuration guide. Defaults to <code>github</code>.    |
+| <code>SUNSHINE_DEFAULT_UPDATE_CHECK_COMMAND</code> | Supply the local version probe required by the <code>custom</code> source.        |
+| <code>SUNSHINE_DEFAULT_UPDATE_COMMAND</code>       | Supply a command to upgrade this package. It applies only to the matching source. |
 
 For example, a package with a local helper can use these options.
 
