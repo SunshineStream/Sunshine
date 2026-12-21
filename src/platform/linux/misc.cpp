@@ -568,7 +568,7 @@ namespace platf {
     constexpr auto path = "/org/freedesktop/RealtimeKit1";
     constexpr int retry_timeout_ms = 250;
     g_autoptr(GDBusConnection) conn = g_bus_get_sync(G_BUS_TYPE_SYSTEM, nullptr, nullptr);
-    const auto request_priority = [&](gint32 nice, int timeout, GError **err) {
+    const auto request_priority = [conn, tid](gint32 nice, int timeout, GError **err) {
       g_autoptr(GVariant) reply = g_dbus_connection_call_sync(
         conn,
         service,
@@ -604,7 +604,7 @@ namespace platf {
     }
     const int priority_error = errno;
 
-    const auto read_minimum = [&]() {
+    const auto read_minimum = [conn]() {
       return g_dbus_connection_call_sync(
         conn,
         service,
@@ -619,7 +619,7 @@ namespace platf {
         nullptr
       );
     };
-    const auto retry = [&](gint32 nice) {
+    const auto retry = [&request_priority](gint32 nice) {
       // The thread may already have inherited a stronger boost than RTKit offers.
       errno = 0;
       const int current_nice = getpriority(PRIO_PROCESS, 0);

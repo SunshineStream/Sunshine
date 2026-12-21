@@ -12,13 +12,13 @@ namespace platf::rtkit {
    * @brief Try a smaller priority boost when RealtimeKit denied the requested nice level.
    *
    * @param requested Original negative nice level.
-   * @param error Error from the original MakeThreadHighPriority call.
+   * @param failure Error from the original MakeThreadHighPriority call.
    * @param read_minimum Read the MinNiceLevel property as an owned D-Bus (v) reply, or null on failure.
    * @param apply Request the permitted nice level and return whether it succeeded.
    * @return True if RealtimeKit granted a smaller boost.
    */
-  inline bool retry_high_priority(gint32 requested, const GError *error, const auto &read_minimum, const auto &apply) {
-    if (requested >= 0 || !g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_ACCESS_DENIED)) {
+  inline bool retry_high_priority(gint32 requested, const GError *failure, const auto &read_minimum, const auto &apply) {
+    if (requested >= 0 || !g_error_matches(failure, G_DBUS_ERROR, G_DBUS_ERROR_ACCESS_DENIED)) {
       return false;
     }
 
