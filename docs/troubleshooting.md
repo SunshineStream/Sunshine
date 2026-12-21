@@ -137,6 +137,24 @@ resort suggestion.
 
 ## Linux
 
+### Stream fails after a thread priority warning
+
+If you see `setpriority failed for nice -15: Permission denied`, Sunshine could not raise a thread's
+scheduling priority. The thread continues at its current priority. When RealtimeKit allows a smaller
+boost, Sunshine tries that level before logging the warning.
+
+If `CLIENT CONNECTED` is followed by `Initial Ping Timeout`, the control connection succeeded, but
+Sunshine did not receive a matching UDP ping for audio or video. Each stream waits independently, so
+you may see the timeout twice.
+
+1. Check the host firewall and the route from the client to the host for UDP ports 47998 (video)
+   and 48000 (audio). If you changed `port`, use the corresponding ports shown in the Web UI.
+2. If you set `bind_address`, verify that the client is connecting to that host address.
+3. Set **Configuration > General > Log Level** to **Verbose** for one connection attempt.
+   Look for `Recv:` entries marked `VIDEO` and `AUDIO`. A missing channel points to a delivery problem.
+   If both arrive, match each sender address and port with a `Received ping` entry. Restore the previous log
+   level after testing. Verbose logs can contain input events, so avoid entering sensitive text during this check.
+
 ### Hardware Encoders throttle/drop FPS during high GPU load
 Capture methods (`wlgrab`) or encoders (`nvenc`, `vaapi`) that utilize EGL contexts may exhibit FPS drops
 in conjunction with a Sunshine installation that runs in a sandboxed or reduced permissions state
