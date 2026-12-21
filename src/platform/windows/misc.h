@@ -35,9 +35,7 @@ namespace platf {
   /**
    * @brief Desktop the calling thread is attached to while the object lives.
    *
-   * Windows can't close a desktop handle while a thread of the process uses it, so the attached desktop stays open
-   * until the thread moves to another one. Destroying the object returns the thread to the desktop it used when
-   * the object was created and closes the attached desktop. The object must be used and destroyed on one thread.
+   * The object must be used and destroyed on one thread.
    */
   class thread_desktop_t {
   public:
