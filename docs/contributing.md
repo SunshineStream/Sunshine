@@ -133,8 +133,10 @@ and writes the GoogleTest report to `build/tests/test_results.xml`.
 ctest --test-dir build --output-on-failure --no-tests=error
 ```
 
-On headless Linux, prefix the command with `xvfb-run -a`. To select a subset of tests, set
-`GTEST_FILTER` (for example, `GTEST_FILTER='ConfigHttpTest.*'`).
+On headless Linux with CMake 3.29 or newer, pass `'-DCMAKE_TEST_LAUNCHER=xvfb-run;-a'` when configuring
+the build. With older CMake versions, prefix the CTest command with `xvfb-run -a`.
+
+To select a subset of tests, set `GTEST_FILTER` (for example, `GTEST_FILTER='ConfigHttpTest.*'`).
 
 To list and select individual cases with CTest, configure with `-DSUNSHINE_DISCOVER_TESTS=ON` and rebuild.
 This mode runs each case in a separate process and skips the combined XML report.

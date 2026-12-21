@@ -119,6 +119,7 @@ build() {
 		-DBUILD_WERROR=ON \
 		-DCMAKE_INSTALL_LIBDIR=lib \
 		-DCMAKE_INSTALL_PREFIX=/usr \
+		-DCMAKE_TEST_LAUNCHER="xvfb-run;-a" \
 		-DFFMPEG_RELEASE_ASSET_NAME="Alpine-$CARCH-ffmpeg-encode.tar.gz" \
 		-DSUNSHINE_ASSETS_DIR=share/sunshine \
 		-DSUNSHINE_DEFAULT_UPDATE_SOURCE=cloudsmith \
@@ -141,7 +142,7 @@ build() {
 
 check() {
 	cd "$_build_dir"
-	GCOV_EXIT_AT_ERROR=1 xvfb-run -a ctest --output-on-failure --no-tests=error
+	GCOV_EXIT_AT_ERROR=1 ctest --output-on-failure --no-tests=error
 
 	gcovr --gcov-executable gcov . -r "$builddir/src" \
 		--exclude-noncode-lines \

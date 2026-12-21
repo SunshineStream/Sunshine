@@ -161,6 +161,8 @@ build() {
 
     if [[ "${_run_unit_tests::1}" != "t" ]]; then
       _cmake_options+=(-DBUILD_TESTS=OFF)
+    elif [[ "${_support_headless_testing::1}" == "t" ]]; then
+      _cmake_options+=("-DCMAKE_TEST_LAUNCHER=xvfb-run;-a")
     fi
 
     if [[ -z "${GITHUB_ACTIONS}" ]]; then
@@ -183,13 +185,9 @@ check() {
       export CXX="g++${_gcc_env_suffix}"
 
       cd "${srcdir}/build"
-      local launcher=()
-      if [[ "${_support_headless_testing::1}" == "t" ]]; then
-        launcher=(xvfb-run -a)
-      fi
       # Do not silently upload misleading coverage if the gcov runtime cannot
       # write profile data, such as when its version differs from the compiler.
-      GCOV_EXIT_AT_ERROR=1 "${launcher[@]}" ctest --output-on-failure --no-tests=error
+      GCOV_EXIT_AT_ERROR=1 ctest --output-on-failure --no-tests=error
 
       # Dynamically find the gcov executable from the selected compiler.
       # This ensures we use the same gcov version that produced the .gcno files.
