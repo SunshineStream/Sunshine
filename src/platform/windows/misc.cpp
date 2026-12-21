@@ -242,10 +242,6 @@ namespace platf {
     return "00:00:00:00:00:00"s;
   }
 
-  thread_desktop_t::thread_desktop_t():
-      original_desktop {GetThreadDesktop(GetCurrentThreadId())} {
-  }
-
   thread_desktop_t::~thread_desktop_t() {
     if (attached_desktop && !SetThreadDesktop(original_desktop)) {
       BOOST_LOG(warning) << "Failed to restore the thread desktop [0x"sv << util::hex(GetLastError()).to_string_view() << ']';
