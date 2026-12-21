@@ -86,6 +86,7 @@ jobs:
               ports-mgmt/pkg \
               security/openssl \
               shells/bash \
+              textproc/jq \
               www/npm-node22 \
               x11/libX11 \
               x11/libxcb \
@@ -151,6 +152,7 @@ jobs:
             -DPython_EXECUTABLE="${GITHUB_WORKSPACE}/.venv/bin/python" \
             -DSUNSHINE_ASSETS_DIR=share/assets \
             -DSUNSHINE_EXECUTABLE_PATH=/usr/local/bin/sunshine \
+            "-DSUNSHINE_DEFAULT_UPDATE_COMMAND=/usr/local/share/assets/scripts/sunshine-update.sh {tag}" \
             -DSUNSHINE_ENABLE_CUDA=OFF \
             -DSUNSHINE_ENABLE_DRM=OFF \
             -DSUNSHINE_ENABLE_KWIN=ON \

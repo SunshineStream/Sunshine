@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <vector>
 
 // platform includes
 #include <Windows.h>
@@ -37,6 +38,16 @@ namespace platf {
    * @return Command line suitable for CreateProcessW().
    */
   std::wstring make_url_launch_command(const std::wstring &command_processor, const std::wstring &url);
+
+  /**
+   * @brief Expand Windows shell placeholders once, leaving argument contents untouched.
+   * @param cmd_string Registered command template.
+   * @param raw_cmd_parts Split command line with the target as the first element.
+   * @param working_dir Search directory for the target.
+   * @param needs_cmd_escaping Whether cmd.exe will parse the arguments.
+   * @return Expanded command line for CreateProcess().
+   */
+  std::wstring expand_shell_command(std::wstring cmd_string, const std::vector<std::wstring> &raw_cmd_parts, const std::wstring &working_dir, bool needs_cmd_escaping);
 
   /**
    * @brief Read the current Windows high-resolution performance counter.

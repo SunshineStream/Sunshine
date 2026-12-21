@@ -50,7 +50,7 @@ sudo pkg delete Sunshine
 
 ### Linux
 
-LizardByte publishes DEB and RPM packages to the
+LizardByte publishes APK, DEB, and RPM packages to the
 [stable Cloudsmith repository](https://cloudsmith.io/~lizardbyte/repos/stable/) for releases and the
 [beta Cloudsmith repository](https://cloudsmith.io/~lizardbyte/repos/beta/) for prereleases. The packages also remain
 available for manual download from each GitHub release.
@@ -83,10 +83,43 @@ see [NVIDIA's CUDA compatibility guide](https://docs.nvidia.com/deploy/cuda-comp
 > The Alpine package is dynamically linked against Alpine 3.24 libraries. CUDA and NVFBC capture are not available in
 > this package, but the other capture and encoding backends supported by the system remain enabled.
 
-##### Install
+##### Install from Cloudsmith
+
+Run these commands as root. First, install Bash and curl for the Cloudsmith setup script.
+
+```sh
+apk add --no-cache bash curl
+```
+
+Choose one repository and run its setup script once. Use `stable` for releases or `beta` for prereleases.
+The script adds the repository and its signing key, then refreshes the package index.
+
+@tabs_grouped{release-channel|:|
+  @tab{ Stable |:| ```sh
+    curl -1sLf 'https://dl.cloudsmith.io/public/lizardbyte/stable/cfg/setup/bash.alpine.sh' | bash
+    ```}
+  @tab{ Beta |:| ```sh
+    curl -1sLf 'https://dl.cloudsmith.io/public/lizardbyte/beta/cfg/setup/bash.alpine.sh' | bash
+    ```}
+}
+
+Install Sunshine from the selected repository.
+
+```sh
+apk add sunshine
+```
+
+To refresh the package index and upgrade Sunshine later, run this command as root.
+
+```sh
+apk upgrade --update-cache sunshine
+```
+
+##### Install from GitHub releases
 
 1. Download `sunshine_{version}_alpine{distro-version}_{arch}.apk` from the [latest release][latest-release].
-2. Install the package as root. Release APKs use a per-build signing key, so explicitly allow the downloaded package.
+2. Install the package as root. GitHub release APKs use a per-build signing key.
+   Use `--allow-untrusted` only for the APK you downloaded from the official release.
 
    ```sh
    apk add --allow-untrusted ./sunshine_{version}_alpine{distro-version}_{arch}.apk

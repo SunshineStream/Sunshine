@@ -491,7 +491,8 @@ namespace platf {
    * @brief Launch a command using the caller's Linux privileges and session.
    * @details The common platform signature's elevation and interactivity flags do not apply on Linux.
    */
-  bp::child run_command(bool, bool, const std::string &cmd, boost::filesystem::path &working_dir, const bp::environment &env, FILE *file, std::error_code &ec, bp::group *group) {
+  bp::child run_command(const std::string &cmd, const boost::filesystem::path &working_dir, const bp::environment &env, FILE *file, std::error_code &ec, const launch_options_t &options) {
+    const auto group = options.group;
     // clang-format off
     if (!group) {
       if (!file) {
@@ -523,7 +524,7 @@ namespace platf {
 
     boost::process::v1::environment _env = boost::this_process::environment();
     std::error_code ec;
-    auto child = run_command(false, false, cmd, working_dir, _env, nullptr, ec, nullptr);
+    auto child = run_command(cmd, working_dir, _env, nullptr, ec);
     if (ec) {
       BOOST_LOG(warning) << "Couldn't open url ["sv << url << "]: System: "sv << ec.message();
     } else {

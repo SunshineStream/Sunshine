@@ -137,6 +137,8 @@ build() {
       -D CMAKE_INSTALL_PREFIX=/usr
       -D SUNSHINE_EXECUTABLE_PATH=/usr/bin/sunshine
       -D SUNSHINE_ASSETS_DIR="share/sunshine"
+      -D SUNSHINE_DEFAULT_UPDATE_SOURCE=pacman
+      -D "SUNSHINE_DEFAULT_UPDATE_COMMAND=/usr/bin/pacman -S --needed --noconfirm ${pkgname}"
       -D SUNSHINE_PUBLISHER_NAME='LizardByte'
       -D SUNSHINE_PUBLISHER_WEBSITE='https://app.lizardbyte.dev'
       -D SUNSHINE_PUBLISHER_ISSUE_URL='https://app.lizardbyte.dev/support'

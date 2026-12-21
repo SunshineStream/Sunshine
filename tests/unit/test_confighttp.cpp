@@ -36,6 +36,7 @@
 #include <src/nvhttp.h>
 #include <src/process.h>
 #include <src/utility.h>
+#include <sunshine/update_defaults.h>
 
 #ifdef SUNSHINE_BUILD_PORTAL
   #include <src/platform/linux/misc.h>
@@ -318,6 +319,9 @@ protected:
                                                        ) {
       confighttp::getPage(response, request, false, true);
     };
+
+    server->resource["^/config-test$"]["GET"] = confighttp::getConfig;
+    server->resource["^/config-test$"]["POST"] = confighttp::saveConfig;
 
     // Add a route to test getLocale
     server->resource["^/locale-test$"]["GET"] = [](
@@ -2117,6 +2121,37 @@ TEST_F(ConfigHttpTest, VirtualInputStatusReturnsBothBackends) {
   ASSERT_TRUE(body.contains("vigembus"));
   EXPECT_TRUE(body.at("virtualhid").contains("installed"));
   EXPECT_TRUE(body.at("vigembus").contains("installed"));
+}
+
+/**
+ * @brief Keep package defaults separate from user settings across a Web UI save and reload.
+ */
+TEST_F(ConfigHttpTest, UpdateDefaultsAreReadOnly) {
+  const auto file = std::filesystem::path(SUNSHINE_TEST_BIN_DIR) / "test_update_defaults.conf";
+  ASSERT_FALSE(std::filesystem::exists(file));
+  const auto restore = util::fail_guard([file, original = config::sunshine.config_file]() {
+    config::sunshine.config_file = original;
+    std::error_code ec;
+    std::filesystem::remove(file, ec);
+  });
+  config::sunshine.config_file = file.string();
+  const auto headers = authenticated_json_headers();
+  const auto saved = client->request("POST", "/config-test", R"({"update_source":"custom","update_defaults":{"command":"override"}})", headers);
+  ASSERT_EQ(saved->status_code, "200 OK");
+  std::ifstream input(file);
+  std::string line;
+  ASSERT_TRUE(std::getline(input, line));
+  EXPECT_EQ(line, "update_source = custom");
+  EXPECT_FALSE(std::getline(input, line));
+
+  const auto response = client->request("GET", "/config-test", "", headers);
+  ASSERT_EQ(response->status_code, "200 OK");
+  const auto body = nlohmann::json::parse(response->content.string());
+  EXPECT_EQ(body.at("update_source"), "custom");
+  const auto &defaults = body.at("update_defaults");
+  EXPECT_EQ(defaults.at("source"), config::update_defaults::source);
+  EXPECT_EQ(defaults.at("check_command"), config::update_defaults::check_command);
+  EXPECT_EQ(defaults.at("command"), config::update_defaults::command);
 }
 
 TEST_F(ConfigHttpTest, PermissionsEndpointRequiresAuthenticationAndCsrf) {
