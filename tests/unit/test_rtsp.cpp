@@ -132,7 +132,7 @@ TEST(RtspAcceptTest, ResumesAcceptingAfterInvalidArgument) {
       client.connect(endpoint);
       char byte {};
       std::optional<boost::system::error_code> result;
-      client.async_read_some(boost::asio::buffer(&byte, 1), [&](auto ec, auto) {
+      client.async_read_some(boost::asio::buffer(&byte, 1), [&result](auto ec, auto) {
         result = ec;
       });
       const auto deadline = std::chrono::steady_clock::now() + 2s;
