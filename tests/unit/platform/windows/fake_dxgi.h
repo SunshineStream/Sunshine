@@ -114,8 +114,6 @@ namespace fake_dxgi {
     explicit output_t(std::wstring_view name, bool attached = true) {
       std::ranges::copy(name.substr(0, std::size(desc.DeviceName) - 1), desc.DeviceName);
       desc.AttachedToDesktop = attached;
-      desc.DesktopCoordinates = {0, 0, 1920, 1080};
-      desc.Rotation = DXGI_MODE_ROTATION_IDENTITY;
     }
 
     /**
@@ -234,19 +232,10 @@ namespace fake_dxgi {
     }
 
     /**
-     * @brief Copy the configured descriptor without the DXGI 1.1 flags.
+     * @brief Reject DXGI 1.0 descriptor queries.
      */
-    HRESULT STDMETHODCALLTYPE GetDesc(DXGI_ADAPTER_DESC *out) override {
-      std::ranges::copy(desc.Description, out->Description);
-      out->VendorId = desc.VendorId;
-      out->DeviceId = desc.DeviceId;
-      out->SubSysId = desc.SubSysId;
-      out->Revision = desc.Revision;
-      out->DedicatedVideoMemory = desc.DedicatedVideoMemory;
-      out->DedicatedSystemMemory = desc.DedicatedSystemMemory;
-      out->SharedSystemMemory = desc.SharedSystemMemory;
-      out->AdapterLuid = desc.AdapterLuid;
-      return S_OK;
+    HRESULT STDMETHODCALLTYPE GetDesc(DXGI_ADAPTER_DESC *) override {
+      return E_NOTIMPL;
     }
 
     /**
