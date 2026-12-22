@@ -16,9 +16,14 @@
           {{ $t('apps.add_new') }}
         </button>
         <button type="button" class="btn btn-outline-primary" :disabled="scanning || !platform"
+                @click="scanGames()">
+          <search :size="18" class="icon"></search>
+          {{ $t('apps.scan_games') }}
+        </button>
+        <button type="button" class="btn btn-outline-secondary" :disabled="scanning || !platform"
                 @click="browseFor('directory', 'apps.scan_directory', '', scanGames)">
           <folder-open :size="18" class="icon"></folder-open>
-          {{ $t('apps.scan_games') }}
+          {{ $t('apps.scan_folder') }}
         </button>
       </div>
       <!-- Right side actions -->
@@ -63,7 +68,7 @@
         <div v-if="scannedGames.length" class="list-group mt-2 overflow-auto" style="max-height: 16rem">
           <button v-for="game in scannedGames" :key="game.command" type="button"
                   class="list-group-item list-group-item-action d-flex justify-content-between gap-2"
-                  @click="newApp(game)">
+                  @click="reviewGame(game)">
             <span class="text-break">{{ game.name }}</span>
             <span class="text-muted text-nowrap">{{ game.store }}</span>
           </button>
@@ -149,6 +154,12 @@
           <div class="modal-body">
             <!-- Error -->
             <div v-if="editFormError" class="alert alert-danger py-2 small">{{ editFormError }}</div>
+            <output v-if="matchingGame" class="d-block mb-2">{{ $t('apps.scan_matching') }}</output>
+            <label v-if="suggestedCover && !editForm['image-path']" class="d-flex align-items-center gap-2 mb-3">
+              <input id="use-game-cover" type="checkbox" class="form-check-input" v-model="includeCover" :disabled="savingCover" />
+              <img :src="suggestedCover.url" width="60" alt="" />
+              {{ $t('apps.scan_cover') }}
+            </label>
             <!-- Application Name -->
             <div class="mb-3">
               <label for="appName" class="form-label">{{ $t('apps.app_name') }}</label>
@@ -422,7 +433,7 @@
               <x :size="18" class="icon"></x>
               {{ $t('_common.cancel') }}
             </button>
-            <button class="btn btn-primary" @click="save">
+            <button class="btn btn-primary" :disabled="matchingGame || savingCover" @click="save">
               <save :size="18" class="icon"></save>
               {{ $t('_common.save') }}
             </button>
@@ -600,6 +611,7 @@
   import Navbar from './Navbar.vue'
   import Checkbox from './Checkbox.vue'
   import { apiFetch } from './fetch_utils'
+  import { matchGame, searchCovers } from './game_db'
   import SunshineVersion from './sunshine_version'
   import { Modal } from 'bootstrap/dist/js/bootstrap'
   import {
@@ -627,60 +639,20 @@
   } from '@lucide/vue'
 
   /**
-   * Return the GameDB bucket for an application name.
-   *
-   * @param {string} name Application name to categorize.
-   * @returns {string} The normalized GameDB bucket name.
+   * @brief Save a reviewed cover through Sunshine's existing cover endpoint.
+   * @param {object} cover GameDB cover selected by the user.
+   * @returns {Promise<string>} Local cover path.
    */
-  function getSearchBucket(name) {
-    const bucket = name.substring(0, Math.min(name.length, 2)).toLowerCase().replaceAll(/[^a-z\d]/g, '');
-    return bucket || '@';
-  }
-
-  /**
-   * Search GameDB for cover candidates matching an application name.
-   *
-   * @param {string} name Application name to search for.
-   * @returns {Promise<object[]>} Matching cover candidates.
-   */
-  function searchCovers(name) {
-    if (!name) {
-      return Promise.resolve([]);
-    }
-    let searchName = name.replaceAll(/\s+/g, '.').toLowerCase();
-
-    // Use raw.githubusercontent.com to avoid CORS issues as we migrate the CNAME
-    let dbUrl = "https://raw.githubusercontent.com/LizardByte/GameDB/gh-pages";
-    let bucket = getSearchBucket(name);
-    return fetch(`${dbUrl}/buckets/${bucket}.json`).then(function (r) {
-      if (!r.ok) throw new Error("Failed to search covers");
-      return r.json();
-    }).then(maps => Promise.all(Object.keys(maps).map(id => {
-      let item = maps[id];
-      if (item.name.replaceAll(/\s+/g, '.').toLowerCase().startsWith(searchName)) {
-        return fetch(`${dbUrl}/games/${id}.json`).then(function (r) {
-          return r.json();
-        }).catch(() => null);
-      }
-      return null;
-    }).filter(Boolean)))
-      .then(results => results
-        .filter(item => item && item.cover && item.cover.url)
-        .map(game => {
-          const thumb = game.cover.url;
-          const dotIndex = thumb.lastIndexOf('.');
-          const slashIndex = thumb.lastIndexOf('/');
-          if (dotIndex < 0 || slashIndex < 0) {
-            return null;
-          }
-          const slug = thumb.substring(slashIndex + 1, dotIndex);
-          return {
-            name: game.name,
-            key: `igdb_${game.id}`,
-            url: `https://images.igdb.com/igdb/image/upload/t_cover_big/${slug}.jpg`,
-            saveUrl: `https://images.igdb.com/igdb/image/upload/t_cover_big_2x/${slug}.png`,
-          }
-        }).filter(Boolean));
+  async function downloadCover(cover) {
+    const response = await apiFetch("./api/covers/upload", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key: cover.key, url: cover.saveUrl }),
+    });
+    if (!response.ok) throw new Error("Failed to download cover");
+    const { path } = await response.json();
+    if (!path) throw new Error("Missing cover path");
+    return path;
   }
 
   export default {
@@ -715,6 +687,10 @@
         scanning: false,
         scannedGames: null,
         scanError: false,
+        matchingGame: false,
+        suggestedCover: null,
+        includeCover: false,
+        savingCover: false,
         editForm: null,
         editFormError: "",
         detachedCmd: "",
@@ -824,15 +800,15 @@
     },
     methods: {
       /**
-       * @brief Scan the selected host folder and offer games without a matching launch command.
-       * @param {string} path Folder selected in the host file browser.
+       * @brief Scan known host libraries or one manually selected manifest folder.
+       * @param {string} [path] Folder selected in the host file browser.
        */
       async scanGames(path) {
         this.scanning = true;
         this.scanError = false;
         this.scannedGames = null;
         try {
-          const params = new URLSearchParams({ type: 'games', path });
+          const params = new URLSearchParams(path ? { type: 'games', path } : { type: 'game-libraries' });
           const response = await fetch(`./api/browse?${params}`);
           if (!response.ok) {
             this.scanError = true;
@@ -849,7 +825,7 @@
               } else if (this.platform !== 'windows') {
                 command = steam ? `setsid steam ${uri}` : `xdg-open ${uri}`;
               }
-              return { name, command, store: steam ? 'Steam' : 'Epic Games' };
+              return { uri, name, command, store: steam ? 'Steam' : 'Epic Games' };
             })
             .filter(game => !existing.has(game.command))
             .sort((a, b) => a.name.localeCompare(b.name));
@@ -857,6 +833,27 @@
           this.scanError = true;
         } finally {
           this.scanning = false;
+        }
+      },
+      /**
+       * @brief Look up the selected game without overwriting edits or a newer draft.
+       * @param {object} game Game discovered on the host.
+       */
+      async reviewGame(game) {
+        this.newApp(game);
+        const draft = this.editForm;
+        const originalName = draft.name;
+        this.matchingGame = true;
+        try {
+          const match = await matchGame(game.uri, game.name);
+          if (!match || this.editForm !== draft) return;
+          if (draft.name === originalName) draft.name = match.name.replaceAll('$', () => '$$');
+          this.suggestedCover = match.cover;
+          this.includeCover = Boolean(match.cover);
+        } catch {
+          // GameDB is optional. The local draft remains usable offline.
+        } finally {
+          if (this.editForm === draft) this.matchingGame = false;
         }
       },
       /**
@@ -973,33 +970,24 @@
 
         searchCovers(searchTerm)
           .then(list => this.coverCandidates = list)
+          .catch(() => {
+            this.coverCandidates = [];
+          })
           .finally(() => this.coverSearching = false);
       },
       useCover(cover) {
         this.coverFinderBusy = true;
-        apiFetch("./api/covers/upload", {
-          method: "POST",
-          headers: {
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({
-            key: cover.key,
-            url: cover.saveUrl,
-          })
-        }).then(r => {
-          if (!r.ok) throw new Error("Failed to download covers");
-          return r.json();
-        }).then(body => {
-          this.editForm["image-path"] = body.path;
-          // Close the modal
-          const modalEl = this.$refs.coverFinderModal;
-          if (modalEl) {
-            const modal = Modal.getInstance(modalEl);
-            if (modal) {
-              modal.hide();
-            }
-          }
+        const draft = this.editForm;
+        downloadCover(cover).then(path => {
+          if (draft !== this.editForm) return;
+          draft["image-path"] = path;
+          this.suggestedCover = null;
+          const modal = Modal.getInstance(this.$refs.coverFinderModal);
+          if (modal) modal.hide();
         })
+          .catch(() => {
+            if (draft === this.editForm) this.editFormError = this.$t('apps.scan_cover_error');
+          })
           .finally(() => this.coverFinderBusy = false);
       },
       browseFor(type, titleKey, startPath, callback, acceptedExtensions = null) {
@@ -1098,8 +1086,23 @@
           this.editForm.detached[index] = path;
         });
       },
-      save() {
+      async save() {
+        if (this.savingCover || this.matchingGame) return;
         this.editFormError = "";
+        const draft = this.editForm;
+        if (this.includeCover && this.suggestedCover && !draft["image-path"]?.trim()) {
+          this.savingCover = true;
+          try {
+            const path = await downloadCover(this.suggestedCover);
+            if (this.editForm !== draft || draft["image-path"]?.trim()) return;
+            draft["image-path"] = path;
+          } catch {
+            if (this.editForm === draft) this.editFormError = this.$t('apps.scan_cover_error');
+            return;
+          } finally {
+            this.savingCover = false;
+          }
+        }
         const currentImagePath = this.editForm["image-path"] == null ? "" : String(this.editForm["image-path"]).trim();
         this.editForm["image-path"] = currentImagePath.replaceAll('"', '');
 
@@ -1144,6 +1147,9 @@
           this.sortMode = "default";
       },
       openEditModal() {
+        this.matchingGame = false;
+        this.suggestedCover = null;
+        this.includeCover = false;
         // Use $nextTick because if the edit version of the modal is created too early, it breaks...
         this.$nextTick(() => {
           Modal.getOrCreateInstance(this.$refs.editModal).show();
@@ -1152,6 +1158,8 @@
       closeEditModal() {
         const modal = Modal.getInstance(this.$refs.editModal);
         if (modal) modal.hide();
+        // Invalidate outstanding metadata and cover requests when the draft is cancelled.
+        this.editForm = null;
       },
       // We need to update the z-index since bootstrap gives all modals the same z-index
       // Fixes the stacking issue of modals (cover finder / file browser)

@@ -2570,9 +2570,11 @@ namespace confighttp {
    * @note On Windows, an empty or root path returns the list of available drive letters.
    * @note On non-Windows, an empty path defaults to the filesystem root ("/").
    *
+   * @note With type=game-libraries, combine the default and configured launcher folders.
    * @note With type=games, scan only the requested directory and return game titles keyed by launch URI.
    * @api_examples{/api/browse?path=/home/user&type=directory|:| GET|:| null}
    * @api_examples{/api/browse?path=/games/steamapps&type=games|:| GET|:| null}
+   * @api_examples{/api/browse?type=game-libraries|:| GET|:| null}
    */
   void browseDirectory(const resp_https_t &response, const req_https_t &request) {
     if (!authenticate(response, request)) {
@@ -2595,6 +2597,16 @@ namespace confighttp {
       }
 
       nlohmann::json output_tree;
+
+      if (type_str == "game-libraries") {
+        auto directories = game_scanner::default_directories();
+        for (const auto &path : config::sunshine.game_scan_paths) {
+          directories.emplace_back(path);
+        }
+        output_tree["games"] = game_scanner::scan_libraries(directories);
+        send_response(response, output_tree);
+        return;
+      }
 
       // A scan must never inherit the browser's fallback to the parent of a missing path.
       if (type_str == "games") {

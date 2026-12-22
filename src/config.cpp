@@ -906,6 +906,7 @@ namespace config {
     true,  // system_tray
     {},  // prep commands
     {},  // csrf_allowed_origins
+    {},  // game_scan_paths
     {},  // web_ui_base_path
   };
 
@@ -1929,6 +1930,8 @@ namespace config {
     int_between_f(vars, "packetsize", stream.packetsize, {0, PACKETSIZE_MAX});
     bool_f(vars, "dscp_tagging", stream.dscp_tagging);
 
+    config::sunshine.game_scan_paths.clear();
+    string_list_f(vars, "game_scan_paths", config::sunshine.game_scan_paths);
     path_f(vars, "file_apps", stream.file_apps);
 #ifndef __ANDROID__
     // TODO: Android can possibly support this

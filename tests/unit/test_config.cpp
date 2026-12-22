@@ -12,6 +12,7 @@
 #include <format>
 #include <string>
 #include <utility>
+#include <vector>
 
 // local includes
 #include <src/config.h>
@@ -515,6 +516,25 @@ TEST(ConfigWebUiBasePathTest, RejectsUnsafePaths) {
   }
   EXPECT_FALSE(config::normalize_web_ui_base_path("/" + std::string(256, 'a')).has_value());
   EXPECT_TRUE(config::normalize_web_ui_base_path("/" + std::string(255, 'a')).has_value());
+}
+
+/**
+ * @brief Additional game directories retain spaces and clear when removed from the configuration.
+ */
+TEST_F(ConfigPersistenceTest, ParsesExtraGameScanPaths) {
+  const auto paths = config::sunshine.game_scan_paths;
+  const auto restore_paths = util::fail_guard([paths]() {
+    config::sunshine.game_scan_paths = paths;
+  });
+  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
+  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
+  config::stream.file_apps = apps_file.string();
+
+  config::apply_config_for_test("game_scan_paths = /Games A/steamapps, , /B/Manifests\n");
+  const std::vector<std::string> expected {"/Games A/steamapps", "/B/Manifests"};
+  EXPECT_EQ(config::sunshine.game_scan_paths, expected);
+  config::apply_config_for_test("dscp_tagging = enabled\n");
+  EXPECT_TRUE(config::sunshine.game_scan_paths.empty());
 }
 
 /**

@@ -7,12 +7,14 @@
 #include "../tests_common.h"
 
 // standard includes
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <string>
 
 // lib includes
 #include <boost/filesystem/operations.hpp>
+#include <lizardbyte/common/env.h>
 
 // local includes
 #include <src/game_scanner.h>
@@ -64,6 +66,47 @@ namespace {
 
   constexpr auto epic = R"({"CatalogNamespace":"ns","CatalogItemId":"id-1","AppName":"App_1"})";  ///< Per-game Epic metadata.
   constexpr auto epic_uri = "com.epicgames.launcher://apps/ns%3Aid-1%3AApp_1?action=launch&silent=true";  ///< Expected launch URI.
+
+  TEST_F(GameScannerTest, CombinesAvailableLibrariesAndKeepsFirstTitle) {
+    const auto first = folder() / "Steam Library" / "steamapps";
+    const auto second = folder() / "Manifests";
+    fs::create_directories(first);
+    fs::create_directory(second);
+    std::ofstream(first / "appmanifest_42.acf") << steam;
+    std::ofstream(second / "appmanifest_42.acf") << R"("AppState" { "appid" "42" "StateFlags" "4" "name" "Duplicate" })";
+    std::ofstream(second / "game.item") << R"({"DisplayName":"Mars","CatalogNamespace":"ns","CatalogItemId":"id-1","AppName":"App_1"})";
+    const auto games = game_scanner::scan_libraries({first, folder() / "offline", second, first});
+    ASSERT_EQ(games.size(), 2);
+    EXPECT_EQ(games.at("steam://rungameid/42"), "Café \"Deluxe\"");
+    EXPECT_EQ(games.at(epic_uri), "Mars");
+  }
+
+  TEST_F(GameScannerTest, DoesNotRecurseOrFallBackFromInvalidPaths) {
+    std::ofstream(folder() / "appmanifest_42.acf") << steam;
+    auto invalid = folder();
+    invalid += fs::path::value_type {};
+    invalid += "suffix";
+    EXPECT_TRUE(game_scanner::scan_libraries({{}, ".", invalid, folder() / "missing", folder() / "appmanifest_42.acf"}).empty());
+    const auto parent = folder() / "parent";
+    fs::create_directories(parent / "nested");
+    std::ofstream(parent / "nested" / "appmanifest_42.acf") << steam;
+    EXPECT_TRUE(game_scanner::scan_libraries({parent}).empty());
+  }
+
+  TEST_F(GameScannerTest, IncludesStandardSteamLibraryForHostAccount) {
+#ifdef _WIN32
+    const fs::path root = lizardbyte::common::get_env("ProgramFiles(x86)");
+    const auto steamapps = root / "Steam/steamapps";
+#elif defined(__APPLE__)
+    const fs::path root = lizardbyte::common::get_env("HOME");
+    const auto steamapps = root / "Library/Application Support/Steam/steamapps";
+#else
+    const fs::path root = lizardbyte::common::get_env("HOME");
+    const auto steamapps = root / ".steam/steam/steamapps";
+#endif
+    const auto directories = game_scanner::default_directories();
+    EXPECT_NE(std::ranges::find(directories, steamapps), directories.end());
+  }
 
   TEST_F(GameScannerTest, ReadsSteamAndEpicAndDeduplicatesLaunchUris) {
     std::ofstream(folder() / "appmanifest_42.acf") << steam;

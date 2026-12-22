@@ -18,6 +18,13 @@ const config = ref(props.config)
       <div class="form-text">{{ $t('config.file_apps_desc') }}</div>
     </div>
 
+    <div class="mb-3">
+      <label for="game_scan_paths" class="form-label">{{ $t('config.game_scan_paths') }}</label>
+      <input type="text" class="form-control" id="game_scan_paths" aria-describedby="gameScanPathsHelp"
+             v-model="config.game_scan_paths" />
+      <div id="gameScanPathsHelp" class="form-text">{{ $t('config.game_scan_paths_desc') }}</div>
+    </div>
+
     <!-- Credentials File -->
     <div class="mb-3">
       <label for="credentials_file" class="form-label">{{ $t('config.credentials_file') }}</label>

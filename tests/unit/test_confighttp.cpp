@@ -1675,6 +1675,22 @@ TEST_F(BrowseDirectoryTest, GameScanReturnsOnlyManifestTitlesAndLaunchUris) {
   EXPECT_EQ(nlohmann::json::parse(response->content.string()), expected);
 }
 
+TEST_F(BrowseDirectoryTest, LibraryScanIncludesConfiguredManifestDirectories) {
+  const auto paths = config::sunshine.game_scan_paths;
+  const auto restore_paths = util::fail_guard([paths]() {
+    config::sunshine.game_scan_paths = paths;
+  });
+  config::sunshine.game_scan_paths = {(browse_test_dir / "missing").string(), browse_test_dir.string()};
+  std::ofstream(browse_test_dir / "appmanifest_4294967295.acf") << R"("AppState" { "appid" "4294967295" "StateFlags" "4" "name" "Test Library" })";
+  SimpleWeb::CaseInsensitiveMultimap headers;
+  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  const auto response = client->request("GET", browse_url("", "game-libraries"), "", headers);
+  ASSERT_EQ(response->status_code, "200 OK");
+  assert_security_headers(response);
+  const auto result = nlohmann::json::parse(response->content.string());
+  EXPECT_EQ(result.at("games").at("steam://rungameid/4294967295"), "Test Library");
+}
+
 TEST_F(BrowseDirectoryTest, GameScanRequiresAnExplicitDirectoryWithoutParentFallback) {
   SimpleWeb::CaseInsensitiveMultimap headers;
   headers.emplace("Authorization", create_auth_header("testuser", "testpass"));

@@ -32,7 +32,7 @@ const globalOptions = {
   },
 }
 
-describe('package update defaults', () => {
+describe('configuration defaults and persistence', () => {
   afterEach(() => vi.unstubAllGlobals())
 
   async function mountConfig(settings = {}) {
@@ -58,6 +58,18 @@ describe('package update defaults', () => {
     }
     return { wrapper, save }
   }
+
+  it('saves additional game manifest folders together and can clear them', async () => {
+    const { wrapper, save } = await mountConfig()
+    const paths = '/Volumes/Game Library/steamapps, /Games/Example/.egstore'
+    await wrapper.findAll('.nav-link').find(tab => tab.text() === 'config.category_config_files').trigger('click')
+    const input = wrapper.get('#game_scan_paths')
+    await input.setValue(paths)
+    expect(await save()).toEqual({ game_scan_paths: paths })
+    await input.setValue('')
+    expect(await save()).toEqual({})
+    wrapper.unmount()
+  })
 
   it('shows the package defaults without saving or enabling them', async () => {
     const { wrapper, save } = await mountConfig()

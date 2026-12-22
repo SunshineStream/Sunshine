@@ -20,8 +20,10 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 // lib includes
+#include <lizardbyte/common/env.h>
 #include <nlohmann/json.hpp>
 
 // local includes
@@ -203,6 +205,50 @@ namespace game_scanner {
     for (const auto &entry : fs::directory_iterator(directory)) {
       if (auto game = validated_game(entry)) {
         games.try_emplace(std::move(game->uri), std::move(game->name));
+      }
+    }
+    return games;
+  }
+
+  std::vector<std::filesystem::path> default_directories() {
+    using lizardbyte::common::get_env;
+#ifdef _WIN32
+    return {
+      fs::path(get_env("ProgramFiles(x86)")) / "Steam/steamapps",
+      fs::path(get_env("ProgramFiles")) / "Steam/steamapps",
+      fs::path(get_env("ProgramData")) / "Epic/EpicGamesLauncher/Data/Manifests",
+    };
+#else
+    const fs::path home = get_env("HOME");
+  #ifdef __APPLE__
+    const auto support = home / "Library/Application Support";
+    return {
+      support / "Steam/steamapps",
+      support / "Epic/EpicGamesLauncher/Data/Manifests",
+    };
+  #else
+    const fs::path data = get_env("XDG_DATA_HOME");
+    return {
+      (data.is_absolute() ? data : home / ".local/share") / "Steam/steamapps",
+      home / ".steam/steam/steamapps",
+      home / ".var/app/com.valvesoftware.Steam/data/Steam/steamapps",
+      home / "snap/steam/common/.local/share/Steam/steamapps",
+    };
+  #endif
+#endif
+  }
+
+  games_t scan_libraries(const std::vector<std::filesystem::path> &directories) {
+    games_t games;
+    for (const auto &directory : directories) {
+      if (!directory.is_absolute() || directory.native().contains(fs::path::value_type {})) {
+        continue;
+      }
+      try {
+        games.merge(scan(directory));
+      } catch (const fs::filesystem_error &) {
+        // A launcher may be absent or an external library may be disconnected.
+        continue;
       }
     }
     return games;

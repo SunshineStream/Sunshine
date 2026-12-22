@@ -41,13 +41,14 @@ describe('host game discovery', () => {
     await flushPromises()
     const button = key => wrapper.findAll('button').find(node => node.text() === key)
 
-    await button('apps.scan_games').trigger('click')
+    await button('apps.scan_folder').trigger('click')
     await flushPromises()
     await wrapper.get('#file-browser-path').setValue(path)
     await button('file_browser.select').trigger('click')
     await flushPromises()
     expect(wrapper.get('output#scan-heading').text()).toBe('apps.scan_review')
     await wrapper.get('section .list-group-item').trigger('click')
+    await flushPromises()
     expect(wrapper.get('#appName').element.value).toBe('Zoo $$(HOME)')
     expect(wrapper.get('#detached-command-0').element.value).toBe(`open ${steam}`)
     expect(apiFetch).not.toHaveBeenCalled()
@@ -76,8 +77,8 @@ describe('host game discovery', () => {
     const ctx = { platform, apps: [{ name: 'Desktop' }] }
     await Apps.methods.scanGames.call(ctx, '/games')
     expect(ctx.scannedGames).toEqual([
-      { name: 'Adventure', store: 'Epic Games', command: epicPrefix + epic },
-      { name: 'Zoo', store: 'Steam', command: steamPrefix + steam },
+      { uri: epic, name: 'Adventure', store: 'Epic Games', command: epicPrefix + epic },
+      { uri: steam, name: 'Zoo', store: 'Steam', command: steamPrefix + steam },
     ])
     expect(ctx.scanning).toBe(false)
   })
@@ -99,5 +100,102 @@ describe('host game discovery', () => {
     expect(ctx.scanning).toBe(false)
     expect(ctx.scannedGames).toBeNull()
     expect(ctx.scanError).toBe(true)
+  })
+})
+
+describe('reviewing a GameDB suggestion', () => {
+  async function openScanner() {
+    const entries = {
+      './api/apps': { apps: [] },
+      './api/config': { platform: 'macos', version: '2026.927.1200' },
+      'https://api.github.com/repos/SunshineStream/Sunshine/releases/latest': { tag_name: 'v2026.927.1200' },
+      './api/browse?type=game-libraries': { games: { [epic]: 'adventure' } },
+      'https://raw.githubusercontent.com/LizardByte/GameDB/gh-pages/buckets/ad.json': { 7: { name: 'Adventure' } },
+      'https://raw.githubusercontent.com/LizardByte/GameDB/gh-pages/games/7.json': {
+        id: 7, name: 'Adventure', cover: { url: '/t_thumb/abc.jpg' },
+      },
+    }
+    vi.stubGlobal('fetch', vi.fn(async url => ({ ok: url in entries, json: async () => entries[url] })))
+    const wrapper = mount(Apps, { global: { mocks: { $t: key => key }, stubs: { Checkbox: true, 'i18n-t': true } } })
+    await flushPromises()
+    await wrapper.findAll('button').find(b => b.text() === 'apps.scan_games').trigger('click')
+    await flushPromises()
+    expect(fetch).toHaveBeenLastCalledWith('./api/browse?type=game-libraries')
+    expect(fetch.mock.calls.some(([url]) => url.includes('GameDB'))).toBe(false)
+    return wrapper
+  }
+
+  it('previews the match and uploads only the chosen cover on Save', async () => {
+    const wrapper = await openScanner()
+    await wrapper.get('section .list-group-item').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('#appName').element.value).toBe('Adventure')
+    expect(wrapper.get('#detached-command-0').element.value).toBe('open ' + epic)
+    expect(wrapper.get('#use-game-cover').element.checked).toBe(true)
+    expect(wrapper.get('img[src$="/abc.jpg"]').exists()).toBe(true)
+    expect(apiFetch).not.toHaveBeenCalled()
+    apiFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ path: '/covers/7.png' }) })
+    await wrapper.vm.save()
+    expect(apiFetch).toHaveBeenCalledTimes(2)
+    expect(apiFetch.mock.calls[0][0]).toBe('./api/covers/upload')
+    expect(JSON.parse(apiFetch.mock.calls[0][1].body)).toEqual({
+      key: 'igdb_7', url: 'https://images.igdb.com/igdb/image/upload/t_cover_big_2x/abc.png',
+    })
+    expect(JSON.parse(apiFetch.mock.calls[1][1].body)).toMatchObject({ name: 'Adventure', 'image-path': '/covers/7.png' })
+    wrapper.unmount()
+  })
+
+  it('keeps the draft after a download failure and allows saving without a cover', async () => {
+    const wrapper = await openScanner()
+    await wrapper.vm.reviewGame(wrapper.vm.scannedGames[0])
+    apiFetch.mockResolvedValueOnce({ ok: false })
+    await wrapper.vm.save()
+    expect(wrapper.vm.editFormError).toBe('apps.scan_cover_error')
+    expect(apiFetch).toHaveBeenCalledTimes(1)
+    await wrapper.get('#use-game-cover').setValue(false)
+    await wrapper.vm.save()
+    expect(apiFetch.mock.calls[1][0]).toBe('./api/apps')
+    expect(JSON.parse(apiFetch.mock.calls[1][1].body)).not.toHaveProperty('image-path')
+    wrapper.unmount()
+  })
+
+  it('keeps user edits, custom images and a newer draft intact', async () => {
+    const wrapper = await openScanner()
+    const selected = wrapper.vm.scannedGames[0]
+    const pending = wrapper.vm.reviewGame(selected)
+    wrapper.vm.editForm.name = 'My title'
+    wrapper.vm.editForm['image-path'] = '/local.png'
+    await pending
+    await wrapper.vm.save()
+    expect(apiFetch).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(apiFetch.mock.calls[0][1].body)).toMatchObject({ name: 'My title', 'image-path': '/local.png' })
+    const stale = wrapper.vm.reviewGame(selected)
+    wrapper.vm.newApp()
+    await stale
+    expect(wrapper.vm.editForm.name).toBe('')
+    expect(wrapper.vm.suggestedCover).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('does not save a cancelled draft when the cover download completes', async () => {
+    const wrapper = await openScanner()
+    await wrapper.vm.reviewGame(wrapper.vm.scannedGames[0])
+    apiFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ path: '/covers/7.png' }) })
+    const pending = wrapper.vm.save()
+    wrapper.vm.closeEditModal()
+    await pending
+    expect(apiFetch).toHaveBeenCalledTimes(1)
+    expect(apiFetch.mock.calls[0][0]).toBe('./api/covers/upload')
+    wrapper.unmount()
+  })
+
+  it('leaves the manifest title and launcher command available offline', async () => {
+    const wrapper = await openScanner()
+    fetch.mockRejectedValueOnce(new Error('offline'))
+    await wrapper.vm.reviewGame(wrapper.vm.scannedGames[0])
+    expect(wrapper.vm.editForm).toMatchObject({ name: 'adventure', detached: ['open ' + epic] })
+    expect(wrapper.vm.matchingGame).toBe(false)
+    expect(wrapper.vm.suggestedCover).toBeNull()
+    wrapper.unmount()
   })
 })
