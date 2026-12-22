@@ -30,6 +30,7 @@ extern "C" {
 #include <src/config.h>
 #include <src/platform/common.h>
 #include <src/video.h>
+#include <src/video_capture_groups.h>
 
 using namespace std::literals;
 
@@ -66,6 +67,27 @@ TEST(VideoEncoderProbingTest, AllowsProbingWithAnActiveDevice) {
   std::vector<display_device::EnumeratedDevice> devices(2);
   devices[1].m_info = display_device::EnumeratedDevice::Info {};
   EXPECT_TRUE(video::allow_encoder_probing(devices));
+}
+
+TEST(VideoDisplaySelectionTest, SwitchDoesNotLeaveTheVirtualDisplay) {
+  const std::vector<std::string> names {"DP-1", "HDMI-A-1", "Virtual-1"};
+  const auto event = std::make_shared<safe::mail_raw_t>()->event<int>("switch");
+  video::display_switch_state_t switches;
+  switches.start_worker();
+  for (const int requested : {0, 1, 12}) {
+    int index {2};
+    std::uint64_t applied {0};
+    event->raise(requested);
+    switches.poll(event).apply(index, names.size(), applied);
+    EXPECT_TRUE(video::select_virtual_display(names, "Virtual-1", true, index));
+    EXPECT_EQ(index, 2);
+  }
+
+  int index {1};
+  EXPECT_TRUE(video::select_virtual_display(names, std::nullopt, false, index));
+  EXPECT_EQ(index, 1) << "a stream of a physical display can switch";
+  EXPECT_FALSE(video::select_virtual_display(names, std::nullopt, true, index)) << "a physical display is no replacement";
+  EXPECT_FALSE(video::select_virtual_display(names, "Virtual-2", true, index)) << "came back after the list was made";
 }
 
 TEST(VideoDisplaySelectionTest, VirtualDisplayIsSelectableBeforeItIsListed) {

@@ -197,8 +197,8 @@ namespace display_device {
     }
 
     /**
-     * @brief Give the virtual display back, if Sunshine holds one. Returns at once; the backend removes it, later
-     *        if removing it isn't safe yet.
+     * @brief Give the virtual display back, if Sunshine holds one. The backend removes it, later if removing it isn't
+     *        safe yet. KWin's backend waits up to two seconds for the removal.
      */
     void release_virtual_display() {
       std::lock_guard lock {VD_DATA.mutex};
@@ -224,7 +224,12 @@ namespace display_device {
       if (status == vdd::BackendStatus::TemporarilyUnavailable) {
         switch (reason) {
           case vdd::UnavailableReason::SessionLocked:
+#ifdef __linux__
+            // KWin's backend gives this reason for each session that it can't use.
+            return "Can't start the stream: the host is locked, or Sunshine can't connect to its KDE Plasma session. Sign in or unlock it. If it is unlocked, restart Sunshine in that session.";
+#else
             return "Can't start the stream: " + std::string {host} + " is locked. Unlock it, then start the stream again.";
+#endif
           case vdd::UnavailableReason::DisplaysAsleep:
             return "Can't start the stream: " + std::string {host} + "'s displays are asleep. Wake it, then start the stream again.";
           case vdd::UnavailableReason::Settling:
@@ -1063,6 +1068,12 @@ namespace display_device {
     if (auto name {virtual_display_name()}) {
       return std::move(*name);
     }
+#ifdef __linux__
+    if (config::video.virtual_display) {
+      // The encoder probe at startup can use any output. The configured one is ignored, and can be gone.
+      return {};
+    }
+#endif
 
     std::lock_guard lock {DD_DATA.mutex};
     if (!DD_DATA.sm_instance) {
@@ -1144,6 +1155,13 @@ namespace display_device {
       release_virtual_display();
       return std::nullopt;
     }
+
+#ifdef __linux__
+    if (!video_config.capture.empty() && video_config.capture != "kwin") {
+      BOOST_LOG(error) << "The virtual display needs KWin capture, but the capture method is " << video_config.capture;
+      return "Can't start the stream: the virtual display works only with KWin capture. Set Force a Specific Capture Method to Autodetect or KWin in Sunshine's settings.";
+    }
+#endif
 
     std::unique_lock lock {VD_DATA.mutex};
     // Streaming the configured display instead would show the client a desktop it didn't ask for.
@@ -1286,9 +1304,13 @@ namespace display_device {
     return name.empty() ? std::nullopt : std::optional {std::move(name)};
   }
 
-  bool virtual_display_lost() {
+  bool virtual_display_missing([[maybe_unused]] const config::video_t &video_config) {
+#ifdef __linux__
+    return video_config.virtual_display && !virtual_display_name();
+#else
     std::lock_guard lock {VD_DATA.mutex};
     return VD_DATA.lease && VD_DATA.lease->display().target.name.empty();
+#endif
   }
 
   bool virtual_display_removal_pending() {

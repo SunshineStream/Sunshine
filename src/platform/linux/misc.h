@@ -150,7 +150,8 @@ namespace platf {
    *
    * The capture method is chosen at startup, and KMS lists only lit displays: with every screen blanked then (power
    * saving), none is chosen. This is called before each probe (display_names(), display()) to choose KMS once a
-   * display is lit. Only KMS is checked again, and only when the configured capture method is KMS or automatic.
+   * display is lit. KMS is checked again only when the configured capture method is KMS or automatic. For a virtual
+   * display, KWin is checked again instead, because no other method can capture it.
    *
    * @return `true` when a capture method is chosen.
    */

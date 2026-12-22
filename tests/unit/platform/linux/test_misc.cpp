@@ -101,6 +101,7 @@ namespace {
      */
     void SetUp() override {
       saved_capture_ = config::video.capture;
+      saved_virtual_display_ = config::video.virtual_display;
       config::video.capture = "kms";
       platf::reset_capture_sources_for_testing();
     }
@@ -112,10 +113,12 @@ namespace {
       platf::set_kms_verifier_for_testing({});
       platf::reset_capture_sources_for_testing();
       config::video.capture = saved_capture_;
+      config::video.virtual_display = saved_virtual_display_;
     }
 
   private:
     std::string saved_capture_;  ///< Capture method configured before the test.
+    bool saved_virtual_display_ {};  ///< Virtual display setting before the test.
   };
   #endif
 }  // namespace
@@ -213,6 +216,26 @@ TEST_F(CaptureSources, KeepsTheChoiceOnceMade) {
 // Another capture method configured: KMS is never chosen later, and the KMS check isn't even run.
 TEST_F(CaptureSources, OnlyKmsOrAutomaticIsCheckedAgain) {
   config::video.capture = "x11";
+  int checks = 0;
+  platf::set_kms_verifier_for_testing([&checks] {
+    ++checks;
+    return true;
+  });
+  EXPECT_FALSE(platf::choose_kms_capture_if_none());
+  EXPECT_FALSE(platf::kms_capture_chosen_for_testing());
+  EXPECT_EQ(checks, 0);
+}
+
+// KMS can't capture a virtual display, so it is never chosen for one.
+TEST_F(CaptureSources, KmsIsNotCheckedForAVirtualDisplay) {
+  // The KWin check must not reach the user's session or install its permission file.
+  const environment_guard_t display {"WAYLAND_DISPLAY"};
+  const environment_guard_t permission {"KWIN_WAYLAND_NO_PERMISSION_CHECKS"};
+  ASSERT_EQ(setenv("WAYLAND_DISPLAY", "/nonexistent/wayland", 1), 0);
+  ASSERT_EQ(setenv("KWIN_WAYLAND_NO_PERMISSION_CHECKS", "1", 1), 0);
+
+  config::video.capture.clear();
+  config::video.virtual_display = true;
   int checks = 0;
   platf::set_kms_verifier_for_testing([&checks] {
     ++checks;

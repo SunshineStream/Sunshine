@@ -1338,11 +1338,27 @@ namespace platf {
    * KMS is the method whose availability depends on a display being lit at the moment it is checked. The others
    * depend on the session's environment or on a portal permission, which are settled at startup.
    *
-   * @return `true` when KMS capture is built and the configured capture method is KMS or automatic.
+   * @return `true` when KMS capture is built and the configured capture method is KMS or automatic. KMS can't capture
+   *         a virtual display.
    */
   static bool kms_retry_allowed() {
 #ifdef SUNSHINE_BUILD_DRM
-    return config::video.capture.empty() || config::video.capture == "kms";
+    return (config::video.capture.empty() && !config::video.virtual_display) || config::video.capture == "kms";
+#else
+    return false;
+#endif
+  }
+
+  /**
+   * @brief Whether KWin may still be chosen when no capture method was found at startup.
+   *
+   * KWin can have no output before the virtual display is created, for example on a host without a monitor.
+   *
+   * @return `true` when KWin capture is built and must capture a virtual display.
+   */
+  static bool kwin_retry_allowed() {
+#ifdef SUNSHINE_BUILD_KWIN
+    return config::video.virtual_display && (config::video.capture.empty() || config::video.capture == "kwin");
 #else
     return false;
 #endif
@@ -1355,9 +1371,14 @@ namespace platf {
    * startup). display_names() and display() check KMS again before each probe, so a display lit later is used;
    * giving up here left the process without capture until it was restarted.
    *
-   * @return `true` when KMS is checked again before each stream; `false` when initialization must fail.
+   * @return `true` when KMS or KWin is checked again before each stream; `false` when initialization must fail.
    */
   static bool continue_without_capture_method() {
+    if (kwin_retry_allowed()) {
+      BOOST_LOG(warning) << "KWin has no display to capture yet: checking KWin again before each stream"sv;
+      log_missing_graphical_session_hint();
+      return true;
+    }
     if (!kms_retry_allowed()) {
       BOOST_LOG(error) << "Unable to initialize capture method"sv;
       log_missing_graphical_session_hint();
@@ -1376,6 +1397,11 @@ namespace platf {
     if (kms_retry_allowed() && (kms_verifier_for_testing() ? kms_verifier_for_testing()() : verify_kms())) {
       BOOST_LOG(info) << "A display is lit now: screencasting with KMS"sv;
       sources[source::KMS] = true;
+    }
+#endif
+#ifdef SUNSHINE_BUILD_KWIN
+    if (kwin_retry_allowed() && verify_kwin()) {
+      sources[source::KWIN] = true;
     }
 #endif
     return sources.any();
@@ -1550,6 +1576,12 @@ namespace platf {
 
     // Avoid mutating config directly if Portal needs to run in fallback capture mode.
     std::string selected_capture = config::video.capture;
+#ifdef SUNSHINE_BUILD_KWIN
+    if (config::video.virtual_display && selected_capture.empty()) {
+      // Only KWin can capture its virtual display.
+      selected_capture = "kwin";
+    }
+#endif
 
     // When Portal is explicitly selected, probe it first so other capture methods can be considered for fallback capture.
 #ifdef SUNSHINE_BUILD_PORTAL
@@ -1590,7 +1622,7 @@ namespace platf {
     }
 #endif
 #ifdef SUNSHINE_BUILD_PORTAL
-    if (portal_available || (config::video.capture.empty() && sources.none() && verify_portal())) {
+    if (portal_available || (config::video.capture.empty() && !config::video.virtual_display && sources.none() && verify_portal())) {
       sources[source::PORTAL] = true;
     }
 #endif

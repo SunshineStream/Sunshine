@@ -525,6 +525,7 @@ function add_fedora_deps() {
     "qt6-qtbase-devel"
     "qt6-qtsvg-devel"
     "rpm-build"  # if you want to build an RPM binary package
+    "systemd-devel"
     "vulkan-loader-devel"
     "wget"  # necessary for CUDA installation
     "which"  # necessary for cuda install with `run` file

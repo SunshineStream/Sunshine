@@ -765,7 +765,7 @@ To get a list of available arguments, run the following command.
 All shortcuts start with `Ctrl+Alt+Shift`, just like Moonlight.
 
 * `Ctrl+Alt+Shift+N`: Hide/Unhide the cursor (This may be useful for Remote Desktop Mode for Moonlight)
-* `Ctrl+Alt+Shift+F1/F12`: Switch to different monitor for Streaming
+* `Ctrl+Alt+Shift+F1/F12`: Switch to different monitor for Streaming. On Linux, a stream of the virtual display stays on it.
 
 ### Application List
 * Applications should be configured via the web UI

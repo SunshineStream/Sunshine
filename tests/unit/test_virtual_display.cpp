@@ -22,6 +22,7 @@
 #include <src/config.h>
 #include <src/display_device.h>
 #include <src/rtsp.h>
+#include <src/utility.h>
 
 namespace {
   namespace vdd = virtual_display::driver;
@@ -183,21 +184,54 @@ TEST_F(VirtualDisplayTest, FailedModeChangeIsRecoveredOnNextLaunch) {
   ASSERT_TRUE(error.has_value());
   EXPECT_NE(error->find("couldn't be created"), std::string::npos) << *error;
   EXPECT_FALSE(display_device::virtual_display_name().has_value()) << "the display was lost";
-  EXPECT_TRUE(display_device::virtual_display_lost()) << "capture must end instead of falling back";
+  EXPECT_TRUE(display_device::virtual_display_missing(video_config)) << "capture must end instead of falling back";
 
   EXPECT_FALSE(display_device::prepare_virtual_display(video_config, session).has_value());
   EXPECT_TRUE(display_device::virtual_display_name().has_value());
-  EXPECT_FALSE(display_device::virtual_display_lost());
+  EXPECT_FALSE(display_device::virtual_display_missing(video_config));
   EXPECT_EQ(host()->live_display_count(), 1u);
 }
 
-TEST_F(VirtualDisplayTest, HeldDisplayIsNotLost) {
-  EXPECT_FALSE(display_device::virtual_display_lost()) << "no virtual display";
+#ifdef __linux__
+TEST_F(VirtualDisplayTest, OnlyAConfiguredDisplayCanBeMissing) {
+  EXPECT_TRUE(display_device::virtual_display_missing(video_config)) << "not created yet";
   ASSERT_FALSE(display_device::prepare_virtual_display(video_config, session).has_value());
-  EXPECT_FALSE(display_device::virtual_display_lost());
+  EXPECT_FALSE(display_device::virtual_display_missing(video_config));
   display_device::revert_configuration();
-  EXPECT_FALSE(display_device::virtual_display_lost()) << "released on purpose";
+  EXPECT_TRUE(display_device::virtual_display_missing(video_config)) << "a stream must not continue on another display";
+  video_config.virtual_display = false;
+  EXPECT_FALSE(display_device::virtual_display_missing(video_config));
 }
+
+TEST_F(VirtualDisplayTest, ConfiguredOutputIsIgnoredBeforeTheDisplayIsUp) {
+  const auto restore {util::fail_guard([original = config::video.virtual_display]() {
+    config::video.virtual_display = original;
+  })};
+  config::video.virtual_display = true;
+  EXPECT_EQ(display_device::map_output_name("unplugged"), "");
+  config::video.virtual_display = false;
+  EXPECT_EQ(display_device::map_output_name("unplugged"), "unplugged");
+}
+
+TEST_F(VirtualDisplayTest, OtherCaptureMethodIsReportedToClient) {
+  video_config.capture = "portal";
+  const auto error {display_device::prepare_virtual_display(video_config, session)};
+  ASSERT_TRUE(error.has_value());
+  EXPECT_NE(error->find("only with KWin capture"), std::string::npos) << *error;
+  EXPECT_TRUE(host()->created().empty());
+
+  video_config.capture = "kwin";
+  EXPECT_FALSE(display_device::prepare_virtual_display(video_config, session).has_value());
+}
+#else
+TEST_F(VirtualDisplayTest, OnlyAHeldDisplayCanBeMissing) {
+  EXPECT_FALSE(display_device::virtual_display_missing(video_config)) << "no virtual display";
+  ASSERT_FALSE(display_device::prepare_virtual_display(video_config, session).has_value());
+  EXPECT_FALSE(display_device::virtual_display_missing(video_config));
+  display_device::revert_configuration();
+  EXPECT_FALSE(display_device::virtual_display_missing(video_config)) << "released on purpose";
+}
+#endif
 
 TEST_F(VirtualDisplayTest, RemovalPendingIsPassedThrough) {
   EXPECT_FALSE(display_device::virtual_display_removal_pending());
@@ -278,7 +312,6 @@ TEST_F(VirtualDisplayTest, EncoderFailureAfterModeReplacementReleasesDisplay) {
   EXPECT_NE(prepared.error->find("Failed to initialize video capture/encoding"), std::string::npos) << *prepared.error;
   EXPECT_TRUE(prepared.changed_virtual_display);
   EXPECT_FALSE(display_device::virtual_display_name().has_value()) << "released, not left at the failed mode";
-  EXPECT_FALSE(display_device::virtual_display_lost()) << "released on purpose";
   EXPECT_EQ(host()->live_display_count(), 0u);
 
   // The next resume creates a fresh display.
@@ -325,7 +358,6 @@ TEST_F(VirtualDisplayTest, FailedReplacementThatLostTheDisplayReleasesTheLease) 
   const auto prepared {display_device::prepare_stream_display(video_config, session, probe.fn())};
   ASSERT_TRUE(prepared.error.has_value());
   EXPECT_TRUE(prepared.changed_virtual_display) << "the old display is gone";
-  EXPECT_FALSE(display_device::virtual_display_lost()) << "the lease was released, not left holding nothing";
 }
 
 namespace {
@@ -477,7 +509,6 @@ TEST_F(SlowVirtualDisplayTest, SlowReplacementTimesOutAndIsReleasedWhenItComesUp
   display_device::test_wait_for_virtual_display_setup();
   EXPECT_EQ(host()->live_display_count(), 0u) << "the replacement isn't left up at a mode nobody streams";
   EXPECT_FALSE(display_device::virtual_display_name().has_value());
-  EXPECT_FALSE(display_device::virtual_display_lost()) << "the lease was released, not left holding nothing";
 }
 
 TEST_F(SlowVirtualDisplayTest, SlowRefusalLeavesTheDisplayInPlace) {

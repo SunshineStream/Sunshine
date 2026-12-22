@@ -113,6 +113,16 @@ namespace video {
   void include_virtual_display(std::vector<std::string> &display_names, const std::optional<std::string> &virtual_display);
 
   /**
+   * @brief Select the virtual display, whatever display was selected before.
+   * @param display_names Display names, with the virtual display.
+   * @param virtual_display The virtual display's name, or nothing if there is none.
+   * @param required Whether only the virtual display may be captured.
+   * @param display_index Index of the selected display. It does not change if there is no virtual display.
+   * @return False if no display must be captured, because the virtual display is missing.
+   */
+  bool select_virtual_display(const std::vector<std::string> &display_names, const std::optional<std::string> &virtual_display, bool required, int &display_index);
+
+  /**
    * @brief Map an FFmpeg hardware device type to Sunshine's memory type.
    *
    * @param type FFmpeg hardware device type reported by the encoder backend.

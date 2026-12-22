@@ -44,6 +44,7 @@ BuildRequires: libXtst-devel
 BuildRequires: openssl-devel
 BuildRequires: pipewire-devel
 BuildRequires: rpm-build
+BuildRequires: systemd-devel
 BuildRequires: systemd-rpm-macros
 BuildRequires: wget
 BuildRequires: which

@@ -1734,6 +1734,37 @@ namespace video {
     }
   }
 
+  bool select_virtual_display(const std::vector<std::string> &display_names, const std::optional<std::string> &virtual_display, bool required, int &display_index) {
+    if (!virtual_display) {
+      return !required;
+    }
+    const auto name = std::ranges::find(display_names, *virtual_display);
+    if (name == display_names.end()) {
+      return false;
+    }
+    display_index = static_cast<int>(name - display_names.begin());
+    return true;
+  }
+
+  /**
+   * @brief Select the display for the last switch request of the client.
+   *
+   * @param event Shared monitor-switch event produced by input handling.
+   * @param display_names Refreshed display names.
+   * @param display_index Selected display.
+   * @param applied_generation Last switch applied by the calling worker.
+   * @return False if the virtual display is gone, so that no display must be captured.
+   */
+  bool apply_display_switch(const safe::mail_raw_t::event_t<int> &event, const std::vector<std::string> &display_names, int &display_index, std::uint64_t &applied_generation) {
+    capture_display_switches().poll(event).apply(display_index, display_names.size(), applied_generation);
+#ifdef __linux__
+    // A stream of the virtual display stays on it, because another display is a screen that the client didn't ask for.
+    return select_virtual_display(display_names, display_device::virtual_display_name(), config::video.virtual_display, display_index);
+#else
+    return !display_device::virtual_display_missing(config::video);
+#endif
+  }
+
   /**
    * @brief Update the list of display names before or during a stream.
    * @details This will attempt to keep `current_display_index` pointing at the same display.
@@ -1827,18 +1858,16 @@ namespace video {
     capture_ctxs.emplace_back(std::move(*initial_capture_ctx));
     const auto &encoder = *capture_ctxs.front().encoder_p;
 
-    if (display_device::virtual_display_lost()) {
-      // Another display would show the client a screen it didn't ask for.
-      BOOST_LOG(error) << "The virtual display went away; not starting capture"sv;
-      return;
-    }
-
     // Get all the monitor names now, rather than at boot, to
     // get the most up-to-date list available monitors
     std::vector<std::string> display_names;
     int display_p = -1;
     refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
-    capture_display_switches().poll(switch_display_event).apply(display_p, display_names.size(), applied_display_generation);
+    if (!apply_display_switch(switch_display_event, display_names, display_p, applied_display_generation)) {
+      // Another display would show the client a screen it didn't ask for.
+      BOOST_LOG(error) << "The virtual display went away; not starting capture"sv;
+      return;
+    }
     auto disp = platf::display(encoder.platform_formats->dev_type, display_names[display_p], capture_ctxs.front().config);
     if (!disp) {
       return;
@@ -2026,17 +2055,16 @@ namespace video {
               // only support a single display session per device/application.
               disp.reset();
 
-              if (display_device::virtual_display_lost()) {
-                // Another display would show the client a screen it didn't ask for, so end the stream.
-                BOOST_LOG(error) << "The virtual display went away; ending the stream"sv;
-                return;
-              }
-
               // Refresh display names since a display removal might have caused the reinitialization
               refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
 
               // Process any pending display switch with the new list of displays
-              capture_display_switches().poll(switch_display_event).apply(display_p, display_names.size(), applied_display_generation);
+              if (!apply_display_switch(switch_display_event, display_names, display_p, applied_display_generation)) {
+                // Another display would show the client a screen it didn't ask for, so end the stream. Checked after the
+                // refresh, which picks another display if this one is gone.
+                BOOST_LOG(error) << "The virtual display went away; ending the stream"sv;
+                return;
+              }
 
               // reset_display() will sleep between retries
               reset_display(disp, encoder.platform_formats->dev_type, display_names[display_p], capture_ctxs.front().config);
@@ -3058,17 +3086,16 @@ namespace video {
     const auto &encoder = *synced_session_ctxs.front()->encoder_p;
 
     while (encode_session_ctx_queue.running()) {
-      if (display_device::virtual_display_lost()) {
-        // Another display would show the client a screen it didn't ask for, so end the stream.
-        BOOST_LOG(error) << "The virtual display went away; ending the stream"sv;
-        return encode_e::capture_error;
-      }
-
       // Refresh display names since a display removal might have caused the reinitialization
       refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
 
       // Process any pending display switch with the new list of displays
-      capture_display_switches().poll(switch_display_event).apply(display_p, display_names.size(), applied_display_generation);
+      if (!apply_display_switch(switch_display_event, display_names, display_p, applied_display_generation)) {
+        // Another display would show the client a screen it didn't ask for, so end the stream. Checked after the
+        // refresh, which picks another display if this one is gone.
+        BOOST_LOG(error) << "The virtual display went away; ending the stream"sv;
+        return encode_e::capture_error;
+      }
 
       // reset_display() will sleep between retries
       reset_display(disp, encoder.platform_formats->dev_type, display_names[display_p], synced_session_ctxs.front()->config);
