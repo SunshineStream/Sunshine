@@ -9,12 +9,59 @@
   #include "../../../tests_common.h"
 
   // standard includes
+  #include <array>
   #include <chrono>
+  #include <cstdint>
+
+  #ifdef SUNSHINE_BUILD_DRM
+    // lib includes
+    #include <drm_fourcc.h>
+    #include <xf86drmMode.h>
+
+    // local includes
+    #include "src/platform/linux/kms_framebuffer.h"
+  #endif
 
   // local includes
   #include "src/platform/linux/kms_plane.h"
 
 using namespace std::literals;
+
+  #ifdef SUNSHINE_BUILD_DRM
+TEST(KmsFramebufferTest, ReportsActiveLayoutSeparatelyFromSupportedFormats) {
+  drmModeFB2 fb {};
+  fb.pixel_format = DRM_FORMAT_XRGB8888;
+  fb.flags = DRM_MODE_FB_MODIFIERS;
+  fb.modifier = I915_FORMAT_MOD_Y_TILED_CCS;
+  fb.handles[0] = 7;
+  fb.handles[1] = 7;
+  fb.pitches[0] = 7680;
+  fb.pitches[1] = 256;
+  fb.offsets[1] = 8388608;
+  const std::array<std::uint32_t, 2> formats {DRM_FORMAT_ARGB8888, DRM_FORMAT_XRGB8888};
+
+  EXPECT_EQ(platf::kms::describe_framebuffer(&fb, formats),
+            "KMS framebuffer: format=XR24 modifier=0x100000000000004 plane[0] pitch=7680 offset=0 "
+            "plane[1] pitch=256 offset=8388608, supported formats [AR24, XR24]");
+}
+
+TEST(KmsFramebufferTest, DistinguishesLinearFromUnspecifiedAndInvalidModifiers) {
+  drmModeFB2 fb {};
+  fb.pixel_format = DRM_FORMAT_XRGB8888;
+  fb.modifier = DRM_FORMAT_MOD_LINEAR;
+  const std::array<std::uint32_t, 1> formats {DRM_FORMAT_XRGB8888};
+  EXPECT_TRUE(platf::kms::describe_framebuffer(&fb, formats).contains("modifier=unknown"));
+
+  fb.flags = DRM_MODE_FB_MODIFIERS;
+  EXPECT_EQ(platf::kms::describe_framebuffer(&fb, formats), "KMS framebuffer: format=XR24 modifier=0x0, supported formats [XR24]");
+  fb.modifier = DRM_FORMAT_MOD_INVALID;
+  EXPECT_TRUE(platf::kms::describe_framebuffer(&fb, formats).contains("modifier=unknown"));
+}
+
+TEST(KmsFramebufferTest, AcceptsLegacyFramebufferAndEmptyFormatList) {
+  EXPECT_EQ(platf::kms::describe_framebuffer(nullptr, {}), "KMS framebuffer: legacy query, format and modifier unknown, supported formats []");
+}
+  #endif
 
 namespace {
   const auto start = std::chrono::steady_clock::time_point {} + 1h;  ///< An arbitrary starting time.

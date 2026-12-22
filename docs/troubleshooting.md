@@ -271,6 +271,37 @@ KMS screencasting requires elevated privileges which are not allowed for Flatpak
 This means that you must install Sunshine using the native package format of your distribution, if available.
 KMS capture will soon be phased out in favour of XDG Portal Capture (which works with all package types).
 
+### KMS capture fails to import frames on Hyprland
+If the encoder starts but the client gets no video, look for repeated pairs of messages in the Sunshine log.
+
+```text
+Error: Couldn't import RGB Image: 00003009
+Error: Could not convert image
+```
+
+This EGL error can mean the GPU cannot import the framebuffer layout used by the compositor.
+Set **Configuration > Advanced > Log Level** to **Debug** and start a new stream.
+After `Found monitor for DRM screencasting`, check the `KMS framebuffer` line for the selected display.
+The first format and modifier describe the active framebuffer at startup. The list at the end shows
+what the display plane supports. A modifier of `0x0` means linear. If the modifier is `unknown`,
+Sunshine cannot tell whether the layout is linear.
+
+If the modifier is nonzero, try a single session with
+[Aquamarine DRM modifiers disabled](https://wiki.hypr.land/configuring/core/environment-variables/#aquamarine).
+On Hyprland versions that use Lua, add this line to `hyprland.lua` on the host.
+
+```lua
+hl.env("AQ_NO_MODIFIERS", "1")
+```
+
+Save your work, log out and log back in to restart Hyprland. Setting the variable only for Sunshine
+will not change the compositor's buffers. Start the same stream and compare the log and video.
+In [Sunshine issue #5779](https://github.com/SunshineStream/Sunshine/issues/5779), the display switched to
+`format=XR24 modifier=0x0` and Intel VA-API streamed both H.264 and HEVC.
+
+This setting affects the whole desktop and can reduce performance. To undo it, remove the line
+and restart Hyprland again. Return Sunshine's log level to its previous setting after testing.
+
 ### KMS Streaming; some windows flicker/disappear on KDE Plasma 6.5+
 KWin's overlay support interferes with KMS capture. As of KWin 6.5 this is not yet set by default, but
 for future versions that enables this by default, you may be able to disable again via a special
