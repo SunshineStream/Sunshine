@@ -96,7 +96,7 @@ TEST(VideoCaptureDisplayTest, WithdrawsBeforeWaitingForTheLastEncoder) {
   std::latch ready {1};
   std::latch resume {1};
   std::shared_ptr<int> late;
-  std::jthread encoder {[&] {
+  std::jthread encoder {[&ready, &resume, &late, &display] {
     ready.count_down();
     resume.wait();
     late = display.acquire();
