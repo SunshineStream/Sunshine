@@ -543,6 +543,7 @@ namespace platf {
       std::uint32_t src_h;  ///< Src h.
       std::vector<std::uint8_t> pixels;  ///< Pixels.
       unsigned long serial;  ///< Serial.
+      cursor_half_turn_t half_turn {};  ///< How the cursor is drawn onto a plane the hardware turns by a half turn.
 
       // Private properties used for tracking cursor changes
       std::uint64_t prop_src_x;  ///< Prop src x.
@@ -1172,7 +1173,7 @@ namespace platf {
         // hardware turns by a half turn is captured from before the turn, so the cursor is
         // drawn onto it turned back (see update_cursor()).
         const auto plane_rotation = card.get_panel_orientation(plane->plane_id);
-        cursor_half_turn = {.plane = kms::is_half_turn(plane_rotation), .crtc_width = crtc->width, .crtc_height = crtc->height};
+        captured_cursor.half_turn = {.plane = kms::is_half_turn(plane_rotation), .crtc_width = crtc->width, .crtc_height = crtc->height};
 
         switch (plane_rotation) {
           case DRM_MODE_ROTATE_270:
@@ -1234,7 +1235,7 @@ namespace platf {
           // A cursor plane the hardware doesn't turn with the captured one holds the image as the
           // screen shows it: turned, on a screen turned by a half turn.
           const auto cursor_rotation = card.prop_value_by_name(card.plane_props(cursor_plane_id), "rotation"sv).value_or(DRM_MODE_ROTATE_0);
-          cursor_half_turn.image = cursor_half_turn.plane && !kms::is_half_turn(cursor_rotation);
+          captured_cursor.half_turn.image = captured_cursor.half_turn.plane && !kms::is_half_turn(cursor_rotation);
           break;
         }
 
@@ -1584,7 +1585,7 @@ namespace platf {
         captured_cursor.y = *prop_crtc_y;
         captured_cursor.dst_w = *prop_crtc_w;
         captured_cursor.dst_h = *prop_crtc_h;
-        cursor_half_turn.place(captured_cursor.x, captured_cursor.y, captured_cursor.dst_w, captured_cursor.dst_h);
+        captured_cursor.half_turn.place(captured_cursor.x, captured_cursor.y, captured_cursor.dst_w, captured_cursor.dst_h);
 
         // We're technically cheating a bit here by assuming that we can detect
         // changes to the cursor plane via property adjustments. If this isn't
@@ -1704,7 +1705,7 @@ namespace platf {
             }
           }
 
-          if (cursor_half_turn.image) {
+          if (captured_cursor.half_turn.image) {
             kms::half_turn_pixels(captured_cursor.pixels);
           }
 
@@ -1849,7 +1850,6 @@ namespace platf {
       std::optional<uint64_t> hdr_metadata_blob_id;  ///< HDR metadata blob ID.
 
       int cursor_plane_id;  ///< Cursor plane ID.
-      kms::cursor_half_turn_t cursor_half_turn {};  ///< How the cursor is drawn onto a plane the hardware turns by a half turn.
       kms::cursor_prop_ids_t cursor_prop_ids {};  ///< IDs of the cursor plane properties that show a cursor change.
       cursor_t captured_cursor {};  ///< Captured cursor.
 
