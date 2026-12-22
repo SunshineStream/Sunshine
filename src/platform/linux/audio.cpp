@@ -465,6 +465,17 @@ namespace platf {
        * @return Host and virtual sink names when the backend can report them.
        */
       std::optional<sink_t> sink_info() override {
+        if (config::audio.external_audio) {
+          if (config::audio.sink.empty()) {
+            BOOST_LOG(error) << "external_audio requires an explicit audio_sink";
+            return std::nullopt;
+          }
+
+          // The shared capture code switches and restores playback when the selected sink
+          // differs from host. Omit virtual sinks so the client cannot override the mixer.
+          return sink_t {config::audio.sink, std::nullopt};
+        }
+
         constexpr auto stereo = "sink-sunshine-stereo";
         constexpr auto surround51 = "sink-sunshine-surround51";
         constexpr auto surround71 = "sink-sunshine-surround71";
@@ -617,9 +628,11 @@ namespace platf {
 
         op_t sink_op {pa_context_get_sink_info_by_name(ctx.get(), sink_name.c_str(), cb<pa_sink_info *>, &sink_f)};
 
+        if (!sink_op) {
+          return {};
+        }
         alarm->wait();
-        // No need to check status. If it failed just return default name.
-        BOOST_LOG(info) << "Found default monitor by name: "sv << monitor_name;
+        BOOST_LOG(info) << "Found monitor by name: "sv << monitor_name;
         return monitor_name;
       }
 
@@ -643,14 +656,16 @@ namespace platf {
         // but this happens right after the swap so the default returned by PA was not
         // the new one just set!
         auto sink_name = config::audio.sink;
-        if (sink_name.empty()) {
-          sink_name = requested_sink;
-        }
-        if (sink_name.empty()) {
-          sink_name = get_default_sink_name();
+        if (sink_name.empty() && !config::audio.external_audio) {
+          sink_name = requested_sink.empty() ? get_default_sink_name() : requested_sink;
         }
 
-        return ::platf::microphone(channels, sample_rate, frame_size, get_monitor_name(sink_name));
+        const auto monitor = get_monitor_name(sink_name);
+        if (config::audio.external_audio && monitor.empty()) {
+          BOOST_LOG(error) << "No monitor available for configured audio sink ["sv << sink_name << ']';
+          return nullptr;
+        }
+        return ::platf::microphone(channels, sample_rate, frame_size, monitor);
       }
 
       bool is_sink_available(const std::string &sink) override {
@@ -665,6 +680,10 @@ namespace platf {
        * @return Status from updating sink.
        */
       int set_sink(const std::string &sink) override {
+        if (config::audio.external_audio) {
+          return 0;
+        }
+
         auto alarm = safe::make_alarm<int>();
 
         BOOST_LOG(info) << "Setting default sink to: ["sv << sink << "]"sv;
@@ -711,6 +730,19 @@ namespace platf {
         }
       }
     };
+
+#ifdef SUNSHINE_TESTS
+    /**
+     * @brief Create a controller disconnected from the host audio server for routing tests.
+     * @return A real PulseAudio controller whose server operations cannot succeed.
+     */
+    std::unique_ptr<audio_control_t> disconnected_audio_control() {
+      auto audio = std::make_unique<server_t>();
+      audio->loop.reset(pa_mainloop_new());
+      audio->ctx.reset(pa_context_new(pa_mainloop_get_api(audio->loop.get()), "sunshine-test"));
+      return audio;
+    }
+#endif
 
     /**
      * @brief Record a PulseAudio sink by the name used to look up its monitor.
