@@ -86,6 +86,44 @@ TEST(KmsDisplayEnumerationTest, KeepsPlaneAndDesktopGeometryWithTheSelectedBacke
 }
 
 /**
+ * @brief Default KMS capture follows the compositor even when DRM lists the other card first.
+ */
+TEST(KmsDisplayEnumerationTest, PrefersTheDesktopPrimaryAndPreservesTheOtherOutputs) {
+  platf::kms::display_enumeration_t enumeration;
+  enumeration.cards.push_back({"/dev/dri/card0", {{51U, {.monitor_index = 0}}, {52U, {.monitor_index = 1}}}});
+  enumeration.cards.push_back({"/dev/dri/card1", {{51U, {.monitor_index = 2}}}});
+  enumeration.outputs = {{"DP-3", 0, 31, 51}, {"HDMI-A-1", 0, 32, 52}, {"DP-1", 1, 41, 51}};
+
+  enumeration.prefer_output("DP-1");
+
+  const auto index = enumeration.display_index("");
+  ASSERT_TRUE(index);
+  const auto &output = enumeration.outputs.at(*index);
+  EXPECT_EQ(output.name, "DP-1");
+  EXPECT_EQ(output.card_index, 1U);
+  EXPECT_EQ(output.plane_id, 41U);
+  EXPECT_EQ(enumeration.display_index("DP-3"), 1U);
+  EXPECT_EQ(enumeration.display_index("HDMI-A-1"), 2U);
+  EXPECT_EQ(enumeration.cards[1].crtc_to_monitor.at(51).monitor_index, 0U);
+  EXPECT_EQ(enumeration.cards[0].crtc_to_monitor.at(51).monitor_index, 1U);
+  EXPECT_EQ(enumeration.cards[0].crtc_to_monitor.at(52).monitor_index, 2U);
+}
+
+/**
+ * @brief An absent primary or an already preferred connector leaves the KMS list alone.
+ */
+TEST(KmsDisplayEnumerationTest, KeepsTheFirstAvailableOutputWhenThePrimaryIsMissing) {
+  platf::kms::display_enumeration_t enumeration;
+  enumeration.prefer_output("DP-1");
+  EXPECT_TRUE(enumeration.outputs.empty());
+  enumeration.outputs = {{"DP-3", 0, 31, 51}, {"HDMI-A-1", 0, 32, 52}};
+  enumeration.prefer_output("DP-1");
+  enumeration.prefer_output("DP-3");
+  EXPECT_EQ(enumeration.outputs.front().name, "DP-3");
+  EXPECT_EQ(enumeration.display_index("HDMI-A-1"), 1U);
+}
+
+/**
  * @brief Outputs on cards skipped for the memory type still belong to the compositor desktop.
  */
 TEST(KmsDisplayEnumerationTest, BuildsTheDesktopFromTheCompositorLayout) {

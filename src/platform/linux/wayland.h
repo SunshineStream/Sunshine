@@ -14,9 +14,13 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #ifdef SUNSHINE_BUILD_WAYLAND
+  #ifdef SUNSHINE_BUILD_KWIN
+    #include <kde-output-order-v1.h>
+  #endif
   #if defined(__linux__)
     #include <poll.h>
   #endif
@@ -777,6 +781,7 @@ namespace wl {
 
     wl_output *output;  ///< Wayland output associated with this monitor.
     std::string name;  ///< xdg-output name used for display selection.
+    bool primary {};  ///< First output in the compositor's completed desktop output order.
     std::string description;  ///< xdg-output description used for logs and UI.
     platf::touch_port_t viewport;  ///< Logical monitor bounds used to scale absolute input.
     std::int32_t refresh_mhz {0};  ///< Refresh rate of the current mode in mHz, 0 when the compositor did not say.
@@ -794,6 +799,33 @@ namespace wl {
    * @param monitor Monitor selected for capture.
    */
   void apply_monitor_geometry(platf::display_t &display, const monitor_t &monitor);
+
+  #ifdef SUNSHINE_BUILD_KWIN
+  /**
+   * @brief Track the first connector in each complete KDE output order announcement.
+   */
+  struct output_order_t {
+    std::string primary;  ///< Primary connector from the last completed list.
+    std::string pending;  ///< First connector of the list being announced.
+
+    /**
+     * @brief Remember the first output until the compositor completes the list.
+     * @param name Connector name from the output event.
+     */
+    void output(kde_output_order_v1 *, const char *name) {
+      if (pending.empty()) {
+        pending = name;
+      }
+    }
+
+    /**
+     * @brief Publish the latest order, clearing the preference for an empty list.
+     */
+    void done(kde_output_order_v1 *) {
+      primary = std::exchange(pending, {});
+    }
+  };
+  #endif
 
   /**
    * @brief Wayland registry state for screencopy, DMA-BUF, and output globals.
@@ -858,6 +890,9 @@ namespace wl {
     void dmabuf_modifier(zwp_linux_dmabuf_v1 *zwp_linux_dmabuf, uint32_t format, uint32_t modifier_hi, uint32_t modifier_lo);
 
     std::vector<std::unique_ptr<monitor_t>> monitors;  ///< Outputs discovered from the Wayland registry.
+  #ifdef SUNSHINE_BUILD_KWIN
+    std::optional<std::uint32_t> output_order_id;  ///< Optional global for the desktop's preferred output order.
+  #endif
     std::map<std::uint32_t, std::vector<std::uint64_t>> supported_modifiers;  ///< DRM format modifiers grouped by format.
     zwlr_screencopy_manager_v1 *screencopy_manager {nullptr};  ///< WLR screencopy global used to request frames.
     std::uint32_t screencopy_version {0};  ///< Version of the screencopy global the compositor offered.
@@ -957,6 +992,7 @@ namespace wl {
 
     wl_output *output;
     std::string name;
+    bool primary {};
     std::string description;
     platf::touch_port_t viewport;
   };

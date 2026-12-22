@@ -57,6 +57,23 @@ namespace platf::kms {
     desktop_geometry_t desktop;  ///< Desktop that absolute input is mapped across.
 
     /**
+     * @brief Put the compositor's primary connector first for both probing and stream startup.
+     * @param name Primary output name, which may be on a GPU unavailable to this backend.
+     */
+    void prefer_output(std::string_view name) {
+      const auto preferred = std::ranges::find(outputs, name, &output_t::name);
+      if (preferred == outputs.end() || preferred == outputs.begin()) {
+        return;
+      }
+
+      std::rotate(outputs.begin(), preferred, preferred + 1);
+      for (std::size_t i = 0; i < outputs.size(); ++i) {
+        const auto &output = outputs[i];
+        cards.at(output.card_index).crtc_to_monitor.at(output.crtc_id).monitor_index = static_cast<std::uint32_t>(i);
+      }
+    }
+
+    /**
      * @brief Build the absolute input desktop from the compositor layout when it shares an output with KMS, or from the enumerated outputs otherwise.
      *
      * The compositor maps absolute input across all of its outputs, including outputs on cards skipped for this memory type.

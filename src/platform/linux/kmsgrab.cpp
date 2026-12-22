@@ -2387,6 +2387,12 @@ namespace platf {
     std::vector<touch_port_t> compositor_viewports;
     if (!wl::init()) {
       const auto monitors = wl::monitors();
+      if (config::video.output_name.empty()) {
+        const auto primary = std::ranges::find(monitors, true, &wl::monitor_t::primary);
+        if (primary != monitors.end()) {
+          enumeration.prefer_output((*primary)->name);
+        }
+      }
       correlate_to_wayland(enumeration.cards, monitors);
       compositor_viewports = monitors | std::views::transform([](const auto &monitor) {
                                return monitor->viewport;
