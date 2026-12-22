@@ -35,7 +35,9 @@
 // local includes
 #include "cuda.h"
 #include "graphics.h"
+#include "kwingrab_output_selection.h"
 #include "pipewire.cpp"
+#include "src/config.h"
 #include "src/platform/common.h"
 #include "src/video.h"
 
@@ -405,21 +407,14 @@ namespace kwin {
         BOOST_LOG(error) << "[kwingrab] no wl_output found"sv;
         return -1;
       }
-      struct wl_output *output = nullptr;
-      if (!output_name.empty()) {
-        for (auto const &[output_, params_] : outputs) {
-          if (params_->name == output_name) {
-            output = output_;
-            out_params = params_;
-          }
-        }
+      // In place of a virtual display, another output would show the client a desktop it didn't ask for.
+      const auto selected = find_output(outputs, output_name, config::video.virtual_display);
+      if (selected == outputs.end()) {
+        BOOST_LOG(error) << "[kwingrab] output "sv << output_name << " not found"sv;
+        return -1;
       }
-      // Fall back to first element from the map in case of error
-      if (!output || !out_params) {
-        const auto output_ = outputs.begin();
-        output = output_->first;
-        out_params = output_->second;
-      }
+      auto *const output = selected->first;
+      out_params = selected->second;
 
       // Request a stream for the chosen output with embedded cursor
       if (kde_screencast_v1_) {
