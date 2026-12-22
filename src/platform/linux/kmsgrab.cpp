@@ -1766,15 +1766,14 @@ namespace platf {
 
         // The plane can move to a different part of the same framebuffer. Both the
         // RAM readback and VRAM converters need to be recreated with the new origin.
-        if (plane_crop && plane->fb_id) {
-          obj_prop_t props {drmModeObjectGetProperties(card.fd.el, plane_id, DRM_MODE_OBJECT_PLANE)};
-          if (!props) {
-            return capture_e::timeout;
-          }
-          if (!plane_crop->matches({props->props, props->count_props}, {props->prop_values, props->count_props})) {
+        const auto crop_status = kms::check_plane_crop(plane_crop, plane->fb_id != 0, [this] {
+          return obj_prop_t {drmModeObjectGetProperties(card.fd.el, plane_id, DRM_MODE_OBJECT_PLANE)};
+        });
+        if (crop_status != capture_e::ok) {
+          if (crop_status == capture_e::reinit) {
             BOOST_LOG(info) << "Reinitializing capture after KMS plane source rectangle changed"sv;
-            return capture_e::reinit;
           }
+          return crop_status;
         }
 
         auto fb = card.fb(plane.get());
