@@ -26,6 +26,7 @@
 #include "capture_loop.h"
 #include "cuda.h"
 #include "graphics.h"
+#include "kms_cursor.h"
 #include "kms_display.h"
 #include "kms_plane.h"
 #include "kms_vblank.h"
@@ -1167,14 +1168,21 @@ namespace platf {
         logical_width = viewport.logical_width;
         logical_height = viewport.logical_height;
 
-        switch (card.get_panel_orientation(plane->plane_id)) {
+        // Planes are placed on the CRTC in the coordinates of the screen. A framebuffer the
+        // hardware turns by a half turn is captured from before the turn, so the cursor is
+        // drawn onto it turned back (see update_cursor()).
+        const auto plane_rotation = card.get_panel_orientation(plane->plane_id);
+        plane_half_turn = kms::is_half_turn(plane_rotation);
+        crtc_width = crtc->width;
+        crtc_height = crtc->height;
+
+        switch (plane_rotation) {
           case DRM_MODE_ROTATE_270:
             BOOST_LOG(debug) << "Detected panel orientation at 90, swapping width and height.";
             width = viewport.height;
             height = viewport.width;
             break;
           case DRM_MODE_ROTATE_90:
-          case DRM_MODE_ROTATE_180:
             BOOST_LOG(warning) << "Panel orientation is unsupported, screen capture may not work correctly.";
             break;
         }
@@ -1224,6 +1232,11 @@ namespace platf {
           BOOST_LOG(info) << "Found cursor plane ["sv << cursor_plane->plane_id << ']';
           cursor_plane_id = cursor_plane->plane_id;
           find_cursor_prop_ids();
+
+          // A cursor plane the hardware doesn't turn with the captured one holds the image as the
+          // screen shows it: turned, on a screen turned by a half turn.
+          const auto cursor_rotation = card.prop_value_by_name(card.plane_props(cursor_plane_id), "rotation"sv).value_or(DRM_MODE_ROTATE_0);
+          cursor_image_half_turn = plane_half_turn && !kms::is_half_turn(cursor_rotation);
           break;
         }
 
@@ -1573,6 +1586,10 @@ namespace platf {
         captured_cursor.y = *prop_crtc_y;
         captured_cursor.dst_w = *prop_crtc_w;
         captured_cursor.dst_h = *prop_crtc_h;
+        if (plane_half_turn) {
+          captured_cursor.x = kms::half_turned_position(captured_cursor.x, captured_cursor.dst_w, crtc_width);
+          captured_cursor.y = kms::half_turned_position(captured_cursor.y, captured_cursor.dst_h, crtc_height);
+        }
 
         // We're technically cheating a bit here by assuming that we can detect
         // changes to the cursor plane via property adjustments. If this isn't
@@ -1690,6 +1707,10 @@ namespace platf {
                 true
               );
             }
+          }
+
+          if (cursor_image_half_turn) {
+            kms::half_turn_pixels(captured_cursor.pixels);
           }
 
           captured_cursor.visible = true;
@@ -1833,6 +1854,10 @@ namespace platf {
       std::optional<uint64_t> hdr_metadata_blob_id;  ///< HDR metadata blob ID.
 
       int cursor_plane_id;  ///< Cursor plane ID.
+      bool plane_half_turn {false};  ///< Whether the hardware turns the captured plane by a half turn.
+      bool cursor_image_half_turn {false};  ///< Whether the cursor image is turned back before it is drawn.
+      std::uint32_t crtc_width {0};  ///< Width of the CRTC's mode.
+      std::uint32_t crtc_height {0};  ///< Height of the CRTC's mode.
       kms::cursor_prop_ids_t cursor_prop_ids {};  ///< IDs of the cursor plane properties that show a cursor change.
       cursor_t captured_cursor {};  ///< Captured cursor.
 
