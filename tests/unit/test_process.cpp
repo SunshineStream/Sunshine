@@ -12,6 +12,7 @@
 #include <format>
 #include <fstream>
 #include <optional>
+#include <stdexcept>
 #include <system_error>
 #include <thread>
 
@@ -172,6 +173,15 @@ TEST(ProcessTest, PrepLaunchErrorsAbortDesktopLaunch) {
 
   EXPECT_EQ(process.execute(42, std::make_shared<rtsp_stream::launch_session_t>()), -1);
   EXPECT_EQ(process.running(), 0);
+}
+
+/** @brief Only the outer closing parenthesis ends a variable reference such as $(ProgramFiles(x86)). */
+TEST(ProcessTest, MatchesNestedParenthesesInEnvironmentReferences) {
+  boost::process::v1::environment env;
+  env["SUNSHINE_TEST(x86)"] = "tools";
+
+  EXPECT_EQ(proc::parse_env_val(env, "$(SUNSHINE_TEST(x86))/bin"), "tools/bin");
+  EXPECT_THROW(proc::parse_env_val(env, "$(SUNSHINE_TEST(x86)"), std::out_of_range);
 }
 
 #ifdef _WIN32

@@ -480,7 +480,7 @@ namespace proc {
   }
 
   /**
-   * @brief Find the closing parenthesis for an environment-variable expression.
+   * @brief Find the matching parenthesis, allowing nested parentheses in a variable name.
    *
    * @param begin Iterator positioned at the opening parenthesis.
    * @param end End iterator for the expression being scanned.
@@ -489,7 +489,8 @@ namespace proc {
    */
   std::string_view::iterator find_match(std::string_view::iterator begin, std::string_view::iterator end) {
     int depth = 0;
-    for (auto pos = begin; pos != end; ++pos) {
+    auto pos = begin;
+    while (pos != end) {
       if (*pos == '(') {
         ++depth;
       } else if (*pos == ')') {
@@ -498,6 +499,7 @@ namespace proc {
           return pos;
         }
       }
+      ++pos;
     }
     throw std::out_of_range("Missing closing bracket ')'");
   }
