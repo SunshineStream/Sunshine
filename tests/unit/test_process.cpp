@@ -714,6 +714,21 @@ TEST_F(ProcessRefreshTest, LegacyAppIdsSurviveWebEditsAndResorting) {
   EXPECT_EQ(reopened->get_apps().front().id, desktop);
 }
 
+/** @brief An unreadable database or malformed entry must never produce a partial catalog. */
+TEST_F(ProcessRefreshTest, RejectsMissingStorageAndMalformedApplicationFields) {
+  const auto database = test_dir / "catalog.sqlite3";
+  EXPECT_FALSE(proc::parse(test_dir / "missing" / "catalog.sqlite3"));
+  saveApps(database, {"Desktop"});
+  state_store::edit_catalog(database, [](auto &catalog) {
+    catalog.at("apps").front().erase("name");
+  });
+  EXPECT_FALSE(proc::parse(database));
+  state_store::edit_catalog(database, [](auto &catalog) {
+    catalog.at("apps").front()["name"] = "$(unterminated";
+  });
+  EXPECT_FALSE(proc::parse(database));
+}
+
 TEST_F(ProcessRefreshTest, Refresh_ParsesFileOnFirstCall) {
   // The first call to refresh() must always parse the file, regardless
   // of what file_time_type{} compares to relative to the file timestamp.

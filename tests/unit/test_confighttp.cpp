@@ -2176,6 +2176,10 @@ TEST_F(ConfigHttpTest, AccountChangesValidateBeforeSaving) {
   ScopedCatalog profile;
   const auto headers = authenticated_json_headers();
   const std::filesystem::path database = config::sunshine.database;
+  const auto missing = database / "unavailable.sqlite3";
+  EXPECT_EQ(http::save_user_creds(missing.string(), "testuser", "replacement"), -1);
+  EXPECT_EQ(http::reload_user_creds(missing.string()), -1);
+  EXPECT_EQ(config::sunshine.username, "testuser");
   nlohmann::json body = {
     {"currentUsername", "testuser"},
     {"currentPassword", "incorrect"},

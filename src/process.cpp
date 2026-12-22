@@ -14,6 +14,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -483,27 +484,22 @@ namespace proc {
    *
    * @param begin Iterator positioned at the opening parenthesis.
    * @param end End iterator for the expression being scanned.
-   * @return Iterator for the matching closing parenthesis, or end when unmatched.
+   * @return Iterator for the matching closing parenthesis.
+   * @throws std::out_of_range If the expression is unterminated.
    */
   std::string_view::iterator find_match(std::string_view::iterator begin, std::string_view::iterator end) {
-    int stack = 0;
-
-    --begin;
-    do {
-      ++begin;
-      switch (*begin) {
-        case '(':
-          ++stack;
-          break;
-        case ')':
-          --stack;
+    int depth = 0;
+    for (auto pos = begin; pos != end; ++pos) {
+      if (*pos == '(') {
+        ++depth;
+      } else if (*pos == ')') {
+        --depth;
+        if (depth == 0) {
+          return pos;
+        }
       }
-    } while (begin != end && stack != 0);
-
-    if (begin == end) {
-      throw std::out_of_range("Missing closing bracket \')\'");
     }
-    return begin;
+    throw std::out_of_range("Missing closing bracket ')'");
   }
 
   /**
@@ -924,9 +920,13 @@ namespace proc {
       return expand_catalog(state_store::load_catalog(database), nullptr);
     } catch (const nlohmann::json::exception &e) {
       BOOST_LOG(error) << "Invalid application catalog: "sv << e.what();
-    } catch (const std::logic_error &e) {
+    } catch (const pt::ptree_error &e) {
+      BOOST_LOG(error) << "Invalid application fields: "sv << e.what();
+    } catch (const std::out_of_range &e) {
       BOOST_LOG(error) << "Invalid application definition: "sv << e.what();
-    } catch (const std::runtime_error &e) {
+    } catch (const std::system_error &e) {
+      BOOST_LOG(error) << "Could not access the application catalog: "sv << e.what();
+    } catch (const state_store::storage_error &e) {
       BOOST_LOG(error) << "Could not load applications: "sv << e.what();
     }
     return std::nullopt;

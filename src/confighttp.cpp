@@ -16,6 +16,7 @@
 #include <new>
 #include <optional>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -1647,7 +1648,11 @@ namespace confighttp {
     try {
       vars = state_store::load_settings(config::sunshine.database);
       vars.erase("flags");
-    } catch (const std::runtime_error &e) {
+    } catch (const std::system_error &e) {
+      BOOST_LOG(error) << "Cannot access the settings database: "sv << e.what();
+      bad_request(response, "Unable to read settings");
+      return;
+    } catch (const state_store::storage_error &e) {
       BOOST_LOG(error) << "Cannot read settings: "sv << e.what();
       bad_request(response, "Unable to read settings");
       return;

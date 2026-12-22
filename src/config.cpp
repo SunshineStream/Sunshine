@@ -11,6 +11,7 @@
 #include <format>
 #include <functional>
 #include <iostream>
+#include <system_error>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -912,7 +913,10 @@ namespace config {
     } catch (const std::invalid_argument &e) {
       BOOST_LOG(warning) << "Invalid preference "sv << name << ": "sv << e.what();
       return false;
-    } catch (const std::runtime_error &e) {
+    } catch (const std::system_error &e) {
+      BOOST_LOG(warning) << "Cannot access the preferences database: "sv << e.what();
+      return false;
+    } catch (const state_store::storage_error &e) {
       BOOST_LOG(warning) << "Could not save preference "sv << name << ": "sv << e.what();
       return false;
     }
@@ -1859,9 +1863,15 @@ namespace config {
       BOOST_LOG(fatal) << "Failed to apply config: "sv << err.what();
     } catch (const nlohmann::json::exception &) {
       BOOST_LOG(fatal) << "Unable to import Sunshine profile. Check the legacy JSON files."sv;
-    } catch (const std::logic_error &err) {
+    } catch (const std::invalid_argument &err) {
       BOOST_LOG(fatal) << "Invalid Sunshine profile: "sv << err.what();
-    } catch (const std::runtime_error &err) {
+    } catch (const std::out_of_range &err) {
+      BOOST_LOG(fatal) << "Invalid profile value or application reference: "sv << err.what();
+    } catch (const std::overflow_error &err) {
+      BOOST_LOG(fatal) << "Unable to reserve application IDs: "sv << err.what();
+    } catch (const boost::property_tree::ptree_error &) {
+      BOOST_LOG(fatal) << "Unable to import Sunshine profile. Check application and client definitions."sv;
+    } catch (const state_store::storage_error &err) {
       BOOST_LOG(fatal) << "Unable to load Sunshine profile: "sv << err.what();
     }
 

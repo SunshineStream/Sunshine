@@ -6,6 +6,7 @@
 
 // standard includes
 #include <filesystem>
+#include <system_error>
 #include <utility>
 
 // lib includes
@@ -61,12 +62,14 @@ namespace http {
     try {
       const auto salt = crypto::rand_alphabet(16);
       state_store::save_account(file, {username, salt, util::hex(crypto::hash(password + salt)).to_string()});
-    } catch (const std::runtime_error &e) {
+      BOOST_LOG(info) << "New credentials have been created"sv;
+      return 0;
+    } catch (const std::system_error &e) {
+      BOOST_LOG(error) << "Cannot access the Web UI account database for writing: "sv << e.what();
+    } catch (const state_store::storage_error &e) {
       BOOST_LOG(error) << "Could not store Web UI account: "sv << e.what();
-      return -1;
     }
-    BOOST_LOG(info) << "New credentials have been created"sv;
-    return 0;
+    return -1;
   }
 
   int reload_user_creds(const std::string &file) {
@@ -80,10 +83,12 @@ namespace http {
       config::sunshine.password = account->hash;
       config::sunshine.salt = account->salt;
       return 0;
-    } catch (const std::runtime_error &e) {
+    } catch (const std::system_error &e) {
+      BOOST_LOG(error) << "Cannot access the Web UI account database for reading: "sv << e.what();
+    } catch (const state_store::storage_error &e) {
       BOOST_LOG(error) << "Could not load Web UI account: "sv << e.what();
-      return -1;
     }
+    return -1;
   }
 
   /**
