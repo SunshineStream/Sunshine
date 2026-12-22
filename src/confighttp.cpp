@@ -1638,8 +1638,13 @@ namespace confighttp {
 
   /**
    * @brief List detected audio sink identifiers and display names for the configuration page.
+   *
    * @param response The HTTP response object.
    * @param request The HTTP request object.
+   *
+   * On success, `sinks` maps suggested `audio_sink` values to display names for detected devices.
+   * On Windows, the same device IDs are also valid for `virtual_sink`. Other values can still be entered manually.
+   * An empty map means no devices were detected. When discovery fails, `status` is false and `sinks` is omitted.
    *
    * @api_examples{/api/audio-sinks|:| GET|:| null}
    */
@@ -2128,8 +2133,12 @@ namespace confighttp {
 
   /**
    * @brief List detected display selectors and their labels for the output_name setting.
+   *
    * @param response The HTTP response object.
    * @param request The HTTP request object.
+   *
+   * Returns a `displays` object mapping each suggested `output_name` value to a label.
+   * An empty object means no outputs were detected. If a name cannot be encoded as JSON, `status` is false.
    *
    * @api_examples{/api/displays|:| GET|:| null}
    */
