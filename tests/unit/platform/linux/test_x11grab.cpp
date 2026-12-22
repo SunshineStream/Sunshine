@@ -11,14 +11,15 @@
   // standard includes
   #include <memory>
   #include <string>
+  #include <utility>
   #include <vector>
 
   // local includes
+  #include "src/display_device.h"
   #include "src/platform/linux/x11grab.h"
   #include "src/video.h"
 
 namespace platf {
-  std::vector<std::string> x11_display_names();
   std::shared_ptr<display_t> x11_display(mem_type_e hwdevice_type, const std::string &display_name, const ::video::config_t &config);
 }  // namespace platf
 
@@ -28,7 +29,7 @@ namespace {
   struct X11GrabTest: PlatformTestSuite {
     void SetUp() override {
       PlatformTestSuite::SetUp();
-      if (platf::x11_display_names().empty()) {
+      if (platf::x11::query_outputs().all.empty()) {
         GTEST_SKIP() << "No X11 display with RandR outputs is available";
       }
     }
@@ -42,14 +43,41 @@ namespace {
   };
 }  // namespace
 
+TEST(X11Outputs, OnlyListsActiveConnectorsAndPreservesCaptureOrder) {
+  platf::x11::output_names_t probe;
+  probe.add("HDMI-1", false);
+  probe.add("DP-1", true);
+  EXPECT_EQ(std::move(probe).take_names(true), (std::vector<std::string> {"HDMI-1", "DP-1"}));
+  const auto options = display_device::output_options();
+  EXPECT_EQ(options.size(), 1);
+  EXPECT_TRUE(options.contains("DP-1"));
+
+  platf::x11::output_names_t refresh;
+  refresh.add("DP-1", false);
+  EXPECT_EQ(std::move(refresh).take_names(true), (std::vector<std::string> {"DP-1"}));
+  EXPECT_TRUE(display_device::output_options().empty());
+}
+
+TEST(X11Outputs, FallbackProbePreservesPreferredBackendChoices) {
+  display_device::set_capture_outputs({"preferred"});
+  platf::x11::output_names_t fallback;
+  fallback.add("HDMI-1", false);
+  fallback.add("DP-1", true);
+  EXPECT_EQ(std::move(fallback).take_names(false).size(), 2);
+  const auto options = display_device::output_options();
+  EXPECT_EQ(options.size(), 1);
+  EXPECT_TRUE(options.contains("preferred"));
+  display_device::set_capture_outputs({});
+}
+
 TEST_F(X11GrabTest, DisplayNamesRetryTransientScreenResourcesFailure) {
   ASSERT_EQ(platf::x11::fail_randr_for_testing(2, false), 0);
-  EXPECT_FALSE(platf::x11_display_names().empty());
+  EXPECT_FALSE(platf::x11::query_outputs().all.empty());
 }
 
 TEST_F(X11GrabTest, DisplayNamesEmptyWhenScreenResourcesKeepFailing) {
   ASSERT_EQ(platf::x11::fail_randr_for_testing(-1, false), 0);
-  EXPECT_TRUE(platf::x11_display_names().empty());
+  EXPECT_TRUE(platf::x11::query_outputs().all.empty());
 }
 
 TEST_F(X11GrabTest, DisplaySucceedsForFirstMonitor) {

@@ -933,7 +933,7 @@ namespace platf {
    *
    * @return X11 display names, or an empty list when X11 probing fails.
    */
-  std::vector<std::string> x11_display_names() {
+  x11::output_names_t x11::query_outputs() {
     if (load_x11() || load_xcb()) {
       BOOST_LOG(error) << "Couldn't init x11 libraries"sv;
 
@@ -963,13 +963,13 @@ namespace platf {
     }
     int output = screenr->noutput;
 
-    std::vector<std::string> names;
+    output_names_t names;
     int monitor = 0;
     for (int x = 0; x < output; ++x) {
       output_info_t out_info {x11::rr::GetOutputInfo(xdisplay.get(), screenr.get(), screenr->outputs[x])};
       if (out_info) {
         BOOST_LOG(info) << "Detected display: "sv << out_info->name << " (id: "sv << monitor++ << ")"sv << out_info->name << " connected: "sv << (out_info->connection == RR_Connected);
-        names.emplace_back(out_info->name);
+        names.add(out_info->name, out_info->crtc != 0);
       }
     }
 

@@ -1638,8 +1638,13 @@ namespace confighttp {
 
   /**
    * @brief List detected audio sink identifiers and display names for the configuration page.
+   *
    * @param response The HTTP response object.
    * @param request The HTTP request object.
+   *
+   * On success, `sinks` maps suggested `audio_sink` values to display names for detected devices.
+   * On Windows, the same device IDs are also valid for `virtual_sink`. Other values can still be entered manually.
+   * An empty map means no devices were detected. When discovery fails, `status` is false and `sinks` is omitted.
    *
    * @api_examples{/api/audio-sinks|:| GET|:| null}
    */
@@ -2123,6 +2128,31 @@ namespace confighttp {
     } catch (std::exception &e) {
       BOOST_LOG(warning) << "SavePin: "sv << e.what();
       bad_request(response, e.what());
+    }
+  }
+
+  /**
+   * @brief List detected display selectors and their labels for the output_name setting.
+   *
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * Returns a `displays` object mapping each suggested `output_name` value to a label.
+   * An empty object means no outputs were detected. If a name cannot be encoded as JSON, `status` is false.
+   *
+   * @api_examples{/api/displays|:| GET|:| null}
+   */
+  void getDisplays(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+    try {
+      send_response(response, {{"status", true}, {"displays", display_device::output_options()}});
+    } catch (const nlohmann::json::type_error &e) {
+      BOOST_LOG(warning) << "Could not encode display names: "sv << e.what();
+      send_response(response, {{"status", false}});
     }
   }
 
@@ -2687,6 +2717,7 @@ namespace confighttp {
     server.resource[web_ui_route("^/api/covers/([0-9]+)$")]["GET"] = getCover;
     server.resource[web_ui_route("^/api/covers/upload$")]["POST"] = uploadCover;
     server.resource[web_ui_route("^/api/csrf-token$")]["GET"] = getCSRFToken;
+    server.resource[web_ui_route("^/api/displays$")]["GET"] = getDisplays;
     server.resource[web_ui_route("^/api/password$")]["POST"] = savePassword;
     server.resource[web_ui_route("^/api/pin$")]["DELETE"] = cancelPairing;
     server.resource[web_ui_route("^/api/pin$")]["GET"] = getPendingPairings;

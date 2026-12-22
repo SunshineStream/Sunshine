@@ -7,8 +7,11 @@
 // standard includes
 #include <chrono>
 #include <filesystem>
+#include <functional>
+#include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 // lib includes
 #include <display_device/display_power_interface.h>
@@ -149,6 +152,18 @@ namespace display_device {
    * @examples_end
    */
   [[nodiscard]] EnumeratedDeviceList enumerate_devices();
+
+  /**
+   * @brief Remember the output names found by a capture backend without a display settings manager.
+   * @param names Output selectors from the latest capture probe.
+   */
+  void set_capture_outputs(const std::vector<std::string> &names);
+
+  /**
+   * @brief List output_name suggestions without starting capture or changing display settings.
+   * @return Configuration values mapped to labels for the Web UI.
+   */
+  [[nodiscard]] std::map<std::string, std::string, std::less<>> output_options();
 
   /**
    * @brief A tag structure indicating that configuration parsing has failed.
