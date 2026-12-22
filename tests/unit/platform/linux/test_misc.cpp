@@ -145,6 +145,29 @@ TEST_F(ProcessEnvironmentSecurity, PreservesTraySessionVariables) {
   EXPECT_STREQ(std::getenv("WAYLAND_DISPLAY"), "wayland-test");
 }
 
+TEST(LinuxCaptureSessionHint, SuggestsAnIsolatedLaunchOnlyForEnabledMangoHud) {
+  logging::log_flush();
+  environment_guard_t enable_guard {"MANGOHUD"};
+  environment_guard_t disable_guard {"DISABLE_MANGOHUD"};
+  ASSERT_EQ(unsetenv("MANGOHUD"), 0);
+  ASSERT_EQ(unsetenv("DISABLE_MANGOHUD"), 0);
+  EXPECT_FALSE(platf::log_mangohud_hint());
+
+  ASSERT_EQ(setenv("MANGOHUD", "0", 1), 0);
+  EXPECT_FALSE(platf::log_mangohud_hint());
+  ASSERT_EQ(setenv("MANGOHUD", "1", 1), 0);
+  for (const char *value : {"0", "1"}) {
+    ASSERT_EQ(setenv("DISABLE_MANGOHUD", value, 1), 0);
+    EXPECT_FALSE(platf::log_mangohud_hint());
+  }
+
+  ASSERT_EQ(unsetenv("DISABLE_MANGOHUD"), 0);
+  EXPECT_TRUE(platf::log_mangohud_hint());
+  EXPECT_TRUE(log_checker::line_contains("test_sunshine.log", "env -u MANGOHUD sunshine"));
+  EXPECT_STREQ(std::getenv("MANGOHUD"), "1");
+  EXPECT_EQ(std::getenv("DISABLE_MANGOHUD"), nullptr);
+}
+
 TEST(LinuxCaptureSessionHint, LogsOnlyWithoutSessionVariablesAndWithoutKms) {
   logging::log_flush();
   environment_guard_t wayland_guard {"WAYLAND_DISPLAY"};

@@ -137,6 +137,30 @@ resort suggestion.
 
 ## Linux
 
+### Sunshine stops during encoder detection with MangoHud enabled
+If you set `MANGOHUD=1` for your desktop session, the Vulkan loader can also load the overlay into Sunshine.
+To check whether this affects startup, stop any running Sunshine instance and try a single launch from a terminal
+in the same desktop session.
+
+```bash
+env -u MANGOHUD sunshine
+```
+
+If Sunshine still fails, leave your MangoHud settings alone. If encoder detection now succeeds, exit the test
+instance and enable MangoHud only for the games that need it, for example with `mangohud %command%` in Steam.
+
+To keep the desktop setting and exclude the Sunshine user service, run
+`systemctl --user edit app-dev.lizardbyte.app.Sunshine.service` and add the following override.
+
+```ini
+[Service]
+UnsetEnvironment=MANGOHUD
+```
+
+Save the override and run `systemctl --user restart app-dev.lizardbyte.app.Sunshine.service`.
+Games started by this service also lose the inherited variable. You can still enable MangoHud per game.
+To undo the override, remove the `UnsetEnvironment=MANGOHUD` line with the same edit command and restart the service.
+
 ### Hardware Encoders throttle/drop FPS during high GPU load
 Capture methods (`wlgrab`) or encoders (`nvenc`, `vaapi`) that utilize EGL contexts may exhibit FPS drops
 in conjunction with a Sunshine installation that runs in a sandboxed or reduced permissions state
