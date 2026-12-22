@@ -7,19 +7,16 @@
 
 // standard includes
 #include <cstdint>
+#include <optional>
 
 #ifdef SUNSHINE_BUILD_DRM
-  // lib includes
-  #include <drm_mode.h>
-
-namespace platf::kms {
-
-  int upright_quarter_turns(int output_transform, std::uint64_t plane_rotation);
-
-}  // namespace platf::kms
+  // local includes
+  #include "src/platform/linux/kms_rotation.h"
+  #include "src/platform/linux/wayland.h"
 
 namespace {
 
+  using platf::kms::output_transform_changed;
   using platf::kms::upright_quarter_turns;
 
   TEST(KmsGrabRotation, NormalOutputIsNotTurned) {
@@ -34,8 +31,15 @@ namespace {
     EXPECT_EQ(upright_quarter_turns(3, DRM_MODE_ROTATE_0), 1);
   }
 
-  TEST(KmsGrabRotation, ReflectionBitsOfAnUnrotatedPlaneDontStopTheTurn) {
-    EXPECT_EQ(upright_quarter_turns(3, DRM_MODE_ROTATE_0 | DRM_MODE_REFLECT_X), 1);
+  TEST(KmsGrabRotation, OutputTurnedByThePlanesReflectionsIsAlreadyUpright) {
+    // Both reflections together are the plane's half turn.
+    EXPECT_EQ(upright_quarter_turns(2, DRM_MODE_ROTATE_0 | DRM_MODE_REFLECT_X | DRM_MODE_REFLECT_Y), 0);
+  }
+
+  TEST(KmsGrabRotation, PlaneThatReflectsIsNotTurned) {
+    // The plane changes the picture, so the output transform alone doesn't say how the framebuffer is turned.
+    EXPECT_EQ(upright_quarter_turns(3, DRM_MODE_ROTATE_0 | DRM_MODE_REFLECT_X), 0);
+    EXPECT_EQ(upright_quarter_turns(1, DRM_MODE_ROTATE_0 | DRM_MODE_REFLECT_Y), 0);
   }
 
   TEST(KmsGrabRotation, OutputRotatedByThePlaneIsAlreadyUpright) {
@@ -55,6 +59,48 @@ namespace {
     EXPECT_EQ(upright_quarter_turns(-1, DRM_MODE_ROTATE_0), 0);
     EXPECT_EQ(upright_quarter_turns(8, DRM_MODE_ROTATE_0), 0);
   }
+
+  TEST(KmsGrabRotation, OutputTurnedWhileCapturingReinitializes) {
+    // Capture starts on an output the compositor shows upside down: the conversion turns it back.
+    int output_transform = 2;
+    EXPECT_EQ(upright_quarter_turns(output_transform, DRM_MODE_ROTATE_0), 2);
+    EXPECT_FALSE(output_transform_changed(2, output_transform));
+
+    // Back to normal, in a framebuffer of the same size: only the transform shows it.
+    EXPECT_TRUE(output_transform_changed(0, output_transform));
+
+    // The rebuilt capture takes the new transform, and turns nothing.
+    output_transform = 0;
+    EXPECT_EQ(upright_quarter_turns(output_transform, DRM_MODE_ROTATE_0), 0);
+    EXPECT_FALSE(output_transform_changed(0, output_transform));
+  }
+
+  TEST(KmsGrabRotation, QuarterTurnWhileCapturingReinitializes) {
+    EXPECT_TRUE(output_transform_changed(3, 0));
+    EXPECT_TRUE(output_transform_changed(1, 3));
+  }
+
+  TEST(KmsGrabRotation, OutputThatIsNotFollowedNeverReinitializes) {
+    EXPECT_FALSE(output_transform_changed(std::nullopt, 0));
+    EXPECT_FALSE(output_transform_changed(std::nullopt, 2));
+  }
+
+  #ifdef SUNSHINE_BUILD_WAYLAND
+  TEST(KmsGrabRotation, GeometryEventOfTheOutputReinitializes) {
+    wl::monitor_t monitor {nullptr};
+    monitor.wl_listener.geometry(&monitor, nullptr, 0, 0, 0, 0, WL_OUTPUT_SUBPIXEL_UNKNOWN, "", "", WL_OUTPUT_TRANSFORM_180);
+    const int output_transform = monitor.viewport.transform;
+    EXPECT_FALSE(output_transform_changed(monitor.viewport.transform, output_transform));
+
+    monitor.wl_listener.geometry(&monitor, nullptr, 0, 0, 0, 0, WL_OUTPUT_SUBPIXEL_UNKNOWN, "", "", WL_OUTPUT_TRANSFORM_NORMAL);
+    EXPECT_TRUE(output_transform_changed(monitor.viewport.transform, output_transform));
+  }
+
+  TEST(KmsGrabRotation, WatchWithoutAnOutputReportsNoTransform) {
+    wl::output_watch_t watch;
+    EXPECT_FALSE(watch.transform().has_value());
+  }
+  #endif
 
 }  // namespace
 #endif

@@ -28,6 +28,7 @@
 #include "graphics.h"
 #include "kms_display.h"
 #include "kms_plane.h"
+#include "kms_rotation.h"
 #include "kms_vblank.h"
 #include "kms_vblank_wait.h"
 #include "src/config.h"
@@ -550,32 +551,6 @@ namespace platf {
       std::uint64_t prop_src_h;  ///< Prop src h.
       std::uint32_t fb_id;  ///< Fb ID.
     };
-
-    /**
-     * @brief Quarter turns, counter-clockwise, that bring a captured plane's picture upright.
-     *
-     * A compositor that rotates an output without the plane's hardware rotation scans out a
-     * picture already turned; one that uses the hardware rotation scans out an upright picture
-     * and the display turns it.
-     *
-     * @param output_transform Wayland output transform (0 normal, 1-3 a turn by 90, 180 or 270
-     *        degrees counter-clockwise, 4-7 flipped).
-     * @param plane_rotation DRM rotation property of the plane (DRM_MODE_ROTATE_* and REFLECT_*).
-     * @return 0-3, or -1 for a flipped transform, which isn't turned back.
-     */
-    int upright_quarter_turns(int output_transform, std::uint64_t plane_rotation) {
-      if (output_transform < 0 || output_transform > 7) {
-        return 0;
-      }
-      if (output_transform > 3) {
-        return -1;
-      }
-      if ((plane_rotation & DRM_MODE_ROTATE_MASK) != DRM_MODE_ROTATE_0) {
-        return 0;
-      }
-      // Turned by 90 counter-clockwise (1) is turned back by 270 (3), and the other way round.
-      return (4 - output_transform) % 4;
-    }
 
     /**
      * @brief Return whether a DRM fourcc value is a supported 32-bit KMS cursor format.
@@ -1187,7 +1162,8 @@ namespace platf {
         img_offset_y = crtc->y;
         enumeration.desktop.apply(*this);
 
-        const auto &viewport = descriptor.crtc_to_monitor.at(plane->crtc_id).viewport;
+        const auto &monitor = descriptor.crtc_to_monitor.at(plane->crtc_id);
+        const auto &viewport = monitor.viewport;
         width = viewport.width;
         height = viewport.height;
         logical_width = viewport.logical_width;
@@ -1195,6 +1171,12 @@ namespace platf {
 
         output_transform = viewport.transform;
         plane_rotation = card.get_panel_orientation(plane->plane_id);
+
+        // The compositor draws every orientation into a framebuffer of the same size, so only
+        // the compositor can say that it turned the output while streaming.
+        if (monitor.transform_known && output_watch.init(viewport.output_name)) {
+          BOOST_LOG(warning) << "Couldn't follow the compositor's output "sv << viewport.output_name << ": turning the screen while streaming won't be noticed"sv;
+        }
 
         switch (plane_rotation) {
           case DRM_MODE_ROTATE_270:
@@ -1814,6 +1796,11 @@ namespace platf {
         sd->modifier = fb->modifier;
         sd->fourcc = fb->pixel_format;
 
+        if (output_transform_changed(output_watch.transform(), output_transform)) {
+          BOOST_LOG(info) << "Reinitializing capture: the compositor turned the output"sv;
+          return capture_e::reinit;
+        }
+
         if (
           fb->width != img_width ||
           fb->height != img_height
@@ -1883,6 +1870,7 @@ namespace platf {
       }
 
       int output_transform {0};  ///< Wayland output transform of the captured output.
+      wl::output_watch_t output_watch;  ///< Reports the output's transform while capturing.
       std::uint32_t plane_rotation {DRM_MODE_ROTATE_0};  ///< DRM rotation of the captured plane.
       int rotation {0};  ///< Quarter turns, counter-clockwise, the conversion turns the capture by.
 
@@ -2331,34 +2319,25 @@ namespace platf {
 
       auto type = kms::from_view(name.substr(0, index_begin));
 
-      for (auto &card_descriptor : cds) {
-        for (auto &[_, monitor_descriptor] : card_descriptor.crtc_to_monitor) {
-          if (monitor_descriptor.index == index && monitor_descriptor.type == type) {
-            monitor_descriptor.viewport.output_name = monitor->name;
-            monitor_descriptor.viewport.offset_x = monitor->viewport.offset_x;
-            monitor_descriptor.viewport.offset_y = monitor->viewport.offset_y;
-            monitor_descriptor.viewport.logical_width = monitor->viewport.logical_width;
-            monitor_descriptor.viewport.logical_height = monitor->viewport.logical_height;
-            monitor_descriptor.viewport.transform = monitor->viewport.transform;
-
-            // A sanity check, it's guesswork after all.
-            if (
-              monitor_descriptor.viewport.width != monitor->viewport.width ||
-              monitor_descriptor.viewport.height != monitor->viewport.height
-            ) {
-              BOOST_LOG(warning)
-                << "Mismatch on expected Resolution compared to actual resolution: "sv
-                << monitor_descriptor.viewport.width << 'x' << monitor_descriptor.viewport.height
-                << " vs "sv
-                << monitor->viewport.width << 'x' << monitor->viewport.height;
-            }
-
-            BOOST_LOG(info) << "Monitor " << monitor_descriptor.monitor_index << " is "sv << name << ": "sv << monitor->description;
-            goto break_for_loop;
-          }
+      auto output = monitor->viewport;
+      output.output_name = monitor->name;
+      if (const auto *monitor_descriptor = kms::apply_compositor_output(cds, type, index, output)) {
+        // A sanity check, it's guesswork after all.
+        if (
+          monitor_descriptor->viewport.width != monitor->viewport.width ||
+          monitor_descriptor->viewport.height != monitor->viewport.height
+        ) {
+          BOOST_LOG(warning)
+            << "Mismatch on expected Resolution compared to actual resolution: "sv
+            << monitor_descriptor->viewport.width << 'x' << monitor_descriptor->viewport.height
+            << " vs "sv
+            << monitor->viewport.width << 'x' << monitor->viewport.height;
+        } else if (!monitor_descriptor->transform_known && monitor->viewport.transform != 0) {
+          BOOST_LOG(warning) << "More than one KMS monitor could be "sv << name << ": its rotation is not applied"sv;
         }
+
+        BOOST_LOG(info) << "Monitor " << monitor_descriptor->monitor_index << " is "sv << name << ": "sv << monitor->description;
       }
-    break_for_loop:
 
       BOOST_LOG(verbose) << "Reduced to name: "sv << name << ": "sv << index;
     }
