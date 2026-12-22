@@ -1478,6 +1478,31 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
 </table>
 
+### virtual_display_pointer
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Move the pointer to the center of the [virtual display](#virtual_display) when a stream starts or resumes.
+            This needs [mouse](#mouse) input.
+            @note{Applies to Linux only.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            virtual_display_pointer = enabled
+            @endcode</td>
+    </tr>
+</table>
+
 ### dd_configuration_option
 
 <table>

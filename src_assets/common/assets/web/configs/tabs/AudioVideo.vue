@@ -134,6 +134,13 @@ onMounted(async () => {
               v-model="config.virtual_display"
               default="false"
     ></Checkbox>
+    <Checkbox v-if="platform === 'linux' && config.virtual_display === 'enabled'"
+              class="mb-3"
+              id="virtual_display_pointer"
+              locale-prefix="config"
+              v-model="config.virtual_display_pointer"
+              default="false"
+    ></Checkbox>
 
     <DisplayOutputSelector
       v-if="(platform !== 'macos' && platform !== 'linux') || config.virtual_display !== 'enabled'"

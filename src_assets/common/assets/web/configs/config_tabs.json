@@ -51,6 +51,7 @@
       "adapter_name": "",
       "output_name": "",
       "virtual_display": "disabled",
+      "virtual_display_pointer": "disabled",
       "dd_configuration_option": "disabled",
       "dd_resolution_option": "auto",
       "dd_manual_resolution": "",

@@ -833,6 +833,68 @@ namespace input {
     };
   }
 
+  /// The move to the center that center_pointer() repeats, until the client sets a position or its connection ends.
+  struct pending_center_t {
+    std::mutex mutex;  ///< Protects the other members.
+    std::optional<platf::touch_port_t> bounds;  ///< Pointer bounds with the output, if a move is pending.
+    std::chrono::steady_clock::time_point due;  ///< Earliest time for the timer to repeat the move.
+  };
+
+  pending_center_t pending_center;  ///< Written by the capture thread and the task pool.
+
+  /**
+   * @brief Move the pointer to the center of an output.
+   * @param bounds Pointer bounds with the output.
+   * @param offset Distance from the center in logical pixels.
+   */
+  void move_to_center(const platf::touch_port_t &bounds, const float offset) {
+    if (platf_input) {
+      platf::abs_mouse(platf_input, bounds, bounds.offset_x + bounds.logical_width / 2.0f + offset, bounds.offset_y + bounds.logical_height / 2.0f + offset);
+    }
+  }
+
+  /**
+   * @brief End the wait of center_pointer().
+   * @param move Whether to repeat the move now. The client's own position replaces it.
+   * @param now Time of the call, if it must not end the wait early.
+   */
+  void finish_center_pointer(const bool move, const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::time_point::max()) {
+    std::optional<platf::touch_port_t> bounds;
+    {
+      std::lock_guard lock {pending_center.mutex};
+      if (now < pending_center.due) {
+        return;
+      }
+      bounds = std::exchange(pending_center.bounds, std::nullopt);
+    }
+    if (bounds && move) {
+      // The kernel drops a position that did not change.
+      move_to_center(*bounds, 1);
+      move_to_center(*bounds, 0);
+    }
+  }
+
+  void center_pointer(const touch_port_t &port) {
+    if (!config::input.mouse || !port || port.logical_width <= 0 || port.logical_height <= 0) {
+      return;
+    }
+    const auto bounds = platform_touch_port(port);
+    if (task_pool.running()) {
+      // The first move can create the virtual mouse, and the compositor misses events from before it opened the device.
+      std::lock_guard lock {pending_center.mutex};
+      pending_center.bounds = bounds;
+      pending_center.due = std::chrono::steady_clock::now() + 500ms;
+      // The timer of an earlier call comes before this time and does nothing.
+      task_pool.pushDelayed([] {
+        finish_center_pointer(true, std::chrono::steady_clock::now());
+      },
+                            500ms);
+    }
+    dispatch_input_task([bounds] {
+      move_to_center(bounds, 0);
+    });
+  }
+
   /**
    * @brief Forward a client input packet directly to the platform backend.
    *
@@ -843,7 +905,7 @@ namespace input {
     if (!config::input.mouse) {
       return;
     }
-
+    // Keep the repeat of center_pointer(). The compositor can miss a move that comes as early as this one.
     input->delay_left_button_release = false;
     refresh_touch_port(input);
     if (input->touch_port) {
@@ -974,6 +1036,7 @@ namespace input {
     if (!tpcoords) {
       return;
     }
+    finish_center_pointer(false);
 
     auto &touch_port = input->touch_port;
 
@@ -1019,6 +1082,7 @@ namespace input {
     if (button > 0 && button < mouse_press.size() && !update_press_owner(mouse_press[button], input, release)) {
       return;
     }
+    finish_center_pointer(true);
     /**
      * When Moonlight sends mouse input through absolute coordinates,
      * it's possible that BUTTON_RIGHT is pressed down immediately after releasing BUTTON_LEFT.
@@ -2471,6 +2535,9 @@ namespace input {
     --input->active_connections;
     const bool ending_current = source ? source == input->active_mail : input->active_connections == 0;
     const bool release_input = ending_current && switch_input_connection(*input, {});
+    if (ending_current) {
+      finish_center_pointer(false);
+    }
 
     dispatch_input_task([input, release_input]() {
       if (release_input) {

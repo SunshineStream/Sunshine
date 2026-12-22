@@ -25,10 +25,14 @@ extern "C" {
 #include <moonlight-common-c/src/Input.h>
 }
 
+#include <virtual_display/driver/fake_display_backend.h>
+
 // local includes
 #include "src/config.h"
+#include "src/display_device.h"
 #include "src/input.h"
 #include "src/platform/virtualhid_input.h"
+#include "src/rtsp.h"
 #include "src/utility.h"
 #include "src/video.h"
 #ifdef SUNSHINE_BUILD_WAYLAND
@@ -1375,6 +1379,179 @@ TEST_F(InputGamepadSessionTest, TranslatesEditingKeysToCanonicalKeycodes) {
     EXPECT_TRUE(event.pressed);
     input::testing::send_keyboard_packet(session, normalized_key, 0, non_normalized, true);
   }
+}
+
+TEST_F(InputGamepadSessionTest, CentersThePointerOnTheStreamedOutput) {
+  auto stream_input = input::alloc(std::make_shared<safe::mail_raw_t>(), "pointer-client");
+  ASSERT_NE(context().mouse, nullptr);
+  input::touch_port_t port {};
+  port.width = 2504;
+  port.height = 2256;
+  port.env_width = 7864;
+  port.env_height = 2256;
+  port.env_logical_width = 6612;
+  port.env_logical_height = 1440;
+  port.offset_x = 5360;
+  port.offset_y = 100;
+  input::center_pointer(port);
+  EXPECT_EQ(context().mouse->submit_count(), 0) << "the logical size is not known";
+
+  port.logical_width = 1252;
+  port.logical_height = 1128;
+  config::input.mouse = false;
+  input::center_pointer(port);
+  EXPECT_EQ(context().mouse->submit_count(), 0) << "mouse input is off";
+
+  config::input.mouse = true;
+  input::center_pointer(port);
+  ASSERT_NE(context().mouse, nullptr);
+  ASSERT_GT(context().mouse->submit_count(), 0);
+  const auto event = context().mouse->last_submitted_event();
+  EXPECT_EQ(event.kind, lvh::MouseEventKind::absolute_motion);
+  EXPECT_FLOAT_EQ(event.absolute_x, 626.0F);
+  EXPECT_FLOAT_EQ(event.absolute_y, 564.0F);
+}
+
+TEST_F(InputGamepadSessionTest, OnlyAStartingStreamOfTheVirtualDisplayMovesThePointer) {
+  namespace vdd = virtual_display::driver;
+  display_device::test_install_display_backend(vdd::FakeDisplayBackend::create(vdd::FakeDisplayBackend::macos_like()));
+  const auto restore = util::fail_guard([original = config::video] {
+    config::video = original;
+    display_device::test_install_display_backend(nullptr);
+  });
+  config::video.virtual_display = true;
+  config::video.capture.clear();
+  rtsp_stream::launch_session_t session {};
+  session.width = 1920;
+  session.height = 1080;
+  session.fps = 60;
+  ASSERT_FALSE(display_device::prepare_virtual_display(config::video, session).has_value());
+
+  auto stream_input = input::alloc(std::make_shared<safe::mail_raw_t>(), "pointer-client");
+  ASSERT_NE(context().mouse, nullptr);
+  input::touch_port_t port {};
+  port.width = port.env_width = port.logical_width = port.env_logical_width = 1920;
+  port.height = port.env_height = port.logical_height = port.env_logical_height = 1080;
+  port.output_name = display_device::virtual_display_name().value();
+  auto physical_port = port;
+  physical_port.output_name = "DP-1";
+
+  const auto mail = std::make_shared<safe::mail_raw_t>();
+  const auto event = mail->event<input::touch_port_t>(mail::touch_port);
+  const auto moves = [&](const input::touch_port_t &published, bool stream_starts) {
+    const auto before = context().mouse->submit_count();
+    video::publish_touch_port(*event, published, stream_starts);
+    EXPECT_TRUE(event->pop(0ms)) << "the input side always gets the geometry";
+    return context().mouse->submit_count() != before;
+  };
+  config::video.virtual_display_pointer = false;
+  EXPECT_FALSE(moves(port, true)) << "the option is off";
+  config::video.virtual_display_pointer = true;
+  EXPECT_FALSE(moves(physical_port, true));
+  EXPECT_FALSE(moves(port, false)) << "only the capture restarted";
+  EXPECT_TRUE(moves(port, true));
+}
+
+TEST_F(InputGamepadSessionTest, ClientCancelsTheDelayedMoveToTheCenter) {
+  auto session_mail = std::make_shared<safe::mail_raw_t>();
+  auto stream_input = input::alloc(session_mail, "pointer-client");
+  input::touch_port_t port {};
+  port.width = port.env_width = port.logical_width = port.env_logical_width = 1920;
+  port.height = port.env_height = port.logical_height = port.env_logical_height = 1080;
+  port.scalar_inv = port.scalar_tpcoords = 1.0F;
+  session_mail->event<input::touch_port_t>(mail::touch_port)->raise(port);
+  task_pool.start(1);
+  const auto stop = util::fail_guard([] {
+    task_pool.stop();
+    task_pool.join();
+  });
+  const auto pointer_after = [this, &stream_input](std::chrono::milliseconds delay, bool client_moves) {
+    std::promise<float> pointer;
+    task_pool.pushDelayed([&] {
+      if (client_moves) {
+        input::testing::send_absolute_mouse_packet(stream_input, 10, 20, 1920, 1080);
+      }
+      pointer.set_value(context().mouse->last_submitted_event().absolute_x);
+    },
+                          delay);
+    return pointer.get_future().get();
+  };
+
+  // Timers of other tests can still send events in the first 100 ms.
+  pointer_after(150ms, false);
+  input::center_pointer(port);
+  pointer_after(0ms, false);
+  const auto first_moves = context().mouse->submit_count();
+  EXPECT_FLOAT_EQ(pointer_after(0ms, true), 10.0F);
+  EXPECT_EQ(context().mouse->submit_count(), first_moves + 1);
+  EXPECT_FLOAT_EQ(pointer_after(600ms, false), 10.0F) << "the client keeps the pointer";
+
+  input::center_pointer(port);
+  EXPECT_FLOAT_EQ(pointer_after(0ms, false), 960.0F);
+  const auto moves = context().mouse->submit_count();
+  EXPECT_FLOAT_EQ(pointer_after(600ms, false), 960.0F);
+  EXPECT_EQ(context().mouse->submit_count(), moves + 2) << "the kernel drops the same position, so another one comes first";
+
+  // A client that moves the pointer from its position needs the move to the center first.
+  input::center_pointer(port);
+  pointer_after(0ms, false);
+  std::promise<void> pressed;
+  const auto before_press = context().mouse->submit_count();
+  task_pool.push([&] {
+    input::testing::send_mouse_button_packet(stream_input, 1, false);
+    input::testing::send_mouse_button_packet(stream_input, 1, true);
+    pressed.set_value();
+  });
+  pressed.get_future().get();
+  pointer_after(100ms, false);
+  EXPECT_EQ(context().mouse->submit_count(), before_press + 4) << "two moves, then the press and the release";
+  pointer_after(600ms, false);
+  EXPECT_EQ(context().mouse->submit_count(), before_press + 4) << "not again";
+
+  // The compositor can miss an early relative move and the center before it, so the timer still repeats the center.
+  input::center_pointer(port);
+  pointer_after(0ms, false);
+  const auto before_move = context().mouse->submit_count();
+  std::promise<void> moved;
+  task_pool.push([&] {
+    input::testing::send_relative_mouse_packet(stream_input, 5, 5);
+    moved.set_value();
+  });
+  moved.get_future().get();
+  EXPECT_EQ(context().mouse->submit_count(), before_move + 1);
+  pointer_after(600ms, false);
+  EXPECT_EQ(context().mouse->submit_count(), before_move + 3);
+
+  // The end of an earlier connection keeps the move for the connection that replaced it, but the end of that one cancels it.
+  const auto other_mail = std::make_shared<safe::mail_raw_t>();
+  const auto other_input = input::alloc(other_mail, "other-client");  // Keeps the virtual mouse.
+  const auto next_mail = std::make_shared<safe::mail_raw_t>();
+  const auto next_input = input::alloc(next_mail, "pointer-client");
+  pointer_after(150ms, false);
+  input::center_pointer(port);
+  pointer_after(0ms, false);
+  const auto before_reset = context().mouse->submit_count();
+  input::reset(stream_input, session_mail);
+  pointer_after(600ms, false);
+  EXPECT_EQ(context().mouse->submit_count(), before_reset + 2);
+  input::center_pointer(port);
+  pointer_after(0ms, false);
+  input::reset(next_input, next_mail);
+  pointer_after(0ms, false);
+  const auto after_reset = context().mouse->submit_count();
+  pointer_after(600ms, false);
+  EXPECT_EQ(context().mouse->submit_count(), after_reset);
+
+  // The timer of an earlier call does not end the wait of a later one.
+  input::center_pointer(port);
+  pointer_after(300ms, false);
+  input::center_pointer(port);
+  pointer_after(0ms, false);
+  const auto before_timers = context().mouse->submit_count();
+  pointer_after(300ms, false);
+  EXPECT_EQ(context().mouse->submit_count(), before_timers);
+  pointer_after(300ms, false);
+  EXPECT_EQ(context().mouse->submit_count(), before_timers + 2);
 }
 
 TEST_F(InputGamepadSessionTest, RetargetsNativeTouchAndPenWithoutApplyingTheMonitorOffsetTwice) {
