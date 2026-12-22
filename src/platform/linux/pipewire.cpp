@@ -6,6 +6,7 @@
 #include <charconv>
 #include <fstream>
 #include <functional>
+#include <optional>
 #include <utility>
 
 // lib includes
@@ -150,7 +151,8 @@ namespace pipewire {
    * @brief Explicit sync state of a PipeWire stream.
    */
   struct stream_sync_t {
-    bool requested = false;  ///< Whether the frame consumers report their reads, so that explicit sync may be negotiated.
+    bool reads_reported = false;  ///< Whether the frame consumers report their reads, so that a buffer can be held until they finish.
+    bool requested = false;  ///< Whether explicit sync may be negotiated. It needs reported reads.
     int drm_fd = -1;  ///< DRM device used for the syncobjs, or -1 when none is open.
     std::optional<syncobj_ops_t> ops;  ///< Syncobj operations, once explicit sync is possible.
     uint64_t buffer_generation = 0;  ///< Incremented when PipeWire removes buffers, which invalidates outstanding holds.
@@ -183,7 +185,7 @@ namespace pipewire {
 
     stream_sync_t sync;  ///< Explicit sync state.
     // Last, because returning the buffer uses the members above
-    std::shared_ptr<buffer_hold_t> current_hold;  ///< Hold on `current_buffer`, when the buffer uses explicit sync.
+    std::shared_ptr<buffer_hold_t> current_hold;  ///< Hold on `current_buffer`, when its consumers report their reads.
 
     stream_data_t():
         front_buffer(&buffer_a),
@@ -329,7 +331,7 @@ namespace pipewire {
   }
 
   /**
-   * @brief Ownership of one dequeued PipeWire buffer that uses explicit sync.
+   * @brief Ownership of one dequeued PipeWire buffer whose reads are reported.
    *
    * With explicit sync the consumer may only read a buffer after its acquire point has
    * signalled, and the producer may only reuse it after its release point has signalled. The
@@ -349,21 +351,23 @@ namespace pipewire {
      *
      * @param d Stream data of the stream the buffer belongs to. It has to outlive the hold.
      * @param buffer Dequeued PipeWire buffer.
-     * @param timeline Explicit-sync timeline of `buffer`, as returned by find_sync_timeline().
+     * @param timeline Explicit-sync timeline of `buffer`, as returned by find_sync_timeline(). Empty for a buffer without
+     *                 explicit sync, which is only kept from its producer until the reads have finished.
      */
     buffer_hold_t(stream_data_t &d, struct pw_buffer *buffer, const sync_timeline_t &timeline):
         d {d},
         buffer {buffer},
         generation {d.sync.buffer_generation},
-        acquire_point {timeline.meta->acquire_point},
-        release_point {timeline.meta->release_point},
-        acquire_handle {d.sync.ops->import_handle(timeline.acquire_fd)},
-        release_handle {d.sync.ops->import_handle(timeline.release_fd)} {
+        explicit_sync {timeline.meta != nullptr},
+        acquire_point {explicit_sync ? timeline.meta->acquire_point : 0},
+        release_point {explicit_sync ? timeline.meta->release_point : 0},
+        acquire_handle {explicit_sync ? d.sync.ops->import_handle(timeline.acquire_fd) : 0},
+        release_handle {explicit_sync ? d.sync.ops->import_handle(timeline.release_fd) : 0} {
       if (release_handle) {
         // Promise the producer that the release point is signalled by us
         timeline.meta->flags &= ~SPA_META_SYNC_TIMELINE_UNSCHEDULED_RELEASE;
       }
-      if (!(acquire_handle && release_handle) && !std::exchange(d.sync.import_warned, true)) {
+      if (explicit_sync && !(acquire_handle && release_handle) && !std::exchange(d.sync.import_warned, true)) {
         BOOST_LOG(warning) << "[pipewire] Could not import the syncobjs of a buffer, its frame is not used"sv;
       }
     }
@@ -412,7 +416,7 @@ namespace pipewire {
      *         not be imported: it can then neither be waited for nor handed back properly.
      */
     bool wait_acquire(std::chrono::nanoseconds timeout) const {
-      return acquire_handle && release_handle && d.sync.ops->wait(acquire_handle, acquire_point, timeout);
+      return !explicit_sync || (acquire_handle && release_handle && d.sync.ops->wait(acquire_handle, acquire_point, timeout));
     }
 
     /**
@@ -453,6 +457,10 @@ namespace pipewire {
      *         buffer whose release point signals, so the buffer must not be returned to it then.
      */
     bool release() {
+      if (!explicit_sync) {
+        // add_read_fence() took no fence, so the consumers have finished their reads.
+        return true;
+      }
       std::scoped_lock lock(fence_mutex);
 
       // A fence is only recorded for a buffer with a release handle
@@ -491,6 +499,7 @@ namespace pipewire {
     stream_data_t &d;  ///< Stream data of the stream the buffer belongs to.
     struct pw_buffer *buffer;  ///< Held PipeWire buffer.
     uint64_t generation;  ///< Value of stream_sync_t::buffer_generation when the buffer was dequeued.
+    bool explicit_sync;  ///< Whether the buffer has a timeline.
     uint64_t acquire_point;  ///< Timeline point that signals once the producer has finished writing.
     uint64_t release_point;  ///< Timeline point that is signalled once the buffer may be reused.
     uint32_t acquire_handle;  ///< Syncobj handle of the acquire timeline, or 0 when unavailable.
@@ -728,7 +737,7 @@ namespace pipewire {
      * @param target_framerate Target framerate expressed as AVRational.
      * @param dmabuf_infos Dmabuf infos.
      * @param n_dmabuf_infos N dmabuf infos.
-     * @param display_is_nvidia Display is nvidia.
+     * @param display_is_nvidia Whether CUDA can import DMA-BUFs from the display GPU.
      * @return 0 when the PipeWire stream is configured; nonzero on negotiation failure.
      */
     int ensure_stream(const platf::mem_type_e mem_type, const uint32_t width, const uint32_t height, const AVRational target_framerate, const struct dmabuf_format_info_t *dmabuf_infos, const int n_dmabuf_infos, const bool display_is_nvidia) {
@@ -754,15 +763,16 @@ namespace pipewire {
         std::array<const struct spa_pod *, MAX_PARAMS> params;
 
         // Add preferred parameters for DMA-BUF with modifiers
-        // Use DMA-BUF for VAAPI, or for CUDA when the display GPU is NVIDIA (pure NVIDIA system).
-        // On hybrid GPU systems (Intel+NVIDIA), DMA-BUFs come from the Intel GPU and cannot
+        // Use DMA-BUF for VAAPI, or for CUDA when the compositor renders on the GPU that encodes.
+        // If it renders on another GPU, DMA-BUFs come from that GPU and cannot
         // be imported into CUDA, so we fall back to memory buffers in that case.
         bool use_dmabuf = n_dmabuf_infos > 0 && (mem_type == platf::mem_type_e::vaapi ||
                                                  mem_type == platf::mem_type_e::vulkan ||
                                                  (mem_type == platf::mem_type_e::cuda && display_is_nvidia));
         // Explicit sync needs a consumer that reports when its reads of the DMA-BUF complete, which the
         // GL to CUDA converter does through egl::finish_reads(), and a PipeWire library that knows it.
-        stream_data.sync.requested = use_dmabuf && mem_type == platf::mem_type_e::cuda && supports_sync_timeline(pw_get_library_version());
+        stream_data.sync.reads_reported = use_dmabuf && mem_type == platf::mem_type_e::cuda;
+        stream_data.sync.requested = stream_data.sync.reads_reported && supports_sync_timeline(pw_get_library_version());
         if (use_dmabuf) {
           for (int i = 0; i < n_dmabuf_infos; i++) {
             auto format_param = build_format_parameter(&pod_builder, width, height, target_framerate, dmabuf_infos[i].format, dmabuf_infos[i].modifiers, dmabuf_infos[i].n_modifiers);
@@ -1109,7 +1119,7 @@ namespace pipewire {
      * @brief Copy a frame only if its storage matches the encoder's selected path.
      * @param img Destination image, reset by the caller before copying.
      * @param d Frame state, protected by the PipeWire loop and frame locks in production. The hold of a
-     *          frame using explicit sync moves to `img`, which then owns the frame's buffer.
+     *          frame with reported reads moves to `img`, which then owns the frame's buffer.
      * @param buffer_type Buffer type selected before encoder creation.
      * @return Reinit on a storage change, otherwise the frame's capture status.
      */
@@ -1381,8 +1391,8 @@ namespace pipewire {
     /**
      * @brief Make a dequeued DMA-BUF buffer the frame offered to the capture thread.
      *
-     * A buffer using explicit sync is owned by a hold, which returns it once nothing reads it
-     * any more. Any other buffer is returned when the next frame replaces it.
+     * A buffer using explicit sync, or one whose consumers report their reads, is owned by a hold, which
+     * returns it once nothing reads it any more. Any other buffer is returned when the next frame replaces it.
      *
      * @param d Stream data of the stream the buffer belongs to.
      * @param b Dequeued PipeWire buffer.
@@ -1391,6 +1401,8 @@ namespace pipewire {
       std::shared_ptr<buffer_hold_t> hold;
       if (const auto timeline = find_sync_timeline(b->buffer); timeline.meta && d.sync.ops) {
         hold = std::make_shared<buffer_hold_t>(d, b, timeline);
+      } else if (d.sync.reads_reported) {
+        hold = std::make_shared<buffer_hold_t>(d, b, sync_timeline_t {});
       }
 
       std::shared_ptr<buffer_hold_t> previous_hold;
@@ -1744,7 +1756,7 @@ namespace pipewire {
         auto *img_egl = static_cast<img_descriptor_t *>(img_out.get());
         img_egl->reset();
         const auto status = fill_capture_frame(img_egl, capture_buffer_type());
-        // Only set for a frame using explicit sync. It returns the frame's buffer when it is dropped.
+        // Only set if the consumer reports its reads. It returns the frame's buffer when it is dropped.
         auto hold = std::exchange(img_egl->hold, nullptr);
         if (status == platf::capture_e::reinit || status == platf::capture_e::capture_error) {
           return status;
@@ -1985,7 +1997,7 @@ namespace pipewire {
     }
 
     /**
-     * @brief Everything an image using explicit sync keeps alive while its consumers work on it.
+     * @brief Everything an image with a held buffer keeps alive while its consumers work on it.
      *
      * Members are destroyed in reverse order: the buffer is returned first, then the pooled image
      * is released, and the display, which owns the stream the buffer is returned to, goes last.
@@ -2107,18 +2119,34 @@ namespace pipewire {
         return -1;
       }
 
+      // The compositor allocates the captured buffers on the GPU it renders on, and CUDA encodes on its first device.
+      std::optional<dev_t> compositor_gpu;
+      std::optional<wl::pci_bus_id> cuda_gpu;
+#ifdef SUNSHINE_BUILD_CUDA
+      if (mem_type == platf::mem_type_e::cuda) {
+        compositor_gpu = wl::main_device(wl_display.get());
+        cuda_gpu = wl::parse_pci_bus_id(cuda::device_pci_bus_id(0).value_or(""));
+      }
+#endif
+
       auto egl_display = egl::make_display(wl_display.get());
       if (!egl_display) {
         return -1;
       }
 
-      // Detect if this is a pure NVIDIA system (not hybrid Intel+NVIDIA)
+      const char *const egl_vendor = eglQueryString(egl_display.get(), EGL_VENDOR);
+      const std::string_view vendor {egl_vendor ? egl_vendor : ""};
+
+      // If the compositor doesn't report its GPU, detect if this is a pure NVIDIA system (not hybrid Intel+NVIDIA)
       // On hybrid systems, the wayland compositor typically runs on Intel,
       // so DMA-BUFs from portal will come from Intel and cannot be imported into CUDA.
       // Check if Intel GPU exists - if so, assume hybrid system and disable CUDA DMA-BUF.
       bool has_intel_gpu = std::ifstream("/sys/class/drm/card0/device/vendor").good() ||
                            std::ifstream("/sys/class/drm/card1/device/vendor").good();
-      if (has_intel_gpu) {
+      if (compositor_gpu) {
+        display_is_nvidia = wl::cuda_can_import(wl::device_pci_id(*compositor_gpu), cuda_gpu, vendor);
+        BOOST_LOG(info) << "[pipewire] "sv << (display_is_nvidia ? "The compositor renders on the CUDA GPU - DMA-BUF will be enabled for CUDA"sv : "The compositor is not known to render on the CUDA GPU - CUDA will use memory buffers"sv);
+      } else if (has_intel_gpu) {
         // Read vendor IDs to check for Intel (0x8086)
         auto check_intel = [](const std::string &path) {
           if (std::ifstream f(path); f.good()) {
@@ -2135,8 +2163,7 @@ namespace pipewire {
           display_is_nvidia = false;
         } else {
           // No Intel GPU found, check if NVIDIA is present
-          const char *vendor = eglQueryString(egl_display.get(), EGL_VENDOR);
-          if (vendor && std::string_view(vendor).contains("NVIDIA")) {
+          if (vendor.contains("NVIDIA")) {
             BOOST_LOG(info) << "[pipewire] Pure NVIDIA system - DMA-BUF will be enabled for CUDA"sv;
             display_is_nvidia = true;
           }

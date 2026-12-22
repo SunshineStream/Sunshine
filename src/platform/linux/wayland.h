@@ -9,11 +9,13 @@
 #include <bitset>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <sys/types.h>
 #include <vector>
 
 #ifdef SUNSHINE_BUILD_WAYLAND
@@ -923,6 +925,30 @@ namespace wl {
   private:
     display_internal_t display_internal;
   };
+
+  /**
+   * @brief Ask the compositor for the GPU that it renders on.
+   * @param display Connection to the compositor. Must not be in use on another thread.
+   * @return Device number, or nullopt if the compositor does not report it.
+   */
+  std::optional<dev_t> main_device(wl_display *display);
+
+  /**
+   * @brief Find the PCI address of a GPU.
+   * @param device Device number of its primary or render node.
+   * @param sysfs Directory with the character devices, replaceable in tests.
+   * @return PCI address, or nullopt if it is not known or the device is not on a PCI bus.
+   */
+  std::optional<pci_bus_id> device_pci_id(dev_t device, const std::filesystem::path &sysfs = "/sys/dev/char");
+
+  /**
+   * @brief Check whether CUDA can import the DMA-BUFs of the compositor.
+   * @param compositor GPU that the compositor renders on, or nullopt if it is not on a PCI bus.
+   * @param cuda GPU that CUDA encodes on, if known.
+   * @param egl_vendor Vendor of the EGL display that lists the buffer modifiers. Only NVIDIA's modifiers fit CUDA.
+   * @return True if both are the same GPU and the modifiers come from NVIDIA's driver.
+   */
+  bool cuda_can_import(const std::optional<pci_bus_id> &compositor, const std::optional<pci_bus_id> &cuda, std::string_view egl_vendor);
 
   /**
    * @brief Refresh the monitor list reported by the display server.
