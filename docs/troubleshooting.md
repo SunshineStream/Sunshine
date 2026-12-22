@@ -183,6 +183,32 @@ If you see the above error in the Sunshine logs, compiling *Mesa* manually may b
 > Other build options are listed in the
 > [meson options](https://gitlab.freedesktop.org/mesa/mesa/-/blob/main/meson_options.txt) file.
 
+### Sunshine crashes while testing HEVC on Intel graphics
+
+If Sunshine exits before the Web UI opens, check the last encoder in the log. On some Intel systems, the
+`h264_vaapi` test succeeds but Sunshine crashes after `Creating encoder [hevc_vaapi]`. A warning about CQP
+buffering alone does not identify this problem.
+
+Stop any running Sunshine service. In a terminal on the host desktop, start Sunshine with HEVC disabled for one launch.
+
+```bash
+sunshine hevc_mode=1
+```
+
+This skips the HEVC (H.265) encoder test without editing your settings. Look for `Found H.264 encoder: h264_vaapi`
+to confirm that hardware H.264 is still available. Choose H.264 in Moonlight if you previously forced HEVC.
+
+If Sunshine starts, stop the test instance and set [hevc_mode](configuration.md#hevc_mode) in the
+`sunshine.conf` used by your service (usually `~/.config/sunshine/sunshine.conf`). Replace any existing
+`hevc_mode` line to avoid duplicate settings.
+
+```ini
+hevc_mode = 1
+```
+
+Start Sunshine normally. To try HEVC again after a driver update, restore the previous setting or remove the
+line you added, then restart Sunshine.
+
 ### XDG Portal Capture Permissions
 
 Portal capture requires you to approve Remote Desktop permissions using an on-screen prompt on the host. Sunshine saves the
