@@ -819,11 +819,10 @@ namespace platf {
       /**
        * @brief Get panel orientation.
        *
-       * @param plane_id Plane ID.
+       * @param props Properties of the captured plane.
        * @return DRM rotation bitmask for the panel orientation.
        */
-      std::uint32_t get_panel_orientation(std::uint32_t plane_id) {
-        auto props = plane_props(plane_id);
+      std::uint32_t get_panel_orientation(const std::vector<std::pair<prop_t, std::uint64_t>> &props) {
         auto value = prop_value_by_name(props, "rotation"sv);
         if (value.has_value()) {
           return *value;
@@ -932,7 +931,9 @@ namespace platf {
         props.reserve(obj_prop->count_props);
 
         for (auto x = 0; x < obj_prop->count_props; ++x) {
-          props.emplace_back(drmModeGetProperty(fd.el, obj_prop->props[x]), obj_prop->prop_values[x]);
+          if (prop_t prop {drmModeGetProperty(fd.el, obj_prop->props[x])}) {
+            props.emplace_back(std::move(prop), obj_prop->prop_values[x]);
+          }
         }
 
         return props;
@@ -1167,7 +1168,8 @@ namespace platf {
         logical_width = viewport.logical_width;
         logical_height = viewport.logical_height;
 
-        switch (card.get_panel_orientation(plane->plane_id)) {
+        const auto props = card.plane_props(plane->plane_id);
+        switch (card.get_panel_orientation(props)) {
           case DRM_MODE_ROTATE_270:
             BOOST_LOG(debug) << "Detected panel orientation at 90, swapping width and height.";
             width = viewport.height;
@@ -1177,6 +1179,22 @@ namespace platf {
           case DRM_MODE_ROTATE_180:
             BOOST_LOG(warning) << "Panel orientation is unsupported, screen capture may not work correctly.";
             break;
+        }
+
+        // A shared desktop framebuffer can contain several monitors. The selected plane
+        // identifies the pixels to copy, independently of the desktop coordinates for input.
+        if (img_width > width || img_height > height) {
+          kms::plane_crop_t crop;
+          for (const auto &[prop, value] : props) {
+            crop.record(prop->name, prop->prop_id, value);
+          }
+          if (const auto origin = crop.origin(img_width, img_height, width, height)) {
+            plane_crop = crop;
+            img_offset_x = origin->first;
+            img_offset_y = origin->second;
+          }
+          BOOST_LOG(debug) << "KMS capture region: "sv << width << 'x' << height << " at "sv << img_offset_x << ',' << img_offset_y
+                           << " in "sv << img_width << 'x' << img_height << " on plane "sv << plane->plane_id;
         }
 
         offset_x = viewport.offset_x;
@@ -1746,6 +1764,19 @@ namespace platf {
           return capture_e::reinit;
         }
 
+        // The plane can move to a different part of the same framebuffer. Both the
+        // RAM readback and VRAM converters need to be recreated with the new origin.
+        if (plane_crop && plane->fb_id) {
+          obj_prop_t props {drmModeObjectGetProperties(card.fd.el, plane_id, DRM_MODE_OBJECT_PLANE)};
+          if (!props) {
+            return capture_e::timeout;
+          }
+          if (!plane_crop->matches({props->props, props->count_props}, {props->prop_values, props->count_props})) {
+            BOOST_LOG(info) << "Reinitializing capture after KMS plane source rectangle changed"sv;
+            return capture_e::reinit;
+          }
+        }
+
         auto fb = card.fb(plane.get());
         if (!fb) {
           // This can happen if the display is being reconfigured while streaming
@@ -1806,6 +1837,7 @@ namespace platf {
       int img_offset_x;  ///< Img offset x.
       int img_offset_y;  ///< Img offset y.
 
+      std::optional<kms::plane_crop_t> plane_crop;  ///< Source rectangle when capturing part of a shared framebuffer.
       kms::empty_plane_timer_t empty_plane_timer {250ms};  ///< Reinitializes capture once the captured plane stays empty.
 
       /**
