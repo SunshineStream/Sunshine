@@ -41,6 +41,31 @@ namespace platf::kms {
   }
 
   /**
+   * @brief What the hardware's half turn of the captured plane means for drawing the cursor onto it.
+   */
+  struct cursor_half_turn_t {
+    bool plane {false};  ///< Whether the hardware turns the captured plane by a half turn.
+    bool image {false};  ///< Whether the cursor image is stored as the screen shows it, and is turned back before it is drawn.
+    std::uint32_t crtc_width {0};  ///< Width of the CRTC's mode.
+    std::uint32_t crtc_height {0};  ///< Height of the CRTC's mode.
+
+    /**
+     * @brief Move a cursor placed on the CRTC to where it lies in the captured framebuffer.
+     *
+     * @param x Horizontal position on the CRTC, replaced by the one in the framebuffer.
+     * @param y Vertical position on the CRTC, replaced by the one in the framebuffer.
+     * @param width Width of the cursor on the CRTC.
+     * @param height Height of the cursor on the CRTC.
+     */
+    constexpr void place(std::int32_t &x, std::int32_t &y, std::uint32_t width, std::uint32_t height) const {
+      if (plane) {
+        x = half_turned_position(x, width, crtc_width);
+        y = half_turned_position(y, height, crtc_height);
+      }
+    }
+  };
+
+  /**
    * @brief Turn an image of 4-byte pixels by a half turn, in place.
    *
    * @param pixels Tightly packed rows of 4-byte pixels.

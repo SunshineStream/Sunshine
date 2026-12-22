@@ -48,6 +48,28 @@ namespace {
     EXPECT_EQ(half_turned_position(-233, 256, 3840), 3817);
   }
 
+  TEST(KmsCursor, CursorIsPlacedInTheFramebufferOfAHalfTurnedPlane) {
+    std::int32_t x = 2724;
+    std::int32_t y = 2137;
+    const platf::kms::cursor_half_turn_t turned {.plane = true, .crtc_width = 3840, .crtc_height = 2160};
+
+    turned.place(x, y, 256, 256);
+
+    EXPECT_EQ(x, 860);
+    EXPECT_EQ(y, -233);
+  }
+
+  TEST(KmsCursor, CursorStaysWhereItIsOnAPlaneThatIsNotTurned) {
+    std::int32_t x = 2724;
+    std::int32_t y = 2137;
+    const platf::kms::cursor_half_turn_t not_turned {.crtc_width = 3840, .crtc_height = 2160};
+
+    not_turned.place(x, y, 256, 256);
+
+    EXPECT_EQ(x, 2724);
+    EXPECT_EQ(y, 2137);
+  }
+
   TEST(KmsCursor, HalfTurnReversesThePixelsAndKeepsTheirBytes) {
     // A 3x2 image: pixel n holds the bytes n0..n3.
     std::array<std::uint8_t, 24> pixels {};
