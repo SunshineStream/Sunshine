@@ -925,6 +925,37 @@ namespace wl {
   };
 
   /**
+   * @brief Follows one output of the compositor on a connection of its own.
+   *
+   * For a capture backend that does not otherwise talk to the compositor (KMS), but has to know
+   * when the compositor changes the output it captures.
+   */
+  class output_watch_t {
+  public:
+    /**
+     * @brief Connect to the compositor and find the output.
+     *
+     * @param output_name xdg-output name of the output to follow.
+     * @return 0 when the output is followed; -1 when the compositor or the output isn't there.
+     */
+    int init(std::string_view output_name);
+
+    /**
+     * @brief Read the output's transform, after taking in what the compositor has sent since the last call.
+     *
+     * Does not wait for the compositor.
+     *
+     * @return Wayland output transform, or no value when no output is followed.
+     */
+    std::optional<std::int32_t> transform();
+
+  private:
+    display_t display;  ///< Connection the output's events arrive on.
+    interface_t interface;  ///< Globals of that connection, the outputs among them.
+    monitor_t *monitor {nullptr};  ///< The followed output, owned by the interface.
+  };
+
+  /**
    * @brief Refresh the monitor list reported by the display server.
    *
    * @param display_name Display name.
@@ -964,6 +995,17 @@ namespace wl {
   inline std::vector<std::unique_ptr<monitor_t>> monitors(const char *display_name = nullptr) {
     return {};
   }
+
+  class output_watch_t {
+  public:
+    int init(std::string_view) {
+      return -1;
+    }
+
+    std::optional<std::int32_t> transform() {
+      return std::nullopt;
+    }
+  };
 
   inline int init() {
     return -1;

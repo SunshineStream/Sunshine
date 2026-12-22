@@ -28,6 +28,7 @@ namespace platf::kms {
     std::uint32_t index;  ///< Index within the connector type.
     std::uint32_t monitor_index;  ///< Index in the capture backend's display list.
     touch_port_t viewport;  ///< Monitor geometry for capture and absolute input.
+    bool transform_known {false};  ///< Whether the viewport's transform is the one the compositor reports for this monitor.
   };
 
   /**
@@ -37,6 +38,60 @@ namespace platf::kms {
     std::string path;  ///< DRM card device path.
     std::map<std::uint32_t, monitor_t> crtc_to_monitor;  ///< Monitors associated with the card.
   };
+
+  /**
+   * @brief Give the KMS monitor behind a compositor output that output's name and geometry.
+   *
+   * The compositor's connector name is matched by type and index, which can repeat across DRM
+   * cards. The monitor whose mode is also the output's is preferred, and only when there is
+   * exactly one such monitor does it take the output's transform: the transform turns the
+   * stream, and a picture turned for another screen's rotation is worse than one left as
+   * scanned out. Without one, the first monitor of that name takes the rest, as a guess.
+   *
+   * @param cards DRM cards whose monitors are searched.
+   * @param type DRM connector type parsed from the compositor's output name.
+   * @param index Index within the connector type parsed from the compositor's output name.
+   * @param output Geometry the compositor reports for the output.
+   * @return The monitor that took the geometry, or nullptr when no monitor has that name.
+   */
+  inline monitor_t *apply_compositor_output(std::span<card_descriptor_t> cards, std::uint32_t type, std::uint32_t index, const touch_port_t &output) {
+    monitor_t *first = nullptr;
+    monitor_t *same_mode = nullptr;
+    int same_mode_count = 0;
+    for (auto &card : cards) {
+      for (auto &[_, monitor] : card.crtc_to_monitor) {
+        if (monitor.index != index || monitor.type != type) {
+          continue;
+        }
+        if (!first) {
+          first = &monitor;
+        }
+        if (monitor.viewport.width == output.width && monitor.viewport.height == output.height) {
+          if (!same_mode) {
+            same_mode = &monitor;
+          }
+          ++same_mode_count;
+        }
+      }
+    }
+
+    const bool unique = same_mode_count == 1;
+    auto *monitor = unique ? same_mode : first;
+    if (!monitor) {
+      return nullptr;
+    }
+
+    monitor->viewport.output_name = output.output_name;
+    monitor->viewport.offset_x = output.offset_x;
+    monitor->viewport.offset_y = output.offset_y;
+    monitor->viewport.logical_width = output.logical_width;
+    monitor->viewport.logical_height = output.logical_height;
+    if (unique) {
+      monitor->viewport.transform = output.transform;
+      monitor->transform_known = true;
+    }
+    return monitor;
+  }
 
   /**
    * @brief A display discovered on a particular card and plane.

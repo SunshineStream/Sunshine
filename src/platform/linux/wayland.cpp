@@ -1014,6 +1014,42 @@ namespace wl {
     return std::move(interface.monitors);
   }
 
+  int output_watch_t::init(std::string_view output_name) {
+    monitor = nullptr;
+    if (display.init()) {
+      return -1;
+    }
+
+    interface.listen(display.registry());
+    display.roundtrip();
+    if (!interface[interface_t::XDG_OUTPUT]) {
+      return -1;
+    }
+
+    for (auto &output : interface.monitors) {
+      output->listen(interface.output_manager);
+    }
+    display.roundtrip();
+
+    for (auto &output : interface.monitors) {
+      if (output->name == output_name) {
+        monitor = output.get();
+        return 0;
+      }
+    }
+    return -1;
+  }
+
+  std::optional<std::int32_t> output_watch_t::transform() {
+    if (!monitor) {
+      return std::nullopt;
+    }
+
+    // Events of the output arrive unasked: take in those already here.
+    display.dispatch(0ms);
+    return monitor->viewport.transform;
+  }
+
   static bool validate() {
     display_t display;
 
