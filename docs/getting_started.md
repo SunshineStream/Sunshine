@@ -701,15 +701,14 @@ command is listed in the specified package [install](#install) instructions abov
 sunshine
 ```
 
-### Specify config file
-```bash
-sunshine <directory of conf file>/sunshine.conf
-```
+### Select a configuration
 
-> [!NOTE]
-> This step is optional, you do not need to specify a config file.
-> If no config file is entered, the default location will be used.
-> The configuration file specified will be created if it doesn't exist.
+Run `sunshine` to use the default database. If you previously used a custom configuration path, keep passing
+that path at startup. Sunshine imports it once and stores changes in a database alongside it.
+
+```bash
+sunshine ~/gaming.conf
+```
 
 ### Start Sunshine over SSH (Linux/X11)
 Assuming you are already logged into the host, you can use this command
@@ -793,8 +792,8 @@ All shortcuts start with `Ctrl+Alt+Shift`, just like Moonlight.
 * You can use Environment variables in place of values
 * `$(HOME)` will be replaced by the value of `$HOME`
 * `$$` will be replaced by `$`, e.g. `$$(HOME)` will be become `$(HOME)`
-* `env` - Adds or overwrites Environment variables for the commands/applications run by Sunshine.
-  This can only be changed by modifying the `apps.json` file directly.
+* Sunshine imports the environment variables from your existing application catalog on upgrade.
+  Applications also inherit the environment of the Sunshine process.
 
 ### Considerations
 * On Windows, Sunshine uses the Desktop Duplication API which only supports capturing from the GPU used for display.

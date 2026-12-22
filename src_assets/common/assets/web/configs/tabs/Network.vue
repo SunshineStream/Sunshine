@@ -1,4 +1,5 @@
 <script setup>
+import { definitions, numberInput } from '../config_tabs.js'
 import { computed, ref } from 'vue'
 import {
   Info,
@@ -11,7 +12,7 @@ const props = defineProps({
   config: Object,
 })
 
-const defaultMoonlightPort = 47989
+const defaultMoonlightPort = definitions.port.default
 
 const config = ref(props.config)
 const effectivePort = computed(() => Number(config.value?.port ?? defaultMoonlightPort))
@@ -47,7 +48,7 @@ const effectivePort = computed(() => Number(config.value?.port ?? defaultMoonlig
     <!-- Port family -->
     <div class="mb-3">
       <label for="port" class="form-label">{{ $t('config.port') }}</label>
-      <input type="number" min="1029" max="65514" class="form-control" id="port" :placeholder="defaultMoonlightPort"
+      <input type="number" v-bind="numberInput('port')" class="form-control" id="port"
              v-model="config.port" />
       <div class="form-text">{{ $t('config.port_desc') }}</div>
       <!-- Add warning if any port is less than 1024 -->
@@ -180,7 +181,7 @@ const effectivePort = computed(() => Number(config.value?.port ?? defaultMoonlig
     <!-- Packet Size Limit -->
     <div class="mb-3">
       <label for="packetsize" class="form-label">{{ $t('config.packetsize') }}</label>
-      <input type="number" min="0" max="65535" class="form-control" id="packetsize" placeholder="0" v-model="config.packetsize" />
+      <input type="number" v-bind="numberInput('packetsize')" class="form-control" id="packetsize" v-model="config.packetsize" />
       <div class="form-text">{{ $t('config.packetsize_desc') }}</div>
     </div>
 

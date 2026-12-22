@@ -1,26 +1,15 @@
 /**
  * @file src/state_store.cpp
- * @brief Transactional SQLite storage for application IDs and paired clients.
+ * @brief Transactional storage for the active Sunshine profile.
  */
 
 // standard includes
-#include <fstream>
 #include <limits>
 #include <memory>
-#include <optional>
 #include <set>
-#include <stdexcept>
-#include <system_error>
 
 // lib includes
-#include <boost/filesystem/operations.hpp>
-#include <nlohmann/json.hpp>
 #include <sqlite3.h>
-
-#ifdef _WIN32
-  // lib includes
-  #include <Windows.h>
-#endif
 
 // local includes
 #include "state_store.h"
@@ -29,7 +18,7 @@ namespace state_store {
   namespace fs = std::filesystem;
 
   namespace {
-    constexpr int current_version = 2;  ///< Latest supported database schema.
+    constexpr int current_version = 3;  ///< Latest supported database schema.
 
     /**
      * @brief Report a database error without logging bound values.
@@ -60,18 +49,20 @@ namespace state_store {
 
       /**
        * @brief Bind an integer parameter.
+       * @param index One-based parameter number.
        * @param value Integer value.
        */
-      void bind(int value) const {
-        check(sqlite3_db_handle(handle.get()), sqlite3_bind_int(handle.get(), 1, value));
+      void bind(int value, int index = 1) const {
+        check(sqlite3_db_handle(handle.get()), sqlite3_bind_int(handle.get(), index, value));
       }
 
       /**
-       * @brief Bind a serialized document.
+       * @brief Bind text with an explicit byte length.
+       * @param index One-based parameter number.
        * @param value Document contents.
        */
-      void bind(const std::string &value) const {
-        check(sqlite3_db_handle(handle.get()), sqlite3_bind_text(handle.get(), 1, value.c_str(), -1, SQLITE_TRANSIENT));
+      void bind(const std::string_view value, int index = 1) const {
+        check(sqlite3_db_handle(handle.get()), sqlite3_bind_text64(handle.get(), index, value.data(), value.size(), SQLITE_TRANSIENT, SQLITE_UTF8));
       }
 
       /**
@@ -98,15 +89,16 @@ namespace state_store {
       }
 
       /**
-       * @brief Read the serialized document in the first column.
+       * @brief Read a text column.
+       * @param column Zero-based column index.
        * @return Document text.
        */
-      std::string text() const {
-        const auto *value = sqlite3_column_text(handle.get(), 0);
+      std::string text(int column = 0) const {
+        const auto *value = sqlite3_column_text(handle.get(), column);
         if (!value) {
           throw storage_error("Missing Sunshine state");
         }
-        return reinterpret_cast<const char *>(value);
+        return {reinterpret_cast<const char *>(value), static_cast<size_t>(sqlite3_column_bytes(handle.get(), column))};
       }
 
     private:
@@ -144,12 +136,25 @@ namespace state_store {
                 "CREATE TABLE pairing(id INTEGER PRIMARY KEY CHECK(id=1), document TEXT NOT NULL);"
                 "INSERT INTO migrations VALUES (1)");
       }
-      if (version < 2 && target == 2) {
+      if (version < 2 && target >= 2) {
         // Never silently remap ambiguous shortcuts when upgrading.
         execute(db,
                 "CREATE UNIQUE INDEX application_client_id ON applications(client_id);"
                 "INSERT INTO migrations VALUES (2)");
-      } else if (version == 2 && target == 1) {
+      }
+      if (version < 3 && target >= 3) {
+        execute(db,
+                "CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY NOT NULL,value TEXT NOT NULL);"
+                "CREATE TABLE IF NOT EXISTS account(id INTEGER PRIMARY KEY CHECK(id=1),username TEXT NOT NULL,salt TEXT NOT NULL,hash TEXT NOT NULL);"
+                "CREATE TABLE IF NOT EXISTS profile(id INTEGER PRIMARY KEY CHECK(id=1),environment TEXT NOT NULL);"
+                "CREATE TABLE IF NOT EXISTS catalog(client_id INTEGER PRIMARY KEY,position INTEGER UNIQUE NOT NULL,definition TEXT NOT NULL);"
+                "INSERT INTO migrations VALUES (3)");
+      }
+      if (version >= 3 && target < 3) {
+        // Version 2 ignores the extra tables. Leave them intact for a lossless re-upgrade.
+        execute(db, "DELETE FROM migrations WHERE version=3");
+      }
+      if (version >= 2 && target < 2) {
         execute(db,
                 "DROP INDEX application_client_id;"
                 "DELETE FROM migrations WHERE version=2");
@@ -168,7 +173,13 @@ namespace state_store {
       const std::string filename(utf8.begin(), utf8.end());
       const auto result = sqlite3_open_v2(filename.c_str(), &raw, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);
       std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, &sqlite3_close);
+      if (!raw) {
+        throw storage_error("Cannot allocate SQLite connection");
+      }
       check(raw, result);
+#ifndef _WIN32
+      fs::permissions(path, fs::perms::owner_read | fs::perms::owner_write);
+#endif
       check(raw, sqlite3_busy_timeout(raw, 5000));
       execute(raw, "BEGIN IMMEDIATE");
       apply_migrations(raw, version);
@@ -207,16 +218,6 @@ namespace state_store {
     }
 
     /**
-     * @brief Locate the database alongside the configured state file.
-     * @param file Legacy state file.
-     * @return Database path.
-     */
-    fs::path database_path(fs::path file) {
-      file += ".sqlite3";
-      return file;
-    }
-
-    /**
      * @brief Replace the paired client snapshot inside a transaction.
      * @param db Open transaction.
      * @param contents Serialized snapshot.
@@ -226,6 +227,107 @@ namespace state_store {
       write.bind(contents);
       write.step();
     }
+
+    /**
+     * @brief Reserve IDs before persisting a catalog.
+     * @param db Current transaction.
+     * @param catalog Ordered application definitions.
+     * @param legacy_ids Shortcuts from the old catalog.
+     * @return Whether any IDs were allocated.
+     */
+    bool reserve_ids(sqlite3 *db, nlohmann::ordered_json &catalog, std::span<const int> legacy_ids) {
+      auto &apps = catalog.at("apps");
+      if (!apps.is_array()) {
+        throw std::invalid_argument("Expected an application list");
+      }
+      if (!legacy_ids.empty() && legacy_ids.size() != apps.size()) {
+        throw std::invalid_argument("Expected one legacy ID per application");
+      }
+      std::set<int> used;
+      bool changed = false;
+      for (const auto &app : apps) {
+        if (app.contains("sunshine-id")) {
+          const auto &value = app.at("sunshine-id");
+          if (!value.is_number_integer() || value < 1 || value > std::numeric_limits<int>::max() || !used.insert(value.get<int>()).second) {
+            throw std::invalid_argument("Invalid or duplicate Sunshine application ID");
+          }
+          reserve(db, value.get<int>());
+        }
+      }
+      // Reserve every imported ID before allocating any new ones. An early
+      // collision must not claim a later entry's original client shortcut.
+      for (size_t i = 0; i < apps.size(); ++i) {
+        auto &app = apps.at(i);
+        if (app.contains("sunshine-id")) {
+          continue;
+        }
+        changed = true;
+        const int id = legacy_ids.empty() ? 0 : legacy_ids[i];
+        if (id > 0 && used.insert(id).second) {
+          reserve(db, id);
+          app["sunshine-id"] = id;
+        }
+      }
+      for (auto &app : apps) {
+        if (!app.contains("sunshine-id")) {
+          app["sunshine-id"] = allocate(db);
+        }
+      }
+      return changed;
+    }
+
+    /** @brief Insert validated preferences into a new or emptied settings table. */
+    void write_settings(sqlite3 *db, const config::config_map_t &settings) {
+      for (const auto &[key, value] : settings) {
+        statement_t insert(db, "INSERT INTO settings(name,value) VALUES(?1,?2)");
+        insert.bind(key);
+        insert.bind(value, 2);
+        insert.step();
+      }
+    }
+
+    /** @brief Replace the account without modifying the paired clients. */
+    void write_account(sqlite3 *db, const account_t &account) {
+      statement_t write(db, "INSERT OR REPLACE INTO account VALUES(1,?1,?2,?3)");
+      write.bind(account.username);
+      write.bind(account.salt, 2);
+      write.bind(account.hash, 3);
+      write.step();
+    }
+
+    /** @brief Keep the ordering of environment definitions and applications. */
+    void write_catalog(sqlite3 *db, const nlohmann::ordered_json &catalog) {
+      statement_t profile(db, "INSERT OR REPLACE INTO profile VALUES(1,?1)");
+      profile.bind(catalog.at("env").dump());
+      profile.step();
+      execute(db, "DELETE FROM catalog");
+      int index = 0;
+      for (auto app : catalog.at("apps")) {
+        statement_t insert(db, "INSERT INTO catalog(client_id,position,definition) VALUES(?1,?2,?3)");
+        insert.bind(app.at("sunshine-id").get<int>());
+        insert.bind(index++, 2);
+        app.erase("sunshine-id");
+        insert.bind(app.dump(), 3);
+        insert.step();
+      }
+    }
+
+    /** @brief Reassemble the wire representation without exposing private profile data. */
+    nlohmann::ordered_json read_catalog(sqlite3 *db) {
+      using json = nlohmann::ordered_json;
+      statement_t profile(db, "SELECT environment FROM profile WHERE id=1");
+      if (!profile.step()) {
+        throw storage_error("Sunshine profile has not been initialized");
+      }
+      json result {{"env", json::parse(profile.text())}, {"apps", json::array()}};
+      statement_t query(db, "SELECT client_id, definition FROM catalog ORDER BY position");
+      while (query.step()) {
+        auto app = json::parse(query.text(1));
+        app["sunshine-id"] = query.number();
+        result["apps"].push_back(std::move(app));
+      }
+      return result;
+    }
   }  // namespace
 
   void migrate(const std::filesystem::path &database, int version) {
@@ -234,129 +336,128 @@ namespace state_store {
   }
 
   bool assign_ids(const std::filesystem::path &database, nlohmann::ordered_json &catalog, std::span<const int> legacy_ids) {
-    auto &apps = catalog.at("apps");
-    if (!apps.is_array()) {
-      throw std::invalid_argument("Expected an application list");
-    }
-    if (!legacy_ids.empty() && legacy_ids.size() != apps.size()) {
-      throw std::invalid_argument("Expected one legacy ID per application");
-    }
     auto db = transaction(database);
-    std::set<int> used;
-    bool changed = false;
-    for (const auto &app : apps) {
-      if (app.contains("sunshine-id")) {
-        const auto &value = app.at("sunshine-id");
-        if (!value.is_number_integer() || value < 1 || value > std::numeric_limits<int>::max() || !used.insert(value.get<int>()).second) {
-          throw std::invalid_argument("Invalid or duplicate Sunshine application ID");
-        }
-        reserve(db.get(), value.get<int>());
-      }
-    }
-    // Reserve every imported ID before allocating any new ones. An early
-    // collision must not claim a later entry's original client shortcut.
-    for (size_t i = 0; i < apps.size(); ++i) {
-      auto &app = apps.at(i);
-      if (app.contains("sunshine-id")) {
-        continue;
-      }
-      changed = true;
-      const int id = legacy_ids.empty() ? 0 : legacy_ids[i];
-      if (id > 0 && used.insert(id).second) {
-        reserve(db.get(), id);
-        app["sunshine-id"] = id;
-      }
-    }
-    for (auto &app : apps) {
-      if (!app.contains("sunshine-id")) {
-        app["sunshine-id"] = allocate(db.get());
-      }
-    }
+    const bool changed = reserve_ids(db.get(), catalog, legacy_ids);
     execute(db.get(), "COMMIT");
     return changed;
   }
 
-  void replace_file(const std::filesystem::path &file, const std::string &contents) {
-    const auto destination = fs::canonical(file);
-    const auto folder = destination.parent_path() / boost::filesystem::unique_path("sunshine-%%%%%%%%%%%%%%%%.tmp").string();
-    if (!fs::create_directory(folder)) {
-      throw storage_error("Cannot reserve temporary Sunshine directory");
-    }
-    const auto temp = folder / "data";
-    try {
-#ifndef _WIN32
-      fs::permissions(folder, fs::perms::owner_all);
-#endif
-      std::ofstream out(temp, std::ios::binary);
-      out.exceptions(std::ios::failbit | std::ios::badbit);
-      out << contents;
-      out.close();
-#ifdef _WIN32
-      // Preserve the access control list of the configuration being replaced.
-      if (!ReplaceFileW(destination.c_str(), temp.c_str(), nullptr, 0, nullptr, nullptr)) {
-        throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "Replacing Sunshine configuration");
+  void initialize(const std::filesystem::path &database, const std::function<profile_t()> &importer) {
+    auto db = transaction(database);
+    statement_t existing(db.get(), "SELECT 1 FROM profile WHERE id=1");
+    if (!existing.step()) {
+      auto profile = importer();
+      write_settings(db.get(), profile.settings);
+      write_clients(db.get(), profile.clients);
+      if (profile.account) {
+        write_account(db.get(), *profile.account);
       }
-#else
-      fs::permissions(temp, fs::status(destination).permissions() & (fs::perms::owner_all | fs::perms::group_all | fs::perms::others_all));
-      fs::rename(temp, destination);
-#endif
-    } catch (...) {
-      std::error_code ec;
-      fs::remove(temp, ec);
-      fs::remove(folder, ec);
-      throw;
-    }
-    std::error_code ec;
-    fs::remove(folder, ec);
-  }
-
-  std::string load_clients(const std::filesystem::path &file, const std::function<void(const std::string &)> &validate) {
-    auto db = transaction(database_path(file));
-    std::string contents;
-    {
-      statement_t query(db.get(), "SELECT document FROM pairing WHERE id=1");
-      if (query.step()) {
-        contents = query.text();
+      for (const auto id : profile.reserved_ids) {
+        reserve(db.get(), id);
       }
-    }
-
-    const bool needs_import = contents.empty();
-    std::optional<nlohmann::ordered_json> legacy;
-    if (fs::exists(file)) {
-      std::ifstream input(file);
-      auto document = nlohmann::ordered_json::parse(input);
-      if (document.contains("root")) {
-        const auto candidate = nlohmann::ordered_json {{"root", document.at("root")}}.dump();
-        if (!needs_import && candidate != contents) {
-          throw storage_error("Conflicting JSON and SQLite pairing state. Restore a matching backup.");
-        }
-        contents = candidate;
-        document.erase("root");
-        legacy = std::move(document);
-      }
-    }
-
-    if (contents.empty()) {
-      contents = "{}";
-    }
-    if (validate) {
-      validate(contents);
-    }
-    if (needs_import) {
-      write_clients(db.get(), contents);
+      reserve_ids(db.get(), profile.catalog, profile.legacy_ids);
+      write_catalog(db.get(), profile.catalog);
     }
     execute(db.get(), "COMMIT");
-
-    // Only retire the old trust list after the transaction is durable. A restart
-    // between these operations reuses SQLite and finishes the interrupted cleanup.
-    if (legacy) {
-      replace_file(file, legacy->dump(4) + "\n");
-    }
-    return contents;
   }
 
-  void save_clients(const std::filesystem::path &file, const std::string &contents) {
-    auto db = transaction(database_path(file));
+  config::config_map_t load_settings(const std::filesystem::path &database) {
+    auto db = transaction(database);
+    config::config_map_t settings;
+    statement_t query(db.get(), "SELECT name,value FROM settings");
+    while (query.step()) {
+      settings.emplace(query.text(), query.text(1));
+    }
+    execute(db.get(), "COMMIT");
+    return settings;
+  }
+
+  void save_settings(const std::filesystem::path &database, const config::config_map_t &settings) {
+    auto db = transaction(database);
+    execute(db.get(), "DELETE FROM settings WHERE name <> 'flags'");
+    write_settings(db.get(), settings);
+    execute(db.get(), "COMMIT");
+  }
+
+  bool set_if_missing(const std::filesystem::path &database, std::string_view key, std::string_view value) {
+    auto db = transaction(database);
+    statement_t insert(db.get(), "INSERT INTO settings(name,value) VALUES(?1,?2) ON CONFLICT(name) DO NOTHING");
+    insert.bind(key);
+    insert.bind(value, 2);
+    insert.step();
+    const bool changed = sqlite3_changes(db.get()) != 0;
+    execute(db.get(), "COMMIT");
+    return changed;
+  }
+
+  nlohmann::ordered_json load_catalog(const std::filesystem::path &database) {
+    auto db = transaction(database);
+    auto result = read_catalog(db.get());
+    execute(db.get(), "COMMIT");
+    return result;
+  }
+
+  void edit_catalog(const std::filesystem::path &database, const std::function<void(nlohmann::ordered_json &)> &edit) {
+    auto db = transaction(database);
+    auto catalog = read_catalog(db.get());
+    edit(catalog);
+    reserve_ids(db.get(), catalog, {});
+    write_catalog(db.get(), catalog);
+    execute(db.get(), "COMMIT");
+  }
+
+  std::optional<account_t> load_account(const std::filesystem::path &database) {
+    auto db = transaction(database);
+    std::optional<account_t> account;
+    statement_t query(db.get(), "SELECT username,salt,hash FROM account WHERE id=1");
+    if (query.step()) {
+      account.emplace(query.text(), query.text(1), query.text(2));
+    }
+    execute(db.get(), "COMMIT");
+    return account;
+  }
+
+  void save_account(const std::filesystem::path &database, const account_t &account) {
+    auto db = transaction(database);
+    write_account(db.get(), account);
+    execute(db.get(), "COMMIT");
+  }
+
+  std::string load_clients(const std::filesystem::path &database) {
+    auto db = transaction(database);
+    statement_t query(db.get(), "SELECT document FROM pairing WHERE id=1");
+    const auto result = query.step() ? query.text() : "{}";
+    execute(db.get(), "COMMIT");
+    return result;
+  }
+
+  void import_preview(const std::filesystem::path &database, profile_t &profile, bool read_pairing) {
+    sqlite3 *raw = nullptr;
+    const auto utf8 = database.u8string();
+    const std::string filename(utf8.begin(), utf8.end());
+    const auto result = sqlite3_open_v2(filename.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr);
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, &sqlite3_close);
+    if (!raw || result != SQLITE_OK) {
+      throw storage_error("Cannot open previous pairing database");
+    }
+    statement_t ids(db.get(), "SELECT client_id FROM applications WHERE client_id IS NOT NULL ORDER BY id");
+    while (ids.step()) {
+      profile.reserved_ids.push_back(ids.number());
+    }
+    if (read_pairing) {
+      statement_t query(db.get(), "SELECT document FROM pairing WHERE id=1");
+      if (query.step()) {
+        const auto clients = query.text();
+        if (profile.clients != "{}" && nlohmann::json::parse(clients) != nlohmann::json::parse(profile.clients)) {
+          throw storage_error("Conflicting pairing backups. Restore a matching set before importing.");
+        }
+        profile.clients = clients;
+      }
+    }
+  }
+
+  void save_clients(const std::filesystem::path &database, const std::string &contents) {
+    auto db = transaction(database);
     write_clients(db.get(), contents);
     execute(db.get(), "COMMIT");
   }

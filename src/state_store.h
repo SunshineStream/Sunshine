@@ -1,18 +1,24 @@
 /**
  * @file src/state_store.h
- * @brief Persistent Sunshine identities shared by the application list and GameStream.
+ * @brief Persistent settings, applications, credentials and paired clients.
  */
 #pragma once
 
 // standard includes
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <vector>
 
 // lib includes
-#include <nlohmann/json_fwd.hpp>
+#include <nlohmann/json.hpp>
+
+// local includes
+#include "config.h"
 
 namespace state_store {
   /**
@@ -39,25 +45,100 @@ namespace state_store {
    */
   bool assign_ids(const std::filesystem::path &database, nlohmann::ordered_json &catalog, std::span<const int> legacy_ids = {});
 
-  /**
-   * @brief Atomically replace an existing configuration after a successful write.
-   * @param file Configuration path.
-   * @param contents Complete replacement data.
-   */
-  void replace_file(const std::filesystem::path &file, const std::string &contents);
+  /** @brief A Web UI account. Only the password hash is stored. */
+  struct account_t {
+    std::string username;  ///< Login name.
+    std::string salt;  ///< Random password salt.
+    std::string hash;  ///< Salted password hash.
+  };
+
+  /** @brief Inputs collected exactly once while the new database is locked. */
+  struct profile_t {
+    config::config_map_t settings;  ///< Explicit settings only.
+    nlohmann::ordered_json catalog;  ///< Ordered application definitions and environment.
+    std::vector<int> legacy_ids;  ///< Client shortcuts before migration.
+    std::vector<int> reserved_ids;  ///< Previously assigned shortcuts, including removed applications.
+    std::optional<account_t> account;  ///< Existing Web UI account, if any.
+    std::string clients = "{}";  ///< Host identity and GameStream pairings.
+  };
 
   /**
-   * @brief Import legacy paired clients once and return the persisted GameStream state.
-   * @param file Configured state file, which can also contain Web UI credentials.
-   * @param validate Decode and verify the snapshot before committing an import.
-   * @return JSON containing only the GameStream root.
+   * @brief Commit all imported state together or leave the database ready for a retry.
+   * @param database SQLite file.
+   * @param importer Called only when no profile has been committed.
    */
-  std::string load_clients(const std::filesystem::path &file, const std::function<void(const std::string &)> &validate = {});
+  void initialize(const std::filesystem::path &database, const std::function<profile_t()> &importer);
+
+  /**
+   * @brief Load explicitly saved configuration values.
+   * @param database SQLite file.
+   * @return User preferences without runtime defaults or command-line overrides.
+   */
+  config::config_map_t load_settings(const std::filesystem::path &database);
+
+  /**
+   * @brief Replace preferences in one transaction.
+   * @param database SQLite file.
+   * @param settings Validated non-default preferences.
+   */
+  void save_settings(const std::filesystem::path &database, const config::config_map_t &settings);
+
+  /**
+   * @brief Save an automatic selection unless a preference already exists.
+   * @param database SQLite file.
+   * @param key Setting name.
+   * @param value Setting value.
+   * @return True if inserted.
+   */
+  bool set_if_missing(const std::filesystem::path &database, std::string_view key, std::string_view value);
+
+  /**
+   * @brief Load the application catalog in display order.
+   * @param database SQLite file.
+   * @return Environment and applications including stable IDs.
+   */
+  nlohmann::ordered_json load_catalog(const std::filesystem::path &database);
+
+  /**
+   * @brief Edit the catalog and reserve new shortcuts within the same transaction.
+   * @param database SQLite file.
+   * @param edit Mutation of an isolated catalog copy.
+   */
+  void edit_catalog(const std::filesystem::path &database, const std::function<void(nlohmann::ordered_json &)> &edit);
+
+  /**
+   * @brief Retrieve Web UI authentication data.
+   * @param database SQLite file.
+   * @return No value for an unconfigured host.
+   */
+  std::optional<account_t> load_account(const std::filesystem::path &database);
+
+  /**
+   * @brief Replace only the Web UI account.
+   * @param database SQLite file.
+   * @param account Login and salted password hash.
+   */
+  void save_account(const std::filesystem::path &database, const account_t &account);
+
+  /**
+   * @brief Read host identity and client certificates.
+   * @param database SQLite file.
+   * @return Serialized GameStream state.
+   */
+  std::string load_clients(const std::filesystem::path &database);
+
+  /**
+   * @brief Read a pairing database created by a previous test build without modifying it.
+   * @param database Existing SQLite file.
+   * @param profile Receives previously reserved IDs and pairing data.
+   * @param read_pairing Whether this database holds the host identity.
+   */
+  void import_preview(const std::filesystem::path &database, profile_t &profile, bool read_pairing);
 
   /**
    * @brief Persist GameStream identity and paired certificates.
-   * @param file Configured state file.
+   * @param database SQLite file.
    * @param contents Serialized GameStream state.
    */
-  void save_clients(const std::filesystem::path &file, const std::string &contents);
+  void save_clients(const std::filesystem::path &database, const std::string &contents);
 }  // namespace state_store

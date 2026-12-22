@@ -4,18 +4,22 @@
  */
 
 // test includes
+#include "../state_store_test_utils.h"
 #include "../tests_common.h"
 
 // standard includes
 #include <array>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <string>
 #include <utility>
 
 // local includes
 #include <src/config.h>
-#include <src/file_handler.h>
+#include <src/legacy_config.h>
+#include <src/settings.h>
+#include <src/state_store.h>
 #include <src/utility.h>
 #include <sunshine/update_defaults.h>
 
@@ -38,7 +42,7 @@ TEST(ConfigPrepCommandTest, PreservesCommandsAndElevationWithBothConstructors) {
 
 TEST(ConfigParsingTest, ParsedEntriesOwnKeysAndSupportStringViewLookup) {
   std::string input = "encoder = software\nencoder = nvenc\n";
-  const auto entries = config::parse_config(input);
+  const auto entries = config::parse_legacy_config(input);
   input.assign(input.size(), 'x');
 
   const std::string padded = "__encoder__";
@@ -54,7 +58,7 @@ TEST(ConfigParsingTest, ParsedEntriesOwnKeysAndSupportStringViewLookup) {
  * @brief Duplicate configuration keys retain their first nonempty entry.
  */
 TEST(ConfigParsingTest, DuplicateKeysPreserveFirstValueAfterIgnoredEmptyEntry) {
-  const auto entries = config::parse_config("encoder = software\nencoder = nvenc\noutput_name =\noutput_name = later\noutput_name = ignored\n");
+  const auto entries = config::parse_legacy_config("encoder = software\nencoder = nvenc\noutput_name =\noutput_name = later\noutput_name = ignored\n");
   EXPECT_EQ(entries.at("encoder"), "software");
   EXPECT_EQ(entries.at("output_name"), "later");
   EXPECT_EQ(entries.size(), 2);
@@ -123,13 +127,11 @@ namespace {
      * @brief Preserve the active config path and prepare an empty temporary path.
      */
     void SetUp() override {
-      original_config_file_ = config::sunshine.config_file;
+      original_config_file_ = config::sunshine.database;
       original_gamepad_driver_ = config::input.gamepad_driver;
       original_gamepad_ = config::input.gamepad;
-      original_apps_file_ = config::stream.file_apps;
-      config_file_ = std::filesystem::temp_directory_path() / "sunshine_test_config_persistence.conf";  // NOSONAR(cpp:S5443): safe for tests
-      std::filesystem::remove(config_file_);
-      config::sunshine.config_file = config_file_.string();
+      config_file_ = directory.path / "sunshine.sqlite3";
+      config::sunshine.database = config_file_.string();
       config::input.gamepad_driver.clear();
     }
 
@@ -137,12 +139,9 @@ namespace {
      * @brief Remove the temporary file and restore the active config path.
      */
     void TearDown() override {
-      config::sunshine.config_file = std::move(original_config_file_);
+      config::sunshine.database = std::move(original_config_file_);
       config::input.gamepad_driver = std::move(original_gamepad_driver_);
       config::input.gamepad = std::move(original_gamepad_);
-      config::stream.file_apps = std::move(original_apps_file_);
-      std::filesystem::remove(config_file_.parent_path() / "sunshine_test_config_apps.json");
-      std::filesystem::remove(config_file_);
     }
 
     /**
@@ -155,56 +154,116 @@ namespace {
     }
 
   private:
+    test_utils::ScopedStateDirectory directory;  ///< Database directory owned by this test.
     std::filesystem::path config_file_;  ///< Temporary configuration file used by the test.
     std::string original_config_file_;  ///< Active configuration path restored after each test.
     std::string original_gamepad_driver_;  ///< Gamepad driver preference restored after each test.
     std::string original_gamepad_;  ///< Gamepad profile restored after each test.
-    std::string original_apps_file_;  ///< Applications file path restored after each test.
   };
 
 }  // namespace
 
-TEST_F(ConfigPersistenceTest, AppendsMissingOptionWithoutReplacingExistingText) {
-  ASSERT_EQ(file_handler::write_file(config_file().string().c_str(), "# retained comment"), 0);
+TEST_F(ConfigPersistenceTest, ImportsCustomPathsOnceAndKeepsCommandLineOverridesTransient) {
+  const auto root = config_file().parent_path();
+  const auto legacy = root / "custom.conf";
+  const auto state = root / "old.json";
+  const auto apps = root / "applications.json";
+  const auto credentials = root / "account.json";
+  const std::string original = std::format("file_apps = {}\r\nfile_state = {}\r\ncredentials_file = {}\r\n", apps.string(), state.string(), credentials.string()) +
+                               "port = 48800  # local\r\nupnp = yes\r\nunknown_option = secret\r\nfec_percentage = 101\r\n"
+                               "global_prep_cmd = [\n  {\"do\":\"echo #1\"}\n]\n";
+  std::ofstream(legacy, std::ios::binary) << original;
+  std::ofstream(state) << R"({"root":{"uniqueid":"original","named_devices":[]}})";
+  std::ofstream(apps) << R"json({"env":{"NAME":"Desk"},"apps":[{"name":"$(NAME)","cmd":"launch"}]})json";
+  std::ofstream(credentials) << R"({"username":"owner","password":"hash","salt":"old salt"})";
+  const auto active = config::load_profile(config_file(), legacy, {{"port", "48900"}});
+  EXPECT_EQ(active.at("port"), "48900");
+  EXPECT_EQ(active.at("upnp"), "enabled");
+  EXPECT_EQ(active.at("global_prep_cmd"), R"([{"do":"echo #1"}])");
+  const auto saved = state_store::load_settings(config_file());
+  EXPECT_EQ(saved.size(), 3U);
+  EXPECT_EQ(saved.at("port"), "48800");
+  const auto account = state_store::load_account(config_file());
+  ASSERT_TRUE(account);
+  EXPECT_EQ(account->username, "owner");
+  EXPECT_EQ(account->hash, "hash");
+  EXPECT_EQ(nlohmann::json::parse(state_store::load_clients(config_file())).at("root").at("uniqueid"), "original");
+  const auto catalog = state_store::load_catalog(config_file());
+  EXPECT_EQ(catalog.at("env").at("NAME"), "Desk");
+  EXPECT_EQ(catalog.at("apps").front().at("name"), "$(NAME)");
+  EXPECT_GT(catalog.at("apps").front().at("sunshine-id").get<int>(), 0);
+  std::ifstream source(legacy, std::ios::binary);
+  EXPECT_EQ(std::string(std::istreambuf_iterator<char>(source), {}), original);
+  state_store::save_settings(config_file(), {{"port", "48999"}});
+  std::ofstream(state) << "{broken";
+  const auto reopened = config::load_profile(config_file(), legacy, {});
+  ASSERT_EQ(reopened.size(), 1U);
+  EXPECT_EQ(reopened.at("port"), "48999");
+}
 
+TEST_F(ConfigPersistenceTest, InvalidAccountPreventsImportAndCanBeRepaired) {
+  const auto root = config_file().parent_path();
+  const auto state = root / "old.json";
+  const auto file = root / "old.conf";
+  std::ofstream(file) << "file_state = " << state.string() << "\nfile_apps = " << (root / "missing.json").string() << "\nport = 48001\n";
+  std::ofstream(state) << R"({"username":"owner"})";
+  EXPECT_THROW(config::load_profile(config_file(), file, {}), nlohmann::json::exception);
+  EXPECT_TRUE(state_store::load_settings(config_file()).empty());
+  std::ofstream(state) << R"({"username":"owner","password":"hash","salt":"salt"})";
+  EXPECT_EQ(config::load_profile(config_file(), file, {}).at("port"), "48001");
+  EXPECT_EQ(state_store::load_account(config_file())->username, "owner");
+}
+
+TEST_F(ConfigPersistenceTest, FreshProfileUsesDefaultsWithoutCreatingLegacyFiles) {
+  const auto root = config_file().parent_path();
+  const auto file = root / "sunshine.conf";
+  const auto state = root / "sunshine_state.json";
+  const auto apps = root / "apps.json";
+  auto values = config::load_profile(config_file(), file, {{"file_state", state.string()}, {"file_apps", apps.string()}});
+  EXPECT_TRUE(values.empty());
+  config::supply_defaults(values);
+  EXPECT_EQ(values.at("port"), "47989");
+  EXPECT_EQ(values.at("fec_percentage"), "20");
+  EXPECT_EQ(values.at("gamepad"), "auto");
+  EXPECT_EQ(values.at("key_repeat_delay"), "500");
+  EXPECT_EQ(values.at("system_tray"), "enabled");
+  EXPECT_EQ(values.at("update_source"), config::update_defaults::source);
+  EXPECT_EQ(state_store::load_catalog(config_file()).at("apps").front().at("name"), "Desktop");
+  EXPECT_FALSE(state_store::load_account(config_file()));
+  EXPECT_FALSE(std::filesystem::exists(file));
+  EXPECT_FALSE(std::filesystem::exists(apps));
+  EXPECT_FALSE(std::filesystem::exists(state));
+}
+
+TEST_F(ConfigPersistenceTest, AddsMissingOptionWithoutReplacingPreferences) {
+  state_store::save_settings(config_file(), {{"port", "48123"}});
   EXPECT_TRUE(config::persist_config_option_if_missing("gamepad_driver", "all"));
-  EXPECT_EQ(
-    file_handler::read_file(config_file().string().c_str()),
-    "# retained comment\ngamepad_driver = all\n"
-  );
-
   EXPECT_FALSE(config::persist_config_option_if_missing("gamepad_driver", "virtualhid"));
-  EXPECT_EQ(
-    file_handler::read_file(config_file().string().c_str()),
-    "# retained comment\ngamepad_driver = all\n"
-  );
+  const auto settings = state_store::load_settings(config_file());
+  EXPECT_EQ(settings.at("gamepad_driver"), "all");
+  EXPECT_EQ(settings.at("port"), "48123");
 }
 
 TEST_F(ConfigPersistenceTest, DoesNotReplaceAnExistingOption) {
-  ASSERT_EQ(file_handler::write_file(config_file().string().c_str(), "gamepad_driver = vigembus\n"), 0);
-
+  state_store::save_settings(config_file(), {{"gamepad_driver", "vigembus"}});
   EXPECT_FALSE(config::persist_config_option_if_missing("gamepad_driver", "all"));
-  EXPECT_EQ(file_handler::read_file(config_file().string().c_str()), "gamepad_driver = vigembus\n");
+  EXPECT_EQ(state_store::load_settings(config_file()).at("gamepad_driver"), "vigembus");
 }
 
 TEST_F(ConfigPersistenceTest, SelectsAllDriversOnlyForLicensedUsersWithoutAPreference) {
   EXPECT_FALSE(config::select_all_gamepad_drivers_if_licensed(false));
   EXPECT_TRUE(config::input.gamepad_driver.empty());
-  EXPECT_TRUE(file_handler::read_file(config_file().string().c_str()).empty());
+  EXPECT_TRUE(state_store::load_settings(config_file()).empty());
 
   EXPECT_TRUE(config::select_all_gamepad_drivers_if_licensed(true));
   EXPECT_EQ(config::input.gamepad_driver, config::GAMEPAD_DRIVER_ALL);
-  EXPECT_EQ(file_handler::read_file(config_file().string().c_str()), "gamepad_driver = all\n");
+  EXPECT_EQ(state_store::load_settings(config_file()).at("gamepad_driver"), "all");
 
   EXPECT_FALSE(config::select_all_gamepad_drivers_if_licensed(true));
-  EXPECT_EQ(file_handler::read_file(config_file().string().c_str()), "gamepad_driver = all\n");
+  EXPECT_EQ(state_store::load_settings(config_file()).at("gamepad_driver"), "all");
 }
 
 TEST_F(ConfigPersistenceTest, AcceptsAllGamepadProfilesAcrossRepeatedConfigurationChanges) {
-  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
-  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
-  config::stream.file_apps = apps_file.string();
-
   constexpr std::array profiles {"generic"sv, "x360"sv, "xone"sv, "xseries"sv, "ds4"sv, "ds5"sv, "switch"sv};
   for (const auto profile : profiles) {
     config::input.gamepad = "auto";
@@ -214,10 +273,6 @@ TEST_F(ConfigPersistenceTest, AcceptsAllGamepadProfilesAcrossRepeatedConfigurati
 }
 
 TEST_F(ConfigPersistenceTest, ParsesFp16SdrGammaEncodedOption) {
-  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
-  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
-  config::stream.file_apps = apps_file.string();
-
   config::apply_config_for_test("fp16_sdr_gamma_encoded = enabled\n");
   EXPECT_TRUE(config::video.fp16_sdr_gamma_encoded);
 
@@ -233,10 +288,6 @@ TEST_F(ConfigPersistenceTest, ParsesKmsVblankCaptureOption) {
   const auto restore_video = util::fail_guard([original_video]() {
     config::video = original_video;
   });
-  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
-  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
-  config::stream.file_apps = apps_file.string();
-
   config::apply_config_for_test("kms_vblank_capture = enabled\n");
   EXPECT_TRUE(config::video.kms_vblank_capture);
 
@@ -248,10 +299,6 @@ TEST_F(ConfigPersistenceTest, ParsesKmsVblankCaptureOption) {
  * @brief Verify the DSCP tagging option parses enabled and disabled values.
  */
 TEST_F(ConfigPersistenceTest, ParsesDscpTaggingOption) {
-  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
-  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
-  config::stream.file_apps = apps_file.string();
-
   config::apply_config_for_test("dscp_tagging = disabled\n");
   EXPECT_FALSE(config::stream.dscp_tagging);
 
@@ -267,10 +314,6 @@ TEST_F(ConfigPersistenceTest, ParsesBooleanOptionsCaseInsensitively) {
   const auto restore_video = util::fail_guard([original_video]() {
     config::video = original_video;
   });
-  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
-  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
-  config::stream.file_apps = apps_file.string();
-
   constexpr std::array cases {
     std::pair {"Enabled"sv, true},
     std::pair {"TRUE"sv, true},
@@ -292,10 +335,6 @@ TEST_F(ConfigPersistenceTest, ParsesHexIntegersWiderThanAnInt) {
   const auto restore_video = util::fail_guard([original_video]() {
     config::video = original_video;
   });
-  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
-  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
-  config::stream.file_apps = apps_file.string();
-
   config::apply_config_for_test("min_threads = 0x1234567890\n");
   EXPECT_EQ(config::video.min_threads, 0x34567890);
 }
@@ -305,10 +344,6 @@ TEST_F(ConfigPersistenceTest, ParsesFecPercentagesAndRejectsOutOfRangeValues) {
   const auto restore_stream = util::fail_guard([original_stream]() {
     config::stream = original_stream;
   });
-  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
-  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
-  config::stream.file_apps = apps_file.string();
-
   constexpr std::array cases {
     std::pair {0, 0},
     std::pair {1, 1},
@@ -332,10 +367,6 @@ TEST_F(ConfigPersistenceTest, ParsesNvencTwoPassModesAndDefaultsUnknownValues) {
   const auto restore_video = util::fail_guard([original_video]() {
     config::video = original_video;
   });
-  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
-  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
-  config::stream.file_apps = apps_file.string();
-
   constexpr std::array cases {
     std::pair {"disabled"sv, disabled},
     std::pair {"quarter_res"sv, quarter_resolution},
@@ -343,7 +374,10 @@ TEST_F(ConfigPersistenceTest, ParsesNvencTwoPassModesAndDefaultsUnknownValues) {
     std::pair {"unknown"sv, quarter_resolution},
   };
   for (const auto &[setting, expected] : cases) {
-    config::video.nv.two_pass = full_resolution;
+    if (setting == "unknown") {
+      EXPECT_TRUE(config::parse_legacy_config("nvenc_twopass = unknown").empty());
+    }
+    config::video.nv.two_pass = setting == "unknown" ? quarter_resolution : full_resolution;
     config::apply_config_for_test(std::string {"nvenc_twopass = "} + std::string {setting} + "\n");
     EXPECT_EQ(config::video.nv.two_pass, expected) << setting;
   }
@@ -357,10 +391,6 @@ TEST_F(ConfigPersistenceTest, ParsesMaxStreamResolutionAndRejectsMalformedValues
   const auto restore_video = util::fail_guard([original_video]() {
     config::video = original_video;
   });
-  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
-  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
-  config::stream.file_apps = apps_file.string();
-
   config::video.max_stream_width = 0;
   config::video.max_stream_height = 0;
   config::apply_config_for_test("max_stream_resolution = 2560x1440\n");
@@ -525,10 +555,6 @@ TEST_F(ConfigPersistenceTest, ParsesWebUiBasePathOption) {
   const auto restore_base_path = util::fail_guard([original_base_path]() {
     config::sunshine.web_ui_base_path = original_base_path;
   });
-  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
-  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
-  config::stream.file_apps = apps_file.string();
-
   config::apply_config_for_test("web_ui_base_path = /proxy/config/\n");
   EXPECT_EQ(config::sunshine.web_ui_base_path, "/proxy/config");
 
@@ -570,10 +596,6 @@ TEST_F(ConfigPersistenceTest, ReadsUpdateCheckSettings) {
     config::sunshine.notify_pre_releases = preview;
     config::sunshine.updates = original;
   });
-  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
-  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
-  config::stream.file_apps = apps_file.string();
-
   config::apply_config_for_test("update_source = custom\nupdate_check_command = probe --version\n");
   EXPECT_EQ(config::sunshine.updates.source, "custom");
   EXPECT_EQ(config::sunshine.updates.check_command, "probe --version");
@@ -591,7 +613,16 @@ TEST_F(ConfigPersistenceTest, ReadsUpdateCheckSettings) {
   for (const auto *value : {"-1", "10", "off1", "disabled", "true1", "01"}) {
     config::sunshine.notify_pre_releases = true;
     config::sunshine.updates.command_enabled = true;
-    config::apply_config_for_test(std::format("notify_pre_releases = {0}\nupdate_command_enabled = {0}\n", value));
+    const auto text = std::format("notify_pre_releases = {0}\nupdate_command_enabled = {0}\n", value);
+    if (std::string_view(value) != "disabled") {
+      EXPECT_TRUE(config::parse_legacy_config(text).empty());
+      config::config_map_t defaults;
+      config::supply_defaults(defaults);
+      EXPECT_EQ(defaults.at("update_command_enabled"), "disabled");
+      EXPECT_EQ(defaults.at("notify_pre_releases"), "disabled");
+      continue;
+    }
+    config::apply_config_for_test(text);
     EXPECT_FALSE(config::sunshine.notify_pre_releases) << value;
     EXPECT_TRUE(config::sunshine.updates.enabled_command().empty()) << value;
   }

@@ -268,8 +268,6 @@ namespace config {
   struct stream_t {
     std::chrono::milliseconds ping_timeout;  ///< Timeout used when waiting for client ping responses.
 
-    std::string file_apps;  ///< Path to the configured applications file.
-
     int fec_percentage;  ///< Percentage of forward-error-correction packets to add to the stream (0-100); 0 disables FEC.
 
     // Video encryption settings for LAN and WAN streams
@@ -294,8 +292,6 @@ namespace config {
     std::string cert;  ///< Certificate PEM string or path.
 
     std::string sunshine_name;  ///< Host name advertised to Moonlight clients.
-
-    std::string file_state;  ///< Path to the persisted Sunshine state file.
 
     std::string external_ip;  ///< External address advertised to clients when configured.
   };
@@ -382,13 +378,12 @@ namespace config {
     std::string locale;  ///< Locale selected for Sunshine UI and log messages.
     int min_log_level;  ///< Minimum severity level written to the configured log sink.
     std::bitset<flag::FLAG_SIZE> flags;  ///< Runtime flags parsed from command-line options.
-    std::string credentials_file;  ///< Path to the stored pairing credentials file.
 
     std::string username;  ///< Username for the local Web UI account.
     std::string password;  ///< Password hash or secret for the local Web UI account.
     std::string salt;  ///< Salt used when hashing the Web UI password.
 
-    std::string config_file;  ///< Path to the active Sunshine configuration file.
+    std::string database;  ///< SQLite file for the selected Sunshine profile.
 
     /**
      * @brief Command-line options parsed before configuration loading.
@@ -453,6 +448,15 @@ namespace config {
    */
   std::optional<std::string> normalize_web_ui_base_path(std::string_view value);
 
+  /**
+   * @brief Parse a resolution with positive width and height.
+   * @param value Requested resolution.
+   * @param width Receives the validated width.
+   * @param height Receives the validated height.
+   * @return True for valid dimensions.
+   */
+  bool parse_stream_resolution(const std::string_view &value, int &width, int &height);
+
   extern video_t video;
   extern audio_t audio;
   extern stream_t stream;
@@ -478,22 +482,11 @@ namespace config {
    */
   int parse(int argc, char *argv[]);
   /**
-   * @brief Parse Sunshine configuration text into key-value entries.
-   *
-   * @param file_content Raw configuration file contents to parse.
-   * @return Parsed configuration key-value entries.
-   */
-  config_map_t parse_config(const std::string_view &file_content);
-
-  /**
-   * @brief Persist a configuration option when the active file does not already define it.
-   *
-   * Existing text and comments are retained because the new setting is appended rather
-   * than serializing the complete configuration again.
+   * @brief Store a preference atomically if the database has no value for it.
    *
    * @param name Configuration option name.
    * @param value Configuration option value.
-   * @return True when the option was appended successfully; otherwise, false.
+   * @return True when the option was added successfully.
    */
   bool persist_config_option_if_missing(std::string_view name, std::string_view value);
 

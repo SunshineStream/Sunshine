@@ -1,13 +1,6 @@
 # macos specific packaging
 
-if (SUNSHINE_BUILD_HOMEBREW)
-    install(DIRECTORY "${SUNSHINE_SOURCE_ASSETS_DIR}/macos/assets/"
-            DESTINATION "${SUNSHINE_ASSETS_DIR}")
-
-    # copy assets to build directory, for running without install
-    file(COPY "${SUNSHINE_SOURCE_ASSETS_DIR}/macos/assets/"
-         DESTINATION "${CMAKE_BINARY_DIR}/assets")
-else()
+if (NOT SUNSHINE_BUILD_HOMEBREW)
     # .app build
     set(APPLE_CODESIGN_IDENTITY "" CACHE STRING "Codesign identity, e.g. 'Developer ID Application: Name (TEAMID)'")
 
@@ -53,13 +46,6 @@ qt6_deploy_runtime_dependencies(
     install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/common/misc/sunshine-update.sh"
             DESTINATION "${MAC_BUNDLE_RESOURCES}"
             COMPONENT Runtime)
-
-    # macOS-specific assets (apps.json, etc.)
-    install(DIRECTORY "${SUNSHINE_SOURCE_ASSETS_DIR}/macos/assets/"
-            DESTINATION "${MAC_BUNDLE_RESOURCES}/assets"
-            COMPONENT Runtime
-            PATTERN ".DS_Store" EXCLUDE
-            PATTERN "._*" EXCLUDE)
 
     # Pull in non-system dylibs for a self-contained .app
     install(CODE "

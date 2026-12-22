@@ -1,4 +1,5 @@
 <script setup>
+import { numberInput } from '../../config_tabs.js'
 import { ref } from 'vue'
 import Checkbox from "../../../Checkbox.vue";
 
@@ -60,7 +61,7 @@ const config = ref(props.config)
     <!-- Single-frame VBV/HRD percentage increase -->
     <div class="mb-3">
       <label for="nvenc_vbv_increase" class="form-label">{{ $t('config.nvenc_vbv_increase') }}</label>
-      <input type="number" min="0" max="400" class="form-control" id="nvenc_vbv_increase" placeholder="0"
+      <input type="number" v-bind="numberInput('nvenc_vbv_increase')" class="form-control" id="nvenc_vbv_increase"
              v-model="config.nvenc_vbv_increase" />
       <div class="form-text">
         {{ $t('config.nvenc_vbv_increase_desc') }}<br>

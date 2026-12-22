@@ -19,6 +19,7 @@
 #include <sqlite3.h>
 
 // local includes
+#include <src/settings.h>
 #include <src/state_store.h>
 
 namespace {
@@ -115,13 +116,15 @@ TEST_F(StateStoreTest, InvalidCatalogRollsBackReservations) {
 TEST_F(StateStoreTest, UpgradeAndDowngradeRetainClientsAndIds) {
   state_store::migrate(database, 1);
   EXPECT_EQ(query("SELECT MAX(version) FROM migrations", "INSERT INTO applications(client_id) VALUES(808)"), 1);
-  state_store::save_clients(state, R"({"root":{"uniqueid":"host"}})");
-  EXPECT_EQ(query("SELECT MAX(version) FROM migrations"), 2);
+  state_store::save_settings(database, {{"port", "48888"}});
+  state_store::save_clients(database, R"({"root":{"uniqueid":"host"}})");
+  EXPECT_EQ(query("SELECT MAX(version) FROM migrations"), 3);
   state_store::migrate(database, 1);
   EXPECT_EQ(query("SELECT MAX(version) FROM migrations"), 1);
   EXPECT_EQ(query("SELECT client_id FROM applications"), 808);
-  EXPECT_EQ(json::parse(state_store::load_clients(state))["root"]["uniqueid"], "host");
-  EXPECT_EQ(query("SELECT MAX(version) FROM migrations"), 2);
+  EXPECT_EQ(state_store::load_settings(database).at("port"), "48888");
+  EXPECT_EQ(json::parse(state_store::load_clients(database))["root"]["uniqueid"], "host");
+  EXPECT_EQ(query("SELECT MAX(version) FROM migrations"), 3);
 }
 
 TEST_F(StateStoreTest, FailedUpgradePreservesPriorSchemaAndCanBeRetried) {
@@ -133,38 +136,105 @@ TEST_F(StateStoreTest, FailedUpgradePreservesPriorSchemaAndCanBeRetried) {
   EXPECT_EQ(query("SELECT COUNT(*) FROM applications", "UPDATE applications SET client_id=8 WHERE id=2"), 2);
   state_store::migrate(database, 2);
   EXPECT_EQ(query("SELECT MAX(version) FROM migrations"), 2);
-  EXPECT_EQ(query("SELECT MAX(version) FROM migrations", "INSERT INTO migrations VALUES(3)"), 3);
+  EXPECT_EQ(query("SELECT MAX(version) FROM migrations", "INSERT INTO migrations VALUES(4)"), 4);
   EXPECT_THROW(state_store::migrate(database, 2), state_store::storage_error);
-  EXPECT_EQ(query("SELECT MAX(version) FROM migrations"), 3);
+  EXPECT_EQ(query("SELECT MAX(version) FROM migrations"), 4);
 }
 
-TEST_F(StateStoreTest, LegacyStateImportsOnlyPairingDataAndDoesNotReinstateRemovedClients) {
-  const auto original = json::parse(R"({"username":"test","root":{"uniqueid":"host","named_devices":[{"name":"old","uuid":"device","cert":"fixture","enabled":false}]}})");
-  std::ofstream(state) << original.dump();
-  const auto imported = json::parse(state_store::load_clients(state));
-  EXPECT_EQ(nlohmann::json(imported.at("root")), nlohmann::json(original.at("root")));
-  EXPECT_FALSE(imported.contains("username"));
-  const auto credentials = json::parse(std::ifstream(state));
-  EXPECT_EQ(credentials.at("username"), "test");
-  EXPECT_FALSE(credentials.contains("root"));
-  state_store::save_clients(state, R"({"root":{"uniqueid":"host","named_devices":[]}})");
-  EXPECT_TRUE(json::parse(state_store::load_clients(state)).at("root").at("named_devices").empty());
-  ASSERT_TRUE(fs::remove(database));
-  EXPECT_EQ(state_store::load_clients(state), "{}");
-}
-
-TEST_F(StateStoreTest, InvalidImportCanBeRepairedAndRetried) {
-  std::ofstream(state) << "{broken";
-  EXPECT_THROW(state_store::load_clients(state), json::parse_error);
-  state_store::replace_file(state, R"({"root":{"uniqueid":"original"}})");
-  const auto reject = [](const std::string &) {
-    throw std::invalid_argument("Invalid client");
+TEST_F(StateStoreTest, RestartDoesNotRestoreDeletedClientsOrResetEdits) {
+  const std::string original = R"({"root":{"uniqueid":"host","named_devices":[{"name":"paired"}]}})";
+  std::ofstream(state) << original;
+  const auto importer = [this] {
+    state_store::profile_t profile;
+    profile.clients = json::parse(std::ifstream(state)).dump();
+    profile.account = {"user", "salt", "hash"};
+    profile.settings = {{"port", "48765"}};
+    profile.catalog = json::parse(R"({"env":{"X":"Y"},"apps":[{"name":"Desktop","prep-cmd":[{"do":"prepare"}]}]})");
+    profile.legacy_ids = {98};
+    return profile;
   };
-  EXPECT_THROW(state_store::load_clients(state, reject), std::invalid_argument);
-  EXPECT_TRUE(json::parse(std::ifstream(state)).contains("root"));
-  EXPECT_EQ(state_store::load_clients(state), R"({"root":{"uniqueid":"original"}})");
-  std::ofstream(state) << R"({"root":{"uniqueid":"restored"}})";
-  EXPECT_THROW(state_store::load_clients(state), state_store::storage_error);
-  EXPECT_EQ(json::parse(std::ifstream(state)).at("root").at("uniqueid"), "restored");
-  EXPECT_THROW(state_store::replace_file(directory.path / "missing.json", "{}"), fs::filesystem_error);
+  state_store::initialize(database, importer);
+  EXPECT_EQ(state_store::load_clients(database), original);
+  EXPECT_EQ(state_store::load_settings(database).at("port"), "48765");
+  const auto catalog = state_store::load_catalog(database);
+  EXPECT_EQ(catalog.at("env").at("X"), "Y");
+  EXPECT_EQ(catalog.at("apps").front().at("sunshine-id"), 98);
+  EXPECT_EQ(catalog.at("apps").front().at("prep-cmd").front().at("do"), "prepare");
+  ASSERT_TRUE(state_store::load_account(database));
+  EXPECT_EQ(state_store::load_account(database)->username, "user");
+  state_store::save_account(database, {"changed", "salt", "new hash"});
+  state_store::save_settings(database, {});
+  state_store::save_clients(database, R"({"root":{"uniqueid":"host","named_devices":[]}})");
+  state_store::edit_catalog(database, [](auto &current) {
+    current.at("apps").clear();
+  });
+  state_store::initialize(database, importer);
+  EXPECT_TRUE(state_store::load_settings(database).empty());
+  EXPECT_TRUE(state_store::load_catalog(database).at("apps").empty());
+  EXPECT_TRUE(json::parse(state_store::load_clients(database)).at("root").at("named_devices").empty());
+  EXPECT_EQ(state_store::load_account(database)->username, "changed");
+  EXPECT_EQ(json::parse(std::ifstream(state)).dump(), original);
+}
+
+TEST_F(StateStoreTest, InvalidCatalogRollsBackEntireProfileAndAllowsRetry) {
+  state_store::profile_t profile;
+  profile.settings = {{"port", "48765"}};
+  profile.clients = R"({"root":{"uniqueid":"host"}})";
+  profile.account = {"user", "salt", "hash"};
+  profile.catalog = json::parse(R"({"env":{},"apps":[{"sunshine-id":7},{"sunshine-id":7}]})");
+  const auto importer = [&profile] {
+    return profile;
+  };
+  EXPECT_THROW(state_store::initialize(database, importer), std::invalid_argument);
+  EXPECT_TRUE(state_store::load_settings(database).empty());
+  EXPECT_FALSE(state_store::load_account(database));
+  EXPECT_EQ(state_store::load_clients(database), "{}");
+  EXPECT_THROW(state_store::load_catalog(database), state_store::storage_error);
+  profile.catalog.at("apps").erase(1);
+  state_store::initialize(database, importer);
+  EXPECT_EQ(state_store::load_catalog(database), profile.catalog);
+  EXPECT_EQ(state_store::load_clients(database), profile.clients);
+  EXPECT_EQ(state_store::load_settings(database), profile.settings);
+  EXPECT_THROW(state_store::edit_catalog(database, [](auto &current) {
+                 current.at("apps").push_back({{"sunshine-id", 7}});
+               }),
+               std::invalid_argument);
+  EXPECT_EQ(state_store::load_catalog(database), profile.catalog);
+}
+
+TEST_F(StateStoreTest, AllEditorDefaultsValidateAndRespectExplicitSettings) {
+  config::config_map_t values {{"port", "48888"}};
+  for (const auto &[name, rule] : config::setting_definitions().items()) {
+    SCOPED_TRACE(name);
+    EXPECT_TRUE(rule.at("overridable").is_boolean());
+    EXPECT_TRUE(rule.at("type").is_string());
+    EXPECT_NO_THROW(config::setting_value(name, rule.at("default")));
+  }
+  config::supply_defaults(values);
+  EXPECT_EQ(values.at("port"), "48888");
+  EXPECT_EQ(values.at("upnp"), "disabled");
+  EXPECT_EQ(config::setting_value("upnp", true), "enabled");
+  EXPECT_EQ(config::setting_value("min_log_level", "warning"), "3");
+  EXPECT_EQ(config::setting_value("port", 47989), "47989");
+  EXPECT_TRUE(config::validated_settings({{"upnp", nullptr}}).empty());
+  EXPECT_THROW(config::setting_value("missing", ""), std::invalid_argument);
+  EXPECT_THROW(config::setting_value("upnp", "maybe"), std::invalid_argument);
+  EXPECT_THROW(config::setting_value("port", "48888x"), std::invalid_argument);
+  EXPECT_THROW(config::setting_value("port", 65535), std::invalid_argument);
+  EXPECT_THROW(config::setting_value("dd_mode_remapping", "{}"), std::invalid_argument);
+  EXPECT_THROW(config::setting_value("global_prep_cmd", R"([{"do":false}])"), std::invalid_argument);
+}
+
+TEST_F(StateStoreTest, ImportsPreviousDatabaseWithoutReusingDeletedShortcuts) {
+  state_store::migrate(database, 2);
+  EXPECT_EQ(query("SELECT COUNT(*) FROM applications", "INSERT INTO applications(client_id) VALUES(2)"), 1);
+  const auto target = directory.path / "new.sqlite3";
+  state_store::initialize(target, [this] {
+    state_store::profile_t profile;
+    state_store::import_preview(database, profile, true);
+    profile.catalog = json::parse(R"({"env":{},"apps":[{"name":"New"}]})");
+    return profile;
+  });
+  EXPECT_EQ(query("SELECT MAX(version) FROM migrations"), 2);
+  EXPECT_GT(state_store::load_catalog(target).at("apps").front().at("sunshine-id").get<int>(), 2);
 }

@@ -29,6 +29,11 @@
  * @brief Contains all the functions and variables related to the nvhttp (GameStream) server.
  */
 namespace nvhttp {
+  /**
+   * @brief Decode a legacy pairing snapshot without changing the active clients.
+   * @param contents Serialized GameStream identity and certificates.
+   */
+  void validate_clients(const std::string &contents);
 
   /**
    * @brief The protocol version.

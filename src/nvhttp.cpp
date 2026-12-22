@@ -295,7 +295,7 @@ namespace nvhttp {
     try {
       std::ostringstream contents;
       pt::write_json(contents, root);
-      state_store::save_clients(config::nvhttp.file_state, contents.str());
+      state_store::save_clients(config::sunshine.database, contents.str());
     } catch (std::exception &e) {
       BOOST_LOG(error) << "Cannot persist paired clients: "sv << e.what();
       return false;
@@ -444,6 +444,11 @@ namespace nvhttp {
     return client;
   }
 
+  void validate_clients(const std::string &contents) {
+    std::string unique_id;
+    decode_clients(contents, unique_id);
+  }
+
   /**
    * @brief Load only validated, committed host and client identities.
    * @return False if storage or decoding failed and the server must not start.
@@ -452,10 +457,7 @@ namespace nvhttp {
     try {
       std::lock_guard lock {client_auth_mutex()};
       std::string unique_id;
-      client_t client;
-      state_store::load_clients(config::nvhttp.file_state, [&client, &unique_id](const std::string &contents) {
-        client = decode_clients(contents, unique_id);
-      });
+      auto client = decode_clients(state_store::load_clients(config::sunshine.database), unique_id);
       http::unique_id = std::move(unique_id);
       client_root = std::move(client);
       rebuild_client_cert_chain();
@@ -1368,7 +1370,7 @@ namespace nvhttp {
    */
   void applist(resp_https_t response, req_https_t request) {
     print_req<SunshineHTTPS>(request);
-    proc::refresh(config::stream.file_apps);
+    proc::refresh(config::sunshine.database);
 
     pt::ptree tree;
 

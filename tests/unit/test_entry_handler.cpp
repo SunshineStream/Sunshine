@@ -4,6 +4,7 @@
  */
 
 // test includes
+#include "../state_store_test_utils.h"
 #include "../tests_common.h"
 #include "../tests_log_checker.h"
 
@@ -17,6 +18,7 @@
 
 // local includes
 #include <src/entry_handler.h>
+#include <src/state_store.h>
 
 /**
  * @brief Test fixture that restores Web UI URL configuration after each test.
@@ -84,7 +86,8 @@ TEST(EntryHandlerTests, LogPublisherDataTest) {
  */
 class CredsCommandTest: public BaseTest {
 private:
-  std::string original_credentials_file;
+  test_utils::ScopedStateDirectory directory;  ///< Local directory owned by the credential fixture.
+  std::string original_database;
   std::filesystem::path credentials_path_;
 
 protected:
@@ -93,21 +96,16 @@ protected:
    */
   void SetUp() override {
     BaseTest::SetUp();
-    original_credentials_file = config::sunshine.credentials_file;
-    const auto directory = std::filesystem::temp_directory_path() / boost::filesystem::unique_path("sunshine-test-creds-%%%%%%%%%%%%%%%%").string();  // NOSONAR(cpp:S5443): The directory is reserved before use.
-    ASSERT_TRUE(std::filesystem::create_directory(directory));
-    credentials_path_ = directory / "credentials.json";
-    config::sunshine.credentials_file = credentials_path_.string();
+    original_database = config::sunshine.database;
+    credentials_path_ = directory.path / "sunshine.sqlite3";
+    config::sunshine.database = credentials_path_.string();
   }
 
   /**
    * @brief Restore the original path and clean up the fixture's directory.
    */
   void TearDown() override {
-    config::sunshine.credentials_file = original_credentials_file;
-    if (!credentials_path_.empty()) {
-      EXPECT_NO_THROW(std::filesystem::remove_all(credentials_path_.parent_path()));
-    }
+    config::sunshine.database = original_database;
     BaseTest::TearDown();
   }
 
@@ -161,5 +159,9 @@ TEST_F(CredsCommandTest, SavesProvidedCredentials) {
   std::string secret {"secret"};
   std::array<char *, 3> argv {username.data(), secret.data(), nullptr};
   EXPECT_EQ(args::creds("sunshine", 2, argv.data()), 0);
-  EXPECT_TRUE(std::filesystem::exists(credentials_path()));
+  const auto account = state_store::load_account(credentials_path());
+  ASSERT_TRUE(account);
+  EXPECT_EQ(account->username, username);
+  EXPECT_NE(account->hash, secret);
+  EXPECT_FALSE(account->salt.empty());
 }

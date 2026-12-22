@@ -9,7 +9,6 @@
 #include <cstdint>
 #include <filesystem>
 #include <format>
-#include <fstream>
 #include <functional>
 #include <iostream>
 #include <thread>
@@ -26,10 +25,11 @@
 #include "config.h"
 #include "entry_handler.h"
 #include "file_handler.h"
+#include "legacy_config.h"
 #include "logging.h"
-#include "nvhttp.h"
 #include "platform/common.h"
-#include "rtsp.h"
+#include "settings.h"
+#include "state_store.h"
 #include "sunshine/update_defaults.h"
 #include "utility.h"
 
@@ -62,7 +62,6 @@ using namespace std::literals;
 constexpr auto CA_DIR = "credentials";  ///< Subdirectory under app data that stores Sunshine credentials.
 const std::string PRIVATE_KEY_FILE = std::string(CA_DIR) + "/cakey.pem";  ///< Relative path to the persisted private key PEM file.
 const std::string CERTIFICATE_FILE = std::string(CA_DIR) + "/cacert.pem";  ///< Relative path to the persisted certificate PEM file.
-const std::string APPS_JSON_PATH = platf::appdata().string() + "/apps.json";  ///< Default path to the applications JSON file.
 
 namespace config {
 
@@ -707,7 +706,7 @@ namespace config {
   }  // namespace dd
 
   /**
-   * @brief Default video configuration values used before file and CLI overrides.
+   * @brief Default video configuration values used before profile and CLI overrides.
    */
   video_t video {
     28,  // qp
@@ -800,7 +799,7 @@ namespace config {
   };
 
   /**
-   * @brief Default audio configuration values used before file and CLI overrides.
+   * @brief Default audio configuration values used before profile and CLI overrides.
    */
   audio_t audio {
     {},  // audio_sink
@@ -811,12 +810,10 @@ namespace config {
   };
 
   /**
-   * @brief Default stream configuration values used before file and CLI overrides.
+   * @brief Default stream configuration values used before profile and CLI overrides.
    */
   stream_t stream {
     10s,  // ping_timeout
-
-    APPS_JSON_PATH,
 
     20,  // fecPercentage
 
@@ -827,7 +824,7 @@ namespace config {
   };
 
   /**
-   * @brief Default NVHTTP server configuration values used before file and CLI overrides.
+   * @brief Default NVHTTP server configuration values used before profile and CLI overrides.
    */
   nvhttp_t nvhttp {
     "lan",  // origin web manager
@@ -836,12 +833,11 @@ namespace config {
     CERTIFICATE_FILE,
 
     platf::get_host_name(),  // sunshine_name,
-    "sunshine_state.json"s,  // file_state
     {},  // external_ip
   };
 
   /**
-   * @brief Default input configuration values used before file and CLI overrides.
+   * @brief Default input configuration values used before profile and CLI overrides.
    */
   input_t input {
     {
@@ -885,17 +881,16 @@ namespace config {
   }
 
   /**
-   * @brief Default top-level Sunshine configuration values used before file and CLI overrides.
+   * @brief Default top-level Sunshine configuration values used before profile and CLI overrides.
    */
   sunshine_t sunshine {
     "en",  // locale
     2,  // min_log_level
     0,  // flags
-    {},  // User file
     {},  // Username
     {},  // Password
     {},  // Password Salt
-    platf::appdata().string() + "/sunshine.conf",  // config file
+    (platf::appdata() / "sunshine.sqlite3").string(),  // database
     {},  // cmd args
     47989,  // Base port number
     "ipv4",  // Address family
@@ -909,174 +904,14 @@ namespace config {
     {},  // web_ui_base_path
   };
 
-  /**
-   * @brief Return whether a character terminates a configuration line.
-   *
-   * @param ch Character currently being classified by the parser.
-   * @return True when the tested parser condition is met.
-   */
-  bool endline(char ch) {
-    return ch == '\r' || ch == '\n';
-  }
-
-  /**
-   * @brief Return whether a character is horizontal parser whitespace.
-   *
-   * @param ch Character currently being classified by the parser.
-   * @return True when the tested parser condition is met.
-   */
-  bool space_tab(char ch) {
-    return ch == ' ' || ch == '\t';
-  }
-
-  /**
-   * @brief Return whether a character should be treated as parser whitespace.
-   *
-   * @param ch Character currently being classified by the parser.
-   * @return True when the tested parser condition is met.
-   */
-  bool whitespace(char ch) {
-    return space_tab(ch) || endline(ch);
-  }
-
-  /**
-   * @brief Copy a configuration text range while stripping inline comments.
-   *
-   * @param begin Iterator or pointer marking the start of the input range.
-   * @param end Iterator or pointer marking the end of the input range.
-   * @return Value converted to string.
-   */
-  std::string to_string(const char *begin, const char *end) {
-    std::string result;
-
-    KITTY_WHILE_LOOP(auto pos = begin, pos != end, {
-      auto comment = std::find(pos, end, '#');
-      auto endl = std::find_if(comment, end, endline);
-
-      result.append(pos, comment);
-
-      pos = endl;
-    })
-
-    return result;
-  }
-
-  /**
-   * @brief Advance over a bracketed list while honoring nested brackets.
-   *
-   * @param skipper Function used to skip characters while parsing.
-   * @param end Iterator or pointer marking the end of the input range.
-   * @return Iterator positioned after the matching closing bracket or at the end.
-   */
-  template<class It>
-  It skip_list(It skipper, It end) {
-    int stack = 1;
-    while (skipper != end && stack) {
-      if (*skipper == '[') {
-        ++stack;
-      }
-      if (*skipper == ']') {
-        --stack;
-      }
-
-      ++skipper;
-    }
-
-    return skipper;
-  }
-
-  std::pair<
-    std::string_view::const_iterator,
-    std::optional<std::pair<std::string, std::string>>>
-    /**
-     * @brief Parse one `name = value` configuration entry.
-     *
-     * @param begin Iterator or pointer marking the start of the input range.
-     * @param end Iterator or pointer marking the end of the input range.
-     * @return Iterator for the next line and the parsed key-value pair when one was found.
-     */
-    parse_option(std::string_view::const_iterator begin, std::string_view::const_iterator end) {
-    begin = std::find_if_not(begin, end, whitespace);
-    auto endl = std::find_if(begin, end, endline);
-    auto endc = std::find(begin, endl, '#');
-    endc = std::find_if(std::make_reverse_iterator(endc), std::make_reverse_iterator(begin), std::not_fn(whitespace)).base();
-
-    auto eq = std::find(begin, endc, '=');
-    if (eq == endc || eq == begin) {
-      return std::make_pair(endl, std::nullopt);
-    }
-
-    auto end_name = std::find_if_not(std::make_reverse_iterator(eq), std::make_reverse_iterator(begin), space_tab).base();
-    auto begin_val = std::find_if_not(eq + 1, endc, space_tab);
-
-    if (begin_val == endl) {
-      return std::make_pair(endl, std::nullopt);
-    }
-
-    // Lists might contain newlines
-    if (*begin_val == '[') {
-      endl = skip_list(begin_val + 1, end);
-
-      // Check if we reached the end of the file without finding a closing bracket
-      // We know we have a valid closing bracket if:
-      // 1. We didn't reach the end, or
-      // 2. We reached the end but the last character was the matching closing bracket
-      if (endl == end && end == begin_val + 1) {
-        BOOST_LOG(warning) << "config: Missing ']' in config option: " << to_string(begin, end_name);
-        return std::make_pair(endl, std::nullopt);
-      }
-    }
-
-    return std::make_pair(
-      endl,
-      std::make_pair(to_string(begin, end_name), to_string(begin_val, endl))
-    );
-  }
-
-  /**
-   * @brief Parse Sunshine configuration text into key-value entries.
-   */
-  config_map_t parse_config(const std::string_view &file_content) {
-    config_map_t vars;
-
-    auto pos = std::begin(file_content);
-    auto end = std::end(file_content);
-
-    while (pos < end) {
-      TUPLE_2D(endl, var, parse_option(pos, end));
-
-      pos = endl;
-      if (pos != end) {
-        pos += (*pos == '\r') ? 2 : 1;
-      }
-
-      if (!var) {
-        continue;
-      }
-
-      vars.try_emplace(std::move(var->first), std::move(var->second));
-    }
-
-    return vars;
-  }
-
   bool persist_config_option_if_missing(const std::string_view name, const std::string_view value) {
-    auto file_content = file_handler::read_file(sunshine.config_file.c_str());
-    if (parse_config(file_content).contains(std::string {name})) {
+    try {
+      const std::string key(name);
+      return state_store::set_if_missing(sunshine.database, name, setting_value(key, std::string(value)));
+    } catch (const std::exception &e) {
+      BOOST_LOG(warning) << "Could not save preference "sv << name << ": "sv << e.what();
       return false;
     }
-
-    if (!file_content.empty() && file_content.back() != '\n') {
-      file_content += '\n';
-    }
-    file_content += std::format("{} = {}\n", name, value);
-    if (file_handler::write_file(sunshine.config_file.c_str(), file_content) != 0) {
-      BOOST_LOG(warning) << "Failed to persist automatically selected config option '"sv << name << "'"sv;
-      return false;
-    }
-
-    BOOST_LOG(info) << "Automatically selected config option '"sv << name << "' = "sv << value;
-    return true;
   }
 
   bool select_all_gamepad_drivers_if_licensed(const bool virtualhid_licensed) {
@@ -1305,25 +1140,6 @@ namespace config {
   }
 
   /**
-   * @brief Consume an integer setting only when it falls inside an inclusive range.
-   *
-   * @param vars Parsed configuration entries; consumed keys are erased.
-   * @param name Configuration key to consume.
-   * @param destination Destination field updated when the setting exists and parses successfully.
-   * @param range Inclusive range accepted for the parsed value.
-   */
-  void int_between_f(config_map_t &vars, const std::string &name, int &destination, const std::pair<int, int> &range) {
-    int temp = destination;
-
-    int_f(vars, name, temp);
-
-    TUPLE_2D_REF(lower, upper, range);
-    if (temp >= lower && temp <= upper) {
-      destination = temp;
-    }
-  }
-
-  /**
    * @brief Accept only a complete affirmative word or the single digit 1, ignoring case.
    *
    * @param boolean Configuration string to classify as enabled or disabled.
@@ -1387,25 +1203,6 @@ namespace config {
   }
 
   /**
-   * @brief Consume a floating-point setting only when it falls inside an inclusive range.
-   *
-   * @param vars Parsed configuration entries; consumed keys are erased.
-   * @param name Configuration key to consume.
-   * @param destination Destination field updated when the setting exists and parses successfully.
-   * @param range Inclusive range accepted for the parsed value.
-   */
-  void double_between_f(config_map_t &vars, const std::string &name, double &destination, const std::pair<double, double> &range) {
-    double temp = destination;
-
-    double_f(vars, name, temp);
-
-    TUPLE_2D_REF(lower, upper, range);
-    if (temp >= lower && temp <= upper) {
-      destination = temp;
-    }
-  }
-
-  /**
    * @brief Consume a comma-separated or bracketed string list setting.
    *
    * @param vars Parsed configuration entries; consumed keys are erased.
@@ -1427,20 +1224,22 @@ namespace config {
       ++begin;
     }
 
-    begin = std::find_if_not(begin, std::cend(string), whitespace);
+    begin = std::find_if_not(begin, std::cend(string), [](char ch) {
+      return std::isspace(static_cast<unsigned char>(ch));
+    });
     if (begin == std::cend(string)) {
       return;
     }
 
     auto pos = begin;
     while (pos < std::cend(string)) {
-      if (*pos == '[') {
-        pos = skip_list(pos + 1, std::cend(string)) + 1;
-      } else if (*pos == ']') {
+      if (*pos == ']') {
         break;
       } else if (*pos == ',') {
         destination.emplace_back(begin, pos);
-        pos = begin = std::find_if_not(pos + 1, std::cend(string), whitespace);
+        pos = begin = std::find_if_not(pos + 1, std::cend(string), [](char ch) {
+          return std::isspace(static_cast<unsigned char>(ch));
+        });
       } else {
         ++pos;
       }
@@ -1616,50 +1415,6 @@ namespace config {
     }
   }
 
-  std::optional<std::string> normalize_web_ui_base_path(const std::string_view value) {
-    constexpr std::size_t max_length = 256;
-    constexpr std::array server_prefixes {"api"sv, "assets"sv, "images"sv};
-
-    if (value.empty() || value == "/"sv) {
-      return std::string {};
-    }
-    if (value.size() > max_length || value.front() != '/') {
-      return std::nullopt;
-    }
-
-    auto path = value.substr(1);
-    if (path.ends_with('/')) {
-      path.remove_suffix(1);
-    }
-
-    const auto is_allowed = [](const char ch) {
-      return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '.' || ch == '_' || ch == '~';
-    };
-
-    std::string normalized;
-    std::size_t start = 0;
-    while (start <= path.size()) {
-      const auto end = std::min(path.find('/', start), path.size());
-      const auto segment = path.substr(start, end - start);
-      if (segment.empty() || segment == "."sv || segment == ".."sv || !std::ranges::all_of(segment, is_allowed)) {
-        return std::nullopt;
-      }
-      if (normalized.empty() && std::ranges::find(server_prefixes, segment) != server_prefixes.end()) {
-        return std::nullopt;
-      }
-
-      normalized += '/';
-      normalized += segment;
-      start = end + 1;
-    }
-
-    // The direct Web UI's Logout action navigates to "/logout", which a mount at that exact path would take over
-    if (normalized == "/logout"sv) {
-      return std::nullopt;
-    }
-    return normalized;
-  }
-
   bool cap_stream_resolution(int &width, int &height) {
     if (video.max_stream_width <= 0 || video.max_stream_height <= 0 || width <= 0 || height <= 0 || (width <= video.max_stream_width && height <= video.max_stream_height)) {
       return false;
@@ -1683,52 +1438,16 @@ namespace config {
   }
 
   /**
-   * @brief Parse a `<width>x<height>` resolution string.
-   *
-   * @param value Resolution text such as `2560x1440`.
-   * @param width Parsed width, written only on success.
-   * @param height Parsed height, written only on success.
-   * @return `true` when both dimensions are at least 2, the smallest even size the cap can produce.
-   */
-  bool parse_stream_resolution(const std::string_view &value, int &width, int &height) {
-    const auto separator = value.find('x');
-    if (separator == std::string::npos) {
-      return false;
-    }
-
-    const auto *const begin = value.data();
-    const auto *const end = begin + value.size();
-
-    int parsed_width = 0;
-    const auto [width_end, width_ec] = std::from_chars(begin, begin + separator, parsed_width);
-    if (width_ec != std::errc {} || width_end != begin + separator || parsed_width < 2) {
-      return false;
-    }
-
-    int parsed_height = 0;
-    const auto [height_end, height_ec] = std::from_chars(begin + separator + 1, end, parsed_height);
-    if (height_ec != std::errc {} || height_end != end || parsed_height < 2) {
-      return false;
-    }
-
-    width = parsed_width;
-    height = parsed_height;
-    return true;
-  }
-
-  /**
    * @brief Apply parsed configuration entries to the global runtime configuration.
    *
    * @param vars Parsed configuration entries; consumed keys are erased.
    */
   void apply_config(config_map_t &&vars) {
-    log_config_settings(vars, true);
-
     int_f(vars, "qp", video.qp);
-    int_between_f(vars, "hevc_mode", video.hevc_mode, {0, 3});
-    int_between_f(vars, "av1_mode", video.av1_mode, {0, 3});
-    int_between_f(vars, "mpeg2_mode", video.mpeg2_mode, {0, 2});
-    int_between_f(vars, "h263p_mode", video.h263p_mode, {0, 2});
+    int_f(vars, "hevc_mode", video.hevc_mode);
+    int_f(vars, "av1_mode", video.av1_mode);
+    int_f(vars, "mpeg2_mode", video.mpeg2_mode);
+    int_f(vars, "h263p_mode", video.h263p_mode);
     int_f(vars, "min_threads", video.min_threads);
 
     std::string max_stream_resolution;
@@ -1743,8 +1462,8 @@ namespace config {
     }
     string_f(vars, "sw_tune", video.sw.sw_tune);
 
-    int_between_f(vars, "nvenc_preset", video.nv.quality_preset, {1, 7});
-    int_between_f(vars, "nvenc_vbv_increase", video.nv.vbv_percentage_increase, {0, 400});
+    int_f(vars, "nvenc_preset", video.nv.quality_preset);
+    int_f(vars, "nvenc_vbv_increase", video.nv.vbv_percentage_increase);
     bool_f(vars, "nvenc_spatial_aq", video.nv.adaptive_quantization);
     generic_f(vars, "nvenc_twopass", video.nv.two_pass, nv::twopass_from_view);
     bool_f(vars, "nvenc_h264_cavlc", video.nv.h264_cavlc);
@@ -1846,7 +1565,7 @@ namespace config {
     generic_f(vars, "dd_hdr_option", video.dd.hdr_option, dd::hdr_option_from_view);
     {
       int value = -1;
-      int_between_f(vars, "dd_config_revert_delay", value, {0, std::numeric_limits<int>::max()});
+      int_f(vars, "dd_config_revert_delay", value);
       if (value >= 0) {
         video.dd.config_revert_delay = std::chrono::milliseconds {value};
       }
@@ -1855,22 +1574,17 @@ namespace config {
     generic_f(vars, "dd_mode_remapping", video.dd.mode_remapping, dd::mode_remapping_from_view);
     {
       int value = 0;
-      int_between_f(vars, "dd_wa_hdr_toggle_delay", value, {0, 3000});
+      int_f(vars, "dd_wa_hdr_toggle_delay", value);
       video.dd.wa.hdr_toggle_delay = std::chrono::milliseconds {value};
     }
 
     int_f(vars, "max_bitrate", video.max_bitrate);
-    double_between_f(vars, "minimum_fps_target", video.minimum_fps_target, {0.0, 1000.0});
+    double_f(vars, "minimum_fps_target", video.minimum_fps_target);
 
     path_f(vars, "pkey", nvhttp.pkey);
     path_f(vars, "cert", nvhttp.cert);
     string_f(vars, "sunshine_name", nvhttp.sunshine_name);
     path_f(vars, "log_path", config::sunshine.log_file);
-    path_f(vars, "file_state", nvhttp.file_state);
-
-    // Must be run after "file_state"
-    config::sunshine.credentials_file = config::nvhttp.file_state;
-    path_f(vars, "credentials_file", config::sunshine.credentials_file);
 
     string_f(vars, "external_ip", nvhttp.external_ip);
     list_prep_cmd_f(vars, "global_prep_cmd", config::sunshine.prep_cmds);
@@ -1881,7 +1595,7 @@ namespace config {
     bool_f(vars, "install_steam_audio_drivers", audio.install_steam_drivers);
     bool_f(vars, "external_audio", audio.external_audio);
 
-    string_restricted_f(vars, "origin_web_ui_allowed", nvhttp.origin_web_ui_allowed, {"pc"sv, "lan"sv, "wan"sv});
+    string_f(vars, "origin_web_ui_allowed", nvhttp.origin_web_ui_allowed);
 
     // Parse CSRF allowed origins - always include defaults, then append user-configured origins
     std::vector<std::string> user_csrf_origins;
@@ -1919,35 +1633,20 @@ namespace config {
     }
 
     int to = -1;
-    int_between_f(vars, "ping_timeout", to, {-1, std::numeric_limits<int>::max()});
+    int_f(vars, "ping_timeout", to);
     if (to != -1) {
       stream.ping_timeout = std::chrono::milliseconds(to);
     }
 
-    int_between_f(vars, "lan_encryption_mode", stream.lan_encryption_mode, {0, 2});
-    int_between_f(vars, "wan_encryption_mode", stream.wan_encryption_mode, {0, 2});
-    int_between_f(vars, "packetsize", stream.packetsize, {0, PACKETSIZE_MAX});
+    int_f(vars, "lan_encryption_mode", stream.lan_encryption_mode);
+    int_f(vars, "wan_encryption_mode", stream.wan_encryption_mode);
+    int_f(vars, "packetsize", stream.packetsize);
     bool_f(vars, "dscp_tagging", stream.dscp_tagging);
 
-    path_f(vars, "file_apps", stream.file_apps);
-#ifndef __ANDROID__
-    // TODO: Android can possibly support this
-    if (!fs::exists(stream.file_apps.c_str())) {
-      fs::copy_file(SUNSHINE_ASSETS_DIR "/apps.json", stream.file_apps);
-      fs::permissions(
-        stream.file_apps,
-        fs::perms::owner_read | fs::perms::owner_write,
-        fs::perm_options::add
-      );
-    }
-#endif
-
-    int_between_f(vars, "fec_percentage", stream.fec_percentage, {0, 100});
+    int_f(vars, "fec_percentage", stream.fec_percentage);
 
     map_int_int_f(vars, "keybindings"s, input.keybindings);
 
-    // This config option will only be used by the UI
-    // When editing in the config file itself, use "keybindings"
     input.key_rightalt_to_key_win = false;
     bool_f(vars, "key_rightalt_to_key_win", input.key_rightalt_to_key_win);
 
@@ -1963,7 +1662,7 @@ namespace config {
     }
 
     double repeat_frequency {0};
-    double_between_f(vars, "key_repeat_frequency", repeat_frequency, {0, std::numeric_limits<double>::max()});
+    double_f(vars, "key_repeat_frequency", repeat_frequency);
 
     if (repeat_frequency > 0) {
       config::input.key_repeat_period = std::chrono::duration<double> {1 / repeat_frequency};
@@ -1975,12 +1674,7 @@ namespace config {
       input.key_repeat_delay = std::chrono::milliseconds {to};
     }
 
-    string_restricted_f(vars, "gamepad_driver", input.gamepad_driver, {
-                                                                        GAMEPAD_DRIVER_ALL,
-                                                                        GAMEPAD_DRIVER_VIRTUALHID,
-                                                                        GAMEPAD_DRIVER_VIGEMBUS,
-                                                                        GAMEPAD_DRIVER_NONE,
-                                                                      });
+    string_f(vars, "gamepad_driver", input.gamepad_driver);
     string_restricted_f(vars, "gamepad"s, input.gamepad, get_supported_gamepad_options());
 #ifdef _WIN32
     if (input.gamepad_driver == GAMEPAD_DRIVER_VIGEMBUS && input.gamepad != "auto"sv && input.gamepad != "x360"sv && input.gamepad != "ds4"sv) {
@@ -2010,13 +1704,13 @@ namespace config {
     generic_f(vars, "notify_pre_releases", sunshine.notify_pre_releases, update_flag);
     string_f(vars, "update_source", sunshine.updates.source);
     string_f(vars, "update_check_command", sunshine.updates.check_command);
-    int_between_f(vars, "update_check_interval", sunshine.updates.interval, {0, 8760});
+    int_f(vars, "update_check_interval", sunshine.updates.interval);
     generic_f(vars, "update_command_enabled", sunshine.updates.command_enabled, update_flag);
     string_f(vars, "update_command", sunshine.updates.command);
     bool_f(vars, "system_tray", sunshine.system_tray);
 
     int port = sunshine.port;
-    int_between_f(vars, "port"s, port, {1024 + nvhttp::PORT_HTTPS, 65535 - rtsp_stream::RTSP_SETUP_PORT});
+    int_f(vars, "port"s, port);
     sunshine.port = (std::uint16_t) port;
 
     // Now that we have the port, add web UI port-specific origins to CSRF allowed list
@@ -2026,7 +1720,7 @@ namespace config {
     sunshine.csrf_allowed_origins.push_back(std::format("https://127.0.0.1:{}", web_ui_port));
     sunshine.csrf_allowed_origins.push_back(std::format("https://[::1]:{}", web_ui_port));
 
-    string_restricted_f(vars, "address_family", sunshine.address_family, {"ipv4"sv, "both"sv});
+    string_f(vars, "address_family", sunshine.address_family);
     string_f(vars, "bind_address", sunshine.bind_address);
 
     bool upnp = false;
@@ -2036,57 +1730,9 @@ namespace config {
       config::sunshine.flags[config::flag::UPNP].flip();
     }
 
-    string_restricted_f(vars, "locale", config::sunshine.locale, {
-                                                                   "bg"sv,  // Bulgarian
-                                                                   "cs"sv,  // Czech
-                                                                   "de"sv,  // German
-                                                                   "en"sv,  // English
-                                                                   "en_GB"sv,  // English (UK)
-                                                                   "en_US"sv,  // English (US)
-                                                                   "es"sv,  // Spanish
-                                                                   "fr"sv,  // French
-                                                                   "hu"sv,  // Hungarian
-                                                                   "it"sv,  // Italian
-                                                                   "ja"sv,  // Japanese
-                                                                   "ko"sv,  // Korean
-                                                                   "pl"sv,  // Polish
-                                                                   "pt"sv,  // Portuguese
-                                                                   "pt_BR"sv,  // Portuguese (Brazilian)
-                                                                   "ru"sv,  // Russian
-                                                                   "sv"sv,  // Swedish
-                                                                   "tr"sv,  // Turkish
-                                                                   "uk"sv,  // Ukrainian
-                                                                   "vi"sv,  // Vietnamese
-                                                                   "zh"sv,  // Chinese
-                                                                   "zh_TW"sv,  // Chinese (Traditional)
-                                                                 });
+    string_f(vars, "locale", config::sunshine.locale);
 
-    std::string log_level_string;
-    string_f(vars, "min_log_level", log_level_string);
-
-    if (!log_level_string.empty()) {
-      if (log_level_string == "verbose"sv) {
-        sunshine.min_log_level = 0;
-      } else if (log_level_string == "debug"sv) {
-        sunshine.min_log_level = 1;
-      } else if (log_level_string == "info"sv) {
-        sunshine.min_log_level = 2;
-      } else if (log_level_string == "warning"sv) {
-        sunshine.min_log_level = 3;
-      } else if (log_level_string == "error"sv) {
-        sunshine.min_log_level = 4;
-      } else if (log_level_string == "fatal"sv) {
-        sunshine.min_log_level = 5;
-      } else if (log_level_string == "none"sv) {
-        sunshine.min_log_level = 6;
-      } else {
-        // accept digit directly
-        auto val = log_level_string[0];
-        if (val >= '0' && val < '7') {
-          sunshine.min_log_level = val - '0';
-        }
-      }
-    }
+    int_f(vars, "min_log_level", sunshine.min_log_level);
 
     auto it = vars.find("flags"s);
     if (it != std::end(vars)) {
@@ -2109,15 +1755,18 @@ namespace config {
    * @param file_content Raw configuration text to parse and apply.
    */
   void apply_config_for_test(const std::string_view file_content) {
-    apply_config(parse_config(file_content));
+    auto vars = parse_legacy_config(file_content);
+    log_config_settings(vars, true);
+    apply_config(std::move(vars));
   }
 #endif
 
   /**
-   * @brief Parse serialized text into the corresponding runtime representation.
+   * @brief Select a persistent profile and overlay temporary command-line values.
    */
   int parse(int argc, char *argv[]) {
     config_map_t cmd_vars;
+    fs::path legacy_config = platf::appdata() / "sunshine.conf";
 #ifdef _WIN32
     bool shortcut_launch = false;
     bool service_admin_launch = false;
@@ -2154,22 +1803,20 @@ namespace config {
 
         auto pos = std::find(line, line_end, '=');
         if (pos == line_end) {
-          sunshine.config_file = line;
+          legacy_config = line;
+          if (legacy_config != platf::appdata() / "sunshine.conf") {
+            sunshine.database = legacy_config.string() + ".sqlite3";
+          }
         } else {
-          TUPLE_EL(var, 1, parse_option(line, line_end));
-          if (!var) {
+          const std::string_view name(line, pos);
+          const auto key = name.substr(0, name.find_last_not_of(" \t") + 1);
+          const std::string_view value(pos + 1, line_end);
+          const auto start = value.find_first_not_of(" \t");
+          if (key.empty() || start == std::string_view::npos) {
             logging::print_help(*argv);
             return -1;
           }
-
-          TUPLE_EL_REF(name, 0, *var);
-
-          auto it = cmd_vars.find(name);
-          if (it != std::end(cmd_vars)) {
-            cmd_vars.erase(it);
-          }
-
-          cmd_vars.try_emplace(std::move(var->first), std::move(var->second));
+          cmd_vars.insert_or_assign(std::string(key), std::string(value.substr(start)));
         }
       }
     }
@@ -2179,17 +1826,9 @@ namespace config {
       // Create appdata folder if it does not exist
       file_handler::make_directory(platf::appdata().string());
 
-      // Create empty config file if it does not exist
-      if (!fs::exists(sunshine.config_file)) {
-        std::ofstream {sunshine.config_file};
-      }
-
-      // Read config file
-      auto vars = parse_config(file_handler::read_file(sunshine.config_file.c_str()));
-
-      for (auto &[name, value] : cmd_vars) {
-        vars.insert_or_assign(name, std::move(value));
-      }
+      auto vars = load_profile(sunshine.database, legacy_config, cmd_vars);
+      log_config_settings(vars, true);
+      supply_defaults(vars);
 
       // Apply the config. Note: This will try to create any paths
       // referenced in the config, so we may receive exceptions if
@@ -2200,6 +1839,10 @@ namespace config {
       BOOST_LOG(fatal) << "Failed to apply config: "sv << err.what();
     } catch (const boost::filesystem::filesystem_error &err) {
       BOOST_LOG(fatal) << "Failed to apply config: "sv << err.what();
+    } catch (const nlohmann::json::exception &) {
+      BOOST_LOG(fatal) << "Unable to import Sunshine profile. Check the legacy JSON files."sv;
+    } catch (const std::exception &err) {
+      BOOST_LOG(fatal) << "Unable to load Sunshine profile: "sv << err.what();
     }
 
 #ifdef _WIN32

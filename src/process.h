@@ -221,7 +221,7 @@ namespace proc {
   /**
    * @brief Refresh cached platform state from the operating system.
    *
-   * @param file_name Path to the editable application catalog.
+   * @param file_name Path to the Sunshine database.
    * @param force Reload an explicit edit even when timestamps match.
    */
   void refresh(const std::filesystem::path &file_name, bool force = false);
@@ -232,10 +232,18 @@ namespace proc {
    * @param app Normalized application from the Web UI, or null to delete.
    */
   void update_app(int index, const nlohmann::json *app);
+
+  /**
+   * @brief Compute original Moonlight shortcuts before importing a legacy catalog.
+   * @param catalog Ordered application definitions including environment variables.
+   * @return IDs in original order.
+   */
+  std::vector<int> legacy_app_ids(const nlohmann::ordered_json &catalog);
+
   /**
    * @brief Parse serialized text into the corresponding runtime representation.
    *
-   * @param file_name Path to the editable application catalog.
+   * @param file_name Path to the Sunshine database.
    * @return Parsed value or parse status.
    */
   std::optional<proc::proc_t> parse(const std::filesystem::path &file_name);

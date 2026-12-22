@@ -1,0 +1,278 @@
+/**
+ * @file src/legacy_config.cpp
+ * @brief Import pre-SQLite Sunshine installations on first use.
+ */
+
+// standard includes
+#include <format>
+#include <fstream>
+#include <iterator>
+#include <utility>
+#include <vector>
+
+// local includes
+#include "legacy_config.h"
+#include "logging.h"
+#include "nvhttp.h"
+#include "platform/common.h"
+#include "process.h"
+#include "settings.h"
+#include "state_store.h"
+
+namespace config {
+  namespace fs = std::filesystem;
+
+  namespace {
+    using document = nlohmann::ordered_json;
+    std::vector<std::string> import_warnings;  ///< Captured before the configured log sink exists.
+
+    /**
+     * @brief Remove horizontal padding from one legacy key or value.
+     * @param text Text between line separators.
+     * @return View without surrounding spaces.
+     */
+    std::string_view trim(std::string_view text) {
+      const auto start = text.find_first_not_of(" \t");
+      return start == std::string_view::npos ? std::string_view {} : text.substr(start, text.find_last_not_of(" \t") - start + 1);
+    }
+
+    /**
+     * @brief Read continued lists without treating brackets or hashes inside quoted commands as syntax.
+     * @param text One physical line.
+     * @param depth Nesting level that carries over between lines.
+     * @return Text preceding an optional comment.
+     */
+    std::string_view strip_comment(std::string_view text, int &depth) {
+      bool quoted = false;
+      for (size_t index = 0; index < text.size(); ++index) {
+        const char ch = text[index];
+        if (quoted && ch == '\\') {
+          ++index;
+        } else if (ch == '"') {
+          quoted = !quoted;
+        } else if (!quoted && ch == '#') {
+          return trim(text.substr(0, index));
+        } else if (!quoted && ch == '[') {
+          ++depth;
+        } else if (!quoted && ch == ']') {
+          --depth;
+        }
+      }
+      return trim(text);
+    }
+
+    /** @brief Build initial applications without requiring installed JSON templates. */
+    document initial_catalog() {
+      document catalog = {
+        {"env", document::object()},
+        {"apps", document::array({{{"name", "Desktop"}, {"image-path", "desktop.png"}}})}
+      };
+#ifndef _WIN32
+      catalog["env"]["PATH"] = "$(PATH):$(HOME)/.local/bin";
+#endif
+#if !defined(SUNSHINE_BUILD_FLATPAK) && !defined(__ANDROID__)
+      auto &apps = catalog.at("apps");
+      document steam = {{"name", "Steam Big Picture"}, {"image-path", "steam.png"}};
+  #ifdef _WIN32
+      steam["cmd"] = "steam://open/bigpicture";
+      steam["auto-detach"] = true;
+      steam["wait-all"] = true;
+      const auto close = "steam://close/bigpicture";
+  #elif defined(__APPLE__)
+      steam["detached"] = {"open steam://open/bigpicture"};
+      const auto close = "open steam://close/bigpicture";
+  #else
+      apps.push_back({{"name", "Low Res Desktop"}, {"image-path", "desktop.png"}, {"prep-cmd", document::array({{{"do", "xrandr --output HDMI-1 --mode 1920x1080"}, {"undo", "xrandr --output HDMI-1 --mode 1920x1200"}}})}});
+      steam["detached"] = {"setsid steam steam://open/bigpicture"};
+      const auto close = "setsid steam steam://close/bigpicture";
+  #endif
+      steam["prep-cmd"] = document::array({{{"do", ""}, {"undo", close}}});
+      apps.push_back(std::move(steam));
+#endif
+      return catalog;
+    }
+
+    /** @brief Refuse to treat an unreadable or malformed existing file as a fresh installation. */
+    document read_legacy(const fs::path &file) {
+      std::ifstream stream(file, std::ios::binary);
+      if (!stream) {
+        throw state_store::storage_error("Cannot open " + file.string());
+      }
+      auto contents = document::parse(stream, nullptr, false);
+      if (!contents.is_object()) {
+        throw state_store::storage_error("Invalid JSON in " + file.string());
+      }
+      return contents;
+    }
+
+    /** @brief Retain valid preferences and identify incompatible keys without printing their values. */
+    config_map_t import_settings(const fs::path &file) {
+      if (!fs::exists(file)) {
+        return {};
+      }
+      std::ifstream stream(file, std::ios::binary);
+      if (!stream) {
+        throw state_store::storage_error("Cannot open " + file.string());
+      }
+      const std::string contents(std::istreambuf_iterator<char> {stream}, {});
+      return parse_legacy_config(contents);
+    }
+
+    /**
+     * @brief Normalize imported values and report skipped keys without exposing their contents.
+     * @param result Preferences accepted so far.
+     * @param key Legacy option name.
+     * @param value First nonempty value in the source.
+     */
+    void import_option(config_map_t &result, const std::string &key, std::string value) {
+      if (key == "file_state" || key == "file_apps" || key == "credentials_file" || key == "flags") {
+        result.try_emplace(key, std::move(value));
+        return;
+      }
+      try {
+        // Preserve the old reader's low 32 bits for oversized hexadecimal integer preferences.
+        if (value.starts_with("0x") && value.size() > 10 && value.find_first_not_of("0123456789abcdefABCDEF", 2) == std::string::npos && setting_definitions().contains(key) && setting_definitions().at(key).at("type") == "integer") {
+          value.erase(2, value.size() - 10);
+        }
+        result.try_emplace(key, setting_value(key, value));
+      } catch (const std::invalid_argument &) {
+        import_warnings.emplace_back(std::format("Cannot migrate setting '{}'. Original file retained.", key));
+      }
+    }
+
+    /** @brief Resolve the three retired path options using the original app-data base directory. */
+    fs::path import_path(config_map_t &settings, const config_map_t &command, const std::string &name, fs::path fallback) {
+      auto old = settings.extract(name);
+      if (const auto option = command.find(name); option != command.end()) {
+        fallback = option->second;
+      } else if (old && !old.mapped().empty()) {
+        fallback = old.mapped();
+      }
+      return fallback.is_relative() ? platf::appdata() / fallback : fallback;
+    }
+
+    /**
+     * @brief Require a complete account when the legacy file includes login data.
+     * @param profile Profile to populate.
+     * @param credentials Parsed state or separate credentials file.
+     */
+    void import_account(state_store::profile_t &profile, const document &credentials) {
+      if (credentials.contains("username") || credentials.contains("salt") || credentials.contains("password")) {
+        profile.account.emplace(credentials.at("username").get<std::string>(), credentials.at("salt").get<std::string>(), credentials.at("password").get<std::string>());
+        if (profile.account->username.empty() || profile.account->salt.empty() || profile.account->hash.empty()) {
+          throw state_store::storage_error("Incomplete Web UI credentials");
+        }
+      }
+    }
+
+    /** @brief Snapshot legacy settings, apps, account and pairings without writing to the originals. */
+    state_store::profile_t import_profile(const fs::path &database, const fs::path &file, const config_map_t &command) {
+      state_store::profile_t profile;
+      profile.settings = import_settings(file);
+      const auto state = import_path(profile.settings, command, "file_state", "sunshine_state.json");
+      const auto account = import_path(profile.settings, command, "credentials_file", state);
+      const auto apps = import_path(profile.settings, command, "file_apps", "apps.json");
+
+      const auto legacy = fs::exists(state) ? read_legacy(state) : document::object();
+      if (legacy.contains("root")) {
+        profile.clients = document {{"root", legacy.at("root")}}.dump();
+      }
+      const fs::path preview(state.string() + ".sqlite3");
+      if (fs::exists(preview) && preview != database) {
+        state_store::import_preview(preview, profile, true);
+      }
+      const fs::path previous_apps(apps.string() + ".sqlite3");
+      if (apps.parent_path() != state.parent_path() && previous_apps != database && fs::exists(previous_apps)) {
+        state_store::import_preview(previous_apps, profile, false);
+      }
+      nvhttp::validate_clients(profile.clients);
+      if (fs::exists(account)) {
+        import_account(profile, account == state ? legacy : read_legacy(account));
+      }
+
+      if (fs::exists(apps)) {
+        profile.catalog = read_legacy(apps);
+        if (profile.catalog.value("sunshine-catalog", 1) != 1 || !profile.catalog.at("env").is_object()) {
+          throw state_store::storage_error("Invalid application catalog");
+        }
+        profile.legacy_ids = proc::legacy_app_ids(profile.catalog);
+        if (profile.catalog.contains("sunshine-catalog")) {
+          profile.legacy_ids.clear();
+        }
+      } else {
+        profile.catalog = initial_catalog();
+      }
+      return profile;
+    }
+  }  // namespace
+
+  config_map_t parse_legacy_config(std::string_view contents) {
+    config_map_t result;
+    std::string key;
+    std::string value;
+    int depth = 0;
+    size_t number = 0;
+    while (!contents.empty()) {
+      ++number;
+      const auto end = contents.find_first_of("\r\n");
+      auto line = trim(contents.substr(0, end));
+      if (end == std::string_view::npos) {
+        contents = {};
+      } else {
+        contents.remove_prefix(end + (contents.substr(end).starts_with("\r\n") ? 2 : 1));
+      }
+      if (line.empty() || line.front() == '#') {
+        continue;
+      }
+      if (key.empty()) {
+        const auto equal = line.find('=');
+        if (equal == std::string_view::npos || trim(line.substr(0, equal)).empty()) {
+          import_warnings.emplace_back(std::format("Cannot migrate configuration line {}", number));
+          continue;
+        }
+        key = trim(line.substr(0, equal));
+        line = trim(line.substr(equal + 1));
+      }
+      value += strip_comment(line, depth);
+      if (value.starts_with('[') && depth > 0) {
+        value += '\n';
+        continue;
+      }
+      if (!value.empty()) {
+        import_option(result, key, std::move(value));
+      }
+      key.clear();
+      value.clear();
+      depth = 0;
+    }
+    if (!key.empty()) {
+      import_warnings.emplace_back(std::format("Incomplete list in legacy setting '{}'", key));
+    }
+    return result;
+  }
+
+  void log_import_warnings() {
+    for (const auto &message : import_warnings) {
+      BOOST_LOG(warning) << message;
+    }
+    import_warnings.clear();
+  }
+
+  config_map_t load_profile(const std::filesystem::path &database, const std::filesystem::path &file, const config_map_t &command) {
+    state_store::initialize(database, [&] {
+      return import_profile(database, file, command);
+    });
+    auto settings = state_store::load_settings(database);
+    for (const auto &[key, value] : command) {
+      if (key != "file_state" && key != "file_apps" && key != "credentials_file") {
+        settings.insert_or_assign(key, value);
+      }
+    }
+    for (auto &[key, value] : settings) {
+      if (key != "flags") {
+        value = setting_value(key, value);
+      }
+    }
+    return settings;
+  }
+}  // namespace config

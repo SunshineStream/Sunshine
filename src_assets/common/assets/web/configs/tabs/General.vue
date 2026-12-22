@@ -1,4 +1,5 @@
 <script setup>
+import { numberInput } from '../config_tabs.js'
 import Checkbox from '../../Checkbox.vue'
 import { ref } from 'vue'
 import { parseBooleanSetting } from '../boolean.js'
@@ -179,7 +180,7 @@ function removeCmd(index) {
 
     <div class="mb-3">
       <label for="update_check_interval" class="form-label">{{ $t('config.update_check_interval') }}</label>
-      <input id="update_check_interval" class="form-control" type="number" min="0" max="8760" step="1"
+      <input id="update_check_interval" class="form-control" type="number" v-bind="numberInput('update_check_interval')" step="1"
              v-model.number="config.update_check_interval" aria-describedby="update_check_interval_desc" />
       <div id="update_check_interval_desc" class="form-text">{{ $t('config.update_check_interval_desc') }}</div>
     </div>

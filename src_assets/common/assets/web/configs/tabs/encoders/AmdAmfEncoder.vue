@@ -1,4 +1,5 @@
 <script setup>
+import { numberInput } from '../../config_tabs.js'
 import { ref } from 'vue'
 import Checkbox from "../../../Checkbox.vue";
 
@@ -60,8 +61,8 @@ const config = ref(props.config)
             <!-- AMF Max AU Size -->
             <div class="mb-3">
               <label for="amd_max_au_size" class="form-label">{{ $t('config.amd_max_au_size') }}</label>
-              <input type="number" class="form-control" id="amd_max_au_size"
-                     placeholder="-1" min="-1" max="2147483647" v-model="config.amd_max_au_size" />
+              <input type="number" v-bind="numberInput('amd_max_au_size')" class="form-control" id="amd_max_au_size"
+                     v-model="config.amd_max_au_size" />
               <div class="form-text">{{ $t('config.amd_max_au_size_desc') }}</div>
             </div>
           </div>

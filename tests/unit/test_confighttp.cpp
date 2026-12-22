@@ -37,6 +37,7 @@
 #include <src/network.h>
 #include <src/nvhttp.h>
 #include <src/process.h>
+#include <src/state_store.h>
 #include <src/utility.h>
 #include <sunshine/update_defaults.h>
 
@@ -431,34 +432,39 @@ protected:
   }
 
   /**
-   * @brief Redirect apps.json to a temporary directory and restore process state on destruction.
+   * @brief Redirect catalog storage to a temporary directory and restore process state on destruction.
    */
-  class ScopedSaveAppAppsFile {
+  class ScopedCatalog {
   public:
     /**
-     * @brief Use an isolated apps.json and take ownership of the previous process state.
+     * @brief Use an isolated database and take ownership of the previous process state.
      */
-    ScopedSaveAppAppsFile() {
-      config::stream.file_apps = (directory.path / "apps.json").string();
+    ScopedCatalog() {
+      config::sunshine.database = (directory.path / "sunshine.sqlite3").string();
+      state_store::initialize(config::sunshine.database, [] {
+        state_store::profile_t profile;
+        profile.catalog = {{"env", nlohmann::json::object()}, {"apps", nlohmann::json::array()}};
+        return profile;
+      });
     }
 
-    ScopedSaveAppAppsFile(const ScopedSaveAppAppsFile &) = delete;
-    ScopedSaveAppAppsFile &operator=(const ScopedSaveAppAppsFile &) = delete;
+    ScopedCatalog(const ScopedCatalog &) = delete;
+    ScopedCatalog &operator=(const ScopedCatalog &) = delete;
 
     /**
-     * @brief Restore `file_apps`/`proc::proc` and remove the temporary directory.
+     * @brief Restore the database path/`proc::proc` and remove the temporary directory.
      */
-    ~ScopedSaveAppAppsFile() noexcept {
+    ~ScopedCatalog() noexcept {
       try {
-        config::stream.file_apps = previous_file_apps;
+        config::sunshine.database = previous_database;
         proc::proc = std::move(previous_proc);
       } catch (...) {
-        ADD_FAILURE() << "Failed to restore apps.json path or process manager state";
+        ADD_FAILURE() << "Failed to restore database path or process manager state";
       }
     }
 
-    test_utils::ScopedStateDirectory directory;  ///< Local directory for apps.json and its ID database.
-    std::string previous_file_apps {config::stream.file_apps};  ///< Prior apps.json path.
+    test_utils::ScopedStateDirectory directory;  ///< Local directory for the database.
+    std::string previous_database {config::sunshine.database};  ///< Prior database path.
     proc::proc_t previous_proc {std::move(proc::proc)};  ///< Prior process manager state.
   };
 
@@ -2168,22 +2174,18 @@ TEST_F(ConfigHttpTest, VirtualInputStatusReturnsBothBackends) {
  * @brief Keep package defaults separate from user settings across a Web UI save and reload.
  */
 TEST_F(ConfigHttpTest, UpdateDefaultsAreReadOnly) {
-  const auto file = std::filesystem::path(SUNSHINE_TEST_BIN_DIR) / "test_update_defaults.conf";
-  ASSERT_FALSE(std::filesystem::exists(file));
-  const auto restore = util::fail_guard([file, original = config::sunshine.config_file]() {
-    config::sunshine.config_file = original;
-    std::error_code ec;
-    std::filesystem::remove(file, ec);
-  });
-  config::sunshine.config_file = file.string();
+  ScopedCatalog profile;
+  const auto &file = config::sunshine.database;
   const auto headers = authenticated_json_headers();
   const auto saved = client->request("POST", "/config-test", R"({"update_source":"custom","update_defaults":{"command":"override"}})", headers);
   ASSERT_EQ(saved->status_code, "200 OK");
-  std::ifstream input(file);
-  std::string line;
-  ASSERT_TRUE(std::getline(input, line));
-  EXPECT_EQ(line, "update_source = custom");
-  EXPECT_FALSE(std::getline(input, line));
+  const auto settings = state_store::load_settings(file);
+  ASSERT_EQ(settings.size(), 1U);
+  EXPECT_EQ(settings.at("update_source"), "custom");
+  for (const auto *bad : {R"({"port":0})", R"({"unknown":true})", R"({"port":47989,"upnp":"bad"})"}) {
+    EXPECT_EQ(client->request("POST", "/config-test", bad, headers)->status_code, "400 Bad Request");
+    EXPECT_EQ(state_store::load_settings(file), settings);
+  }
 
   const auto response = client->request("GET", "/config-test", "", headers);
   ASSERT_EQ(response->status_code, "200 OK");
@@ -2529,7 +2531,7 @@ TEST_F(BrowseDirectoryTest, GetWindowsDrives_EntriesHaveCorrectFormat) {
 
 TEST_F(ConfigHttpTest, SaveAppNormalizesOptionalImagePath) {
   using json = nlohmann::json;
-  ScopedSaveAppAppsFile apps_file;
+  ScopedCatalog apps_file;
   const auto headers = authenticated_json_headers();
 
   const std::array<std::pair<json, std::string>, 7> cases {{
@@ -2549,10 +2551,9 @@ TEST_F(ConfigHttpTest, SaveAppNormalizesOptionalImagePath) {
       if (index == 0) {
         initial["apps"].push_back({{"name", "Before"}, {"image-path", "old.png"}});
       }
-      {
-        std::ofstream file(config::stream.file_apps);
-        file << initial.dump();
-      }
+      state_store::edit_catalog(config::sunshine.database, [&initial](auto &catalog) {
+        catalog = initial;
+      });
 
       json input = fields;
       input["name"] = "Image test";
@@ -2561,8 +2562,7 @@ TEST_F(ConfigHttpTest, SaveAppNormalizesOptionalImagePath) {
       ASSERT_EQ(response->status_code, "200 OK");
       EXPECT_TRUE(json::parse(response->content.string()).at("status").get<bool>());
 
-      std::ifstream file(config::stream.file_apps);
-      const auto saved = json::parse(file);
+      const json saved = state_store::load_catalog(config::sunshine.database);
       json expected {{"name", "Image test"}};
       if (!expected_path.empty()) {
         expected["image-path"] = expected_path;
@@ -2577,11 +2577,7 @@ TEST_F(ConfigHttpTest, SaveAppNormalizesOptionalImagePath) {
 
 TEST_F(ConfigHttpTest, SaveAppOmitsNullOptionalFieldsAndPreservesConfiguredValues) {
   using json = nlohmann::json;
-  ScopedSaveAppAppsFile apps_file;
-  {
-    std::ofstream file(config::stream.file_apps);
-    file << json {{"env", json::object()}, {"apps", json::array()}}.dump();
-  }
+  ScopedCatalog apps_file;
   const auto headers = authenticated_json_headers();
 
   json null_fields {
@@ -2602,8 +2598,7 @@ TEST_F(ConfigHttpTest, SaveAppOmitsNullOptionalFieldsAndPreservesConfiguredValue
   auto null_response = client->request("POST", "/api/apps", null_fields.dump(), headers);
   ASSERT_EQ(null_response->status_code, "200 OK");
   {
-    std::ifstream file(config::stream.file_apps);
-    const auto saved = json::parse(file);
+    const json saved = state_store::load_catalog(config::sunshine.database);
     ASSERT_EQ(saved.at("apps").size(), 1U);
     auto actual = saved.at("apps").at(0);
     EXPECT_GT(actual.at("sunshine-id").get<int>(), 0);
@@ -2629,8 +2624,7 @@ TEST_F(ConfigHttpTest, SaveAppOmitsNullOptionalFieldsAndPreservesConfiguredValue
   auto configured_response = client->request("POST", "/api/apps", configured.dump(), headers);
   ASSERT_EQ(configured_response->status_code, "200 OK");
   {
-    std::ifstream file(config::stream.file_apps);
-    const auto saved = json::parse(file);
+    const json saved = state_store::load_catalog(config::sunshine.database);
     ASSERT_EQ(saved.at("apps").size(), 2U);
     json expected = configured;
     expected.erase("index");
@@ -2646,8 +2640,7 @@ TEST_F(ConfigHttpTest, SaveAppOmitsNullOptionalFieldsAndPreservesConfiguredValue
   auto nested_response = client->request("POST", "/api/apps", nested_null_prep.dump(), headers);
   ASSERT_EQ(nested_response->status_code, "200 OK");
   {
-    std::ifstream file(config::stream.file_apps);
-    const auto saved = json::parse(file);
+    const json saved = state_store::load_catalog(config::sunshine.database);
     ASSERT_EQ(saved.at("apps").size(), 3U);
     const auto &app = saved.at("apps").at(2);
     ASSERT_TRUE(app.contains("prep-cmd"));

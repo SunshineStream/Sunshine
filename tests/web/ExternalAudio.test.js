@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 
 import AudioVideo from '../../src_assets/common/assets/web/configs/tabs/AudioVideo.vue'
-import configTabs from '../../src_assets/common/assets/web/configs/config_tabs.json'
+import configTabs from '../../src_assets/common/assets/web/configs/config_tabs.js'
 import configDocumentation from '../../docs/configuration.md?raw'
 import configurationShortcuts from '../../docs/configuration.js?raw'
 

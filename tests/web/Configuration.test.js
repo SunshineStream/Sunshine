@@ -2,7 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import Config from '../../src_assets/common/assets/web/Config.vue'
-import configTabs from '../../src_assets/common/assets/web/configs/config_tabs.json'
+import configTabs, { definitions } from '../../src_assets/common/assets/web/configs/config_tabs.js'
 import DisplayDeviceOptions from '../../src_assets/common/assets/web/configs/tabs/audiovideo/DisplayDeviceOptions.vue'
 import Advanced from '../../src_assets/common/assets/web/configs/tabs/Advanced.vue'
 import General from '../../src_assets/common/assets/web/configs/tabs/General.vue'
@@ -58,6 +58,31 @@ describe('package update defaults', () => {
     }
     return { wrapper, save }
   }
+
+  it('builds the editor from unique typed settings', () => {
+    const keys = configTabs.flatMap(tab => Object.keys(tab.options))
+    expect(keys.length).toBe(Object.keys(definitions).length)
+    for (const tab of configTabs) {
+      for (const [key, value] of Object.entries(tab.options)) {
+        expect(definitions[key].default).toEqual(value)
+        expect(typeof definitions[key].overridable).toBe('boolean')
+        expect(definitions[key].type).toBeTruthy()
+      }
+    }
+    expect(definitions.port.overridable).toBe(false)
+    expect(definitions.max_stream_resolution.overridable).toBe(true)
+  })
+
+  it('shows rejected settings and allows a corrected save', async () => {
+    const { wrapper } = await mountConfig()
+    fetch.mockResolvedValueOnce({ status: 400, json: async () => ({ error: 'Invalid configuration option: port' }) })
+    expect(await wrapper.vm.save()).toBe(false)
+    expect(wrapper.get('[role="alert"]').text()).toContain('port')
+    expect(wrapper.vm.saved).toBe(false)
+    expect(await wrapper.vm.save()).toBe(true)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
 
   it('shows the package defaults without saving or enabling them', async () => {
     const { wrapper, save } = await mountConfig()

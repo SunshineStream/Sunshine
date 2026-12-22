@@ -59,6 +59,8 @@
 #include "platform/permissions.h"
 #include "process.h"
 #include "rtsp.h"
+#include "settings.h"
+#include "state_store.h"
 #include "sunshine/update_defaults.h"
 #include "system_tray.h"
 #include "utility.h"
@@ -985,8 +987,7 @@ namespace confighttp {
    * @brief Validates the application index and sends an error response if invalid.
    */
   bool check_app_index(const resp_https_t &response, int index) {
-    std::string file = file_handler::read_file(config::stream.file_apps.c_str());
-    nlohmann::json file_tree = nlohmann::json::parse(file);
+    nlohmann::json file_tree = state_store::load_catalog(config::sunshine.database);
     if (const auto &apps = file_tree["apps"]; index < 0 || index >= static_cast<int>(apps.size())) {
       std::string error_message;
       if (const int max_index = static_cast<int>(apps.size()) - 1; max_index < 0) {
@@ -1165,8 +1166,7 @@ namespace confighttp {
     print_req(request);
 
     try {
-      std::string content = file_handler::read_file(config::stream.file_apps.c_str());
-      nlohmann::json file_tree = nlohmann::json::parse(content);
+      nlohmann::json file_tree = state_store::load_catalog(config::sunshine.database);
 
       // Legacy versions of Sunshine used strings for boolean and integers, let's convert them
       // List of keys to convert to boolean
@@ -1643,7 +1643,15 @@ namespace confighttp {
     output_tree["platform"] = SUNSHINE_PLATFORM;
     output_tree["version"] = PROJECT_VERSION;
 
-    auto vars = config::parse_config(file_handler::read_file(config::sunshine.config_file.c_str()));
+    config::config_map_t vars;
+    try {
+      vars = state_store::load_settings(config::sunshine.database);
+      vars.erase("flags");
+    } catch (const std::exception &e) {
+      BOOST_LOG(error) << "Cannot read settings: "sv << e.what();
+      bad_request(response, "Unable to read settings");
+      return;
+    }
 
     for (auto &[name, value] : vars) {
       output_tree[name] = std::move(value);
@@ -1677,19 +1685,14 @@ namespace confighttp {
   }
 
   /**
-   * @brief Save the configuration settings.
+   * @brief Replace the explicit settings in the active profile.
    * @param response The HTTP response object.
-   * @param request The HTTP request object.
-   * The body for the POST request should be JSON serialized in the following format:
-   * @code{.json}
-   * {
-   *   "key": "value"
-   * }
-   * @endcode
+   * @param request A JSON object containing the settings to keep.
    *
-   * @attention{It is recommended to ONLY save the config settings that differ from the default behavior.}
+   * Omit a setting or send null to restore its default. Unknown settings and invalid values
+   * return HTTP 400 and leave the previous configuration intact. Package defaults are read-only.
    *
-   * @api_examples{/api/config|:| POST|:| {"key":"value"}}
+   * @api_examples{/api/config|:| POST|:| {"port":47989,"upnp":"disabled"}}
    */
   void saveConfig(const resp_https_t &response, const req_https_t &request) {
     if (!check_content_type(response, request, "application/json")) {
@@ -1709,20 +1712,11 @@ namespace confighttp {
     std::stringstream ss;
     ss << request->content.rdbuf();
     try {
-      // TODO: Input Validation
-      std::stringstream config_stream;
       nlohmann::json output_tree;
-      nlohmann::json input_tree = nlohmann::json::parse(ss);
-      for (const auto &[k, v] : input_tree.items()) {
-        if (k == "update_defaults" || v.is_null() || (v.is_string() && v.get<std::string>().empty())) {
-          continue;
-        }
-
-        // v.dump() will dump valid json, which we do not want for strings in the config, right now
-        // we should migrate the config file to straight JSON and get rid of all this nonsense
-        config_stream << k << " = " << (v.is_string() ? v.get<std::string>() : v.dump()) << std::endl;
-      }
-      file_handler::write_file(config::sunshine.config_file.c_str(), config_stream.str());
+      auto input = nlohmann::json::parse(ss);
+      input.erase("update_defaults");
+      const auto settings = config::validated_settings(input);
+      state_store::save_settings(config::sunshine.database, settings);
       output_tree["status"] = true;
       send_response(response, output_tree);
     } catch (std::exception &e) {
@@ -1753,8 +1747,7 @@ namespace confighttp {
         return;
       }
 
-      std::string file = file_handler::read_file(config::stream.file_apps.c_str());
-      nlohmann::json file_tree = nlohmann::json::parse(file);
+      nlohmann::json file_tree = state_store::load_catalog(config::sunshine.database);
       auto &apps = file_tree["apps"];
 
       auto &app = apps[index];
@@ -1937,9 +1930,11 @@ namespace confighttp {
           if (newPassword.empty() || newPassword != confirmPassword) {
             errors.emplace_back("Password Mismatch");
           } else {
-            http::save_user_creds(config::sunshine.credentials_file, newUsername, newPassword);
-            http::reload_user_creds(config::sunshine.credentials_file);
-            output_tree["status"] = true;
+            if (http::save_user_creds(config::sunshine.database, newUsername, newPassword) || http::reload_user_creds(config::sunshine.database)) {
+              errors.emplace_back("Could not update the Web UI account");
+            } else {
+              output_tree["status"] = true;
+            }
           }
         } else {
           errors.emplace_back("Invalid Current Credentials");

@@ -58,29 +58,14 @@ protected:
     return file_handler::read_file(fixturePath.c_str());
   }
 
-  // Extract config options from config.cpp - the authoritative source
+  // Extract bindings so the shared schema cannot drift from the native runtime.
   static std::set<std::string, std::less<>> extractConfigCppOptions() {
     std::set<std::string, std::less<>> options;
     std::string content = readFixture("src/config.cpp");
 
-    // Regex patterns to match different config option types in config.cpp
-    const std::vector patterns = {
-      std::regex(R"DELIM((?:string_f|path_f|string_restricted_f)\s*\(\s*vars\s*,\s*"([^"]+)")DELIM"),
-      std::regex(R"DELIM((?:int_f|int_between_f)\s*\(\s*vars\s*,\s*"([^"]+)")DELIM"),
-      std::regex(R"DELIM(bool_f\s*\(\s*vars\s*,\s*"([^"]+)")DELIM"),
-      std::regex(R"DELIM((?:double_f|double_between_f)\s*\(\s*vars\s*,\s*"([^"]+)")DELIM"),
-      std::regex(R"DELIM(generic_f\s*\(\s*vars\s*,\s*"([^"]+)")DELIM"),
-      std::regex(R"DELIM(list_prep_cmd_f\s*\(\s*vars\s*,\s*"([^"]+)")DELIM"),
-      std::regex(R"DELIM(map_int_int_f\s*\(\s*vars\s*,\s*"([^"]+)")DELIM")
-    };
-
-    for (const auto &pattern : patterns) {
-      std::sregex_iterator iter(content.begin(), content.end(), pattern);
-
-      for (std::sregex_iterator end; iter != end; ++iter) {
-        std::string optionName = (*iter)[1].str();
-        options.insert(optionName);
-      }
+    const std::regex binding(R"DELIM(\b\w+_f\s*\(\s*vars\s*,\s*"([^"]+)")DELIM");
+    for (std::sregex_iterator iter(content.begin(), content.end(), binding), end; iter != end; ++iter) {
+      options.insert((*iter)[1].str());
     }
 
     return options;
@@ -360,6 +345,21 @@ protected:
     return result;
   }
 };
+
+TEST_F(ConfigConsistencyTest, EachSettingHasOneDefinitionAndANativeBinding) {
+  std::set<std::string, std::less<>> definitions;
+  for (const auto &tab : extractConfigTabs()) {
+    for (const auto &[key, rule] : tab.at("options").items()) {
+      SCOPED_TRACE(key);
+      EXPECT_TRUE(definitions.insert(key).second);
+      EXPECT_TRUE(rule.at("type").is_string());
+      EXPECT_TRUE(rule.contains("default"));
+      EXPECT_TRUE(rule.at("overridable").is_boolean());
+    }
+  }
+  ASSERT_FALSE(definitions.empty());
+  EXPECT_EQ(definitions, extractConfigCppOptions());
+}
 
 TEST_F(ConfigConsistencyTest, AllConfigOptionsExistInAllFiles) {
   const auto cppOptions = extractConfigCppOptions();

@@ -162,7 +162,7 @@ body:
     attributes:
       label: Apps
       description: |
-        If this is an issue with launching a game or app, please copy and paste your `apps.json` file.
+        For launch issues, share the affected application's settings. Remove secrets and keep your database private.
       render: json
     validations:
       required: false
