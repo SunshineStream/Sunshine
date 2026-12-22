@@ -34,6 +34,46 @@
 using namespace std::chrono_literals;
 using namespace std::literals;
 
+/**
+ * @brief Negotiated arrivals select per-model profiles independent of physical transport.
+ */
+TEST(VirtualHidControllerModelTest, MatchesReportedModels) {
+  using platf::decode_gamepad_arrival;
+  using platf::virtualhid::select_gamepad_profile;
+  const std::array cases {
+    std::pair {0x11, "x360"sv},
+    std::pair {0x21, "xone"sv},
+    std::pair {0x31, "xseries"sv},
+    std::pair {0x42, "ds4"sv},
+    std::pair {0x52, "ds5"sv},
+    std::pair {0x63, "switch"sv},
+  };
+  for (const auto &[wire_type, profile] : cases) {
+    EXPECT_EQ(select_gamepad_profile(decode_gamepad_arrival(wire_type, LI_CCAP_GYRO, A_FLAG), "auto"sv, true, true), profile);
+  }
+
+  const auto xbox_one = decode_gamepad_arrival(0x21, LI_CCAP_RUMBLE, A_FLAG);
+  EXPECT_EQ(xbox_one.type, LI_CTYPE_XBOX);
+  EXPECT_EQ(xbox_one.capabilities, LI_CCAP_RUMBLE);
+  EXPECT_EQ(xbox_one.supportedButtons, A_FLAG);
+  EXPECT_EQ(select_gamepad_profile(xbox_one, "ds4"sv, true, true), "ds4"sv);
+}
+
+/**
+ * @brief Older clients and unmatched or inconsistent model hints retain automatic family and capability fallbacks.
+ */
+TEST(VirtualHidControllerModelTest, PreservesLegacyFallbacks) {
+  using platf::decode_gamepad_arrival;
+  using platf::virtualhid::select_gamepad_profile;
+  EXPECT_EQ(select_gamepad_profile(decode_gamepad_arrival(LI_CTYPE_XBOX, 0, 0), "auto"sv, true, true), "xseries"sv);
+  EXPECT_EQ(select_gamepad_profile(decode_gamepad_arrival(LI_CTYPE_PS, 0, 0), "auto"sv, true, true), "ds5"sv);
+  EXPECT_EQ(select_gamepad_profile(decode_gamepad_arrival(0xF3, 0, 0), "auto"sv, true, true), "switch"sv);
+  EXPECT_EQ(select_gamepad_profile(decode_gamepad_arrival(0x41, LI_CCAP_TOUCHPAD, 0), "auto"sv, true, true), "xseries"sv);
+  EXPECT_EQ(select_gamepad_profile(decode_gamepad_arrival(0xF0, LI_CCAP_GYRO, 0), "auto"sv, true, false), "ds5"sv);
+  EXPECT_EQ(select_gamepad_profile(decode_gamepad_arrival(LI_CTYPE_UNKNOWN, LI_CCAP_TOUCHPAD, 0), "auto"sv, false, true), "ds5"sv);
+  EXPECT_EQ(select_gamepad_profile(decode_gamepad_arrival(LI_CTYPE_STEAM, LI_CCAP_TOUCHPAD, 0), "auto"sv, false, false), "xseries"sv);
+}
+
 namespace {
 
   /**
@@ -115,7 +155,10 @@ namespace {
      */
     void SetUp() override {
       original_input = config::input;
+      config::input.keyboard = true;
+      config::input.mouse = true;
       context_ = std::make_unique<platf::virtualhid::input_context_t>(lvh::BackendKind::fake);
+      context_->start_stream();
       client_ = std::make_unique<platf::virtualhid::client_context_t>(*context_);
       const auto *test_info = ::testing::UnitTest::GetInstance()->current_test_info();
       const std::string queue_name = std::string {"virtualhid-input-test-"} + test_info->test_suite_name() + '-' + test_info->name();
@@ -245,7 +288,10 @@ namespace {
       }
       original_input_ = config::input;
       ASSERT_EQ(lizardbyte::common::set_env("XDG_SEAT", "seat1"), 0);
+      config::input.keyboard = true;
+      config::input.mouse = true;
       context_ = std::make_unique<platf::virtualhid::input_context_t>(lvh::BackendKind::fake);
+      context_->start_stream();
       client_ = std::make_unique<platf::virtualhid::client_context_t>(*context_);
       feedback_queue_ = mail::man->queue<platf::gamepad_feedback_msg_t>("virtualhid-input-test-seat");
     }
@@ -426,8 +472,7 @@ TEST_F(VirtualHidDeviceTest, RejectsUnavailableAndInvalidGamepadSlots) {
 
   platf::virtualhid::input_context_t no_runtime {lvh::BackendKind::fake};
   no_runtime.runtime.reset();
-  no_runtime.refresh_keyboard();
-  no_runtime.refresh_mouse();
+  no_runtime.start_stream();
   EXPECT_EQ(no_runtime.keyboard, nullptr);
   EXPECT_EQ(no_runtime.mouse, nullptr);
   EXPECT_EQ(platf::virtualhid::alloc_gamepad(no_runtime, valid_id, metadata, nullptr), -1);
@@ -887,8 +932,7 @@ TEST_F(VirtualHidDeviceTest, TranslatesMouseAndKeyboardInput) {
   ASSERT_TRUE(context()->keyboard->close().ok());
   platf::virtualhid::move_mouse(*context(), 1, 1);
   platf::virtualhid::keyboard_update(*context(), 0x41, false, 0);
-  context()->mouse.reset();
-  context()->keyboard.reset();
+  context()->stop_stream();
   platf::virtualhid::move_mouse(*context(), 1, 1);
   platf::virtualhid::move_mouse(*context(), viewport, 1, 1);
   platf::virtualhid::abs_mouse(*context(), viewport, 1.0F, 1.0F);
@@ -897,6 +941,8 @@ TEST_F(VirtualHidDeviceTest, TranslatesMouseAndKeyboardInput) {
   platf::virtualhid::hscroll(*context(), 1);
   platf::virtualhid::keyboard_update(*context(), 0x41, false, 0);
   platf::virtualhid::unicode(*context(), text.data(), static_cast<int>(text.size()));
+  EXPECT_EQ(context()->mouse, nullptr);
+  EXPECT_EQ(context()->keyboard, nullptr);
 }
 
 TEST_F(VirtualHidDeviceTest, RetargetsAbsoluteMouseWhenStreamedViewportChanges) {
@@ -1121,6 +1167,7 @@ TEST_F(VirtualHidDeviceTest, PlatformWrappersForwardToVirtualHidContext) {
   ASSERT_TRUE(platform_input);
   auto &platform_context = platf::virtualhid::get_input_context(platform_input);
   platform_context = platf::virtualhid::input_context_t {lvh::BackendKind::fake};
+  platform_context.start_stream();
   ASSERT_NE(platform_context.mouse, nullptr);
   ASSERT_NE(platform_context.keyboard, nullptr);
 

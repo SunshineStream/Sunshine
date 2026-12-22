@@ -174,6 +174,7 @@ endif()
 # EGL 1.5 --loader --mx
 # EGL_EXT_image_dma_buf_import_modifiers is included to expose eglQueryDmaBufFormatsEXT and
 # eglQueryDmaBufModifiersEXT
+# EGL_ANDROID_native_fence_sync is included to expose eglDupNativeFenceFDANDROID
 glad_add_library(glad_egl
         STATIC
         REPRODUCIBLE
@@ -183,6 +184,7 @@ glad_add_library(glad_egl
         API
             "egl=1.5"
         EXTENSIONS
+            EGL_ANDROID_native_fence_sync
             EGL_EXT_image_dma_buf_import
             EGL_EXT_image_dma_buf_import_modifiers
             EGL_EXT_platform_base

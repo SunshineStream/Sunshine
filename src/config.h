@@ -52,7 +52,9 @@ namespace config {
    * @brief Configuration keys whose values must be hidden in logs.
    */
   inline constexpr std::array redacted_config = {
-    "csrf_allowed_origins"
+    "csrf_allowed_origins",
+    "update_check_command",
+    "update_command"
   };
 
   /**
@@ -146,6 +148,7 @@ namespace config {
 
     std::string capture;  ///< Capture backend name selected by configuration.
     bool fp16_sdr_gamma_encoded;  ///< Treat FP16 captures of SDR displays as already sRGB gamma-encoded (Windows).
+    bool kms_vblank_capture;  ///< Pace KMS capture on the vblanks of the captured display (Linux).
     std::string encoder;  ///< Encoder backend name selected by configuration.
     std::string adapter_name;  ///< Display adapter name selected in configuration.
     std::string output_name;  ///< Display output name selected in configuration.
@@ -404,13 +407,51 @@ namespace config {
 
     std::string log_file;  ///< Path to the configured log file.
     bool notify_pre_releases;  ///< Notify users about pre-release updates.
+
+    /**
+     * @brief Package selection and actions for manual and scheduled update checks.
+     */
+    struct updates_t {
+      /**
+       * @brief Load the package defaults before applying user settings.
+       */
+      updates_t();
+
+      /**
+       * @brief Select the action for a newly available update.
+       * @return Explicit override or matching package action, empty when disabled or unavailable.
+       */
+      [[nodiscard]] std::string enabled_command() const;
+
+      std::string source;  ///< Feed used to decide when an update is available.
+      std::string check_command;  ///< Local version probe for the custom feed.
+      int interval = 0;  ///< Hours between background checks, or zero for manual checks only.
+      bool command_enabled = false;  ///< Allow a tray or scheduled check to run an update action.
+      std::string command;  ///< Explicit action overriding the package default.
+    };
+
+    updates_t updates;  ///< Package update settings.
     bool system_tray;  ///< Enable the system tray integration.
     std::vector<prep_cmd_t> prep_cmds;  ///< Preparation commands executed around application launch.
 
     // List of allowed origins for CSRF protection (e.g., "https://example.com,https://app.example.com")
     // Comma-separated list of additional origins. Default includes localhost variants and web UI port.
     std::vector<std::string> csrf_allowed_origins;  ///< Additional origins allowed by CSRF validation.
+
+    std::string web_ui_base_path;  ///< Normalized external path prefix of the Web UI, such as "/sunshine"; empty serves it from the root.
   };
+
+  /**
+   * @brief Validate and normalize the configured external path prefix of the Web UI.
+   *
+   * The value must be an absolute path whose segments contain only ASCII letters, digits, '-', '.', '_' and '~'.
+   * A single trailing slash is accepted. Empty segments, "." and "..", and a first segment that is one of the
+   * server-owned prefixes "api", "assets" or "images" are rejected.
+   *
+   * @param value Configured value.
+   * @return The path without a trailing slash, an empty string for "" or "/", or std::nullopt when the value is rejected.
+   */
+  std::optional<std::string> normalize_web_ui_base_path(std::string_view value);
 
   extern video_t video;
   extern audio_t audio;

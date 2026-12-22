@@ -39,7 +39,7 @@ jobs:
             runner: ubuntu-22.04
     steps:
       - name: More space
-        uses: LizardByte/actions/actions/more_space@81873587bacc6842098865a35bbb32f2f21cee3b  # v2026.1123.33249
+        uses: LizardByte/actions/actions/more_space@7132daf65066fbdeac666008a3b3ae87c8311d86  # v2026.1213.30823
         with:
           analyze-space-savings: true
           clean-all: true
@@ -48,6 +48,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           submodules: recursive
+
+      - name: Test package update helpers
+        run: bash tests/scripts/test_update_helpers.sh
 
       - name: Setup Dependencies Linux
         timeout-minutes: 5
@@ -90,7 +93,7 @@ jobs:
         working-directory: build
         run: |
           # install sunshine to the DESTDIR
-          DESTDIR=AppDir ninja install
+          DESTDIR=AppDir cmake --install .
           test -f AppDir/usr/share/sunshine/udev/rules.d/60-sunshine.rules
           grep -Fq 'IMPORT{parent}="HID_*"' \
             AppDir/usr/share/sunshine/udev/rules.d/60-sunshine.rules
@@ -178,7 +181,7 @@ jobs:
           sudo rm -rf /var/lib/apt/lists/*
 
       - name: Setup virtual desktop
-        uses: LizardByte/actions/actions/virtual_desktop@81873587bacc6842098865a35bbb32f2f21cee3b  # v2026.1123.33249
+        uses: LizardByte/actions/actions/virtual_desktop@7132daf65066fbdeac666008a3b3ae87c8311d86  # v2026.1213.30823
 
       - name: Setup uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
@@ -198,8 +201,7 @@ jobs:
 
       - name: Run tests
         id: test
-        working-directory: build/tests
-        run: ./test_sunshine --gtest_color=yes --gtest_output=xml:test_results.xml
+        run: ctest --test-dir build --output-on-failure --no-tests=error
 
       - name: Upload system tray screenshots
         if: >-

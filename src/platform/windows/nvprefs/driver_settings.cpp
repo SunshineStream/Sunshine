@@ -21,7 +21,7 @@ namespace {
 
   void fill_nvapi_string(NvAPI_UnicodeString &dest, const wchar_t *src) {
     static_assert(sizeof(NvU16) == sizeof(wchar_t));
-    memcpy_s(dest, NVAPI_UNICODE_STRING_MAX * sizeof(NvU16), src, (wcslen(src) + 1) * sizeof(wchar_t));
+    memcpy_s(dest, NVAPI_UNICODE_STRING_MAX * sizeof(NvU16), src, (wcslen(src) + 1) * sizeof(wchar_t));  // NOSONAR(cpp:S5813): Every caller passes a null-terminated wide string literal.
   }
 
 }  // namespace

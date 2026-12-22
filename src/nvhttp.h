@@ -40,7 +40,7 @@ namespace nvhttp {
   /**
    * @brief The GFE version we are replicating.
    */
-  constexpr auto GFE_VERSION = "3.23.0.74";
+  constexpr auto GFE_VERSION = "3.23.0.74";  // NOSONAR(cpp:S1313): This dotted number is the advertised GeForce Experience version.
 
   /**
    * @brief The HTTP port, as a difference from the config port.

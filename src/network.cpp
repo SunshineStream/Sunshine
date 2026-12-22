@@ -27,11 +27,11 @@ namespace net {
    * @brief IPv4 private and link-local networks used for LAN classification.
    */
   std::vector lan_ips_v4 {
-    ip::make_network_v4("192.168.0.0/16"sv),
-    ip::make_network_v4("172.16.0.0/12"sv),
-    ip::make_network_v4("10.0.0.0/8"sv),
-    ip::make_network_v4("100.64.0.0/10"sv),
-    ip::make_network_v4("169.254.0.0/16"sv),
+    ip::make_network_v4("192.168.0.0/16"sv),  // NOSONAR(cpp:S1313): RFC 1918 range used to classify LAN clients.
+    ip::make_network_v4("172.16.0.0/12"sv),  // NOSONAR(cpp:S1313): RFC 1918 range used to classify LAN clients.
+    ip::make_network_v4("10.0.0.0/8"sv),  // NOSONAR(cpp:S1313): RFC 1918 range used to classify LAN clients.
+    ip::make_network_v4("100.64.0.0/10"sv),  // NOSONAR(cpp:S1313): RFC 6598 shared address range used to classify LAN clients.
+    ip::make_network_v4("169.254.0.0/16"sv),  // NOSONAR(cpp:S1313): RFC 3927 link-local range used to classify LAN clients.
   };
 
   /**

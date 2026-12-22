@@ -24,8 +24,8 @@ Read our contribution guide in our organization level
 
 @tabs{
   @tab{CMake |:| ```bash
-    cmake -B build -G Ninja -S . --target web-ui
-    ninja -C build web-ui
+    cmake -B build -G Ninja -S .
+    cmake --build build --target web-ui
     ```}
   @tab{Manual |:| ```bash
     npm run dev
@@ -61,8 +61,8 @@ Anyone is free to contribute to the localization there.
 ##### CrowdIn Integration
 How does it work?
 
-When a change is made to Sunshine source code, a workflow generates new translation templates
-that get pushed to CrowdIn automatically.
+When the English source strings in `./src_assets/common/assets/web/public/assets/locale/en.json` change on the
+*master* branch, they are synced to CrowdIn automatically.
 
 When translations are updated on CrowdIn, a push gets made to the *l10n_master* branch and a PR is made against the
 *master* branch. Once the PR is merged, all updated translations are part of the project and will be included in the
@@ -106,62 +106,6 @@ The following is a simple example of how to use it.
   > More formatting examples can be found in the
   > [Vue I18n guide](https://kazupon.github.io/vue-i18n/guide/formatting.html).
 
-##### C++
-
-There should be minimal cases where strings need to be extracted from C++ source code; however it may be necessary in
-some situations. For example the system tray icon could be localized as it is user interfacing.
-
-* Wrap the string to be extracted in a function as shown.
-  ```cpp
-  #include <boost/locale.hpp>
-  #include <string>
-
-  std::string msg = boost::locale::translate("Hello world!");
-  ```
-
-> [!TIP]
-> More examples can be found in the documentation for
-> [boost locale](https://www.boost.org/doc/libs/1_70_0/libs/locale/doc/html/messages_formatting.html).
-
-> [!WARNING]
-> The below is for information only. Contributors should never include manually updated template files, or
-> manually compiled language files in Pull Requests.
-
-Strings are automatically extracted from the code to the `locale/sunshine.po` template file. The generated file is
-used by CrowdIn to generate language specific template files. The file is generated using the
-`.github/workflows/localize.yml` workflow and is run on any push event into the `master` branch. Jobs are only run if
-any of the following paths are modified.
-
-```yaml
-- 'src/**'
-```
-
-When testing locally, it may be desirable to manually extract, initialize, update, and compile strings. Python and
-uv are required for this, along with the Python dependencies in the Sunshine `pyproject.toml`. From the repository
-root, install these with the following command.
-
-```bash
-uv sync --locked
-```
-
-Additionally, [xgettext](https://www.gnu.org/software/gettext) must be installed.
-
-* Extract, initialize, and update
-  ```bash
-  uv run --locked --no-sync lb-localize --root-dir . --extract --init --update
-  ```
-
-* Compile
-  ```bash
-  uv run --locked --no-sync lb-localize --root-dir . --compile
-  ```
-
-> [!IMPORTANT]
-> Due to the integration with CrowdIn, it is important to not include any extracted or compiled files in
-> Pull Requests. The files are automatically generated and updated by the workflow. Once the PR is merged, the
-> translations can take place on [CrowdIn][crowdin-url]. Once the translations are
-> complete, a PR will be made to merge the translations into Sunshine.
-
 ### Testing
 
 #### Clang Format
@@ -182,10 +126,24 @@ repo as a submodule. The test sources are located in the `./tests` directory.
 The tests need to be compiled into an executable, and then run. The tests are built using the normal build process, but
 can be disabled by setting the `BUILD_TESTS` CMake option to `OFF`.
 
-To run the tests, execute the following command.
+Run the suite from the repository root. CTest runs `test_sunshine` in the build tree's `tests` directory
+and writes the GoogleTest report to `build/tests/test_results.xml`.
 
 ```bash
-./build/tests/test_sunshine
+ctest --test-dir build --output-on-failure --no-tests=error
+```
+
+On headless Linux with CMake 3.29 or newer, pass `'-DCMAKE_TEST_LAUNCHER=xvfb-run;-a'` when configuring
+the build. With older CMake versions, prefix the CTest command with `xvfb-run -a`.
+
+To select a subset of tests, set `GTEST_FILTER` (for example, `GTEST_FILTER='ConfigHttpTest.*'`).
+
+To list and select individual cases with CTest, configure with `-DSUNSHINE_DISCOVER_TESTS=ON` and rebuild.
+This mode runs each case in a separate process and skips the combined XML report.
+
+```bash
+ctest --test-dir build -N
+ctest --test-dir build -R '^ConfigHttpTest[.]' --output-on-failure
 ```
 
 To see all available options, run the tests with the `--help` flag.

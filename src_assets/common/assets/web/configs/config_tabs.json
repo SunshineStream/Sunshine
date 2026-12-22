@@ -8,6 +8,11 @@
       "min_log_level": 2,
       "global_prep_cmd": [],
       "notify_pre_releases": "disabled",
+      "update_source": "github",
+      "update_check_command": "",
+      "update_check_interval": 0,
+      "update_command_enabled": "disabled",
+      "update_command": "",
       "system_tray": "enabled"
     }
   },
@@ -74,6 +79,7 @@
       "port": 47989,
       "origin_web_ui_allowed": "lan",
       "csrf_allowed_origins": "",
+      "web_ui_base_path": "",
       "external_ip": "",
       "lan_encryption_mode": 0,
       "wan_encryption_mode": 1,
@@ -107,6 +113,7 @@
       "h263p_mode": 0,
       "capture": "",
       "fp16_sdr_gamma_encoded": "disabled",
+      "kms_vblank_capture": "disabled",
       "encoder": ""
     }
   },

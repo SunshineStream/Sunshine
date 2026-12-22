@@ -30,6 +30,7 @@
 #include "nvhttp.h"
 #include "platform/common.h"
 #include "rtsp.h"
+#include "sunshine/update_defaults.h"
 #include "utility.h"
 
 #ifdef _WIN32
@@ -776,6 +777,7 @@ namespace config {
 
     {},  // capture
     false,  // fp16_sdr_gamma_encoded
+    false,  // kms_vblank_capture
     {},  // encoder
     {},  // adapter_name
     {},  // output_name
@@ -867,6 +869,21 @@ namespace config {
     true,  // native pen/touch support
   };
 
+  sunshine_t::updates_t::updates_t():
+      source(update_defaults::source),
+      check_command(update_defaults::check_command) {
+  }
+
+  std::string sunshine_t::updates_t::enabled_command() const {
+    if (!command_enabled) {
+      return {};
+    }
+    if (!command.empty()) {
+      return command;
+    }
+    return source == update_defaults::source ? update_defaults::command : std::string {};
+  }
+
   /**
    * @brief Default top-level Sunshine configuration values used before file and CLI overrides.
    */
@@ -885,9 +902,11 @@ namespace config {
     {},  // Bind address
     platf::appdata().string() + "/sunshine.log",  // log file
     false,  // notify_pre_releases
+    {},  // updates
     true,  // system_tray
     {},  // prep commands
     {},  // csrf_allowed_origins
+    {},  // web_ui_base_path
   };
 
   /**
@@ -1305,12 +1324,12 @@ namespace config {
   }
 
   /**
-   * @brief Convert common textual boolean forms to a boolean value.
+   * @brief Accept only a complete affirmative word or the single digit 1, ignoring case.
    *
    * @param boolean Configuration string to classify as enabled or disabled.
    * @return True when the tested parser condition is met.
    */
-  bool to_bool(std::string &boolean) {
+  bool is_explicitly_enabled(std::string &boolean) {
     std::transform(std::begin(boolean), std::end(boolean), std::begin(boolean), [](unsigned char ch) {
       return (char) std::tolower(ch);
     });
@@ -1320,7 +1339,7 @@ namespace config {
            boolean == "enable"sv ||
            boolean == "enabled"sv ||
            boolean == "on"sv ||
-           (std::find(std::begin(boolean), std::end(boolean), '1') != std::end(boolean));
+           boolean == "1"sv;
   }
 
   /**
@@ -1338,7 +1357,8 @@ namespace config {
       return;
     }
 
-    destination = to_bool(tmp);
+    // Preserve the legacy numeric shorthand for existing settings.
+    destination = tmp.contains('1') || is_explicitly_enabled(tmp);
   }
 
   /**
@@ -1596,6 +1616,50 @@ namespace config {
     }
   }
 
+  std::optional<std::string> normalize_web_ui_base_path(const std::string_view value) {
+    constexpr std::size_t max_length = 256;
+    constexpr std::array server_prefixes {"api"sv, "assets"sv, "images"sv};
+
+    if (value.empty() || value == "/"sv) {
+      return std::string {};
+    }
+    if (value.size() > max_length || value.front() != '/') {
+      return std::nullopt;
+    }
+
+    auto path = value.substr(1);
+    if (path.ends_with('/')) {
+      path.remove_suffix(1);
+    }
+
+    const auto is_allowed = [](const char ch) {
+      return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '.' || ch == '_' || ch == '~';
+    };
+
+    std::string normalized;
+    std::size_t start = 0;
+    while (start <= path.size()) {
+      const auto end = std::min(path.find('/', start), path.size());
+      const auto segment = path.substr(start, end - start);
+      if (segment.empty() || segment == "."sv || segment == ".."sv || !std::ranges::all_of(segment, is_allowed)) {
+        return std::nullopt;
+      }
+      if (normalized.empty() && std::ranges::find(server_prefixes, segment) != server_prefixes.end()) {
+        return std::nullopt;
+      }
+
+      normalized += '/';
+      normalized += segment;
+      start = end + 1;
+    }
+
+    // The direct Web UI's Logout action navigates to "/logout", which a mount at that exact path would take over
+    if (normalized == "/logout"sv) {
+      return std::nullopt;
+    }
+    return normalized;
+  }
+
   bool cap_stream_resolution(int &width, int &height) {
     if (video.max_stream_width <= 0 || video.max_stream_height <= 0 || width <= 0 || height <= 0 || (width <= video.max_stream_width && height <= video.max_stream_height)) {
       return false;
@@ -1769,6 +1833,7 @@ namespace config {
 
     string_f(vars, "capture", video.capture);
     bool_f(vars, "fp16_sdr_gamma_encoded", video.fp16_sdr_gamma_encoded);
+    bool_f(vars, "kms_vblank_capture", video.kms_vblank_capture);
     string_f(vars, "encoder", video.encoder);
     string_f(vars, "adapter_name", video.adapter_name);
     string_f(vars, "output_name", video.output_name);
@@ -1841,6 +1906,16 @@ namespace config {
     }
     if (csrf_invalid_config) {
       BOOST_LOG(warning) << "Please refer to: https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2configuration.html#csrf_allowed_origins"sv;
+    }
+
+    std::string web_ui_base_path;
+    string_f(vars, "web_ui_base_path", web_ui_base_path);
+    if (auto normalized = normalize_web_ui_base_path(web_ui_base_path)) {
+      sunshine.web_ui_base_path = std::move(*normalized);
+    } else {
+      sunshine.web_ui_base_path.clear();
+      BOOST_LOG(warning) << "Invalid 'web_ui_base_path' rejected, serving the Web UI from the root: "sv << web_ui_base_path;
+      BOOST_LOG(warning) << "Please refer to: https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2configuration.html#web_ui_base_path"sv;
     }
 
     int to = -1;
@@ -1927,7 +2002,17 @@ namespace config {
     bool_f(vars, "high_resolution_scrolling", input.high_resolution_scrolling);
     bool_f(vars, "native_pen_touch", input.native_pen_touch);
 
-    bool_f(vars, "notify_pre_releases", sunshine.notify_pre_releases);
+    // Both flags can affect which release gets installed. Keep legacy numeric shorthand out of update decisions.
+    const auto update_flag = [](std::string &value) {
+      value.erase(value.find_last_not_of(" \t") + 1);
+      return is_explicitly_enabled(value);
+    };
+    generic_f(vars, "notify_pre_releases", sunshine.notify_pre_releases, update_flag);
+    string_f(vars, "update_source", sunshine.updates.source);
+    string_f(vars, "update_check_command", sunshine.updates.check_command);
+    int_between_f(vars, "update_check_interval", sunshine.updates.interval, {0, 8760});
+    generic_f(vars, "update_command_enabled", sunshine.updates.command_enabled, update_flag);
+    string_f(vars, "update_command", sunshine.updates.command);
     bool_f(vars, "system_tray", sunshine.system_tray);
 
     int port = sunshine.port;
@@ -2065,7 +2150,7 @@ namespace config {
           return -1;
         }
       } else {
-        auto line_end = line + strlen(line);
+        auto line_end = line + strlen(line);  // NOSONAR(cpp:S5813): Every argv entry is a null-terminated string.
 
         auto pos = std::find(line, line_end, '=');
         if (pos == line_end) {

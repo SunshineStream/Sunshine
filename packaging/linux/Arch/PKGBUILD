@@ -70,7 +70,7 @@ makedepends=(
   'desktop-file-utils'
   "gcc${_gcc_dep_suffix}"
   'git'
-  'make'
+  'ninja'
   'nodejs'
   'npm'
   'python-jinja'  # required by the glad OpenGL/EGL loader generator
@@ -105,9 +105,7 @@ if [[ "${_use_cuda::1}" == "t" ]]; then
 fi
 
 if [[ "${_support_headless_testing::1}" == "t" ]]; then
-  optdepends+=(
-    'xorg-server-xvfb: Virtual X server for headless testing'
-  )
+  checkdepends+=('xorg-server-xvfb' 'xorg-xauth')
 fi
 
 prepare() {
@@ -126,17 +124,18 @@ build() {
     export CFLAGS="${CFLAGS/-Werror=format-security/}"
     export CXXFLAGS="${CXXFLAGS/-Werror=format-security/}"
 
-    export MAKEFLAGS="${MAKEFLAGS:--j$(nproc)}"
-
     local _cmake_options=(
       -S "$pkgname"
       -B build
+      -G Ninja
       -Wno-dev
       -D BUILD_DOCS=OFF
       -D BUILD_WERROR=ON
       -D CMAKE_INSTALL_PREFIX=/usr
       -D SUNSHINE_EXECUTABLE_PATH=/usr/bin/sunshine
       -D SUNSHINE_ASSETS_DIR="share/sunshine"
+      -D SUNSHINE_DEFAULT_UPDATE_SOURCE=pacman
+      -D "SUNSHINE_DEFAULT_UPDATE_COMMAND=/usr/bin/pacman -S --needed --noconfirm ${pkgname}"
       -D SUNSHINE_PUBLISHER_NAME='LizardByte'
       -D SUNSHINE_PUBLISHER_WEBSITE='https://app.lizardbyte.dev'
       -D SUNSHINE_PUBLISHER_ISSUE_URL='https://app.lizardbyte.dev/support'
@@ -162,6 +161,8 @@ build() {
 
     if [[ "${_run_unit_tests::1}" != "t" ]]; then
       _cmake_options+=(-DBUILD_TESTS=OFF)
+    elif [[ "${_support_headless_testing::1}" == "t" ]]; then
+      _cmake_options+=("-DCMAKE_TEST_LAUNCHER=xvfb-run;-a")
     fi
 
     if [[ -z "${GITHUB_ACTIONS}" ]]; then
@@ -175,7 +176,7 @@ build() {
     desktop-file-validate "build/dev.lizardbyte.app.Sunshine.desktop"
     desktop-file-validate "build/dev.lizardbyte.app.Sunshine.terminal.desktop"
 
-    cmake --build build
+    cmake --build build --parallel "$(nproc)"
 }
 
 check() {
@@ -183,15 +184,10 @@ check() {
       export CC="gcc${_gcc_env_suffix}"
       export CXX="g++${_gcc_env_suffix}"
 
-      cd "${srcdir}/build/tests"
+      cd "${srcdir}/build"
       # Do not silently upload misleading coverage if the gcov runtime cannot
       # write profile data, such as when its version differs from the compiler.
-      GCOV_EXIT_AT_ERROR=1 ./test_sunshine --gtest_color=yes --gtest_output=xml:test_results.xml
-
-      # Generate coverage report
-      # Run gcovr from the build directory (where all .gcda/.gcno files are)
-      # This matches the pattern used in ci-linux.yml
-      cd "${srcdir}/build"
+      GCOV_EXIT_AT_ERROR=1 ctest --output-on-failure --no-tests=error
 
       # Dynamically find the gcov executable from the selected compiler.
       # This ensures we use the same gcov version that produced the .gcno files.
@@ -238,6 +234,5 @@ check() {
 }
 
 package() {
-    export MAKEFLAGS="${MAKEFLAGS:--j$(nproc)}"
     DESTDIR="$pkgdir" cmake --install build
 }

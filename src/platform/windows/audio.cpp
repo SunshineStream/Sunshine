@@ -289,13 +289,13 @@ namespace platf::audio {
    */
   class co_init_t: public deinit_t {
   public:
-    co_init_t() {
-      CoInitializeEx(nullptr, COINIT_MULTITHREADED | COINIT_SPEED_OVER_MEMORY);
+    ~co_init_t() override {
+      if (SUCCEEDED(status)) {
+        CoUninitialize();
+      }
     }
 
-    ~co_init_t() override {
-      CoUninitialize();
-    }
+    const HRESULT status = CoInitializeEx(nullptr, COINIT_MULTITHREADED | COINIT_SPEED_OVER_MEMORY);  ///< COM initialization result on this thread.
   };
 
   /**
@@ -1458,6 +1458,48 @@ namespace platf::audio {
     std::string assigned_sink;  ///< Sink assigned while Sunshine captures host audio, captured directly by the microphone.
   };
 
+  /**
+   * @brief Read an endpoint's display name without changing its properties.
+   * @param device Active playback endpoint.
+   * @return Friendly name, or an empty string when the property is unavailable.
+   */
+  std::string endpoint_name(IMMDevice &device) {
+    prop_t properties;
+    prop_var_t name;
+    if (FAILED(device.OpenPropertyStore(STGM_READ, &properties)) || FAILED(properties->GetValue(PKEY_Device_FriendlyName, &name.prop)) || name.prop.vt != VT_LPWSTR || !name.prop.pwszVal) {
+      return {};
+    }
+    return utf_utils::to_utf8(name.prop.pwszVal);
+  }
+
+  /**
+   * @brief List active render endpoints by the same device ID accepted by sink resolution.
+   * @param enumerator WASAPI device enumerator.
+   * @return Device IDs with friendly labels, or no value if enumeration failed.
+   */
+  std::optional<audio_sink_map_t> enumerate_sinks(IMMDeviceEnumerator &enumerator) {
+    collection_t devices;
+    UINT count = 0;
+    if (FAILED(enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &devices)) || FAILED(devices->GetCount(&count))) {
+      return std::nullopt;
+    }
+
+    audio_sink_map_t sinks;
+    for (UINT index = 0; index < count; ++index) {
+      device_t device;
+      wstring_t id;
+      if (FAILED(devices->Item(index, &device)) || FAILED(device->GetId(&id)) || !id) {
+        continue;
+      }
+      const auto value = utf_utils::to_utf8(id.get());
+      if (!value.empty()) {
+        const auto name = endpoint_name(*device);
+        sinks.try_emplace(value, name.empty() ? value : name);
+      }
+    }
+    return sinks;
+  }
+
 #ifdef SUNSHINE_TESTS
   namespace tests {
     /**
@@ -1613,6 +1655,17 @@ namespace platf {
      */
     int init();
   }  // namespace dxgi
+
+  std::optional<audio_sink_map_t> audio_sinks() {
+    // The web server runs on a separate thread. Do not initialize the routing
+    // controller here, since it can install Steam Streaming Speakers.
+    if (const audio::co_init_t com; SUCCEEDED(com.status) || com.status == RPC_E_CHANGED_MODE) {
+      if (audio::device_enum_t enumerator; SUCCEEDED(CoCreateInstance(CLSID_MMDeviceEnumerator, nullptr, CLSCTX_ALL, IID_IMMDeviceEnumerator, (void **) &enumerator))) {
+        return audio::enumerate_sinks(*enumerator);
+      }
+    }
+    return std::nullopt;
+  }
 
   std::unique_ptr<audio_control_t> audio_control() {
     auto control = std::make_unique<audio::audio_control_t>();
