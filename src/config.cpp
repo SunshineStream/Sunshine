@@ -1343,6 +1343,16 @@ namespace config {
   }
 
   /**
+   * @brief Parse existing boolean settings, preserving the legacy numeric shorthand.
+   *
+   * @param value Configuration value to normalize to lowercase.
+   * @return True for an affirmative word or any value containing the digit 1.
+   */
+  bool is_legacy_enabled(std::string &value) {
+    return is_explicitly_enabled(value) || value.contains('1');
+  }
+
+  /**
    * @brief Consume a boolean setting from the parsed configuration map.
    *
    * @param vars Parsed configuration entries; consumed keys are erased.
@@ -1357,8 +1367,7 @@ namespace config {
       return;
     }
 
-    // Preserve the legacy numeric shorthand for existing settings.
-    destination = tmp.contains('1') || is_explicitly_enabled(tmp);
+    destination = is_legacy_enabled(tmp);
   }
 
   /**
@@ -1752,8 +1761,7 @@ namespace config {
     bool_f(vars, "nvenc_realtime_hags", video.nv_realtime_hags);
     generic_f(vars, "nvenc_opengl_vulkan_on_dxgi", video.nv_opengl_vulkan_on_dxgi, [](std::string &value) {
       using enum nv::dxgi_mode_e;
-      // Keep legacy boolean spellings. to_bool also normalizes the value to lowercase.
-      if (to_bool(value)) {
+      if (is_legacy_enabled(value)) {
         return enabled;
       }
       return value == "streaming" ? streaming : disabled;

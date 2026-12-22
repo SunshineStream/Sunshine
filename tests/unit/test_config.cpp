@@ -345,6 +345,8 @@ TEST_F(ConfigPersistenceTest, ParsesNvidiaPresentationLifetime) {
     std::pair {"enabled"sv, enabled},
     std::pair {"OFF"sv, disabled},
     std::pair {"1"sv, enabled},
+    std::pair {"01"sv, enabled},
+    std::pair {"TrUe"sv, enabled},
     std::pair {"disabled"sv, disabled},
     std::pair {"yes"sv, enabled},
     std::pair {"unknown"sv, disabled},
