@@ -61,7 +61,7 @@ namespace http {
     try {
       const auto salt = crypto::rand_alphabet(16);
       state_store::save_account(file, {username, salt, util::hex(crypto::hash(password + salt)).to_string()});
-    } catch (const std::exception &e) {
+    } catch (const std::runtime_error &e) {
       BOOST_LOG(error) << "Could not store Web UI account: "sv << e.what();
       return -1;
     }
@@ -80,7 +80,7 @@ namespace http {
       config::sunshine.password = account->hash;
       config::sunshine.salt = account->salt;
       return 0;
-    } catch (const std::exception &e) {
+    } catch (const std::runtime_error &e) {
       BOOST_LOG(error) << "Could not load Web UI account: "sv << e.what();
       return -1;
     }

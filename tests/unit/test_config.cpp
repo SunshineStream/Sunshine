@@ -64,6 +64,16 @@ TEST(ConfigParsingTest, DuplicateKeysPreserveFirstValueAfterIgnoredEmptyEntry) {
   EXPECT_EQ(entries.size(), 2);
 }
 
+/** @brief Escaped quotes must not turn a hash or bracket inside a command into syntax. */
+TEST(ConfigParsingTest, PreservesEscapedQuotesAndCommentsInCommands) {
+  const auto entries = config::parse_legacy_config(R"(global_prep_cmd = [
+    {"do":"echo \"#]\""}
+  ] # outside
+  port = 48001)");
+  EXPECT_EQ(entries.at("global_prep_cmd"), R"([{"do":"echo \"#]\""}])");
+  EXPECT_EQ(entries.at("port"), "48001");
+}
+
 TEST(ConfigDefaultsTest, UsesAutomaticGamepadSelection) {
   EXPECT_EQ(config::input.gamepad, "auto");
 }
@@ -163,15 +173,33 @@ namespace {
 
 }  // namespace
 
+/** @brief Invalid overrides must stop parsing before a custom profile is created. */
+TEST_F(ConfigPersistenceTest, RejectsIncompleteOverridesBeforeOpeningCustomProfile) {
+  std::string program = "sunshine";
+  auto path = (config_file().parent_path() / "custom.conf").string();
+  std::string valid = "port = 48800";
+  for (std::string invalid : {" = 1", "port = \t"}) {
+    std::array args {program.data(), path.data(), valid.data(), invalid.data()};
+    EXPECT_EQ(config::parse(static_cast<int>(args.size()), args.data()), -1);
+    EXPECT_EQ(config::sunshine.database, path + ".sqlite3");
+    EXPECT_FALSE(std::filesystem::exists(config::sunshine.database));
+  }
+}
+
 TEST_F(ConfigPersistenceTest, ImportsCustomPathsOnceAndKeepsCommandLineOverridesTransient) {
   const auto root = config_file().parent_path();
   const auto legacy = root / "custom.conf";
   const auto state = root / "old.json";
   const auto apps = root / "applications.json";
   const auto credentials = root / "account.json";
-  const std::string original = std::format("file_apps = {}\r\nfile_state = {}\r\ncredentials_file = {}\r\n", apps.string(), state.string(), credentials.string()) +
-                               "port = 48800  # local\r\nupnp = yes\r\nunknown_option = secret\r\nfec_percentage = 101\r\n"
-                               "global_prep_cmd = [\n  {\"do\":\"echo #1\"}\n]\n";
+  const auto original = std::format(
+    "file_apps = {}\r\nfile_state = {}\r\ncredentials_file = {}\r\n"
+    "port = 48800  # local\r\nupnp = yes\r\nunknown_option = secret\r\nfec_percentage = 101\r\n"
+    "global_prep_cmd = [\n  {{\"do\":\"echo #1\"}}\n]\n",
+    apps.string(),
+    state.string(),
+    credentials.string()
+  );
   std::ofstream(legacy, std::ios::binary) << original;
   std::ofstream(state) << R"({"root":{"uniqueid":"original","named_devices":[]}})";
   std::ofstream(apps) << R"json({"env":{"NAME":"Desk"},"apps":[{"name":"$(NAME)","cmd":"launch"}]})json";

@@ -174,7 +174,7 @@ TEST_F(ClientAuthorizationTest, RePairingReplacesDuplicateCertificateIdentity) {
 }
 
 TEST_F(ClientAuthorizationTest, FailedLoadPreservesPairingsUntilAValidSnapshotIsAvailable) {
-  const auto &state = config::sunshine.database;
+  const fs::path state = config::sunshine.database;
   std::ofstream(state) << "{broken";
   EXPECT_FALSE(nvhttp::test_support::reload_client_state());
   ASSERT_TRUE(fs::remove(state));

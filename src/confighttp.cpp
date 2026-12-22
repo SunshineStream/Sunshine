@@ -1647,7 +1647,7 @@ namespace confighttp {
     try {
       vars = state_store::load_settings(config::sunshine.database);
       vars.erase("flags");
-    } catch (const std::exception &e) {
+    } catch (const std::runtime_error &e) {
       BOOST_LOG(error) << "Cannot read settings: "sv << e.what();
       bad_request(response, "Unable to read settings");
       return;
@@ -1906,52 +1906,37 @@ namespace confighttp {
 
     print_req(request);
 
-    std::vector<std::string> errors = {};
-    std::stringstream ss;
-    std::stringstream config_stream;
-    ss << request->content.rdbuf();
     try {
-      // TODO: Input Validation
-      nlohmann::json output_tree;
-      nlohmann::json input_tree = nlohmann::json::parse(ss);
-      std::string username = input_tree.value("currentUsername", "");
-      std::string newUsername = input_tree.value("newUsername", "");
-      std::string password = input_tree.value("currentPassword", "");
-      std::string newPassword = input_tree.value("newPassword", "");
-      std::string confirmPassword = input_tree.value("confirmNewPassword", "");
+      const auto input_tree = nlohmann::json::parse(request->content);
+      const auto username = input_tree.value("currentUsername", "");
+      const auto password = input_tree.value("currentPassword", "");
+      auto newUsername = input_tree.value("newUsername", "");
+      const auto newPassword = input_tree.value("newPassword", "");
+      const auto confirmPassword = input_tree.value("confirmNewPassword", "");
       if (newUsername.empty()) {
         newUsername = username;
       }
       if (newUsername.empty()) {
-        errors.emplace_back("Invalid Username");
-      } else {
-        auto hash = util::hex(crypto::hash(password + config::sunshine.salt)).to_string();
-        if (config::sunshine.username.empty() || (boost::iequals(username, config::sunshine.username) && hash == config::sunshine.password)) {
-          if (newPassword.empty() || newPassword != confirmPassword) {
-            errors.emplace_back("Password Mismatch");
-          } else {
-            if (http::save_user_creds(config::sunshine.database, newUsername, newPassword) || http::reload_user_creds(config::sunshine.database)) {
-              errors.emplace_back("Could not update the Web UI account");
-            } else {
-              output_tree["status"] = true;
-            }
-          }
-        } else {
-          errors.emplace_back("Invalid Current Credentials");
-        }
-      }
-
-      if (!errors.empty()) {
-        // join the errors array
-        std::string error_message = std::accumulate(errors.begin(), errors.end(), std::string(), [](const std::string &a, const std::string &b) {
-          return a.empty() ? b : a + ", " + b;
-        });
-        bad_request(response, error_message);
+        bad_request(response, "Invalid Username");
         return;
       }
-
-      send_response(response, output_tree);
-    } catch (std::exception &e) {
+      if (!config::sunshine.username.empty()) {
+        const auto hash = util::hex(crypto::hash(password + config::sunshine.salt)).to_string();
+        if (!boost::iequals(username, config::sunshine.username) || hash != config::sunshine.password) {
+          bad_request(response, "Invalid Current Credentials");
+          return;
+        }
+      }
+      if (newPassword.empty() || newPassword != confirmPassword) {
+        bad_request(response, "Password Mismatch");
+        return;
+      }
+      if (http::save_user_creds(config::sunshine.database, newUsername, newPassword) || http::reload_user_creds(config::sunshine.database)) {
+        bad_request(response, "Could not update the Web UI account");
+        return;
+      }
+      send_response(response, {{"status", true}});
+    } catch (const nlohmann::json::exception &e) {
       BOOST_LOG(warning) << "SavePassword: "sv << e.what();
       bad_request(response, e.what());
     }

@@ -24,7 +24,6 @@ namespace config {
 
   namespace {
     using document = nlohmann::ordered_json;
-    std::vector<std::string> import_warnings;  ///< Captured before the configured log sink exists.
 
     /**
      * @brief Remove horizontal padding from one legacy key or value.
@@ -44,10 +43,13 @@ namespace config {
      */
     std::string_view strip_comment(std::string_view text, int &depth) {
       bool quoted = false;
+      bool escaped = false;
       for (size_t index = 0; index < text.size(); ++index) {
         const char ch = text[index];
-        if (quoted && ch == '\\') {
-          ++index;
+        if (escaped) {
+          escaped = false;
+        } else if (quoted && ch == '\\') {
+          escaped = true;
         } else if (ch == '"') {
           quoted = !quoted;
         } else if (!quoted && ch == '#') {
@@ -94,11 +96,11 @@ namespace config {
 
     /** @brief Refuse to treat an unreadable or malformed existing file as a fresh installation. */
     document read_legacy(const fs::path &file) {
-      std::ifstream stream(file, std::ios::binary);
-      if (!stream) {
+      std::ifstream source(file, std::ios::binary);
+      if (!source) {
         throw state_store::storage_error("Cannot open " + file.string());
       }
-      auto contents = document::parse(stream, nullptr, false);
+      auto contents = document::parse(source, nullptr, false);
       if (!contents.is_object()) {
         throw state_store::storage_error("Invalid JSON in " + file.string());
       }
@@ -110,11 +112,11 @@ namespace config {
       if (!fs::exists(file)) {
         return {};
       }
-      std::ifstream stream(file, std::ios::binary);
-      if (!stream) {
+      std::ifstream source(file, std::ios::binary);
+      if (!source) {
         throw state_store::storage_error("Cannot open " + file.string());
       }
-      const std::string contents(std::istreambuf_iterator<char> {stream}, {});
+      const std::string contents(std::istreambuf_iterator<char> {source}, {});
       return parse_legacy_config(contents);
     }
 
@@ -136,7 +138,7 @@ namespace config {
         }
         result.try_emplace(key, setting_value(key, value));
       } catch (const std::invalid_argument &) {
-        import_warnings.emplace_back(std::format("Cannot migrate setting '{}'. Original file retained.", key));
+        sunshine.import_warnings.emplace_back(std::format("Cannot migrate setting '{}'. Original file retained.", key));
       }
     }
 
@@ -177,12 +179,10 @@ namespace config {
       if (legacy.contains("root")) {
         profile.clients = document {{"root", legacy.at("root")}}.dump();
       }
-      const fs::path preview(state.string() + ".sqlite3");
-      if (fs::exists(preview) && preview != database) {
+      if (const fs::path preview(state.string() + ".sqlite3"); fs::exists(preview) && preview != database) {
         state_store::import_preview(preview, profile, true);
       }
-      const fs::path previous_apps(apps.string() + ".sqlite3");
-      if (apps.parent_path() != state.parent_path() && previous_apps != database && fs::exists(previous_apps)) {
+      if (const fs::path previous_apps(apps.string() + ".sqlite3"); apps.parent_path() != state.parent_path() && previous_apps != database && fs::exists(previous_apps)) {
         state_store::import_preview(previous_apps, profile, false);
       }
       nvhttp::validate_clients(profile.clients);
@@ -227,7 +227,7 @@ namespace config {
       if (key.empty()) {
         const auto equal = line.find('=');
         if (equal == std::string_view::npos || trim(line.substr(0, equal)).empty()) {
-          import_warnings.emplace_back(std::format("Cannot migrate configuration line {}", number));
+          sunshine.import_warnings.emplace_back(std::format("Cannot migrate configuration line {}", number));
           continue;
         }
         key = trim(line.substr(0, equal));
@@ -246,20 +246,20 @@ namespace config {
       depth = 0;
     }
     if (!key.empty()) {
-      import_warnings.emplace_back(std::format("Incomplete list in legacy setting '{}'", key));
+      sunshine.import_warnings.emplace_back(std::format("Incomplete list in legacy setting '{}'", key));
     }
     return result;
   }
 
   void log_import_warnings() {
-    for (const auto &message : import_warnings) {
+    for (const auto &message : sunshine.import_warnings) {
       BOOST_LOG(warning) << message;
     }
-    import_warnings.clear();
+    sunshine.import_warnings.clear();
   }
 
   config_map_t load_profile(const std::filesystem::path &database, const std::filesystem::path &file, const config_map_t &command) {
-    state_store::initialize(database, [&] {
+    state_store::initialize(database, [&database, &file, &command] {
       return import_profile(database, file, command);
     });
     auto settings = state_store::load_settings(database);

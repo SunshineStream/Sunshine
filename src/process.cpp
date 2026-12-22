@@ -874,26 +874,14 @@ namespace proc {
         std::move(apps)
       };
     }
-  }  // namespace
 
-  std::vector<int> legacy_app_ids(const nlohmann::ordered_json &catalog) {
-    std::vector<int> result;
-    expand_catalog(catalog, &result);
-    return result;
-  }
-
-  std::optional<proc_t> parse(const std::filesystem::path &database) {
-    try {
-      return expand_catalog(state_store::load_catalog(database), nullptr);
-    } catch (const std::exception &e) {
-      BOOST_LOG(error) << "Could not load applications: "sv << e.what();
-      return std::nullopt;
-    }
-  }
-
-  void update_app(int index, const nlohmann::json *app) {
-    const std::filesystem::path path(config::sunshine.database);
-    state_store::edit_catalog(path, [index, app](nlohmann::ordered_json &catalog) {
+    /**
+     * @brief Apply one edit to a catalog while retaining the assigned ID of an existing entry.
+     * @param catalog Isolated catalog inside the write transaction.
+     * @param index Application position, or -1 to append.
+     * @param app New definition, or null to delete the selected application.
+     */
+    void edit_app(nlohmann::ordered_json &catalog, int index, const nlohmann::json *app) {
       auto &apps = catalog.at("apps");
       if (app && !app->at("name").is_string()) {
         throw std::invalid_argument("Expected an application name");
@@ -922,6 +910,32 @@ namespace proc {
           return left.at("name") < right.at("name");
         });
       }
+    }
+  }  // namespace
+
+  std::vector<int> legacy_app_ids(const nlohmann::ordered_json &catalog) {
+    std::vector<int> result;
+    expand_catalog(catalog, &result);
+    return result;
+  }
+
+  std::optional<proc_t> parse(const std::filesystem::path &database) {
+    try {
+      return expand_catalog(state_store::load_catalog(database), nullptr);
+    } catch (const nlohmann::json::exception &e) {
+      BOOST_LOG(error) << "Invalid application catalog: "sv << e.what();
+    } catch (const std::logic_error &e) {
+      BOOST_LOG(error) << "Invalid application definition: "sv << e.what();
+    } catch (const std::runtime_error &e) {
+      BOOST_LOG(error) << "Could not load applications: "sv << e.what();
+    }
+    return std::nullopt;
+  }
+
+  void update_app(int index, const nlohmann::json *app) {
+    const std::filesystem::path path(config::sunshine.database);
+    state_store::edit_catalog(path, [index, app](nlohmann::ordered_json &catalog) {
+      edit_app(catalog, index, app);
     });
     refresh(path, true);
   }

@@ -901,6 +901,7 @@ namespace config {
     true,  // system_tray
     {},  // prep commands
     {},  // csrf_allowed_origins
+    {},  // import_warnings
     {},  // web_ui_base_path
   };
 
@@ -908,7 +909,10 @@ namespace config {
     try {
       const std::string key(name);
       return state_store::set_if_missing(sunshine.database, name, setting_value(key, std::string(value)));
-    } catch (const std::exception &e) {
+    } catch (const std::invalid_argument &e) {
+      BOOST_LOG(warning) << "Invalid preference "sv << name << ": "sv << e.what();
+      return false;
+    } catch (const std::runtime_error &e) {
       BOOST_LOG(warning) << "Could not save preference "sv << name << ": "sv << e.what();
       return false;
     }
@@ -1237,9 +1241,10 @@ namespace config {
         break;
       } else if (*pos == ',') {
         destination.emplace_back(begin, pos);
-        pos = begin = std::find_if_not(pos + 1, std::cend(string), [](char ch) {
+        begin = std::find_if_not(pos + 1, std::cend(string), [](char ch) {
           return std::isspace(static_cast<unsigned char>(ch));
         });
+        pos = begin;
       } else {
         ++pos;
       }
@@ -1761,6 +1766,36 @@ namespace config {
   }
 #endif
 
+  namespace {
+    /**
+     * @brief Select a legacy configuration path or collect a transient setting override.
+     * @param argument Non-flag argument.
+     * @param legacy_config Configuration to import on first use.
+     * @param overrides Command-line settings, in order of precedence.
+     * @return False for a missing key or value.
+     */
+    bool parse_profile_argument(std::string_view argument, fs::path &legacy_config, config_map_t &overrides) {
+      const auto equal = argument.find('=');
+      if (equal == std::string_view::npos) {
+        legacy_config = argument;
+        if (legacy_config != platf::appdata() / "sunshine.conf") {
+          sunshine.database = legacy_config.string() + ".sqlite3";
+        }
+        return true;
+      }
+
+      const auto name = argument.substr(0, equal);
+      const auto key = name.substr(0, name.find_last_not_of(" \t") + 1);
+      const auto value = argument.substr(equal + 1);
+      const auto start = value.find_first_not_of(" \t");
+      if (key.empty() || start == std::string_view::npos) {
+        return false;
+      }
+      overrides.insert_or_assign(std::string(key), std::string(value.substr(start)));
+      return true;
+    }
+  }  // namespace
+
   /**
    * @brief Select a persistent profile and overlay temporary command-line values.
    */
@@ -1798,26 +1833,9 @@ namespace config {
           logging::print_help(*argv);
           return -1;
         }
-      } else {
-        auto line_end = line + strlen(line);  // NOSONAR(cpp:S5813): Every argv entry is a null-terminated string.
-
-        auto pos = std::find(line, line_end, '=');
-        if (pos == line_end) {
-          legacy_config = line;
-          if (legacy_config != platf::appdata() / "sunshine.conf") {
-            sunshine.database = legacy_config.string() + ".sqlite3";
-          }
-        } else {
-          const std::string_view name(line, pos);
-          const auto key = name.substr(0, name.find_last_not_of(" \t") + 1);
-          const std::string_view value(pos + 1, line_end);
-          const auto start = value.find_first_not_of(" \t");
-          if (key.empty() || start == std::string_view::npos) {
-            logging::print_help(*argv);
-            return -1;
-          }
-          cmd_vars.insert_or_assign(std::string(key), std::string(value.substr(start)));
-        }
+      } else if (!parse_profile_argument(line, legacy_config, cmd_vars)) {
+        logging::print_help(*argv);
+        return -1;
       }
     }
 
@@ -1841,7 +1859,9 @@ namespace config {
       BOOST_LOG(fatal) << "Failed to apply config: "sv << err.what();
     } catch (const nlohmann::json::exception &) {
       BOOST_LOG(fatal) << "Unable to import Sunshine profile. Check the legacy JSON files."sv;
-    } catch (const std::exception &err) {
+    } catch (const std::logic_error &err) {
+      BOOST_LOG(fatal) << "Invalid Sunshine profile: "sv << err.what();
+    } catch (const std::runtime_error &err) {
       BOOST_LOG(fatal) << "Unable to load Sunshine profile: "sv << err.what();
     }
 

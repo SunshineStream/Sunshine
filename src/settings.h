@@ -28,10 +28,10 @@ namespace config {
 
   /**
    * @brief Validate an entire API replacement before opening a write transaction.
-   * @param input JSON object of user preferences.
+   * @param preferences JSON object of user preferences.
    * @return Validated explicit settings.
    */
-  config_map_t validated_settings(const nlohmann::json &input);
+  config_map_t validated_settings(const nlohmann::json &preferences);
 
   /**
    * @brief Fill unset options with their schema defaults before binding to the runtime.

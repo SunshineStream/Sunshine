@@ -325,6 +325,7 @@ protected:
 
     server->resource["^/config-test$"]["GET"] = confighttp::getConfig;
     server->resource["^/config-test$"]["POST"] = confighttp::saveConfig;
+    server->resource["^/password-test$"]["POST"] = confighttp::savePassword;
 
     // Add a route to test getLocale
     server->resource["^/locale-test$"]["GET"] = [](
@@ -2170,12 +2171,46 @@ TEST_F(ConfigHttpTest, VirtualInputStatusReturnsBothBackends) {
   EXPECT_TRUE(body.at("vigembus").contains("installed"));
 }
 
+/** @brief Reject invalid account updates before saving and reload a successful password change. */
+TEST_F(ConfigHttpTest, AccountChangesValidateBeforeSaving) {
+  ScopedCatalog profile;
+  const auto headers = authenticated_json_headers();
+  const std::filesystem::path database = config::sunshine.database;
+  nlohmann::json body = {
+    {"currentUsername", "testuser"},
+    {"currentPassword", "incorrect"},
+    {"newPassword", "replacement"},
+    {"confirmNewPassword", "other"}
+  };
+  const auto submit = [&body, &headers, this] {
+    return client->request("POST", "/password-test", body.dump(), headers);
+  };
+
+  const auto invalid = submit();
+  ASSERT_EQ(invalid->status_code, "400 Bad Request");
+  EXPECT_EQ(nlohmann::json::parse(invalid->content.string()).at("error"), "Invalid Current Credentials");
+  body["currentPassword"] = "testpass";
+  const auto mismatch = submit();
+  ASSERT_EQ(mismatch->status_code, "400 Bad Request");
+  EXPECT_EQ(nlohmann::json::parse(mismatch->content.string()).at("error"), "Password Mismatch");
+  EXPECT_FALSE(state_store::load_account(database));
+
+  body["confirmNewPassword"] = "replacement";
+  const auto saved = submit();
+  ASSERT_EQ(saved->status_code, "200 OK");
+  const auto account = state_store::load_account(database);
+  ASSERT_TRUE(account);
+  EXPECT_EQ(account->username, "testuser");
+  EXPECT_EQ(account->hash, util::hex(crypto::hash("replacement" + account->salt)).to_string());
+  EXPECT_EQ(config::sunshine.password, account->hash);
+}
+
 /**
  * @brief Keep package defaults separate from user settings across a Web UI save and reload.
  */
 TEST_F(ConfigHttpTest, UpdateDefaultsAreReadOnly) {
   ScopedCatalog profile;
-  const auto &file = config::sunshine.database;
+  const std::filesystem::path file = config::sunshine.database;
   const auto headers = authenticated_json_headers();
   const auto saved = client->request("POST", "/config-test", R"({"update_source":"custom","update_defaults":{"command":"override"}})", headers);
   ASSERT_EQ(saved->status_code, "200 OK");

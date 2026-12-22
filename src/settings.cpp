@@ -43,22 +43,21 @@ namespace config {
       }
       int result = 0;
       const auto end = text.data() + text.size();
-      const auto parsed = std::from_chars(text.data(), end, result, hex ? 16 : 10);
-      if (parsed.ec != std::errc {} || parsed.ptr != end) {
+      if (const auto parsed = std::from_chars(text.data(), end, result, hex ? 16 : 10); parsed.ec != std::errc {} || parsed.ptr != end) {
         invalid(name);
       }
       return result;
     }
 
     /** @brief Check the keybinding list without passing hexadecimal entries through JSON. */
-    bool valid_pairs(const std::string &text) {
+    bool valid_pairs(std::string_view text) {
       if (!text.starts_with('[') || !text.ends_with(']') || text.ends_with(",]")) {
         return false;
       }
-      std::istringstream input(text.substr(1, text.size() - 2));
+      std::istringstream pairs {std::string(text.substr(1, text.size() - 2))};
       std::string part;
       unsigned count = 0;
-      while (std::getline(input, part, ',')) {
+      while (std::getline(pairs, part, ',')) {
         const auto first = part.find_first_not_of(" \t\r\n");
         if (first == std::string::npos) {
           return false;
@@ -127,7 +126,7 @@ namespace config {
     }
 
     /** @brief Validate the specialized string formats used by networking and input. */
-    bool valid_text(const std::string &type, const std::string &text) {
+    bool valid_text(std::string_view type, const std::string &text) {
       if (type == "mount") {
         return normalize_web_ui_base_path(text).has_value();
       }
@@ -140,9 +139,9 @@ namespace config {
         return valid_pairs(text);
       }
       if (type == "origins") {
-        std::istringstream input(text);
+        std::istringstream origins(text);
         std::string origin;
-        while (std::getline(input, origin, ',')) {
+        while (std::getline(origins, origin, ',')) {
           origin.erase(0, origin.find_first_not_of(" \t"));
           if (!origin.starts_with("https://") || origin.size() <= 8) {
             return false;
@@ -153,7 +152,7 @@ namespace config {
     }
 
     /** @brief Convert aliases used by earlier Sunshine versions before checking choices. */
-    void normalize_alias(const std::string &name, std::string &text) {
+    void normalize_alias(std::string_view name, std::string &text) {
       if (name == "min_log_level") {
         constexpr std::array levels {"verbose"sv, "debug"sv, "info"sv, "warning"sv, "error"sv, "fatal"sv, "none"sv};
         const auto it = std::ranges::find(levels, text);
@@ -271,7 +270,7 @@ namespace config {
       return parsed.dump();
     }
     auto text = value.is_string() ? value.get<std::string>() : value.dump();
-    if (text.find('\0') != std::string::npos) {
+    if (text.contains('\0')) {
       invalid(name);
     }
     normalize_alias(name, text);
@@ -289,15 +288,15 @@ namespace config {
     return text;
   }
 
-  config_map_t validated_settings(const nlohmann::json &input) {
-    if (!input.is_object()) {
+  config_map_t validated_settings(const nlohmann::json &preferences) {
+    if (!preferences.is_object()) {
       throw std::invalid_argument("Expected a configuration object");
     }
     config_map_t result;
-    for (const auto &[key, value] : input.items()) {
+    for (const auto &[key, value] : preferences.items()) {
       auto text = setting_value(key, value);
       if (!text.empty()) {
-        result.emplace(key, std::move(text));
+        result.try_emplace(key, std::move(text));
       }
     }
     return result;
@@ -307,7 +306,7 @@ namespace config {
     for (const auto &[key, rule] : setting_definitions().items()) {
       const auto &value = rule.at("default");
       if (!settings.contains(key) && value != "") {
-        settings.emplace(key, setting_value(key, value));
+        settings.try_emplace(key, setting_value(key, value));
       }
     }
   }

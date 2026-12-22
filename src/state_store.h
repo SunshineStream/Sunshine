@@ -6,7 +6,6 @@
 
 // standard includes
 #include <filesystem>
-#include <functional>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -15,6 +14,7 @@
 #include <vector>
 
 // lib includes
+#include <boost/compat/function_ref.hpp>
 #include <nlohmann/json.hpp>
 
 // local includes
@@ -54,6 +54,37 @@ namespace state_store {
 
   /** @brief Inputs collected exactly once while the new database is locked. */
   struct profile_t {
+    /** @brief Start a profile with no imported preferences or identities. */
+    profile_t() = default;
+
+    /**
+     * @brief Copy a profile for an independent import attempt.
+     * @param other Source profile.
+     */
+    profile_t(const profile_t &other) = default;
+
+    /**
+     * @brief Transfer all imported state into the transaction.
+     * @param other Source profile.
+     */
+    profile_t(profile_t &&other) noexcept = default;
+
+    /**
+     * @brief Replace this profile with a copy of another.
+     * @param other Source profile.
+     * @return This profile.
+     */
+    profile_t &operator=(const profile_t &other) = default;
+
+    /**
+     * @brief Replace this profile by taking ownership of another's state.
+     * @param other Source profile.
+     * @return This profile.
+     */
+    profile_t &operator=(profile_t &&other) noexcept = default;
+
+    ~profile_t() = default;
+
     config::config_map_t settings;  ///< Explicit settings only.
     nlohmann::ordered_json catalog;  ///< Ordered application definitions and environment.
     std::vector<int> legacy_ids;  ///< Client shortcuts before migration.
@@ -67,7 +98,7 @@ namespace state_store {
    * @param database SQLite file.
    * @param importer Called only when no profile has been committed.
    */
-  void initialize(const std::filesystem::path &database, const std::function<profile_t()> &importer);
+  void initialize(const std::filesystem::path &database, boost::compat::function_ref<profile_t()> importer);
 
   /**
    * @brief Load explicitly saved configuration values.
@@ -104,7 +135,7 @@ namespace state_store {
    * @param database SQLite file.
    * @param edit Mutation of an isolated catalog copy.
    */
-  void edit_catalog(const std::filesystem::path &database, const std::function<void(nlohmann::ordered_json &)> &edit);
+  void edit_catalog(const std::filesystem::path &database, boost::compat::function_ref<void(nlohmann::ordered_json &)> edit);
 
   /**
    * @brief Retrieve Web UI authentication data.

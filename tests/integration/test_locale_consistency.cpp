@@ -22,32 +22,15 @@
 
 // local includes
 #include "src/file_handler.h"
+#include "src/settings.h"
 
 namespace fs = std::filesystem;
 
 class LocaleConsistencyTest: public BaseTest {
 protected:
-  // Extract locale options from config.cpp
-  static std::set<std::string, std::less<>> extractConfigCppLocales() {
-    std::set<std::string, std::less<>> locales;
-    const std::string content = file_handler::read_file("src/config.cpp");
-
-    // Find the string_restricted_f call for locale
-    const std::regex localeSection(R"(string_restricted_f\s*\(\s*vars\s*,\s*"locale"[^}]*\{([^}]*)\})");
-
-    if (std::smatch match; std::regex_search(content, match, localeSection)) {
-      const std::string localeList = match[1].str();
-
-      // Extract individual locale codes
-      const std::regex localePattern(R"delimiter("([^"]+)"sv)delimiter");
-      std::sregex_iterator iter(localeList.begin(), localeList.end(), localePattern);
-
-      for (const std::sregex_iterator end; iter != end; ++iter) {
-        locales.insert((*iter)[1].str());
-      }
-    }
-
-    return locales;
+  /** @brief Read the same locale choices that Sunshine uses to validate settings. */
+  static std::set<std::string, std::less<>> configuredLocales() {
+    return config::setting_definitions().at("locale").at("choices").get<std::set<std::string, std::less<>>>();
   }
 
   // Extract locale options from General.vue
@@ -136,13 +119,13 @@ protected:
   }
 };
 
-TEST_F(LocaleConsistencyTest, AllLocaleFilesHaveConfigCppEntries) {
-  const auto configLocales = extractConfigCppLocales();
+TEST_F(LocaleConsistencyTest, AllLocaleFilesHaveSchemaEntries) {
+  const auto configLocales = configuredLocales();
   const auto localeFiles = getAvailableLocaleFiles();
 
   std::vector<std::string> missingFromConfig;
 
-  // Check that every locale file has a corresponding entry in config.cpp
+  // Check that every locale file has a corresponding entry in the settings schema
   for (const auto &localeFile : localeFiles) {
     if (!configLocales.contains(localeFile)) {
       missingFromConfig.push_back(localeFile);
@@ -150,7 +133,7 @@ TEST_F(LocaleConsistencyTest, AllLocaleFilesHaveConfigCppEntries) {
   }
 
   if (!missingFromConfig.empty()) {
-    std::string errorMsg = "Locale files missing from config.cpp:\n";
+    std::string errorMsg = "Locale files missing from the settings schema:\n";
     for (const auto &missing : missingFromConfig) {
       errorMsg += std::format("  {}.json\n", missing);
     }
@@ -180,13 +163,13 @@ TEST_F(LocaleConsistencyTest, AllLocaleFilesHaveGeneralVueEntries) {
   }
 }
 
-TEST_F(LocaleConsistencyTest, AllConfigCppLocalesHaveFiles) {
-  const auto configLocales = extractConfigCppLocales();
+TEST_F(LocaleConsistencyTest, AllSchemaLocalesHaveFiles) {
+  const auto configLocales = configuredLocales();
   const auto localeFiles = getAvailableLocaleFiles();
 
   std::vector<std::string> missingFiles;
 
-  // Check that every config.cpp locale has a corresponding JSON file
+  // Check that every locale in the settings schema has a corresponding JSON file
   for (const auto &configLocale : configLocales) {
     if (!localeFiles.contains(configLocale)) {
       missingFiles.push_back(configLocale);
@@ -194,7 +177,7 @@ TEST_F(LocaleConsistencyTest, AllConfigCppLocalesHaveFiles) {
   }
 
   if (!missingFiles.empty()) {
-    std::string errorMsg = "config.cpp locales missing JSON files:\n";
+    std::string errorMsg = "Schema locales missing JSON files:\n";
     for (const auto &missing : missingFiles) {
       errorMsg += std::format("  {}.json\n", missing);
     }
@@ -224,21 +207,21 @@ TEST_F(LocaleConsistencyTest, AllGeneralVueLocalesHaveFiles) {
   }
 }
 
-TEST_F(LocaleConsistencyTest, ConfigCppAndGeneralVueLocalesMatch) {
-  const auto configLocales = extractConfigCppLocales();
+TEST_F(LocaleConsistencyTest, SchemaAndGeneralVueLocalesMatch) {
+  const auto configLocales = configuredLocales();
   const auto vueLocales = extractGeneralVueLocales();
 
   std::vector<std::string> configOnlyLocales;
   std::vector<std::string> vueOnlyLocales;
 
-  // Find locales in config.cpp but not in General.vue
+  // Find locales in the settings schema but not in General.vue
   for (const auto &configLocale : configLocales) {
     if (!vueLocales.contains(configLocale)) {
       configOnlyLocales.push_back(configLocale);
     }
   }
 
-  // Find locales in General.vue but not in config.cpp
+  // Find locales in General.vue but not in the settings schema
   for (const auto &vueLocale : vueLocales | std::views::keys) {
     if (!configLocales.contains(vueLocale)) {
       vueOnlyLocales.push_back(vueLocale);
@@ -248,14 +231,14 @@ TEST_F(LocaleConsistencyTest, ConfigCppAndGeneralVueLocalesMatch) {
   std::string errorMsg;
 
   if (!configOnlyLocales.empty()) {
-    errorMsg += "Locales in config.cpp but not in General.vue:\n";
+    errorMsg += "Locales in the settings schema but not in General.vue:\n";
     for (const auto &locale : configOnlyLocales) {
       errorMsg += std::format("  {}\n", locale);
     }
   }
 
   if (!vueOnlyLocales.empty()) {
-    errorMsg += "Locales in General.vue but not in config.cpp:\n";
+    errorMsg += "Locales in General.vue but not in the settings schema:\n";
     for (const auto &locale : vueOnlyLocales) {
       errorMsg += std::format("  {}\n", locale);
     }
@@ -355,7 +338,7 @@ TEST_F(LocaleConsistencyTest, LocaleDisplayNamesAreConsistent) {
 }
 
 TEST_F(LocaleConsistencyTest, NoOrphanedLocaleReferences) {
-  const auto configLocales = extractConfigCppLocales();
+  const auto configLocales = configuredLocales();
   const auto vueLocales = extractGeneralVueLocales();
   const auto localeFiles = getAvailableLocaleFiles();
 
@@ -364,7 +347,7 @@ TEST_F(LocaleConsistencyTest, NoOrphanedLocaleReferences) {
   // Check for locale references that don't have corresponding files
   for (const auto &configLocale : configLocales) {
     if (!localeFiles.contains(configLocale)) {
-      orphanedReferences.push_back(std::format("config.cpp references missing file: {}.json", configLocale));
+      orphanedReferences.push_back(std::format("Schema references missing file: {}.json", configLocale));
     }
   }
 
@@ -387,7 +370,7 @@ TEST_F(LocaleConsistencyTest, TestFrameworkDetectsLocaleInconsistencies) {
   // Test the framework by simulating a missing locale scenario
   const std::string testLocale = "test_framework_validation_locale";
 
-  auto configLocales = extractConfigCppLocales();
+  auto configLocales = configuredLocales();
   auto vueLocales = extractGeneralVueLocales();
   const auto localeFiles = getAvailableLocaleFiles();
 

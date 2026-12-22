@@ -342,10 +342,9 @@ namespace state_store {
     return changed;
   }
 
-  void initialize(const std::filesystem::path &database, const std::function<profile_t()> &importer) {
+  void initialize(const std::filesystem::path &database, boost::compat::function_ref<profile_t()> importer) {
     auto db = transaction(database);
-    statement_t existing(db.get(), "SELECT 1 FROM profile WHERE id=1");
-    if (!existing.step()) {
+    if (statement_t existing(db.get(), "SELECT 1 FROM profile WHERE id=1"); !existing.step()) {
       auto profile = importer();
       write_settings(db.get(), profile.settings);
       write_clients(db.get(), profile.clients);
@@ -366,7 +365,7 @@ namespace state_store {
     config::config_map_t settings;
     statement_t query(db.get(), "SELECT name,value FROM settings");
     while (query.step()) {
-      settings.emplace(query.text(), query.text(1));
+      settings.try_emplace(query.text(), query.text(1));
     }
     execute(db.get(), "COMMIT");
     return settings;
@@ -397,7 +396,7 @@ namespace state_store {
     return result;
   }
 
-  void edit_catalog(const std::filesystem::path &database, const std::function<void(nlohmann::ordered_json &)> &edit) {
+  void edit_catalog(const std::filesystem::path &database, boost::compat::function_ref<void(nlohmann::ordered_json &)> edit) {
     auto db = transaction(database);
     auto catalog = read_catalog(db.get());
     edit(catalog);
@@ -409,8 +408,7 @@ namespace state_store {
   std::optional<account_t> load_account(const std::filesystem::path &database) {
     auto db = transaction(database);
     std::optional<account_t> account;
-    statement_t query(db.get(), "SELECT username,salt,hash FROM account WHERE id=1");
-    if (query.step()) {
+    if (statement_t query(db.get(), "SELECT username,salt,hash FROM account WHERE id=1"); query.step()) {
       account.emplace(query.text(), query.text(1), query.text(2));
     }
     execute(db.get(), "COMMIT");
