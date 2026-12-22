@@ -11,10 +11,29 @@ const props = defineProps({
 const config = ref(props.config)
 const displays = ref({})
 const hasDisplays = computed(() => Object.keys(displays.value).length > 0)
-const selectedLabel = computed(() => {
-  const id = config.value.output_name
-  const label = Object.hasOwn(displays.value, id) && displays.value[id]
-  return label && label !== id ? label : ''
+const options = computed(() => {
+  const counts = new Map()
+  for (const label of Object.values(displays.value)) {
+    counts.set(label, (counts.get(label) ?? 0) + 1)
+  }
+  return Object.entries(displays.value).map(([id, label]) => ({
+    id,
+    label: counts.get(label) > 1 ? `${label} (${id})` : label,
+  }))
+})
+
+// A saved ID may appear when discovery finishes. Keep an explicit manual edit open.
+const manual = Symbol('manual')
+const editing = ref(false)
+const selection = computed({
+  get() {
+    const id = config.value.output_name ?? ''
+    return editing.value || (id && !Object.hasOwn(displays.value, id)) ? manual : id
+  },
+  set(value) {
+    editing.value = value === manual
+    if (!editing.value) config.value.output_name = value
+  },
 })
 
 onMounted(async () => {
@@ -40,16 +59,14 @@ const outputNamePlaceholder = _outputNamePlaceholder;  // NOSONAR(javascript:S14
 <template>
   <div class="mb-3">
     <label for="output_name" class="form-label">{{ $t('config.output_name') }}</label>
-    <input type="text" class="form-control" id="output_name" :placeholder="outputNamePlaceholder"
-           :list="hasDisplays ? 'display_options' : undefined"
-           :aria-describedby="selectedLabel ? 'display_label display_help' : 'display_help'"
-           v-model="config.output_name"/>
-    <datalist v-if="hasDisplays" id="display_options">
-      <option v-for="(label, id) in displays" :key="id" :value="id" :label="label"></option>
-    </datalist>
-    <output v-if="selectedLabel" id="display_label" for="output_name" class="form-text d-block">
-      {{ selectedLabel }}
-    </output>
+    <select id="output_name" class="form-select" v-model="selection" aria-describedby="display_help">
+      <option value="">{{ $t('_common.auto') }}</option>
+      <option v-for="display in options" :key="display.id" :value="display.id">{{ display.label }}</option>
+      <option :value="manual">{{ $t('config.output_name_manual') }}</option>
+    </select>
+    <input v-if="selection === manual" type="text" class="form-control mt-2" id="output_name_manual"
+           :placeholder="outputNamePlaceholder" :aria-label="$t('config.output_name')" aria-describedby="display_help"
+           v-model="config.output_name" @input="editing = true"/>
     <div id="display_help" class="form-text">
       <template v-if="hasDisplays">
         {{ $t('config.output_name_suggestions') }}

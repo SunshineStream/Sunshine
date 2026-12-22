@@ -18,7 +18,7 @@ function mountSelector(platform, output = '') {
 
 afterEach(() => vi.unstubAllGlobals())
 
-describe('display output suggestions', () => {
+describe('display output selection', () => {
   it('shows friendly labels but saves the device ID, including when two displays have the same name', async () => {
     const displays = { '{one}': 'Studio', '{two}': 'Studio' }
     const request = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ displays }) })
@@ -27,35 +27,57 @@ describe('display output suggestions', () => {
     await flushPromises()
 
     expect(request).toHaveBeenCalledWith('./api/displays')
-    const input = wrapper.get('#output_name')
-    expect(input.element.value).toBe('{offline}')
+    const menu = wrapper.get('select#output_name')
+    expect(wrapper.get('#output_name_manual').element.value).toBe('{offline}')
     expect(wrapper.get('#display_help').text()).toContain('config.output_name_adapter')
-    const options = wrapper.get('#' + input.attributes('list')).findAll('option')
-    expect(options.map(option => option.element.value)).toEqual(['{one}', '{two}'])
-    expect(options.map(option => option.element.label)).toEqual(['Studio', 'Studio'])
-    expect(wrapper.find('output').exists()).toBe(false)
-    await input.setValue(options[1].element.value)
+    expect(menu.get('option[value="{one}"]').text()).toContain('Studio ({one})')
+    expect(menu.get('option[value="{two}"]').text()).toContain('Studio ({two})')
+    await menu.setValue('{two}')
     expect(config.output_name).toBe('{two}')
-    expect(wrapper.get('output').text()).toBe('Studio')
-    await input.setValue('')
+    expect(wrapper.find('#output_name_manual').exists()).toBe(false)
+    await menu.get('option:last-child').setSelected()
+    const manual = wrapper.get('#output_name_manual')
+    expect(manual.element.value).toBe('{two}')
+    await manual.setValue('{other}')
+    expect(config.output_name).toBe('{other}')
+    await menu.setValue('')
     expect(config.output_name).toBe('')
-    expect(wrapper.find('output').exists()).toBe(false)
+    expect(wrapper.find('#output_name_manual').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('selects a saved display after discovery without hiding other displays', async () => {
+    const displays = { '3': 'Studio', '4': 'Office' }
+    vi.stubGlobal('fetch', async () => ({ ok: true, json: async () => ({ displays }) }))
+    const { wrapper, config } = mountSelector('macos', '3')
+    await flushPromises()
+    const menu = wrapper.get('select#output_name')
+    expect(menu.element.value).toBe('3')
+    expect(menu.findAll('option').map(option => option.text())).toEqual([
+      '_common.auto', 'Studio', 'Office', 'config.output_name_manual',
+    ])
+    expect(wrapper.find('#output_name_manual').exists()).toBe(false)
+    await menu.setValue('4')
+    expect(config.output_name).toBe('4')
     wrapper.unmount()
   })
 
   it.each([['linux', 'DP-1'], ['freebsd', 'HDMI-0'], ['macos', '3']])(
-    'keeps manual input on %s even if discovery finishes after typing', async (platform, name) => {
-      vi.stubGlobal('fetch', async () => ({ ok: true, json: async () => ({ displays: { [name]: name } }) }))
-      const { wrapper, config } = mountSelector(platform)
-      const input = wrapper.get('#output_name')
-      await input.setValue('manual')
-      await flushPromises()
-      expect(config.output_name).toBe('manual')
-      expect(wrapper.get('#display_help').text()).toBe('config.output_name_suggestions')
-      expect(wrapper.get('option').element.value).toBe(name)
+    'keeps the editor open on %s when discovery finds the value being typed', async (platform, name) => {
+      let finish
+      vi.stubGlobal('fetch', () => new Promise(resolve => { finish = resolve }))
+      const { wrapper, config } = mountSelector(platform, 'offline')
+      const input = wrapper.get('#output_name_manual')
       await input.setValue(name)
+      finish({ ok: true, json: async () => ({ displays: { [name]: name } }) })
+      await flushPromises()
+      expect(wrapper.get('#output_name_manual').element).toBe(input.element)
       expect(config.output_name).toBe(name)
-      expect(wrapper.find('output').exists()).toBe(false)
+      expect(wrapper.get('#display_help').text()).toBe('config.output_name_suggestions')
+      expect(wrapper.get('select option:nth-child(2)').text()).toBe(name)
+      await input.setValue('')
+      expect(wrapper.get('#output_name_manual').element.value).toBe('')
+      expect(config.output_name).toBe('')
       wrapper.unmount()
     },
   )
@@ -69,10 +91,10 @@ describe('display output suggestions', () => {
     vi.stubGlobal('fetch', request)
     const { wrapper, config } = mountSelector('windows', '{saved}')
     await flushPromises()
-    expect(wrapper.find('datalist').exists()).toBe(false)
+    expect(wrapper.findAll('select#output_name option')).toHaveLength(2)
     expect(wrapper.get('pre').text()).toContain('device_id')
     expect(config.output_name).toBe('{saved}')
-    await wrapper.get('#output_name').setValue('{another}')
+    await wrapper.get('#output_name_manual').setValue('{another}')
     expect(config.output_name).toBe('{another}')
     wrapper.unmount()
   })

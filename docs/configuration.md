@@ -1314,11 +1314,12 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
         <td>Description</td>
         <td colspan="2">
             Select the display you want to stream.
-            In the Web UI, choose a suggestion in the Display Id field or enter a value manually.
-            Clear the field to use the default display. Windows and macOS suggestions save the device ID,
-            even when the menu also shows a friendly name. Linux and FreeBSD suggest the output names from
-            the most recent capture backend probe. An unplugged display can still be configured manually.
-            @tip{If a display is missing from the suggestions, check the Sunshine log.
+            In the Web UI, open the Display Id menu. Choose **Automatic** for the default display,
+            select a detected display, or choose **Enter manually…** to enter an ID or output name.
+            Windows and macOS save the device ID even when the menu shows a friendly name.
+            Linux and FreeBSD list outputs from the last capture probe. X11 lists only active outputs.
+            A saved value that is missing from the menu stays in the manual field.
+            @tip{If a display is missing from the menu, check the Sunshine log.
             <br>
             <br>
             **FreeBSD/Linux:**
