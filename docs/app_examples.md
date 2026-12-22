@@ -10,6 +10,35 @@ and applications to Sunshine.
 > When a working directory is not specified, it defaults to the folder where the target application resides.
 
 
+## Scan for installed games
+
+On **Applications**, choose **Scan for games**. Sunshine checks the usual Steam libraries on the host
+and the Epic Games Launcher manifest folder on Windows and macOS. It also checks
+[additional game folders](configuration.md#game_scan_paths) configured on the host. Each scan reads only
+the files directly inside those folders and skips duplicate launch commands.
+
+Use **Scan a folder** for a one-time scan. Select the folder that contains the manifests, for example
+`/Users/yourname/Library/Application Support/Steam/steamapps` on macOS.
+
+| Launcher | Folder to select | Files Sunshine reads |
+|----------|------------------|----------------------|
+| Steam | The `steamapps` folder in a Steam library | `appmanifest_*.acf` |
+| Epic Games | The launcher's `Manifests` folder | `.item` |
+| Epic Games | The `.egstore` folder inside an installed game | `.mancpn` |
+
+Selecting a game opens an editable draft. The browser looks up that game in
+[LizardByte GameDB](https://github.com/LizardByte/GameDB) using its Steam app ID when available.
+For Epic and unindexed Steam games, the browser looks for one exact title match. If the lookup fails
+or returns conflicting matches, the draft keeps the local title. The launch command always comes from
+the manifest identifiers.
+
+Review the title and cover before selecting **Save**. Uncheck **Use this GameDB cover when saving**
+to skip the artwork, or select your own PNG. The browser requests previews from IGDB. Sunshine downloads
+the suggested cover to the host only when you save with the suggestion selected.
+
+Scanning does not start a game or change your applications. The host needs a launcher that handles the
+game's URI. On Linux and FreeBSD, the suggested commands use `setsid steam` for Steam and `xdg-open` for Epic Games.
+
 ## Common Examples
 
 ### Desktop

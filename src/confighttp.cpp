@@ -49,6 +49,7 @@
 #include "crypto.h"
 #include "display_device.h"
 #include "file_handler.h"
+#include "game_scanner.h"
 #include "globals.h"
 #include "httpcommon.h"
 #include "input.h"
@@ -2599,7 +2600,11 @@ namespace confighttp {
    * @note On Windows, an empty or root path returns the list of available drive letters.
    * @note On non-Windows, an empty path defaults to the filesystem root ("/").
    *
+   * @note With type=game-libraries, combine the default and configured launcher folders.
+   * @note With type=games, scan only the requested directory and return game titles keyed by launch URI.
    * @api_examples{/api/browse?path=/home/user&type=directory|:| GET|:| null}
+   * @api_examples{/api/browse?path=/games/steamapps&type=games|:| GET|:| null}
+   * @api_examples{/api/browse?type=game-libraries|:| GET|:| null}
    */
   void browseDirectory(const resp_https_t &response, const req_https_t &request) {
     if (!authenticate(response, request)) {
@@ -2611,9 +2616,9 @@ namespace confighttp {
     try {
       const auto query_params = request->parse_query_string();
 
-      std::string path_str;
+      fs::path requested_path;
       if (const auto path_it = query_params.find("path"); path_it != query_params.end()) {
-        path_str = path_it->second;
+        requested_path = path_it->second;
       }
 
       std::string type_str = "any";
@@ -2623,9 +2628,30 @@ namespace confighttp {
 
       nlohmann::json output_tree;
 
+      if (type_str == "game-libraries") {
+        auto directories = game_scanner::default_directories();
+        for (const auto &path : config::sunshine.game_scan_paths) {
+          directories.emplace_back(path);
+        }
+        output_tree["games"] = game_scanner::scan_libraries(directories);
+        send_response(response, output_tree);
+        return;
+      }
+
+      // A scan must never inherit the browser's fallback to the parent of a missing path.
+      if (type_str == "games") {
+        if (!requested_path.is_absolute() || requested_path.native().contains(fs::path::value_type {}) || !fs::is_directory(requested_path)) {
+          bad_request(response, "Select a game manifest directory");
+          return;
+        }
+        output_tree["games"] = game_scanner::scan(requested_path);
+        send_response(response, output_tree);
+        return;
+      }
+
 #ifdef _WIN32
       // On Windows with an empty or root path, return the list of available drive letters
-      if (path_str.empty() || path_str == "/" || path_str == "\\") {
+      if (requested_path.empty() || requested_path == "/" || requested_path == "\\") {
         output_tree["path"] = "";
         output_tree["parent"] = "";
         output_tree["entries"] = get_windows_drives();
@@ -2634,13 +2660,13 @@ namespace confighttp {
       }
 #else
       // On non-Windows, default an empty path to the filesystem root
-      if (path_str.empty()) {
-        path_str = "/";
+      if (requested_path.empty()) {
+        requested_path = "/";
       }
 #endif
 
       // Normalize the path
-      fs::path dir_path = fs::weakly_canonical(fs::path(path_str));
+      fs::path dir_path = fs::weakly_canonical(requested_path);
 
       // If the path points to a file, use its parent directory
       std::error_code ec;

@@ -438,6 +438,7 @@ namespace config {
     // Comma-separated list of additional origins. Default includes localhost variants and web UI port.
     std::vector<std::string> csrf_allowed_origins;  ///< Additional origins allowed by CSRF validation.
 
+    std::vector<std::string> game_scan_paths;  ///< Extra manifest directories to include when scanning installed games.
     std::string web_ui_base_path;  ///< Normalized external path prefix of the Web UI, such as "/sunshine"; empty serves it from the root.
   };
 

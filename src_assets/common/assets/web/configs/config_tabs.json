@@ -93,6 +93,7 @@
     "nameKey": "config.category_config_files",
     "options": {
       "file_apps": "",
+      "game_scan_paths": "",
       "credentials_file": "",
       "log_path": "",
       "pkey": "",

@@ -2330,6 +2330,30 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
 </table>
 
+### game_scan_paths
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            In **Configuration > Config Files**, set **Additional game folders** to a comma-separated list of
+            absolute paths on the Sunshine host. Point each path directly at a Steam `steamapps` directory,
+            an Epic `Manifests` directory or a game's `.egstore` directory. **Scan for games** skips missing or
+            unreadable directories. For a path containing a comma, use **Scan a folder** on the Applications page.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">Empty. Only standard launcher locations are scanned.</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            game_scan_paths = /Volumes/Games/steamapps, /Volumes/Epic/Example/.egstore
+            @endcode</td>
+    </tr>
+</table>
+
 ### credentials_file
 
 <table>

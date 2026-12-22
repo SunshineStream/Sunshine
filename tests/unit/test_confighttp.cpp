@@ -1689,6 +1689,50 @@ protected:
   }
 };
 
+TEST_F(BrowseDirectoryTest, GameScanReturnsOnlyManifestTitlesAndLaunchUris) {
+  std::ofstream(browse_test_dir / "appmanifest_42.acf") << R"("AppState" { "appid" "42" "StateFlags" "4" "name" "Example" })";
+  SimpleWeb::CaseInsensitiveMultimap headers;
+  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+
+  const auto response = client->request("GET", browse_url(browse_test_dir.string(), "games"), "", headers);
+  ASSERT_EQ(response->status_code, "200 OK");
+  assert_security_headers(response);
+  const nlohmann::json expected = {{"games", {{"steam://rungameid/42", "Example"}}}};
+  EXPECT_EQ(nlohmann::json::parse(response->content.string()), expected);
+}
+
+TEST_F(BrowseDirectoryTest, LibraryScanIncludesConfiguredManifestDirectories) {
+  const auto paths = config::sunshine.game_scan_paths;
+  const auto restore_paths = util::fail_guard([paths]() {
+    config::sunshine.game_scan_paths = paths;
+  });
+  config::sunshine.game_scan_paths = {(browse_test_dir / "missing").string(), browse_test_dir.string()};
+  std::ofstream(browse_test_dir / "appmanifest_4294967295.acf") << R"("AppState" { "appid" "4294967295" "StateFlags" "4" "name" "Test Library" })";
+  SimpleWeb::CaseInsensitiveMultimap headers;
+  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  const auto response = client->request("GET", browse_url("", "game-libraries"), "", headers);
+  ASSERT_EQ(response->status_code, "200 OK");
+  assert_security_headers(response);
+  const auto result = nlohmann::json::parse(response->content.string());
+  EXPECT_EQ(result.at("games").at("steam://rungameid/4294967295"), "Test Library");
+}
+
+TEST_F(BrowseDirectoryTest, GameScanRequiresAnExplicitDirectoryWithoutParentFallback) {
+  SimpleWeb::CaseInsensitiveMultimap headers;
+  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  const std::array<std::string, 5> invalid_paths {
+    "",
+    ".",
+    (browse_test_dir / "missing").string(),
+    (browse_test_dir / "file_alpha.txt").string(),
+    browse_test_dir.string() + '\0' + "suffix",
+  };
+  for (const auto &target : invalid_paths) {
+    const auto response = client->request("GET", browse_url(target, "games"), "", headers);
+    EXPECT_EQ(response->status_code, "400 Bad Request");
+  }
+}
+
 // Test: browseDirectory returns 200 with valid JSON for a real directory
 TEST_F(BrowseDirectoryTest, BrowseListsValidDirectory) {
   SimpleWeb::CaseInsensitiveMultimap headers;
