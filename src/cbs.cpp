@@ -133,6 +133,36 @@ namespace cbs {
   }
 
   /**
+   * @brief Read the SPS selected by the H.264 slice header without parsing unrelated payloads.
+   *
+   * @param ctx Initialized H.264 coded bitstream context.
+   * @param frag Fragment that holds the parsed units.
+   * @param packet Encoded packet to inspect.
+   * @return Active SPS borrowed from the context, or nullptr if none could be read.
+   */
+  static const H264RawSPS *read_h264_sps(CodedBitstreamContext &ctx, frag_t &frag, const AVPacket *packet) {
+    // A Vulkan encoder can append filler without an RBSP stop bit. Keep it opaque
+    // so it cannot invalidate the parameter sets referenced by the slice.
+    static constexpr std::array<CodedBitstreamUnitType, 4> types {
+      H264_NAL_SPS,
+      H264_NAL_PPS,
+      H264_NAL_SLICE,
+      H264_NAL_IDR_SLICE
+    };
+    ctx.decompose_unit_types = types.data();
+    ctx.nb_decompose_unit_types = static_cast<int>(types.size());
+
+    const int err = ff_cbs_read_packet(&ctx, &frag, packet);
+    if (err < 0) {
+      std::array<char, AV_ERROR_MAX_STRING_SIZE> err_str {0};
+      BOOST_LOG(error) << "Couldn't read packet: "sv << av_make_error_string(err_str.data(), AV_ERROR_MAX_STRING_SIZE, err);
+      return nullptr;
+    }
+
+    return static_cast<const CodedBitstreamH264Context *>(ctx.priv_data)->active_sps;
+  }
+
+  /**
    * @brief Build replacement H.264 SPS bytes with Sunshine-required VUI fields.
    */
   h264_t make_sps_h264(const AVCodecContext *avctx, const AVPacket *packet) {
@@ -142,16 +172,10 @@ namespace cbs {
     }
 
     cbs::frag_t frag;
-
-    int err = ff_cbs_read_packet(ctx.get(), &frag, packet);
-    if (err < 0) {
-      std::array<char, AV_ERROR_MAX_STRING_SIZE> err_str {0};
-      BOOST_LOG(error) << "Couldn't read packet: "sv << av_make_error_string(err_str.data(), AV_ERROR_MAX_STRING_SIZE, err);
-
+    const auto *sps_p = read_h264_sps(*ctx, frag, packet);
+    if (!sps_p) {
       return {};
     }
-
-    auto sps_p = ((CodedBitstreamH264Context *) ctx->priv_data)->active_sps;
 
     // This is a very large struct that cannot safely be stored on the stack
     auto sps = std::make_unique<H264RawSPS>(*sps_p);
@@ -280,6 +304,10 @@ namespace cbs {
     }
 
     cbs::frag_t frag;
+    if (codec_id == AV_CODEC_ID_H264) {
+      const auto *sps = read_h264_sps(*ctx, frag, packet);
+      return sps && sps->vui_parameters_present_flag;
+    }
 
     int err = ff_cbs_read_packet(ctx.get(), &frag, packet);
     if (err < 0) {
@@ -287,16 +315,6 @@ namespace cbs {
       BOOST_LOG(error) << "Couldn't read packet: "sv << av_make_error_string(err_str.data(), AV_ERROR_MAX_STRING_SIZE, err);
 
       return false;
-    }
-
-    if (codec_id == AV_CODEC_ID_H264) {
-      auto h264 = (CodedBitstreamH264Context *) ctx->priv_data;
-
-      if (!h264->active_sps->vui_parameters_present_flag) {
-        return false;
-      }
-
-      return true;
     }
 
     return ((CodedBitstreamH265Context *) ctx->priv_data)->active_sps->vui_parameters_present_flag;

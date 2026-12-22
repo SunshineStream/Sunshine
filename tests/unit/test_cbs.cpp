@@ -8,6 +8,7 @@
 
 // standard includes
 #include <algorithm>
+#include <array>
 #include <memory>
 #include <span>
 #include <vector>
@@ -17,6 +18,9 @@
 #include <src/video.h>
 
 namespace {
+  // Annex B type 12 filler without the final rbsp_stop_one_bit.
+  constexpr std::array<std::uint8_t, 6> truncated_filler {0, 0, 1, 0x0c, 0xff, 0xff};
+
   /**
    * @brief Release a packet allocated by FFmpeg.
    * @param packet Packet whose encoded payload is released.
@@ -96,6 +100,19 @@ TEST_P(CodedBitstreamTest, RewrittenParameterSetsRetainValidVuiMetadata) {
     ASSERT_GT(result.sps.old.size(), 0U);
     ASSERT_GT(result.sps._new.size(), 0U);
     ASSERT_TRUE(replace_unit(result.sps));
+
+    // Appending malformed filler must leave the active SPS and its replacement unchanged.
+    util::safe_ptr<AVPacket, &release_packet> padded {av_packet_clone(packet.get())};
+    ASSERT_NE(padded.get(), nullptr);
+    ASSERT_EQ(av_grow_packet(padded.get(), truncated_filler.size()), 0);
+    std::ranges::copy(truncated_filler, padded->data + packet->size);
+
+    EXPECT_TRUE(cbs::validate_sps(padded.get(), codec_id));
+    const auto padded_result = cbs::make_sps_h264(context.get(), padded.get());
+    EXPECT_TRUE(std::ranges::equal(padded_result.sps.old, result.sps.old));
+    EXPECT_TRUE(std::ranges::equal(padded_result.sps._new, result.sps._new));
+    EXPECT_TRUE(std::ranges::equal(original_packet, std::span(padded->data, packet->size)));
+    EXPECT_TRUE(std::ranges::equal(truncated_filler, std::span(padded->data + packet->size, truncated_filler.size())));
   } else {
     const auto result = cbs::make_sps_hevc(context.get(), packet.get());
     ASSERT_GT(result.vps.old.size(), 0U);
@@ -111,6 +128,22 @@ TEST_P(CodedBitstreamTest, RewrittenParameterSetsRetainValidVuiMetadata) {
   ASSERT_EQ(av_new_packet(rewritten_packet.get(), static_cast<int>(rewritten.size())), 0);
   std::ranges::copy(rewritten, rewritten_packet->data);
   EXPECT_TRUE(cbs::validate_sps(rewritten_packet.get(), codec_id));
+}
+
+TEST(CodedBitstreamH264Test, RejectsMissingOrTruncatedSps) {
+  constexpr std::array<std::uint8_t, 6> truncated_sps {0, 0, 1, 0x67, 0x64, 0x00};
+  video::avcodec_ctx_t context {avcodec_alloc_context3(nullptr)};
+  ASSERT_NE(context.get(), nullptr);
+  for (const auto &bytes : {truncated_filler, truncated_sps}) {
+    util::safe_ptr<AVPacket, &release_packet> packet {av_packet_alloc()};
+    ASSERT_NE(packet.get(), nullptr);
+    ASSERT_EQ(av_new_packet(packet.get(), bytes.size()), 0);
+    std::ranges::copy(bytes, packet->data);
+    EXPECT_FALSE(cbs::validate_sps(packet.get(), AV_CODEC_ID_H264));
+    const auto result = cbs::make_sps_h264(context.get(), packet.get());
+    EXPECT_EQ(result.sps.old.size(), 0U);
+    EXPECT_EQ(result.sps._new.size(), 0U);
+  }
 }
 
 INSTANTIATE_TEST_SUITE_P(SoftwareCodecs, CodedBitstreamTest, testing::Values(AV_CODEC_ID_H264, AV_CODEC_ID_HEVC));
