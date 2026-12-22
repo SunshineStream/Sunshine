@@ -35,7 +35,6 @@ extern "C" {
 #include "logging.h"
 #include "nvenc/nvenc_encoder.h"
 #include "platform/common.h"
-#include "sync.h"
 #include "video.h"
 #include "video_capture_groups.h"
 
@@ -752,7 +751,7 @@ namespace video {
     std::jthread capture_thread;  ///< Capture thread.
 
     safe::signal_t reinit_event;  ///< Reinit event.
-    sync_util::sync_t<std::weak_ptr<platf::display_t>> display_wp;  ///< Display wp.
+    capture_display_t<platf::display_t> active_display;  ///< Display available to this group's encoders.
   };
 
   /**
@@ -1787,12 +1786,12 @@ namespace video {
    * @details Capture callbacks share this thread's session queues and reusable image pool.
    *
    * @param capture_ctx_queue Capture context queue.
-   * @param display_wp Weak pointer holder for the active display.
+   * @param active_display Display shared with encoders while capture is active.
    * @param reinit_event Signal raised while the display is being reinitialized.
    */
   void captureThread(
     std::shared_ptr<safe::queue_t<capture_ctx_t>> capture_ctx_queue,
-    sync_util::sync_t<std::weak_ptr<platf::display_t>> &display_wp,
+    capture_display_t<platf::display_t> &active_display,
     safe::signal_t &reinit_event
   ) {
     std::vector<capture_ctx_t> capture_ctxs;
@@ -1830,7 +1829,10 @@ namespace video {
     if (!disp) {
       return;
     }
-    display_wp = disp;
+    active_display.publish(disp);
+    auto withdraw_display = util::fail_guard([&active_display] {
+      active_display.withdraw();
+    });
 
     constexpr auto capture_buffer_size = 12;
     std::list<std::shared_ptr<platf::img_t>> imgs(capture_buffer_size);
@@ -1979,16 +1981,16 @@ namespace video {
         case platf::capture_e::reinit:
           {
             reinit_event.raise(true);
+            // An encoder may have checked reinit_event just before it was raised.
+            // Stop new encoders from acquiring the old display before waiting for its last owner.
+            active_display.withdraw();
 
             // Some classes of images contain references to the display --> display won't delete unless img is deleted
             for (auto &img : imgs) {
               img.reset();
             }
 
-            // display_wp is modified in this thread only
-            // Wait for the other shared_ptr's of display to be destroyed.
-            // New displays will only be created in this thread.
-            while (display_wp->use_count() != 1) {
+            while (disp.use_count() != 1) {
               // Free images that weren't consumed by the encoders. These can reference the display and prevent
               // the ref count from reaching 1. We do this here rather than on the encoder thread to avoid race
               // conditions where the encoding loop might free a good frame after reinitializing if we capture
@@ -2029,7 +2031,7 @@ namespace video {
               return;
             }
 
-            display_wp = disp;
+            active_display.publish(disp);
 
             reinit_event.reset();
             continue;
@@ -3246,15 +3248,9 @@ namespace video {
         std::this_thread::sleep_for(20ms);
         continue;
       }
-      // Wait for the display to be ready
-      std::shared_ptr<platf::display_t> display;
-      {
-        auto display_lock = ref->display_wp.lock();
-        if (ref->display_wp->expired()) {
-          continue;
-        }
-
-        display = ref->display_wp->lock();
+      auto display = ref->active_display.acquire();
+      if (!display) {
+        continue;
       }
 
       auto encode_device = make_encode_device(*display, encoder, config);
@@ -4093,7 +4089,7 @@ namespace video {
     capture_thread_ctx.capture_thread = std::jthread {
       captureThread,
       capture_thread_ctx.capture_ctx_queue,
-      std::ref(capture_thread_ctx.display_wp),
+      std::ref(capture_thread_ctx.active_display),
       std::ref(capture_thread_ctx.reinit_event)
     };
 
