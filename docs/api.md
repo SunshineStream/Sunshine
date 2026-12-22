@@ -49,6 +49,13 @@ curl -u user:pass -H "X-CSRF-Token: your_token_here" \
 ## DELETE /api/apps/{index}
 @copydoc confighttp::deleteApp()
 
+## GET /api/audio-sinks
+@copydoc confighttp::getAudioSinks()
+
+On success, `sinks` maps suggested `audio_sink` values to display names for detected devices.
+On Windows, the same device IDs are also valid for `virtual_sink`. Other values can still be entered manually.
+An empty map means no devices were detected. When discovery fails, `status` is false and `sinks` is omitted.
+
 ## GET /api/browse
 @copydoc confighttp::browseDirectory()
 

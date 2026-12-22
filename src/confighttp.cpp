@@ -1637,6 +1637,28 @@ namespace confighttp {
   }
 
   /**
+   * @brief List detected audio sink identifiers and display names for the configuration page.
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * @api_examples{/api/audio-sinks|:| GET|:| null}
+   */
+  void getAudioSinks(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+    const auto sinks = platf::audio_sinks();
+    nlohmann::json output_tree;
+    output_tree["status"] = sinks.has_value();
+    if (sinks) {
+      output_tree["sinks"] = *sinks;
+    }
+    send_response(response, output_tree);
+  }
+
+  /**
    * @brief Get the configuration settings.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
@@ -2658,6 +2680,7 @@ namespace confighttp {
     server.resource[web_ui_route("^/api/clients/unpair$")]["POST"] = unpair;
     server.resource[web_ui_route("^/api/clients/unpair-all$")]["POST"] = unpairAll;
     server.resource[web_ui_route("^/api/clients/update$")]["POST"] = updateClient;
+    server.resource[web_ui_route("^/api/audio-sinks$")]["GET"] = getAudioSinks;
     server.resource[web_ui_route("^/api/config$")]["GET"] = getConfig;
     server.resource[web_ui_route("^/api/config$")]["POST"] = saveConfig;
     server.resource[web_ui_route("^/api/configLocale$")]["GET"] = getLocale;
