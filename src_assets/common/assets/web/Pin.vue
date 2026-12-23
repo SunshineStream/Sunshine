@@ -116,6 +116,8 @@
         name: '',
         pendingPairings: [],
         pin: '',
+        refreshId: 0,
+        appliedRefreshId: 0,
         refreshTimer: null,
         selectedPairingId: '',
         status: null,
@@ -131,9 +133,10 @@
     },
     methods: {
       /**
-       * Refresh the authenticated list of pairing requests awaiting approval.
+       * @brief Refresh pending requests without overwriting a newer poll or a confirmed operation.
        */
       async loadPendingPairings() {
+        const refreshId = ++this.refreshId;
         try {
           const response = await apiFetch('./api/pin', {method: 'GET'});
           if (!response.ok) {
@@ -141,11 +144,18 @@
           }
 
           const body = await response.json();
+          if (refreshId <= this.appliedRefreshId) {
+            return;
+          }
           this.pendingPairings = body.pairings || [];
           if (!this.pendingPairings.some((pairing) => pairing.id === this.selectedPairingId)) {
             this.selectedPairingId = this.pendingPairings.length === 1 ? this.pendingPairings[0].id : '';
           }
+          this.appliedRefreshId = refreshId;
         } catch (error) {
+          if (refreshId <= this.appliedRefreshId) {
+            return;
+          }
           console.error('Failed to load pending pairing requests', error);
           this.status = {type: 'danger', message: this.i18n.t('pin.load_failure')};
         }
@@ -166,14 +176,21 @@
 
         // Polling can change the selection while the token request is in flight.
         const approve = method === 'POST';
+        const pairingId = this.selectedPairingId;
         const body = JSON.stringify(approve
-          ? {pairing_id: this.selectedPairingId, pin: this.pin, name: this.name}
-          : {pairing_id: this.selectedPairingId});
+          ? {pairing_id: pairingId, pin: this.pin, name: this.name}
+          : {pairing_id: pairingId});
         this.status = null;
         this.submitting = true;
         try {
           const success = await sendPairingRequest(method, body);
+          // Ignore polls started before the result, even if the next refresh stalls.
+          this.appliedRefreshId = this.refreshId;
           if (success) {
+            this.pendingPairings = this.pendingPairings.filter((pairing) => pairing.id !== pairingId);
+            if (this.selectedPairingId === pairingId) {
+              this.selectedPairingId = '';
+            }
             this.status = {type: 'success', message: this.i18n.t(approve ? 'pin.pair_success' : 'pin.cancel_success')};
             if (approve) {
               this.pin = '';
@@ -182,7 +199,7 @@
           } else {
             this.status = {type: 'danger', message: this.i18n.t(approve ? 'pin.pair_failure' : 'pin.cancel_failure')};
           }
-          await this.loadPendingPairings();
+          void this.loadPendingPairings();
         } catch {
           this.status = {type: 'danger', message: this.i18n.t('pin.request_failure')};
         } finally {

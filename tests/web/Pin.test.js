@@ -12,6 +12,7 @@ import Pin from '../../src_assets/common/assets/web/Pin.vue'
 import { notifyKey } from '../../src_assets/common/assets/web/Notification.vue'
 
 const pairing = { id: '0123456789abcdef0123456789abcdef', name: 'Phone' }
+const tablet = { id: 'fedcba9876543210fedcba9876543210', name: 'Tablet' }
 const tokenUrl = './api/csrf-token'
 const pinUrl = './api/pin'
 const token = 'fresh-pairing-token'
@@ -78,6 +79,82 @@ describe('PIN pairing', () => {
       body: JSON.stringify({ pairing_id: pairing.id }),
     })
     expect(wrapper.get('[role="alert"]').text()).toBe('pin.cancel_success')
+  })
+
+  it('releases the form after cancellation even if the refresh stalls', async () => {
+    const refresh = Promise.withResolvers()
+    fetch.mockResolvedValueOnce(Response.json({ csrf_token: token }))
+      .mockResolvedValueOnce(Response.json({ status: true }))
+      .mockReturnValueOnce(refresh.promise)
+      .mockResolvedValueOnce(Response.json({ pairings: [tablet] }))
+
+    const cancel = wrapper.get('button[type="button"]')
+    await cancel.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toBe('pin.cancel_success')
+    expect(wrapper.get('#pairing-input').element.disabled).toBe(false)
+    expect(wrapper.find(`option[value="${pairing.id}"]`).exists()).toBe(false)
+    expect(cancel.element.disabled).toBe(true)
+
+    vi.advanceTimersByTime(2000)
+    await flushPromises()
+    expect(wrapper.get('#pairing-input').element.value).toBe(tablet.id)
+    expect(cancel.element.disabled).toBe(false)
+
+    refresh.resolve(Response.json({ pairings: [] }))
+    await flushPromises()
+    expect(wrapper.get('#pairing-input').element.value).toBe(tablet.id)
+  })
+
+  it('preserves a newer selection when the original approval finishes', async () => {
+    const pending = Promise.withResolvers()
+    const refresh = Promise.withResolvers()
+    fetch.mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(Response.json({ pairings: [tablet] }))
+      .mockResolvedValueOnce(Response.json({ status: true }))
+      .mockReturnValueOnce(refresh.promise)
+
+    await wrapper.get('form').trigger('submit')
+    vi.advanceTimersByTime(2000)
+    await flushPromises()
+    pending.resolve(Response.json({ csrf_token: token }))
+    await flushPromises()
+    expect(wrapper.get('#pairing-input').element.value).toBe(tablet.id)
+    expect(wrapper.get('button[type="button"]').element.disabled).toBe(false)
+    refresh.resolve(Response.json({ pairings: [tablet] }))
+    await flushPromises()
+  })
+
+  it('reports a failure from the current poll', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      fetch.mockResolvedValueOnce(Response.error())
+      vi.advanceTimersByTime(2000)
+      await flushPromises()
+      expect(wrapper.get('[role="alert"]').text()).toBe('pin.load_failure')
+    } finally {
+      log.mockRestore()
+    }
+  })
+
+  it.each(['success', 'failure'])('ignores a stale poll %s after cancellation', async result => {
+    const poll = Promise.withResolvers()
+    const refresh = Promise.withResolvers()
+    fetch.mockReturnValueOnce(poll.promise)
+      .mockResolvedValueOnce(Response.json({ csrf_token: token }))
+      .mockResolvedValueOnce(Response.json({ status: true }))
+      .mockReturnValueOnce(refresh.promise)
+    vi.advanceTimersByTime(2000)
+    await wrapper.get('button[type="button"]').trigger('click')
+    await flushPromises()
+
+    poll.resolve(result === 'success' ? Response.json({ pairings: [pairing] }) : Response.error())
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toBe('pin.cancel_success')
+    expect(wrapper.get('#pairing-input').element.value).toBe('')
+    refresh.resolve(Response.json({ pairings: [tablet] }))
+    await flushPromises()
+    expect(wrapper.get('#pairing-input').element.value).toBe(tablet.id)
   })
 
   it.each([
