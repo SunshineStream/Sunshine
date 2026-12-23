@@ -12,21 +12,32 @@ Read our contribution guide in our organization level
 
 ### SQLite profile migrations
 
-The migrations table records each applied version. Version 1 stores application IDs and paired clients.
-Version 2 enforces unique client IDs. Version 3 adds settings, account data and the application catalog.
-These steps let preview profiles upgrade without resetting shortcuts or pairings.
+Version 1 creates the complete profile, including the unique client ID index. The `migrations`
+table has one row per applied version. Version 1 is the oldest SQLite schema Sunshine can open.
 
-When changing the schema in `src/state_store.cpp`, follow this pattern.
+1. Append a `migration_t` to `migrations` in `src/state_store_migrations.h`. Its position determines
+   the version. Leave released entries in place.
+2. Write the SQL to upgrade from the preceding version and the SQL to downgrade to it. Preserve
+   settings, pairings and shortcut IDs in both directions. For example, an upgrade that creates an
+   index can drop that index on downgrade.
+3. Let `apply_migrations` in `src/state_store.cpp` manage the version rows and transaction. It runs
+   upgrades in order and downgrades in reverse. Keep transaction commands out of the SQL so a
+   failed step rolls back the schema, data and version rows together.
+4. In `tests/unit/test_state_store.cpp`, exercise a fresh database and a populated fixture from the
+   preceding schema. Check downgrade, re-upgrade and retry after failure. The `test_migrations`
+   fixture shows how to exercise both directions without shipping an extra version.
 
-1. Increment `current_version`. Leave existing migration steps intact.
-2. In `apply_migrations`, guard the new step with `version < N && target >= N`. Apply the schema
-   and data changes, then record version `N` in `migrations`. Use the existing transaction so a
-   failure rolls back both the changes and the version record.
-3. Add the reverse step before earlier downgrades, guarded by `version >= N && target < N`.
-   Preserve data that older versions can safely ignore. Remove the version record last.
-4. Extend `tests/unit/test_state_store.cpp` with fresh creation, upgrade, downgrade, re-upgrade
-   and failed migration cases. Check that shortcut IDs and pairings survive and a failed migration
-   can be retried.
+### Settings validation
+
+Define each setting's type, default, numeric `min` and `max`, or allowed `choices` in
+`src_assets/common/assets/web/configs/config_tabs.json`. CMake embeds these definitions in Sunshine.
+The Web UI reads the same file. In `src/settings.cpp`, `config::setting_value` checks individual
+values during import, startup and API saves. The REST handler calls `config::validated_settings`
+before replacing any saved settings. Test invalid requests in `tests/unit/test_confighttp.cpp` and
+check that the previous settings survive.
+
+To hide a value in configuration logs, add its key to `config::redacted_config` in `src/config.h`.
+Allowed choices control which values Sunshine accepts. They have no effect on log masking.
 
 ### Web UI
 * The Web UI uses [Vite](https://vitejs.dev) as its build system.

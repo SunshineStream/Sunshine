@@ -21,10 +21,20 @@
 // local includes
 #include <src/settings.h>
 #include <src/state_store.h>
+#include <src/state_store_migrations.h>
 
 namespace {
   using json = nlohmann::ordered_json;
   namespace fs = std::filesystem;
+
+  /** @brief Exercise the production runner with a reversible change that only exists in this fixture. */
+  constexpr std::array test_migrations {
+    state_store::migrations[0],
+    state_store::migration_t {
+      "CREATE INDEX test_settings_value ON settings(value);",
+      "DROP INDEX test_settings_value;"
+    }
+  };
 
   /**
    * @brief Create an isolated directory for each database fixture.
@@ -100,7 +110,7 @@ TEST_F(StateStoreTest, AllocationCannotTakeALaterLegacyShortcut) {
 }
 
 TEST_F(StateStoreTest, InvalidCatalogRollsBackReservations) {
-  state_store::migrate(database, 2);
+  state_store::migrate(database, 1);
   for (const auto &invalid : {"1", "0", "-1", "2147483648", "1.5", "null", "\"1\""}) {
     auto catalog = json::parse(std::string(R"({"apps":[{"sunshine-id":1},{"sunshine-id":)") + invalid + "}]}");
     EXPECT_THROW(state_store::assign_ids(database, catalog), std::invalid_argument);
@@ -113,32 +123,61 @@ TEST_F(StateStoreTest, InvalidCatalogRollsBackReservations) {
   EXPECT_THROW(state_store::assign_ids(database, invalid), std::invalid_argument);
 }
 
+TEST_F(StateStoreTest, FreshProfileHasOneCompleteInitialSchema) {
+  state_store::initialize(database, [] {
+    state_store::profile_t profile;
+    profile.catalog = json::parse(R"({"env":{},"apps":[]})");
+    return profile;
+  });
+  EXPECT_EQ(query("SELECT COUNT(*) FROM migrations"), 1);
+  EXPECT_EQ(query("SELECT version FROM migrations"), 1);
+  EXPECT_EQ(query("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('applications','pairing','settings','account','profile','catalog')"), 6);
+  EXPECT_EQ(query("SELECT COUNT(*) FROM pragma_index_list('applications') WHERE name='application_client_id' AND \"unique\"=1"), 1);
+  EXPECT_THROW(state_store::migrate(database, 0), state_store::storage_error);
+  EXPECT_THROW(state_store::migrate(database, 2), state_store::storage_error);
+}
+
 TEST_F(StateStoreTest, UpgradeAndDowngradeRetainClientsAndIds) {
-  state_store::migrate(database, 1);
-  EXPECT_EQ(query("SELECT MAX(version) FROM migrations", "INSERT INTO applications(client_id) VALUES(808)"), 1);
   state_store::save_settings(database, {{"port", "48888"}});
   state_store::save_clients(database, R"({"root":{"uniqueid":"host"}})");
-  EXPECT_EQ(query("SELECT MAX(version) FROM migrations"), 3);
-  state_store::migrate(database, 1);
-  EXPECT_EQ(query("SELECT MAX(version) FROM migrations"), 1);
+  EXPECT_EQ(query("SELECT client_id FROM applications", "INSERT INTO applications(client_id) VALUES(808)"), 808);
+  const auto *index_count = "SELECT COUNT(*) FROM sqlite_master WHERE name='test_settings_value'";
+  state_store::migrate(database, 2, test_migrations);
+  EXPECT_EQ(query("SELECT MAX(version) FROM migrations"), 2);
+  EXPECT_EQ(query(index_count), 1);
+  EXPECT_THROW(state_store::load_settings(database), state_store::storage_error);
+  EXPECT_EQ(query("SELECT MAX(version) FROM migrations"), 2);
+  state_store::migrate(database, 1, test_migrations);
+  EXPECT_EQ(query("SELECT COUNT(*) FROM migrations"), 1);
+  EXPECT_EQ(query(index_count), 0);
   EXPECT_EQ(query("SELECT client_id FROM applications"), 808);
   EXPECT_EQ(state_store::load_settings(database).at("port"), "48888");
   EXPECT_EQ(json::parse(state_store::load_clients(database))["root"]["uniqueid"], "host");
-  EXPECT_EQ(query("SELECT MAX(version) FROM migrations"), 3);
+  state_store::migrate(database, 2, test_migrations);
+  EXPECT_EQ(query(index_count), 1);
 }
 
 TEST_F(StateStoreTest, FailedUpgradePreservesPriorSchemaAndCanBeRetried) {
-  state_store::migrate(database, 1);
-  EXPECT_EQ(query("SELECT COUNT(*) FROM applications", "INSERT INTO applications(client_id) VALUES(7),(7)"), 2);
-  EXPECT_THROW(state_store::migrate(database, 2), state_store::storage_error);
+  state_store::save_settings(database, {{"port", "48888"}});
+  EXPECT_EQ(query("SELECT COUNT(*) FROM settings", "CREATE TRIGGER fail_record BEFORE INSERT ON migrations BEGIN SELECT RAISE(ABORT,'fail'); END"), 1);
+  EXPECT_THROW(state_store::migrate(database, 2, test_migrations), state_store::storage_error);
   EXPECT_EQ(query("SELECT MAX(version) FROM migrations"), 1);
-  EXPECT_EQ(query("SELECT COUNT(*) FROM applications"), 2);
-  EXPECT_EQ(query("SELECT COUNT(*) FROM applications", "UPDATE applications SET client_id=8 WHERE id=2"), 2);
-  state_store::migrate(database, 2);
+  EXPECT_EQ(query("SELECT COUNT(*) FROM sqlite_master WHERE name='test_settings_value'"), 0);
+  EXPECT_EQ(query("SELECT value FROM settings WHERE name='port'", "DROP TRIGGER fail_record"), 48888);
+  state_store::migrate(database, 2, test_migrations);
   EXPECT_EQ(query("SELECT MAX(version) FROM migrations"), 2);
-  EXPECT_EQ(query("SELECT MAX(version) FROM migrations", "INSERT INTO migrations VALUES(4)"), 4);
-  EXPECT_THROW(state_store::migrate(database, 2), state_store::storage_error);
-  EXPECT_EQ(query("SELECT MAX(version) FROM migrations"), 4);
+  EXPECT_EQ(query("SELECT COUNT(*) FROM sqlite_master WHERE name='test_settings_value'"), 1);
+}
+
+TEST_F(StateStoreTest, FailedDowngradeRetainsNewerSchemaAndCanBeRetried) {
+  state_store::migrate(database, 2, test_migrations);
+  EXPECT_EQ(query("SELECT MAX(version) FROM migrations", "CREATE TRIGGER fail_remove BEFORE DELETE ON migrations BEGIN SELECT RAISE(ABORT,'fail'); END"), 2);
+  EXPECT_THROW(state_store::migrate(database, 1, test_migrations), state_store::storage_error);
+  EXPECT_EQ(query("SELECT MAX(version) FROM migrations"), 2);
+  EXPECT_EQ(query("SELECT COUNT(*) FROM sqlite_master WHERE name='test_settings_value'", "DROP TRIGGER fail_remove"), 1);
+  state_store::migrate(database, 1, test_migrations);
+  EXPECT_EQ(query("SELECT MAX(version) FROM migrations"), 1);
+  EXPECT_EQ(query("SELECT COUNT(*) FROM sqlite_master WHERE name='test_settings_value'"), 0);
 }
 
 TEST_F(StateStoreTest, RestartDoesNotRestoreDeletedClientsOrResetEdits) {
@@ -225,9 +264,27 @@ TEST_F(StateStoreTest, AllEditorDefaultsValidateAndRespectExplicitSettings) {
   EXPECT_THROW(config::setting_value("global_prep_cmd", R"([{"do":false}])"), std::invalid_argument);
 }
 
+/** @brief Direct configuration requests must respect inclusive ranges and allowed strings. */
+TEST(SettingsTest, ValidatesRangesAndChoicesBeforeSaving) {
+  const auto settings = config::validated_settings({{"port", 1029}, {"minimum_fps_target", 1000.0}, {"origin_web_ui_allowed", "lan"}});
+  EXPECT_EQ(settings.at("port"), "1029");
+  EXPECT_EQ(settings.at("minimum_fps_target"), "1000.0");
+  EXPECT_EQ(settings.at("origin_web_ui_allowed"), "lan");
+  EXPECT_EQ(config::setting_value("port", 65514), "65514");
+  EXPECT_EQ(config::setting_value("minimum_fps_target", 0), "0");
+  EXPECT_THROW(config::validated_settings({{"port", 1028}}), std::invalid_argument);
+  EXPECT_THROW(config::validated_settings({{"port", "65515"}}), std::invalid_argument);
+  EXPECT_THROW(config::validated_settings({{"minimum_fps_target", -0.1}}), std::invalid_argument);
+  EXPECT_THROW(config::validated_settings({{"minimum_fps_target", "1000.1"}}), std::invalid_argument);
+  EXPECT_THROW(config::validated_settings({{"origin_web_ui_allowed", "invalid"}}), std::invalid_argument);
+}
+
 TEST_F(StateStoreTest, ImportsPreviousDatabaseWithoutReusingDeletedShortcuts) {
-  state_store::migrate(database, 2);
-  EXPECT_EQ(query("SELECT COUNT(*) FROM applications", "INSERT INTO applications(client_id) VALUES(2)"), 1);
+  EXPECT_EQ(query("SELECT COUNT(*) FROM applications",
+                  "CREATE TABLE applications(id INTEGER PRIMARY KEY, client_id INTEGER);"
+                  "CREATE TABLE pairing(id INTEGER PRIMARY KEY, document TEXT);"
+                  "INSERT INTO applications(client_id) VALUES(2)"),
+            1);
   const auto target = directory.path / "new.sqlite3";
   state_store::initialize(target, [this] {
     state_store::profile_t profile;
@@ -235,6 +292,6 @@ TEST_F(StateStoreTest, ImportsPreviousDatabaseWithoutReusingDeletedShortcuts) {
     profile.catalog = json::parse(R"({"env":{},"apps":[{"name":"New"}]})");
     return profile;
   });
-  EXPECT_EQ(query("SELECT MAX(version) FROM migrations"), 2);
+  EXPECT_EQ(query("SELECT COUNT(*) FROM sqlite_master WHERE name='migrations'"), 0);
   EXPECT_GT(state_store::load_catalog(target).at("apps").front().at("sunshine-id").get<int>(), 2);
 }

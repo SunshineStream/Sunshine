@@ -13,13 +13,12 @@
 
 // local includes
 #include "state_store.h"
+#include "state_store_migrations.h"
 
 namespace state_store {
   namespace fs = std::filesystem;
 
   namespace {
-    constexpr int current_version = 3;  ///< Latest supported database schema.
-
     /**
      * @brief Report a database error without logging bound values.
      * @param db Open database.
@@ -116,13 +115,11 @@ namespace state_store {
 
     /**
      * @brief Initialize a database or migrate within the active transaction.
-     * @details Preview databases use version 1 for shortcut IDs and pairing, and version 2
-     * for the unique ID index. Version 3 stores the complete profile. Keep these steps
-     * separate so existing databases can upgrade and downgrade without losing data.
      * @param db Open database.
      * @param target Requested version.
+     * @param steps Ordered schema changes, starting at version 1.
      */
-    void apply_migrations(sqlite3 *db, int target) {
+    void apply_migrations(sqlite3 *db, int target, std::span<const migration_t> steps) {
       execute(db, "CREATE TABLE IF NOT EXISTS migrations(version INTEGER PRIMARY KEY)");
       int version = 0;
       {
@@ -130,37 +127,21 @@ namespace state_store {
         query.step();
         version = query.number();
       }
-      if (version > current_version || target < 1 || target > current_version) {
+      const int latest = static_cast<int>(steps.size());
+      if (version < 0 || version > latest || target < 1 || target > latest) {
         throw storage_error("Unsupported Sunshine database version");
       }
-      if (version == 0) {
-        execute(db,
-                "CREATE TABLE applications(id INTEGER PRIMARY KEY AUTOINCREMENT, client_id INTEGER CHECK(client_id BETWEEN 1 AND 2147483647));"
-                "CREATE TABLE pairing(id INTEGER PRIMARY KEY CHECK(id=1), document TEXT NOT NULL);"
-                "INSERT INTO migrations VALUES (1)");
+      for (; version < target; ++version) {
+        execute(db, steps[version].upgrade);
+        statement_t record(db, "INSERT INTO migrations(version) VALUES(?1)");
+        record.bind(version + 1);
+        record.step();
       }
-      if (version < 2 && target >= 2) {
-        // Never silently remap ambiguous shortcuts when upgrading.
-        execute(db,
-                "CREATE UNIQUE INDEX application_client_id ON applications(client_id);"
-                "INSERT INTO migrations VALUES (2)");
-      }
-      if (version < 3 && target >= 3) {
-        execute(db,
-                "CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY NOT NULL,value TEXT NOT NULL);"
-                "CREATE TABLE IF NOT EXISTS account(id INTEGER PRIMARY KEY CHECK(id=1),username TEXT NOT NULL,salt TEXT NOT NULL,hash TEXT NOT NULL);"
-                "CREATE TABLE IF NOT EXISTS profile(id INTEGER PRIMARY KEY CHECK(id=1),environment TEXT NOT NULL);"
-                "CREATE TABLE IF NOT EXISTS catalog(client_id INTEGER PRIMARY KEY,position INTEGER UNIQUE NOT NULL,definition TEXT NOT NULL);"
-                "INSERT INTO migrations VALUES (3)");
-      }
-      if (version >= 3 && target < 3) {
-        // Version 2 ignores the extra tables. Leave them intact for a lossless re-upgrade.
-        execute(db, "DELETE FROM migrations WHERE version=3");
-      }
-      if (version >= 2 && target < 2) {
-        execute(db,
-                "DROP INDEX application_client_id;"
-                "DELETE FROM migrations WHERE version=2");
+      for (; version > target; --version) {
+        execute(db, steps[version - 1].downgrade);
+        statement_t remove(db, "DELETE FROM migrations WHERE version=?1");
+        remove.bind(version);
+        remove.step();
       }
     }
 
@@ -168,9 +149,10 @@ namespace state_store {
      * @brief Begin an isolated write. Closing an uncommitted connection rolls back both schema and data.
      * @param path SQLite path.
      * @param version Target version.
+     * @param steps Ordered schema changes available for this transaction.
      * @return Owning database handle.
      */
-    auto transaction(const fs::path &path, int version = current_version) {
+    auto transaction(const fs::path &path, int version = std::size(migrations), std::span<const migration_t> steps = migrations) {
       sqlite3 *raw = nullptr;
       const auto utf8 = path.u8string();
       const std::string filename(utf8.begin(), utf8.end());
@@ -185,7 +167,7 @@ namespace state_store {
 #endif
       check(raw, sqlite3_busy_timeout(raw, 5000));
       execute(raw, "BEGIN IMMEDIATE");
-      apply_migrations(raw, version);
+      apply_migrations(raw, version, steps);
       return db;
     }
 
@@ -333,8 +315,8 @@ namespace state_store {
     }
   }  // namespace
 
-  void migrate(const std::filesystem::path &database, int version) {
-    auto db = transaction(database, version);
+  void migrate(const std::filesystem::path &database, int version, std::span<const migration_t> steps) {
+    auto db = transaction(database, version, steps);
     execute(db.get(), "COMMIT");
   }
 

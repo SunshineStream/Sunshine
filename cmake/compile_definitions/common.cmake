@@ -191,6 +191,7 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/settings.h"
         "${CMAKE_SOURCE_DIR}/src/state_store.cpp"
         "${CMAKE_SOURCE_DIR}/src/state_store.h"
+        "${CMAKE_SOURCE_DIR}/src/state_store_migrations.h"
         "${CMAKE_SOURCE_DIR}/src/network.cpp"
         "${CMAKE_SOURCE_DIR}/src/network.h"
         "${CMAKE_SOURCE_DIR}/src/move_by_copy.h"

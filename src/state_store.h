@@ -30,13 +30,6 @@ namespace state_store {
   };
 
   /**
-   * @brief Upgrade or downgrade a Sunshine database without changing the saved identities.
-   * @param database SQLite file.
-   * @param version Target schema version.
-   */
-  void migrate(const std::filesystem::path &database, int version);
-
-  /**
    * @brief Reserve stable GameStream IDs, preserving the IDs of existing installations.
    * @param database SQLite file.
    * @param catalog Editable application configuration.

@@ -44,8 +44,10 @@ Review the JSON and remove private paths and secrets before sharing it.
    If the configured base port falls outside 1029–65514, Sunshine logs a warning and uses 47989.
    Once the import commits, later starts use SQLite and ignore edits to the original files.
 
-If a preview profile uses the same filename with a `.sqlite3` extension and the `.db` file is absent,
-Sunshine opens the preview database in place. Stop Sunshine before moving or renaming a profile.
+If the `.db` file is absent, Sunshine checks for a profile with the same name and a `.sqlite3`
+extension. It opens a compatible database in place. If the database reports a newer schema,
+Sunshine stops and leaves the data intact. Use the build that wrote the database to access it.
+Stop Sunshine before moving or renaming a profile.
 
 Sunshine keeps existing Moonlight shortcuts when you rename, reorder or change artwork for applications.
 New applications receive increasing integer IDs. Deleting an application reserves its ID permanently.
