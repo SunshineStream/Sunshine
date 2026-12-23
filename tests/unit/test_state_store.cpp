@@ -137,6 +137,15 @@ TEST_F(StateStoreTest, FreshProfileHasOneCompleteInitialSchema) {
   EXPECT_THROW(state_store::migrate(database, 2), state_store::storage_error);
 }
 
+/** @brief Reject a negative stored version before indexing the migration steps. */
+TEST_F(StateStoreTest, RejectsNegativeSchemaVersionWithoutChangingTheProfile) {
+  state_store::save_settings(database, {{"port", "48888"}});
+  ASSERT_EQ(query("SELECT version FROM migrations", "UPDATE migrations SET version = -1"), -1);
+  EXPECT_THROW(state_store::migrate(database, 1), state_store::storage_error);
+  EXPECT_EQ(query("SELECT version FROM migrations"), -1);
+  EXPECT_EQ(query("SELECT value FROM settings WHERE name='port'"), 48888);
+}
+
 TEST_F(StateStoreTest, UpgradeAndDowngradeRetainClientsAndIds) {
   state_store::save_settings(database, {{"port", "48888"}});
   state_store::save_clients(database, R"({"root":{"uniqueid":"host"}})");

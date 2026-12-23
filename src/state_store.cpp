@@ -127,8 +127,7 @@ namespace state_store {
         query.step();
         version = query.number();
       }
-      const int latest = static_cast<int>(steps.size());
-      if (version < 0 || version > latest || target < 1 || target > latest) {
+      if (const auto latest = static_cast<int>(steps.size()); version < 0 || version > latest || target < 1 || target > latest) {
         throw storage_error("Unsupported Sunshine database version");
       }
       for (; version < target; ++version) {
