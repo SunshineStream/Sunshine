@@ -91,9 +91,9 @@
                 <trash-2 :size="16" class="icon"></trash-2>
               </button>
             </div>
-            <div role="status" class="small">
-              <div v-if="copyTarget === app && copyStatus" class="mt-2">{{ $t(copyStatus) }}</div>
-            </div>
+            <output class="small">
+              <span v-if="copyTarget === app && copyStatus" class="d-block mt-2">{{ $t(copyStatus) }}</span>
+            </output>
           </div>
         </div>
       </div>
