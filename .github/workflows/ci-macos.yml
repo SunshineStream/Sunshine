@@ -48,7 +48,7 @@ jobs:
     name: macOS-arm64
     permissions:
       contents: read
-    runs-on: macos-15
+    runs-on: macos-26
     outputs:
       notarytool_submission_id: ${{ steps.notarize_submit.outputs.submission_id }}
     steps:
@@ -240,7 +240,7 @@ jobs:
     if: inputs.publish_release == 'true'
     permissions:
       contents: read
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - name: Install Apple certificate
         uses: apple-actions/import-codesign-certs@288b8ec97b82c66b6f2a6baaf7acc8dfbcbe331c  # v7.2.0
