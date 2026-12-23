@@ -235,7 +235,4 @@ check() {
 
 package() {
     DESTDIR="$pkgdir" cmake --install build
-
-    # Alias= only creates the short name after the full unit has been enabled.
-    ln -s "app-@PROJECT_FQDN@.service" "$pkgdir/usr/lib/systemd/user/sunshine.service"
 }

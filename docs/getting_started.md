@@ -612,8 +612,8 @@ systemctl --user --now enable app-dev.lizardbyte.app.Sunshine
 ```
 
 > [!NOTE]
-> The full service name lets XDG Desktop Portal identify Sunshine. Enabling the service creates a
-> `sunshine.service` alias. The Arch Linux package includes this alias, so you can run
+> The full service name lets XDG Desktop Portal identify Sunshine. Native Linux packages that install
+> the systemd user service also include the `sunshine.service` alias, so you can run
 > `systemctl --user enable --now sunshine` even on a fresh install.
 
 ### macOS
