@@ -612,8 +612,9 @@ systemctl --user --now enable app-dev.lizardbyte.app.Sunshine
 ```
 
 > [!NOTE]
-> The service has been renamed to "app-dev.lizardbyte.app.Sunshine" in order to increase compatibility with
-> XDG Desktop Portal, but it is also aliased to "sunshine.service" for convenience.
+> The full service name lets XDG Desktop Portal identify Sunshine. Enabling the service creates a
+> `sunshine.service` alias. The Arch Linux package includes this alias, so you can run
+> `systemctl --user enable --now sunshine` even on a fresh install.
 
 ### macOS
 On first launch, Sunshine requests Screen Recording and keyboard and mouse control when those features are enabled.
