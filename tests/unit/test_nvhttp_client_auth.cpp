@@ -37,7 +37,7 @@ protected:
     BaseTest::SetUp();
     original_state_file = config::sunshine.database;
     original_fresh_state = config::sunshine.flags[config::flag::FRESH_STATE];
-    config::sunshine.database = (directory.path / "sunshine.sqlite3").string();
+    config::sunshine.database = (directory.path / "sunshine.db").string();
     config::sunshine.flags[config::flag::FRESH_STATE] = false;
     nvhttp::test_support::reset_client_state();
   }
@@ -195,7 +195,7 @@ TEST_F(ClientAuthorizationTest, FailedWriteDoesNotAuthorizeOrAcknowledgeChanges)
   const auto uuid = nvhttp::test_support::add_client("paired", credentials.x509, false);
   ASSERT_FALSE(uuid.empty());
   const auto state = config::sunshine.database;
-  config::sunshine.database = (fs::path(state) / "missing" / "sunshine.sqlite3").string();
+  config::sunshine.database = (fs::path(state) / "missing" / "sunshine.db").string();
   EXPECT_FALSE(nvhttp::set_client_enabled(uuid, true));
   EXPECT_FALSE(nvhttp::test_support::authorize_client_certificate(credentials.x509));
   EXPECT_FALSE(nvhttp::unpair_client(uuid));

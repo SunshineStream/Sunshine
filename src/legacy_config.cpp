@@ -84,7 +84,6 @@ namespace config {
       steam["detached"] = {"open steam://open/bigpicture"};
       const auto close = "open steam://close/bigpicture";
   #else
-      apps.push_back({{"name", "Low Res Desktop"}, {"image-path", "desktop.png"}, {"prep-cmd", document::array({{{"do", "xrandr --output HDMI-1 --mode 1920x1080"}, {"undo", "xrandr --output HDMI-1 --mode 1920x1200"}}})}});
       steam["detached"] = {"setsid steam steam://open/bigpicture"};
       const auto close = "setsid steam steam://close/bigpicture";
   #endif
@@ -249,6 +248,16 @@ namespace config {
       sunshine.import_warnings.emplace_back(std::format("Incomplete list in legacy setting '{}'", key));
     }
     return result;
+  }
+
+  std::filesystem::path profile_database(const std::filesystem::path &database) {
+    if (database.extension() != ".db" || fs::exists(database)) {
+      return database;
+    }
+
+    auto preview = database;
+    preview.replace_extension(".sqlite3");
+    return fs::exists(preview) ? preview : database;
   }
 
   void log_import_warnings() {

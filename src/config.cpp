@@ -891,7 +891,7 @@ namespace config {
     {},  // Username
     {},  // Password
     {},  // Password Salt
-    (platf::appdata() / "sunshine.sqlite3").string(),  // database
+    (platf::appdata() / "sunshine.db").string(),  // database
     {},  // cmd args
     47989,  // Base port number
     "ipv4",  // Address family
@@ -1782,9 +1782,9 @@ namespace config {
       const auto equal = argument.find('=');
       if (equal == std::string_view::npos) {
         legacy_config = argument;
-        if (legacy_config != platf::appdata() / "sunshine.conf") {
-          sunshine.database = legacy_config.string() + ".sqlite3";
-        }
+        sunshine.database = legacy_config == platf::appdata() / "sunshine.conf" ?
+                              (platf::appdata() / "sunshine.db").string() :
+                              legacy_config.string() + ".db";
         return true;
       }
 
@@ -1848,6 +1848,7 @@ namespace config {
       // Create appdata folder if it does not exist
       file_handler::make_directory(platf::appdata().string());
 
+      sunshine.database = profile_database(sunshine.database).string();
       auto vars = load_profile(sunshine.database, legacy_config, cmd_vars);
       log_config_settings(vars, true);
       supply_defaults(vars);

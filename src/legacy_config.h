@@ -12,6 +12,13 @@
 
 namespace config {
   /**
+   * @brief Reuse a preview profile in place when the current database name is absent.
+   * @param database Preferred database path for the selected configuration.
+   * @return Path to open without copying or renaming an active database.
+   */
+  std::filesystem::path profile_database(const std::filesystem::path &database);
+
+  /**
    * @brief Read an old configuration for import, retaining the first nonempty value of each key.
    * @param contents Legacy file text.
    * @return Unvalidated preferences and legacy file locations.

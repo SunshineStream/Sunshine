@@ -441,7 +441,7 @@ protected:
      * @brief Use an isolated database and take ownership of the previous process state.
      */
     ScopedCatalog() {
-      config::sunshine.database = (directory.path / "sunshine.sqlite3").string();
+      config::sunshine.database = (directory.path / "sunshine.db").string();
       state_store::initialize(config::sunshine.database, [] {
         state_store::profile_t profile;
         profile.catalog = {{"env", nlohmann::json::object()}, {"apps", nlohmann::json::array()}};
@@ -2221,7 +2221,15 @@ TEST_F(ConfigHttpTest, UpdateDefaultsAreReadOnly) {
   const auto settings = state_store::load_settings(file);
   ASSERT_EQ(settings.size(), 1U);
   EXPECT_EQ(settings.at("update_source"), "custom");
-  for (const auto *bad : {R"({"port":0})", R"({"unknown":true})", R"({"port":47989,"upnp":"bad"})"}) {
+  for (const auto *bad : {
+         R"({"port":0})",
+         R"({"unknown":true})",
+         R"({"port":47989,"upnp":"bad"})",
+         R"({"port":1028})",
+         R"({"minimum_fps_target":1000.5})",
+         R"({"address_family":"invalid"})",
+         R"({"nvenc_preset":8})"
+       }) {
     EXPECT_EQ(client->request("POST", "/config-test", bad, headers)->status_code, "400 Bad Request");
     EXPECT_EQ(state_store::load_settings(file), settings);
   }

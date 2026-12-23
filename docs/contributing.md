@@ -10,6 +10,24 @@ Read our contribution guide in our organization level
 
 ## Project Patterns
 
+### SQLite profile migrations
+
+The migrations table records each applied version. Version 1 stores application IDs and paired clients.
+Version 2 enforces unique client IDs. Version 3 adds settings, account data and the application catalog.
+These steps let preview profiles upgrade without resetting shortcuts or pairings.
+
+When changing the schema in `src/state_store.cpp`, follow this pattern.
+
+1. Increment `current_version`. Leave existing migration steps intact.
+2. In `apply_migrations`, guard the new step with `version < N && target >= N`. Apply the schema
+   and data changes, then record version `N` in `migrations`. Use the existing transaction so a
+   failure rolls back both the changes and the version record.
+3. Add the reverse step before earlier downgrades, guarded by `version >= N && target < N`.
+   Preserve data that older versions can safely ignore. Remove the version record last.
+4. Extend `tests/unit/test_state_store.cpp` with fresh creation, upgrade, downgrade, re-upgrade
+   and failed migration cases. Check that shortcut IDs and pairings survive and a failed migration
+   can be retried.
+
 ### Web UI
 * The Web UI uses [Vite](https://vitejs.dev) as its build system.
 * The Web UI is a [Vue Router](https://router.vuejs.org) single-page application. Vite builds one `index.html` entry

@@ -97,7 +97,7 @@ protected:
   void SetUp() override {
     BaseTest::SetUp();
     original_database = config::sunshine.database;
-    credentials_path_ = directory.path / "sunshine.sqlite3";
+    credentials_path_ = directory.path / "sunshine.db";
     config::sunshine.database = credentials_path_.string();
   }
 

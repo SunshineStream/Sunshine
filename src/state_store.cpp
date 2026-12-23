@@ -116,6 +116,9 @@ namespace state_store {
 
     /**
      * @brief Initialize a database or migrate within the active transaction.
+     * @details Preview databases use version 1 for shortcut IDs and pairing, and version 2
+     * for the unique ID index. Version 3 stores the complete profile. Keep these steps
+     * separate so existing databases can upgrade and downgrade without losing data.
      * @param db Open database.
      * @param target Requested version.
      */

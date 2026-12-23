@@ -8,16 +8,20 @@ By providing the host authority (URI + port), you can easily open each configura
 @endhtmlonly
 }
 
-Sunshine will work with the default settings for most users. In some cases you may want to configure Sunshine further.
+Most users can use the default settings.
 
 Use **Configuration** and **Applications** in the Web UI to edit your settings. Sunshine saves settings,
-applications, host identity, paired clients and Web UI credentials in `sunshine.sqlite3` in the directory
+applications, host identity, paired clients and Web UI credentials in `sunshine.db` in the directory
 listed below. Keep this database private.
 
-You can keep passing the same custom configuration path when starting Sunshine. For example,
-`sunshine ~/gaming.conf` imports that file once and uses `~/gaming.conf.sqlite3` for subsequent starts.
+You can pass a custom configuration path when starting Sunshine. For example,
+`sunshine ~/gaming.conf` imports that file once and uses `~/gaming.conf.db` for that profile.
 The standard `sunshine.conf` path uses the default database. Command-line settings such as
 `sunshine port=48000` apply to that process only. The examples below show setting names and values.
+
+To share settings for one application, open **Applications** and select **Copy JSON** on its card.
+The clipboard contains the saved application settings, including commands, without its shortcut ID.
+Review the JSON and remove private paths and secrets before sharing it.
 
 **Default Config Directory**
 
@@ -37,7 +41,11 @@ The standard `sunshine.conf` path uses the default database. Command-line settin
    `sunshine_state.json`, respecting the old `file_apps`, `file_state` and `credentials_file` paths.
    The original files stay untouched. Check the log for settings that could not be imported.
 3. Verify your applications and paired devices in the Web UI. Correct skipped settings there.
+   If the configured base port falls outside 1029–65514, Sunshine logs a warning and uses 47989.
    Once the import commits, later starts use SQLite and ignore edits to the original files.
+
+If a preview profile uses the same filename with a `.sqlite3` extension and the `.db` file is absent,
+Sunshine opens the preview database in place. Stop Sunshine before moving or renaming a profile.
 
 Sunshine keeps existing Moonlight shortcuts when you rename, reorder or change artwork for applications.
 New applications receive increasing integer IDs. Deleting an application reserves its ID permanently.

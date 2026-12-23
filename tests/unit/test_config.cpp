@@ -140,7 +140,7 @@ namespace {
       original_config_file_ = config::sunshine.database;
       original_gamepad_driver_ = config::input.gamepad_driver;
       original_gamepad_ = config::input.gamepad;
-      config_file_ = directory.path / "sunshine.sqlite3";
+      config_file_ = directory.path / "sunshine.db";
       config::sunshine.database = config_file_.string();
       config::input.gamepad_driver.clear();
     }
@@ -181,8 +181,25 @@ TEST_F(ConfigPersistenceTest, RejectsIncompleteOverridesBeforeOpeningCustomProfi
   for (std::string invalid : {" = 1", "port = \t"}) {
     std::array args {program.data(), path.data(), valid.data(), invalid.data()};
     EXPECT_EQ(config::parse(static_cast<int>(args.size()), args.data()), -1);
-    EXPECT_EQ(config::sunshine.database, path + ".sqlite3");
+    EXPECT_EQ(config::sunshine.database, path + ".db");
     EXPECT_FALSE(std::filesystem::exists(config::sunshine.database));
+  }
+}
+
+/** @brief A preview profile stays authoritative until the user moves it to the new name. */
+TEST_F(ConfigPersistenceTest, PrefersCurrentDatabaseAndReusesPreviewWithoutCopying) {
+  const auto root = config_file().parent_path();
+  for (const auto &path : {config_file(), root / "gaming.conf.db"}) {
+    auto preview = path;
+    preview.replace_extension(".sqlite3");
+    EXPECT_EQ(config::profile_database(path), path);
+    state_store::save_settings(preview, {{"port", "48888"}});
+    EXPECT_EQ(config::profile_database(path), preview);
+    EXPECT_FALSE(std::filesystem::exists(path));
+    state_store::save_settings(path, {{"port", "48999"}});
+    EXPECT_EQ(config::profile_database(path), path);
+    const auto saved = state_store::load_settings(preview);
+    EXPECT_EQ(saved.at("port"), "48888");
   }
 }
 
@@ -256,7 +273,12 @@ TEST_F(ConfigPersistenceTest, FreshProfileUsesDefaultsWithoutCreatingLegacyFiles
   EXPECT_EQ(values.at("key_repeat_delay"), "500");
   EXPECT_EQ(values.at("system_tray"), "enabled");
   EXPECT_EQ(values.at("update_source"), config::update_defaults::source);
-  EXPECT_EQ(state_store::load_catalog(config_file()).at("apps").front().at("name"), "Desktop");
+  const auto catalog = state_store::load_catalog(config_file());
+  const auto &defaults = catalog.at("apps");
+  EXPECT_EQ(defaults.front().at("name"), "Desktop");
+  for (const auto &app : defaults) {
+    EXPECT_NE(app.at("name"), "Low Res Desktop");
+  }
   EXPECT_FALSE(state_store::load_account(config_file()));
   EXPECT_FALSE(std::filesystem::exists(file));
   EXPECT_FALSE(std::filesystem::exists(apps));
