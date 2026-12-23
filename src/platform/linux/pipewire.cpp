@@ -2143,7 +2143,7 @@ namespace pipewire {
       // Check if Intel GPU exists - if so, assume hybrid system and disable CUDA DMA-BUF.
       bool has_intel_gpu = std::ifstream("/sys/class/drm/card0/device/vendor").good() ||
                            std::ifstream("/sys/class/drm/card1/device/vendor").good();
-      if (compositor_gpu) {
+      if (compositor_gpu.has_value()) {
         display_is_nvidia = wl::cuda_can_import(wl::device_pci_id(*compositor_gpu), cuda_gpu, vendor);
         BOOST_LOG(info) << "[pipewire] "sv << (display_is_nvidia ? "The compositor renders on the CUDA GPU - DMA-BUF will be enabled for CUDA"sv : "The compositor is not known to render on the CUDA GPU - CUDA will use memory buffers"sv);
       } else if (has_intel_gpu) {

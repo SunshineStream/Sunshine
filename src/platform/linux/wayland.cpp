@@ -194,6 +194,7 @@ namespace wl {
     };
 
     static constexpr auto ignore {[](auto...) {
+      // Only the main device is of interest.
     }};
     static constexpr zwp_linux_dmabuf_feedback_v1_listener feedback_listener {
       .done = ignore,
@@ -225,7 +226,7 @@ namespace wl {
       wl_display_flush(display);
     });
     feedback_t state;
-    util::safe_ptr<wl_registry, wl_registry_destroy> registry {wl_display_get_registry(display)};
+    util::safe_ptr<wl_registry, &wl_registry_destroy> registry {wl_display_get_registry(display)};
     wl_registry_add_listener(registry.get(), &registry_listener, &state);
     if (wl_display_roundtrip(display) < 0 || !state.dmabuf) {
       return std::nullopt;
@@ -240,8 +241,8 @@ namespace wl {
   }
 
   std::optional<pci_bus_id> device_pci_id(dev_t device, const std::filesystem::path &sysfs) {
-    std::error_code error;
-    const auto link = std::filesystem::read_symlink(sysfs / std::format("{}:{}", major(device), minor(device)) / "device", error);
+    std::error_code ec;
+    const auto link = std::filesystem::read_symlink(sysfs / std::format("{}:{}", major(device), minor(device)) / "device", ec);
     return parse_pci_bus_id(link.filename().string());
   }
 

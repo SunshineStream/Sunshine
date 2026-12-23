@@ -86,7 +86,7 @@ namespace {
     int format_table {-1};  ///< Sent as the format table.
     std::promise<void> released;  ///< Set when the client destroyed the protocol object, which it does last.
 
-    static void bind(wl_client *client, void *data, std::uint32_t version, std::uint32_t id) {
+    static void bind(wl_client *client, void *data, std::uint32_t version, std::uint32_t id) {  // NOSONAR(cpp:S5008): Required by the Wayland C callback signature.
       static const struct {
         void (*destroy)(wl_client *, wl_resource *);
         void (*create_params)(wl_client *, wl_resource *, std::uint32_t);
@@ -112,7 +112,7 @@ namespace {
       auto *feedback = wl_resource_create(client, &zwp_linux_dmabuf_feedback_v1_interface, wl_resource_get_version(factory), id);
       wl_resource_set_implementation(feedback, &requests, nullptr, nullptr);
       wl_resource_post_event(feedback, format_table_event, test.format_table, 0U);
-      if (test.reported) {
+      if (test.reported.has_value()) {
         wl_array device;
         wl_array_init(&device);
         std::memcpy(wl_array_add(&device, sizeof(dev_t)), &*test.reported, sizeof(dev_t));
@@ -140,7 +140,8 @@ TEST_F(WaylandMainDeviceTest, UnknownWithoutFeedback) {
 }
 
 TEST(WaylandGpuTest, ReadsThePciAddressOfADevice) {
-  const auto sysfs = std::filesystem::temp_directory_path() / ("sunshine-gpu-" + std::to_string(getpid()));
+  const auto sysfs = std::filesystem::path {SUNSHINE_TEST_BIN_DIR} / "main_device_tests";
+  std::filesystem::remove_all(sysfs);
   std::filesystem::create_directories(sysfs / "226:128");
   std::filesystem::create_directories(sysfs / "226:129");
   std::filesystem::create_symlink("../../../0000:0f:00.0", sysfs / "226:128" / "device");
