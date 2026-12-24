@@ -2560,9 +2560,7 @@ namespace input {
       if (platf_input) {
         reset_mouse_buttons();
         reset_keyboard_keys();
-        auto &context = platf::virtualhid::get_input_context(platf_input);
-        context.refresh_keyboard();
-        context.refresh_mouse();
+        platf::refresh_keyboard_mouse(platf_input);
       }
     });
   }

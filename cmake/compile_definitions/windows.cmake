@@ -49,6 +49,16 @@ file(GLOB NVPREFS_FILES CONFIGURE_DEPENDS
 CPMAddPackage(NAME vigemclient DOWNLOAD_ONLY YES)
 include_directories(SYSTEM "${vigemclient_SOURCE_DIR}/include")
 
+# Optional WinUHid keyboard and relative mouse backend. The public ABI header is
+# vendored, while WinUHid.dll is loaded at runtime so the driver and library can
+# remain an optional deployment component.
+if(SUNSHINE_ENABLE_WINUHID)
+    list(APPEND SUNSHINE_DEFINITIONS SUNSHINE_ENABLE_WINUHID=1)
+    include_directories(SYSTEM "${CMAKE_SOURCE_DIR}/third-party")
+else()
+    list(APPEND SUNSHINE_DEFINITIONS SUNSHINE_ENABLE_WINUHID=0)
+endif()
+
 # sunshine icon
 if(NOT DEFINED SUNSHINE_ICON_PATH)
     set(SUNSHINE_ICON_PATH "${CMAKE_SOURCE_DIR}/sunshine.ico")
@@ -83,6 +93,12 @@ set(PLATFORM_TARGET_FILES
         "${vigemclient_SOURCE_DIR}/include/ViGEm/Util.h"
         "${vigemclient_SOURCE_DIR}/include/ViGEm/km/BusShared.h"
         ${NVPREFS_FILES})
+
+if(SUNSHINE_ENABLE_WINUHID)
+    list(APPEND PLATFORM_TARGET_FILES
+            "${CMAKE_SOURCE_DIR}/src/platform/windows/winuhid_input.h"
+            "${CMAKE_SOURCE_DIR}/src/platform/windows/winuhid_input.cpp")
+endif()
 
 set(OPENSSL_LIBRARIES
         libssl.a

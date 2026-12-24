@@ -644,6 +644,46 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
 </table>
 
+### keyboard_mouse_driver
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Selects the Windows keyboard and relative-mouse input backend.
+            The optional WinUHid backend requires a separately installed
+            WinUHid driver.  Gamepads, absolute mouse input, Unicode text,
+            touch, and pen input keep their existing backends.
+            @note{This option applies only to Windows.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}auto@endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}keyboard_mouse_driver = winuhid@endcode</td>
+    </tr>
+    <tr>
+        <td rowspan="4">Choices</td>
+        <td>auto</td>
+        <td>Use WinUHid when available; otherwise retain the existing Windows backend.</td>
+    </tr>
+    <tr>
+        <td>winuhid</td>
+        <td>Use WinUHid for physical keyboard and relative mouse input; log a warning and fall back to SendInput if initialization fails.</td>
+    </tr>
+    <tr>
+        <td>virtualhid</td>
+        <td>Use the existing libvirtualhid keyboard and mouse path.</td>
+    </tr>
+    <tr>
+        <td>sendinput</td>
+        <td>Use the existing Windows input-injection path.</td>
+    </tr>
+</table>
+
 ### gamepad
 
 <table>

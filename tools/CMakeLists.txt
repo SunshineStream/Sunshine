@@ -49,3 +49,48 @@ target_link_libraries(sunshinesvc
         wtsapi32
         ${PLATFORM_LIBRARIES})
 target_compile_options(sunshinesvc PRIVATE ${SUNSHINE_COMPILE_OPTIONS})
+
+if(SUNSHINE_ENABLE_WINUHID)
+    add_executable(winuhid-test
+            winuhid_test.cpp
+            "${CMAKE_SOURCE_DIR}/src/platform/windows/winuhid_input.cpp"
+            ${TOOL_SOURCES})
+    target_link_libraries(winuhid-test
+            ${Boost_LIBRARIES}
+            ${CMAKE_THREAD_LIBS_INIT}
+            ${FFMPEG_LIBRARIES}
+            libdisplaydevice::display_device
+            ${PLATFORM_LIBRARIES})
+    # This target is defined before the platform-wide include directories in
+    # windows.cmake are added.  Keep the standalone diagnostic self-contained
+    # so it can include Sunshine's public platform headers and WinUHid.h.
+    target_include_directories(winuhid-test SYSTEM PRIVATE
+            "${CMAKE_SOURCE_DIR}"
+            "${CMAKE_BINARY_DIR}/generated"
+            "${CMAKE_SOURCE_DIR}/third-party"
+            "${CMAKE_SOURCE_DIR}/third-party/moonlight-common-c/enet/include"
+            "${CMAKE_SOURCE_DIR}/third-party/moonlight-common-c/nanors"
+            "${CMAKE_SOURCE_DIR}/third-party/moonlight-common-c/nanors/deps/obl"
+            ${OPENSSL_INCLUDE_DIR}
+            ${Opus_INCLUDE_DIR}
+            ${Boost_INCLUDE_DIRS})
+    target_compile_definitions(winuhid-test PRIVATE ${SUNSHINE_DEFINITIONS})
+    target_compile_options(winuhid-test PRIVATE ${SUNSHINE_COMPILE_OPTIONS})
+
+    add_executable(raw-input-diagnostic raw_input_diagnostic.cpp)
+    target_link_libraries(raw-input-diagnostic user32)
+    target_compile_options(raw-input-diagnostic PRIVATE ${SUNSHINE_COMPILE_OPTIONS})
+
+    if(SUNSHINE_WINUHID_DLL)
+        if(NOT EXISTS "${SUNSHINE_WINUHID_DLL}")
+            message(FATAL_ERROR "SUNSHINE_WINUHID_DLL does not exist: ${SUNSHINE_WINUHID_DLL}")
+        endif()
+        foreach(winuhid_target winuhid-test raw-input-diagnostic)
+            add_custom_command(TARGET ${winuhid_target} POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                            "${SUNSHINE_WINUHID_DLL}"
+                            "$<TARGET_FILE_DIR:${winuhid_target}>/WinUHid.dll"
+                    VERBATIM)
+        endforeach()
+    endif()
+endif()

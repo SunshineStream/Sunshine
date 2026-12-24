@@ -18,7 +18,12 @@
 #include <Windows.h>
 
 // standard includes
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <limits>
 #include <memory>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -34,6 +39,9 @@
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/platform/virtualhid_input.h"
+#if defined(SUNSHINE_ENABLE_WINUHID) && SUNSHINE_ENABLE_WINUHID
+  #include "winuhid_input.h"
+#endif
 
 namespace platf {
   using namespace std::literals;
@@ -520,9 +528,205 @@ namespace platf {
    * @brief Global virtual input device handles shared by clients.
    */
   struct input_raw_t {
-    virtualhid::input_context_t virtualhid;  ///< libvirtualhid input context.
+    /**
+     * @brief Construct the Windows input context and select the keyboard/mouse policy.
+     *
+     * Gamepad and touch/pen devices continue to use the libvirtualhid runtime,
+     * while keyboard and mouse devices are selected independently.
+     */
+    input_raw_t();
+
+    virtualhid::input_context_t virtualhid;  ///< libvirtualhid runtime and gamepad/touch context.
+#if defined(SUNSHINE_ENABLE_WINUHID) && SUNSHINE_ENABLE_WINUHID
+    std::unique_ptr<winuhid::input_t> winuhid;  ///< Optional WinUHid keyboard/mouse devices.
+#endif
+    enum class keyboard_mouse_backend_e {
+      virtualhid,
+      winuhid,
+      sendinput,
+    } keyboard_mouse_backend = keyboard_mouse_backend_e::virtualhid;  ///< Active keyboard/mouse policy.
     std::unique_ptr<vigem_t> vigem;  ///< ViGEm fallback context.
   };
+
+  namespace {
+    /**
+     * @brief Return whether the libvirtualhid keyboard and mouse should be created eagerly.
+     *
+     * WinUHid and SendInput do not need libvirtualhid's shared keyboard/mouse
+     * devices. The runtime itself is still constructed for gamepad/touch support.
+     */
+    bool create_virtualhid_keyboard_mouse() {
+      using namespace config;
+      if (config::input.keyboard_mouse_driver == KEYBOARD_MOUSE_DRIVER_VIRTUALHID || config::input.keyboard_mouse_driver == KEYBOARD_MOUSE_DRIVER_SENDINPUT) {
+        return config::input.keyboard_mouse_driver == KEYBOARD_MOUSE_DRIVER_VIRTUALHID;
+      }
+#if defined(SUNSHINE_ENABLE_WINUHID) && SUNSHINE_ENABLE_WINUHID
+      return false;
+#else
+      return true;
+#endif
+    }
+
+    /**
+     * @brief Submit one Windows SendInput keyboard event.
+     */
+    void sendinput_keyboard(const std::uint16_t key_code, const bool release, const bool extended) {
+      INPUT event {};
+      event.type = INPUT_KEYBOARD;
+      event.ki.wVk = static_cast<WORD>(key_code);
+      event.ki.dwFlags = release ? KEYEVENTF_KEYUP : 0;
+      if (key_code == VK_INSERT || key_code == VK_DELETE || key_code == VK_HOME || key_code == VK_END ||
+          key_code == VK_PRIOR || key_code == VK_NEXT || key_code == VK_LEFT || key_code == VK_RIGHT ||
+          key_code == VK_UP || key_code == VK_DOWN || key_code == VK_DIVIDE || key_code == VK_NUMLOCK ||
+          key_code == VK_RCONTROL || key_code == VK_RMENU) {
+        event.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+      }
+      if (extended) {
+        event.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+      }
+      if (SendInput(1, &event, sizeof(event)) != 1) {
+        BOOST_LOG(warning) << "Windows SendInput keyboard submission failed: " << GetLastError();
+      }
+    }
+
+    /**
+     * @brief Submit one relative Windows SendInput mouse event.
+     */
+    void sendinput_mouse_move(const int delta_x, const int delta_y) {
+      INPUT event {};
+      event.type = INPUT_MOUSE;
+      event.mi.dx = delta_x;
+      event.mi.dy = delta_y;
+      event.mi.dwFlags = MOUSEEVENTF_MOVE;
+      SendInput(1, &event, sizeof(event));
+    }
+
+    void sendinput_mouse_button(const int button, const bool release) {
+      INPUT event {};
+      event.type = INPUT_MOUSE;
+      switch (button) {
+        case BUTTON_LEFT:
+          event.mi.dwFlags = release ? MOUSEEVENTF_LEFTUP : MOUSEEVENTF_LEFTDOWN;
+          break;
+        case BUTTON_RIGHT:
+          event.mi.dwFlags = release ? MOUSEEVENTF_RIGHTUP : MOUSEEVENTF_RIGHTDOWN;
+          break;
+        case BUTTON_MIDDLE:
+          event.mi.dwFlags = release ? MOUSEEVENTF_MIDDLEUP : MOUSEEVENTF_MIDDLEDOWN;
+          break;
+        case BUTTON_X1:
+          event.mi.dwFlags = release ? MOUSEEVENTF_XUP : MOUSEEVENTF_XDOWN;
+          event.mi.mouseData = XBUTTON1;
+          break;
+        case BUTTON_X2:
+          event.mi.dwFlags = release ? MOUSEEVENTF_XUP : MOUSEEVENTF_XDOWN;
+          event.mi.mouseData = XBUTTON2;
+          break;
+        default:
+          return;
+      }
+      SendInput(1, &event, sizeof(event));
+    }
+
+    void sendinput_mouse_wheel(const int distance, const bool horizontal) {
+      INPUT event {};
+      event.type = INPUT_MOUSE;
+      event.mi.dwFlags = horizontal ? MOUSEEVENTF_HWHEEL : MOUSEEVENTF_WHEEL;
+      event.mi.mouseData = static_cast<DWORD>(distance);
+      SendInput(1, &event, sizeof(event));
+    }
+
+    void sendinput_absolute_mouse(const touch_port_t &touch_port, const float x, const float y) {
+      const auto screen_left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+      const auto screen_top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+      const auto screen_width = std::max(1, GetSystemMetrics(SM_CXVIRTUALSCREEN) - 1);
+      const auto screen_height = std::max(1, GetSystemMetrics(SM_CYVIRTUALSCREEN) - 1);
+      const auto pixel_x = static_cast<float>(touch_port.offset_x) + x;
+      const auto pixel_y = static_cast<float>(touch_port.offset_y) + y;
+      INPUT event {};
+      event.type = INPUT_MOUSE;
+      event.mi.dx = static_cast<LONG>(std::clamp((pixel_x - screen_left) / static_cast<float>(screen_width) * 65535.0F, 0.0F, 65535.0F));
+      event.mi.dy = static_cast<LONG>(std::clamp((pixel_y - screen_top) / static_cast<float>(screen_height) * 65535.0F, 0.0F, 65535.0F));
+      event.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+      SendInput(1, &event, sizeof(event));
+    }
+
+    void sendinput_unicode(const char *utf8, const int size) {
+      if (!utf8 || size <= 0) {
+        return;
+      }
+      const auto required = MultiByteToWideChar(CP_UTF8, 0, utf8, size, nullptr, 0);
+      if (required <= 0) {
+        return;
+      }
+      std::wstring text(static_cast<std::size_t>(required), L'\0');
+      if (MultiByteToWideChar(CP_UTF8, 0, utf8, size, text.data(), required) <= 0) {
+        return;
+      }
+      std::vector<INPUT> events;
+      events.reserve(text.size() * 2);
+      for (const auto character : text) {
+        INPUT down {};
+        down.type = INPUT_KEYBOARD;
+        down.ki.wScan = character;
+        down.ki.dwFlags = KEYEVENTF_UNICODE;
+        events.push_back(down);
+        INPUT up = down;
+        up.ki.dwFlags |= KEYEVENTF_KEYUP;
+        events.push_back(up);
+      }
+      SendInput(static_cast<UINT>(events.size()), events.data(), sizeof(INPUT));
+    }
+  }  // namespace
+
+  input_raw_t::input_raw_t():
+      virtualhid {lvh::BackendKind::platform_default, create_virtualhid_keyboard_mouse()} {
+    using namespace config;
+    const auto requested = config::input.keyboard_mouse_driver;
+
+    if (requested == KEYBOARD_MOUSE_DRIVER_SENDINPUT) {
+      keyboard_mouse_backend = keyboard_mouse_backend_e::sendinput;
+      BOOST_LOG(info) << "Windows SendInput keyboard/mouse backend selected"sv;
+      return;
+    }
+    if (requested == KEYBOARD_MOUSE_DRIVER_VIRTUALHID) {
+      keyboard_mouse_backend = keyboard_mouse_backend_e::virtualhid;
+      BOOST_LOG(info) << "libvirtualhid keyboard/mouse backend selected"sv;
+      return;
+    }
+
+#if defined(SUNSHINE_ENABLE_WINUHID) && SUNSHINE_ENABLE_WINUHID
+    if (requested == KEYBOARD_MOUSE_DRIVER_AUTO || requested == KEYBOARD_MOUSE_DRIVER_WINUHID) {
+      winuhid = std::make_unique<winuhid::input_t>();
+      if (winuhid->init()) {
+        keyboard_mouse_backend = keyboard_mouse_backend_e::winuhid;
+        BOOST_LOG(info) << "WinUHid keyboard/mouse backend active"sv;
+        return;
+      }
+      if (requested == KEYBOARD_MOUSE_DRIVER_AUTO) {
+        BOOST_LOG(warning) << "WinUHid keyboard/mouse initialization failed; falling back to the current libvirtualhid keyboard/mouse backend"sv;
+        virtualhid.enable_keyboard_mouse();
+        keyboard_mouse_backend = keyboard_mouse_backend_e::virtualhid;
+        return;
+      }
+      BOOST_LOG(warning) << "WinUHid keyboard/mouse initialization failed; falling back to Windows SendInput"sv;
+      keyboard_mouse_backend = keyboard_mouse_backend_e::sendinput;
+      return;
+    }
+#else
+    if (requested == KEYBOARD_MOUSE_DRIVER_WINUHID) {
+      BOOST_LOG(warning) << "WinUHid backend was requested but SUNSHINE_ENABLE_WINUHID is disabled; falling back to Windows SendInput"sv;
+      keyboard_mouse_backend = keyboard_mouse_backend_e::sendinput;
+      return;
+    }
+#endif
+
+    if (!virtualhid.keyboard || !virtualhid.mouse) {
+      virtualhid.refresh_keyboard();
+      virtualhid.refresh_mouse();
+    }
+    keyboard_mouse_backend = keyboard_mouse_backend_e::virtualhid;
+  }
 
   /**
    * @brief Check whether the libvirtualhid runtime should receive gamepad allocations.
@@ -621,6 +825,157 @@ namespace platf {
 
   virtualhid::input_context_t &virtualhid::get_input_context(input_t &input) {
     return input->virtualhid;
+  }
+
+  void refresh_keyboard_mouse(input_t &input) {
+    auto *raw = input.get();
+    if (!raw) {
+      return;
+    }
+#if defined(SUNSHINE_ENABLE_WINUHID) && SUNSHINE_ENABLE_WINUHID
+    if (raw->keyboard_mouse_backend == input_raw_t::keyboard_mouse_backend_e::winuhid && raw->winuhid) {
+      raw->winuhid->release_all();
+      return;
+    }
+#endif
+    if (raw->keyboard_mouse_backend == input_raw_t::keyboard_mouse_backend_e::virtualhid) {
+      raw->virtualhid.refresh_keyboard();
+      raw->virtualhid.refresh_mouse();
+    }
+  }
+
+  void move_mouse(input_t &input, const int deltaX, const int deltaY) {
+    auto *raw = input.get();
+    if (!raw) {
+      return;
+    }
+#if defined(SUNSHINE_ENABLE_WINUHID) && SUNSHINE_ENABLE_WINUHID
+    if (raw->keyboard_mouse_backend == input_raw_t::keyboard_mouse_backend_e::winuhid && raw->winuhid) {
+      raw->winuhid->move_mouse(deltaX, deltaY);
+      return;
+    }
+#endif
+    if (raw->keyboard_mouse_backend == input_raw_t::keyboard_mouse_backend_e::virtualhid) {
+      virtualhid::move_mouse(raw->virtualhid, deltaX, deltaY);
+    } else {
+      sendinput_mouse_move(deltaX, deltaY);
+    }
+  }
+
+  void move_mouse(input_t &input, const touch_port_t &touch_port, const int deltaX, const int deltaY) {
+    auto *raw = input.get();
+    if (!raw) {
+      return;
+    }
+#if defined(SUNSHINE_ENABLE_WINUHID) && SUNSHINE_ENABLE_WINUHID
+    if (raw->keyboard_mouse_backend == input_raw_t::keyboard_mouse_backend_e::winuhid && raw->winuhid) {
+      raw->winuhid->move_mouse(deltaX, deltaY);
+      return;
+    }
+#endif
+    if (raw->keyboard_mouse_backend == input_raw_t::keyboard_mouse_backend_e::virtualhid) {
+      virtualhid::move_mouse(raw->virtualhid, touch_port, deltaX, deltaY);
+    } else {
+      sendinput_mouse_move(deltaX, deltaY);
+    }
+  }
+
+  void abs_mouse(input_t &input, const touch_port_t &touch_port, const float x, const float y) {
+    auto *raw = input.get();
+    if (!raw) {
+      return;
+    }
+    if (raw->keyboard_mouse_backend == input_raw_t::keyboard_mouse_backend_e::virtualhid) {
+      virtualhid::abs_mouse(raw->virtualhid, touch_port, x, y);
+    } else {
+      // WinUHid deliberately exposes only relative mouse input. Absolute
+      // pointer events retain the Windows injection path.
+      sendinput_absolute_mouse(touch_port, x, y);
+    }
+  }
+
+  void button_mouse(input_t &input, const int button, const bool release) {
+    auto *raw = input.get();
+    if (!raw) {
+      return;
+    }
+#if defined(SUNSHINE_ENABLE_WINUHID) && SUNSHINE_ENABLE_WINUHID
+    if (raw->keyboard_mouse_backend == input_raw_t::keyboard_mouse_backend_e::winuhid && raw->winuhid) {
+      raw->winuhid->button_mouse(button, release);
+      return;
+    }
+#endif
+    if (raw->keyboard_mouse_backend == input_raw_t::keyboard_mouse_backend_e::virtualhid) {
+      virtualhid::button_mouse(raw->virtualhid, button, release);
+    } else {
+      sendinput_mouse_button(button, release);
+    }
+  }
+
+  void scroll(input_t &input, const int distance) {
+    auto *raw = input.get();
+    if (!raw) {
+      return;
+    }
+#if defined(SUNSHINE_ENABLE_WINUHID) && SUNSHINE_ENABLE_WINUHID
+    if (raw->keyboard_mouse_backend == input_raw_t::keyboard_mouse_backend_e::winuhid && raw->winuhid) {
+      raw->winuhid->scroll(distance);
+      return;
+    }
+#endif
+    if (raw->keyboard_mouse_backend == input_raw_t::keyboard_mouse_backend_e::virtualhid) {
+      virtualhid::scroll(raw->virtualhid, distance);
+    } else {
+      sendinput_mouse_wheel(distance, false);
+    }
+  }
+
+  void hscroll(input_t &input, const int distance) {
+    auto *raw = input.get();
+    if (!raw) {
+      return;
+    }
+#if defined(SUNSHINE_ENABLE_WINUHID) && SUNSHINE_ENABLE_WINUHID
+    if (raw->keyboard_mouse_backend == input_raw_t::keyboard_mouse_backend_e::winuhid && raw->winuhid) {
+      raw->winuhid->hscroll(distance);
+      return;
+    }
+#endif
+    if (raw->keyboard_mouse_backend == input_raw_t::keyboard_mouse_backend_e::virtualhid) {
+      virtualhid::hscroll(raw->virtualhid, distance);
+    } else {
+      sendinput_mouse_wheel(distance, true);
+    }
+  }
+
+  void keyboard_update(input_t &input, const std::uint16_t key_code, const bool release, const std::uint8_t flags, const bool extended) {
+    auto *raw = input.get();
+    if (!raw) {
+      return;
+    }
+#if defined(SUNSHINE_ENABLE_WINUHID) && SUNSHINE_ENABLE_WINUHID
+    if (raw->keyboard_mouse_backend == input_raw_t::keyboard_mouse_backend_e::winuhid && raw->winuhid && raw->winuhid->keyboard_update(key_code, release, flags, extended)) {
+      return;
+    }
+#endif
+    if (raw->keyboard_mouse_backend == input_raw_t::keyboard_mouse_backend_e::virtualhid) {
+      virtualhid::keyboard_update(raw->virtualhid, key_code, release, flags, extended);
+    } else {
+      sendinput_keyboard(key_code, release, extended);
+    }
+  }
+
+  void unicode(input_t &input, const char *utf8, const int size) {
+    auto *raw = input.get();
+    if (!raw) {
+      return;
+    }
+    if (raw->keyboard_mouse_backend == input_raw_t::keyboard_mouse_backend_e::virtualhid) {
+      virtualhid::unicode(raw->virtualhid, utf8, size);
+    } else {
+      // Unicode text is intentionally not synthesized as HID usages.
+      sendinput_unicode(utf8, size);
+    }
   }
 
   std::optional<util::point_t> get_mouse_loc(input_t & /*input*/) {

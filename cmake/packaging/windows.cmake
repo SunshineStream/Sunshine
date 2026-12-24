@@ -1,6 +1,13 @@
 # windows specific packaging
 install(TARGETS sunshine RUNTIME DESTINATION "." COMPONENT application)
 
+if(SUNSHINE_ENABLE_WINUHID AND SUNSHINE_WINUHID_DLL)
+    install(FILES "${SUNSHINE_WINUHID_DLL}"
+            DESTINATION "."
+            RENAME "WinUHid.dll"
+            COMPONENT application)
+endif()
+
 # Hardening: include zlib1.dll (loaded via LoadLibrary() in openssl's libcrypto.a)
 install(FILES "${ZLIB}" DESTINATION "." COMPONENT application)
 

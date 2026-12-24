@@ -136,6 +136,18 @@ watch(
       <div class="form-text">{{ $t(platform === 'macos' ? 'config.gamepad_driver_macos_desc' : 'config.gamepad_driver_desc') }}</div>
     </div>
 
+    <!-- Independent Windows keyboard/mouse driver policy -->
+    <div class="mb-3" v-if="platform === 'windows'">
+      <label for="keyboard_mouse_driver" class="form-label">{{ $t('config.keyboard_mouse_driver') }}</label>
+      <select id="keyboard_mouse_driver" class="form-select" v-model="config.keyboard_mouse_driver" required>
+        <option value="auto">{{ $t('config.keyboard_mouse_driver_auto') }}</option>
+        <option value="winuhid">{{ $t('config.keyboard_mouse_driver_winuhid') }}</option>
+        <option value="virtualhid">{{ $t('config.keyboard_mouse_driver_virtualhid') }}</option>
+        <option value="sendinput">{{ $t('config.keyboard_mouse_driver_sendinput') }}</option>
+      </select>
+      <div class="form-text">{{ $t('config.keyboard_mouse_driver_desc') }}</div>
+    </div>
+
     <!-- Emulated Gamepad Type -->
     <div class="mb-3" v-if="config.controller === 'enabled' && config.gamepad_driver !== 'none'">
       <label for="gamepad" class="form-label">{{ $t('config.gamepad') }}</label>

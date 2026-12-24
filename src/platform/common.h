@@ -1299,6 +1299,12 @@ namespace platf {
    */
   input_t input();
   /**
+   * @brief Refresh shared keyboard and mouse devices after backend state changes.
+   *
+   * @param input Platform input backend to refresh.
+   */
+  void refresh_keyboard_mouse(input_t &input);
+  /**
    * @brief Get the current mouse position for platform input tests.
    *
    * @param input The input_t instance to use.

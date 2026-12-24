@@ -22,6 +22,7 @@
     "options": {
       "controller": "enabled",
       "gamepad_driver": "",
+      "keyboard_mouse_driver": "auto",
       "gamepad": "auto",
       "ds4_back_as_touchpad_click": "enabled",
       "motion_as_ds4": "enabled",

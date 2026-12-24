@@ -49,6 +49,15 @@ option(SUNSHINE_CONFIGURE_ONLY "Configure special files only, then exit." OFF)
 option(SUNSHINE_ENABLE_TRAY "Enable system tray icon." ON)
 
 if(WIN32)
+    option(SUNSHINE_ENABLE_WINUHID
+            "Enable the optional WinUHid keyboard and relative mouse backend." ON)
+    set(SUNSHINE_WINUHID_DLL "" CACHE FILEPATH
+            "Optional WinUHid.dll to copy beside Sunshine and WinUHid tools when packaging.")
+else()
+    set(SUNSHINE_ENABLE_WINUHID OFF)
+endif()
+
+if(WIN32)
     option(SUNSHINE_USE_STATIC_QT
             "Require static Qt libraries and their static third-party dependencies." ON)
 endif()

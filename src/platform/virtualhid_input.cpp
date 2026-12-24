@@ -496,18 +496,36 @@ namespace platf::virtualhid {
   }  // namespace
 
   input_context_t::input_context_t():
-      input_context_t {lvh::BackendKind::platform_default} {}
+      input_context_t {lvh::BackendKind::platform_default, true} {}
 
   input_context_t::input_context_t(lvh::BackendKind backend):
-      runtime {create_runtime(backend)} {
+      input_context_t {backend, true} {}
+
+  input_context_t::input_context_t(lvh::BackendKind backend, const bool create_keyboard_mouse):
+      runtime {create_runtime(backend)},
+      create_keyboard_mouse_ {create_keyboard_mouse} {
     if (!runtime) {
       BOOST_LOG(warning) << "Unable to create libvirtualhid runtime"sv;
+      return;
+    }
+
+  }
+
+  void input_context_t::enable_keyboard_mouse() {
+    if (create_keyboard_mouse_) {
+      return;
+    }
+
+    create_keyboard_mouse_ = true;
+    if (active_streams != 0) {
+      refresh_keyboard();
+      refresh_mouse();
     }
   }
 
   void input_context_t::start_stream() {
     ++active_streams;
-    if (active_streams == 1) {
+    if (active_streams == 1 && create_keyboard_mouse_) {
       refresh_keyboard();
       refresh_mouse();
     }
@@ -519,7 +537,7 @@ namespace platf::virtualhid {
     }
 
     --active_streams;
-    if (active_streams == 0) {
+    if (active_streams == 0 && create_keyboard_mouse_) {
       keyboard.reset();
       mouse.reset();
     }
@@ -527,7 +545,7 @@ namespace platf::virtualhid {
 
   void input_context_t::refresh_keyboard() {
     keyboard.reset();
-    if (active_streams == 0 || !config::input.keyboard || !runtime || !runtime->capabilities().supports_keyboard) {
+    if (!create_keyboard_mouse_ || active_streams == 0 || !config::input.keyboard || !runtime || !runtime->capabilities().supports_keyboard) {
       return;
     }
 
@@ -551,7 +569,7 @@ namespace platf::virtualhid {
     mouse.reset();
     mouse_desktop = desktop;
     mouse_viewport = viewport;
-    if (active_streams == 0 || !config::input.mouse || !runtime || !runtime->capabilities().supports_mouse) {
+    if (!create_keyboard_mouse_ || active_streams == 0 || !config::input.mouse || !runtime || !runtime->capabilities().supports_mouse) {
       return;
     }
 
@@ -1221,6 +1239,13 @@ namespace platf {
   }
 #endif
 
+#ifndef _WIN32
+  void refresh_keyboard_mouse(input_t &input) {
+    auto &context = virtualhid::get_input_context(input);
+    context.refresh_keyboard();
+    context.refresh_mouse();
+  }
+
   void move_mouse(input_t &input, int deltaX, int deltaY) {
     virtualhid::move_mouse(virtualhid::get_input_context(input), deltaX, deltaY);
   }
@@ -1252,6 +1277,7 @@ namespace platf {
   void unicode(input_t &input, const char *utf8, int size) {
     virtualhid::unicode(virtualhid::get_input_context(input), utf8, size);
   }
+#endif
 
   void touch_update(client_input_t *input, const touch_port_t &touch_port, const touch_input_t &touch) {
     virtualhid::touch_update(virtualhid::get_client_context(input), touch_port, touch);

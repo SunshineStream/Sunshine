@@ -38,6 +38,22 @@ namespace platf::virtualhid {
     explicit input_context_t(lvh::BackendKind backend);
 
     /**
+     * @brief Construct the libvirtualhid context and optionally create shared keyboard and mouse devices.
+     *
+     * @param backend Backend used to create the runtime.
+     * @param create_keyboard_mouse Whether to create shared keyboard and mouse devices.
+     */
+    input_context_t(lvh::BackendKind backend, bool create_keyboard_mouse);
+
+    /**
+     * @brief Enable creation of shared keyboard and mouse devices after construction.
+     *
+     * @note This is used when the Windows input policy probes WinUHid first and
+     * then falls back to libvirtualhid at runtime.
+     */
+    void enable_keyboard_mouse();
+
+    /**
      * @brief Create enabled keyboard and mouse devices when the first stream starts.
      */
     void start_stream();
@@ -80,6 +96,7 @@ namespace platf::virtualhid {
     std::vector<std::shared_ptr<struct gamepad_context_t>> gamepads {static_cast<std::size_t>(MAX_GAMEPADS)};  ///< Virtual gamepad slots.
 
   private:
+    bool create_keyboard_mouse_ = true;  ///< Whether this context creates shared keyboard and mouse devices.
     std::size_t active_streams = 0;  ///< Streams sharing input devices, counted on the input worker independently of retained gamepads.
   };
 

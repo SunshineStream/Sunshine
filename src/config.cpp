@@ -855,6 +855,7 @@ namespace config {
 
     "auto",  // Default gamepad profile.
     {},  // Windows requests a backend choice; macOS defaults to Virtual HID Broker.
+    std::string {KEYBOARD_MOUSE_DRIVER_AUTO},  // keyboard and mouse backend policy
     true,  // back as touchpad click enabled for PlayStation-style gamepads
     true,  // client gamepads with motion events use PlayStation-style emulation
     true,  // client gamepads with touchpads use PlayStation-style emulation
@@ -1976,11 +1977,17 @@ namespace config {
     }
 
     string_restricted_f(vars, "gamepad_driver", input.gamepad_driver, {
-                                                                        GAMEPAD_DRIVER_ALL,
-                                                                        GAMEPAD_DRIVER_VIRTUALHID,
-                                                                        GAMEPAD_DRIVER_VIGEMBUS,
-                                                                        GAMEPAD_DRIVER_NONE,
-                                                                      });
+      GAMEPAD_DRIVER_ALL,
+      GAMEPAD_DRIVER_VIRTUALHID,
+      GAMEPAD_DRIVER_VIGEMBUS,
+      GAMEPAD_DRIVER_NONE,
+    });
+    string_restricted_f(vars, "keyboard_mouse_driver", input.keyboard_mouse_driver, {
+      KEYBOARD_MOUSE_DRIVER_AUTO,
+      KEYBOARD_MOUSE_DRIVER_WINUHID,
+      KEYBOARD_MOUSE_DRIVER_VIRTUALHID,
+      KEYBOARD_MOUSE_DRIVER_SENDINPUT,
+    });
     string_restricted_f(vars, "gamepad"s, input.gamepad, get_supported_gamepad_options());
 #ifdef _WIN32
     if (input.gamepad_driver == GAMEPAD_DRIVER_VIGEMBUS && input.gamepad != "auto"sv && input.gamepad != "x360"sv && input.gamepad != "ds4"sv) {
