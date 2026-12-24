@@ -9,6 +9,8 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <functional>
+#include <string>
+#include <string_view>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -155,6 +157,16 @@ namespace platf {
    * @return `true` when a capture method is chosen.
    */
   bool choose_kms_capture_if_none();
+
+  /**
+   * @brief Find a KWin output for one automatic capture attempt after KMS failed.
+   *
+   * @param display_name Current connector, or empty for the default display.
+   * @param kms_available Check for lit displays across all GPUs, without encoder filtering.
+   * @param kwin_outputs Enumerate outputs through an already authorized KWin session.
+   * @return The sole matching output, or an empty string to keep the KMS failure.
+   */
+  std::string kwin_fallback_output(std::string_view display_name, const std::function<bool()> &kms_available, const std::function<std::vector<std::string>()> &kwin_outputs);
 
   /**
    * @brief Replace the KMS display check used by choose_kms_capture_if_none(), for tests.
