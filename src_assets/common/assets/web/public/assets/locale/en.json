@@ -325,6 +325,7 @@
     "lan_encryption_mode_1": "Enabled for supported clients",
     "lan_encryption_mode_2": "Required for all clients",
     "lan_encryption_mode_desc": "This determines when encryption will be used when streaming over your local network. Encryption can reduce streaming performance, particularly on less powerful hosts and clients.",
+    "load_failure": "Sunshine could not load the configuration. Reload the page to try again.",
     "locale": "Locale",
     "locale_desc": "The locale used for Sunshine's user interface.",
     "log_path": "Logfile Path",

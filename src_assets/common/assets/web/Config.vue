@@ -36,6 +36,7 @@
       </span>
     </div>
 
+    <div v-if="loadFailed" class="alert alert-danger" role="alert">{{ $t('config.load_failure') }}</div>
     <div class="form" v-if="config">
       <div class="config-layout">
         <!-- Sidebar navigation -->
@@ -222,6 +223,7 @@
         saved: false,
         restarted: false,
         config: null,
+        loadFailed: false,
         updateDefaults: {},
         currentTab: "general",
         searchQuery: "",
@@ -266,12 +268,20 @@
         );
       }
     },
+    /** @brief Keep the form hidden until the complete configuration is available. */
     created() {
       apiFetch("./api/config")
-        .then((r) => r.json())
-        .then((r) => {
+        .then(async (response) => {
+          // apiFetch already switched to the login page on session expiry.
+          if (response.status === 401) {
+            return;
+          }
+          if (response.status !== 200) {
+            throw new Error(`Configuration request failed (${response.status})`);
+          }
+
           // Compare saves against the native package defaults, including an explicit switch back to GitHub.
-          const { update_defaults: defaults, ...settings } = r;
+          const { update_defaults: defaults, ...settings } = await response.json();
           if (defaults) {
             this.updateDefaults = defaults;
             const general = this.tabs.find(tab => tab.id === 'general').options;
@@ -283,8 +293,7 @@
               settings[key] = settings[key].trim().toLowerCase();
             }
           }
-          this.config = settings;
-          this.platform = this.config.platform;
+          this.platform = settings.platform;
 
           if (this.platform === "windows") {
             this.tabs = this.tabs.filter((el) => {
@@ -303,27 +312,31 @@
           }
 
           // remove values we don't want in the config file
-          delete this.config.platform;
-          delete this.config.status;
-          delete this.config.version;
+          delete settings.platform;
+          delete settings.status;
+          delete settings.version;
 
           // Parse the special options before population if available
           const specialOptions = ["dd_mode_remapping", "global_prep_cmd"]
           for (const optionKey of specialOptions) {
-            if (this.config.hasOwnProperty(optionKey)) {
-              this.config[optionKey] = JSON.parse(this.config[optionKey]);
+            if (Object.hasOwn(settings, optionKey)) {
+              settings[optionKey] = JSON.parse(settings[optionKey]);
             }
           }
 
           // Populate default values from tabs options
           this.tabs.forEach(tab => {
             Object.keys(tab.options).forEach(optionKey => {
-              if (this.config[optionKey] === undefined) {
+              if (settings[optionKey] === undefined) {
                 // Make sure to copy by value
-                this.config[optionKey] = structuredClone(toRaw(tab.options[optionKey]));
+                settings[optionKey] = structuredClone(toRaw(tab.options[optionKey]));
               }
             });
           });
+          this.config = settings;
+        })
+        .catch(() => {
+          this.loadFailed = true;
         });
     },
     methods: {
