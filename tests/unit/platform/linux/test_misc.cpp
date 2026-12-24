@@ -19,6 +19,7 @@
 
   #if defined(SUNSHINE_BUILD_DRM) && defined(SUNSHINE_BUILD_KWIN)
     // standard includes
+    #include <atomic>
     #include <cstdint>
     #include <filesystem>
     #include <thread>
@@ -268,8 +269,8 @@ TEST_F(KwinFallback, NeverSubstitutesAnotherMonitor) {
 }
 
     #ifdef SUNSHINE_BUILD_KWIN
-// Exercise the same display list used by stream startup, with a private Wayland server and no DRM devices.
-TEST_F(CaptureSources, ListsTheSleepingDisplayThroughKwinWithoutReplacingKms) {
+// Exercise both stream startup paths with a private Wayland server and no DRM devices.
+TEST_F(CaptureSources, ProbesTheSleepingDisplayThroughKwinWithoutReplacingKms) {
   if (std::filesystem::exists("/dev/dri")) {
     GTEST_SKIP() << "Requires a host without DRM devices";
   }
@@ -294,7 +295,8 @@ TEST_F(CaptureSources, ListsTheSleepingDisplayThroughKwinWithoutReplacingKms) {
     std::error_code ec;
     std::filesystem::remove(directory, ec);
   });
-  std::array interfaces {&kde_output_order_v1_interface, &zkde_screencast_unstable_v1_interface, &wl_output_interface};
+  std::array interfaces {&kde_output_order_v1_interface, &zkde_screencast_unstable_v1_interface};
+  std::atomic_bool output_bound {false};
   auto *server = wl_display_create();
   ASSERT_NE(server, nullptr);
   auto cleanup = util::fail_guard([server] {
@@ -303,14 +305,18 @@ TEST_F(CaptureSources, ListsTheSleepingDisplayThroughKwinWithoutReplacingKms) {
   });
   const auto bind = [](wl_client *client, void *data, std::uint32_t version, std::uint32_t id) {
     const auto *interface = *static_cast<const wl_interface **>(data);
-    auto *resource = wl_resource_create(client, interface, version, id);
-    if (interface == &wl_output_interface) {
-      wl_output_send_name(resource, "DP-1");
-    }
+    wl_resource_create(client, interface, version, id);
   };
   for (auto &interface : interfaces) {
     ASSERT_NE(wl_global_create(server, interface, interface->version, &interface, bind), nullptr);
   }
+
+  const auto bind_output = [](wl_client *client, void *data, std::uint32_t version, std::uint32_t id) {
+    auto *resource = wl_resource_create(client, &wl_output_interface, version, id);
+    static_cast<std::atomic_bool *>(data)->store(true);
+    wl_output_send_name(resource, "DP-1");
+  };
+  ASSERT_NE(wl_global_create(server, &wl_output_interface, wl_output_interface.version, &output_bound, bind_output), nullptr);
 
   const auto socket_name = directory + "/wayland-test";
   ASSERT_EQ(wl_display_add_socket(server, socket_name.c_str()), 0);
@@ -326,7 +332,18 @@ TEST_F(CaptureSources, ListsTheSleepingDisplayThroughKwinWithoutReplacingKms) {
   });
   platf::set_kms_verifier_for_testing({});
   const auto names = platf::display_names(platf::mem_type_e::system);
-  EXPECT_EQ(names, std::vector<std::string> {"DP-1"});
+  ASSERT_EQ(names, std::vector<std::string> {"DP-1"});
+  EXPECT_TRUE(output_bound.exchange(false));
+
+  // The direct encoder probe must rediscover the connector. An unsupported memory type stops before EGL setup.
+  const video::config_t capture_config {.width = 1920, .height = 1080, .framerate = 60};
+  EXPECT_EQ(platf::display(platf::mem_type_e::unknown, names.front(), capture_config), nullptr);
+  EXPECT_TRUE(output_bound.exchange(false));
+  EXPECT_TRUE(platf::kms_capture_chosen_for_testing());
+
+  config::video.capture = "kms";
+  EXPECT_EQ(platf::display(platf::mem_type_e::unknown, names.front(), capture_config), nullptr);
+  EXPECT_FALSE(output_bound.load());
   EXPECT_TRUE(platf::kms_capture_chosen_for_testing());
 }
     #endif
