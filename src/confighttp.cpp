@@ -564,7 +564,7 @@ namespace confighttp {
 #endif
 
   /**
-   * @brief Log the request details.
+   * @brief Log request details without exposing credentials or CSRF tokens.
    * @param request The HTTP request object.
    */
   void print_req(const req_https_t &request) {
@@ -572,13 +572,14 @@ namespace confighttp {
     BOOST_LOG(debug) << "DESTINATION :: "sv << request->path;
 
     for (auto &[name, val] : request->header) {
-      BOOST_LOG(debug) << name << " -- " << (name == "Authorization" ? "CREDENTIALS REDACTED" : val);
+      const bool sensitive = boost::iequals(name, "Authorization") || boost::iequals(name, "X-CSRF-Token");
+      BOOST_LOG(debug) << name << " -- " << (sensitive ? "CREDENTIALS REDACTED" : val);
     }
 
     BOOST_LOG(debug) << " [--] "sv;
 
     for (auto &[name, val] : request->parse_query_string()) {
-      BOOST_LOG(debug) << name << " -- " << val;
+      BOOST_LOG(debug) << name << " -- " << (boost::iequals(name, "csrf_token") ? "CREDENTIALS REDACTED" : val);
     }
 
     BOOST_LOG(debug) << " [--] "sv;

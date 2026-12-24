@@ -9,6 +9,7 @@
 
 // test includes
 #include "../tests_common.h"
+#include "../tests_log_checker.h"
 
 // standard includes
 #include <array>
@@ -681,6 +682,45 @@ TEST_F(ConfigHttpTest, PairingMutationsRejectCrossOriginRestRequestsWithoutCsrfT
   EXPECT_EQ(delete_response->status_code, "400 Bad Request");
   EXPECT_TRUE(delete_response->content.string().contains("Missing CSRF token"));
   EXPECT_EQ(nvhttp::get_pending_pairings().size(), 1);
+}
+
+/**
+ * @brief The PIN page can cancel a request from a LAN origin without exposing the token in debug logs.
+ */
+TEST_F(ConfigHttpTest, PairingAcceptsTokenFromLanWithoutLoggingIt) {
+  const auto pairing_id = insert_pending_pairing();
+  auto headers = authenticated_json_headers();
+  headers.emplace("Origin", "https://192.0.2.10:47990");
+  const auto token_header = headers.find("X-CSRF-Token");
+  ASSERT_NE(token_header, headers.end());
+  const auto token = token_header->second;
+  headers.erase(token_header);
+  headers.emplace("x-csrf-token", token);
+
+  const auto response = client->request(
+    "DELETE",
+    "/pairing-test",
+    nlohmann::json {{"pairing_id", pairing_id}}.dump(),
+    headers
+  );
+  ASSERT_EQ(response->status_code, "200 OK");
+  EXPECT_TRUE(nlohmann::json::parse(response->content.string()).at("status").get<bool>());
+  EXPECT_TRUE(nvhttp::get_pending_pairings().empty());
+  EXPECT_TRUE(log_checker::line_contains("test_sunshine.log", "x-csrf-token -- CREDENTIALS REDACTED", true));
+  EXPECT_FALSE(log_checker::line_contains("test_sunshine.log", token));
+}
+
+/**
+ * @brief Redact the query parameter accepted as an alternative to the CSRF header.
+ */
+TEST_F(ConfigHttpTest, RedactsCsrfQueryParameterInRequestLog) {
+  SimpleWeb::CaseInsensitiveMultimap headers;
+  headers.emplace("authorization", create_auth_header("testuser", "testpass"));
+  const auto response = client->request("GET", "/pairing-test?csrf_token=private-query-value&check=visible-value", "", headers);
+  ASSERT_EQ(response->status_code, "200 OK");
+  EXPECT_TRUE(log_checker::line_contains("test_sunshine.log", "check -- visible-value"));
+  EXPECT_TRUE(log_checker::line_contains("test_sunshine.log", "csrf_token -- CREDENTIALS REDACTED"));
+  EXPECT_FALSE(log_checker::line_contains("test_sunshine.log", "private-query-value"));
 }
 
 TEST_F(ConfigHttpTest, PairingRestApiListsAuthenticatedPendingRequests) {
