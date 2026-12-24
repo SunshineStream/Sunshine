@@ -16,6 +16,7 @@
 #include <vector>
 
 // local includes
+#include "src/config.h"
 #include "src/utility.h"
 
 #ifndef DOXYGEN
@@ -166,7 +167,22 @@ namespace platf {
    * @param kwin_outputs Enumerate outputs through an already authorized KWin session.
    * @return The sole matching output, or an empty string to keep the KMS failure.
    */
-  std::string kwin_fallback_output(std::string_view display_name, const std::function<bool()> &kms_available, const std::function<std::vector<std::string>()> &kwin_outputs);
+  std::string kwin_fallback_output(std::string_view display_name, const auto &kms_available, const auto &kwin_outputs) {
+    // An encoder may filter out a lit GPU. Only fall back when KMS has no outputs on any card.
+    if (!config::video.capture.empty() || window_system != window_system_e::WAYLAND || kms_available()) {
+      return {};
+    }
+
+    // KMS and KWin can order outputs differently. Never guess a replacement for a missing monitor.
+    const auto outputs = kwin_outputs();
+    if (outputs.size() != 1 || (!display_name.empty() && display_name != outputs.front())) {
+      return {};
+    }
+    if (const auto &configured = config::video.output_name; !configured.empty() && configured != outputs.front()) {
+      return {};
+    }
+    return outputs.front();
+  }
 
   /**
    * @brief Replace the KMS display check used by choose_kms_capture_if_none(), for tests.
