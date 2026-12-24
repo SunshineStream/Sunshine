@@ -37,6 +37,7 @@
 #include "entry_handler.h"
 #include "globals.h"
 #include "httpcommon.h"
+#include "legacy_config.h"
 #include "logging.h"
 #include "main.h"
 #include "nvhttp.h"
@@ -247,7 +248,7 @@ int main(int argc, char *argv[]) {
 
   mail::man = std::make_shared<safe::mail_raw_t>();
 
-  // parse config file
+  // Load the active profile and apply command-line settings.
   if (config::parse(argc, argv)) {
     return 0;
   }
@@ -264,6 +265,8 @@ int main(int argc, char *argv[]) {
 
   // Log publisher metadata
   log_publisher_data();
+
+  config::log_import_warnings();
 
   // Log modified_config_settings
   config::log_config_settings(config::modified_config_settings, false);
@@ -434,7 +437,7 @@ int main(int argc, char *argv[]) {
   SetConsoleCtrlHandler(ConsoleCtrlHandler, TRUE);
 #endif
 
-  proc::refresh(config::stream.file_apps);
+  proc::refresh(config::sunshine.database);
 
   // If any of the following fail, we log an error and continue event though sunshine will not function correctly.
   // This allows access to the UI to fix configuration problems or view the logs.

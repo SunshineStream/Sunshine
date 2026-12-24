@@ -16,6 +16,7 @@
 #include <new>
 #include <optional>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -59,6 +60,8 @@
 #include "platform/permissions.h"
 #include "process.h"
 #include "rtsp.h"
+#include "settings.h"
+#include "state_store.h"
 #include "sunshine/update_defaults.h"
 #include "system_tray.h"
 #include "utility.h"
@@ -986,8 +989,7 @@ namespace confighttp {
    * @brief Validates the application index and sends an error response if invalid.
    */
   bool check_app_index(const resp_https_t &response, int index) {
-    std::string file = file_handler::read_file(config::stream.file_apps.c_str());
-    nlohmann::json file_tree = nlohmann::json::parse(file);
+    nlohmann::json file_tree = state_store::load_catalog(config::sunshine.database);
     if (const auto &apps = file_tree["apps"]; index < 0 || index >= static_cast<int>(apps.size())) {
       std::string error_message;
       if (const int max_index = static_cast<int>(apps.size()) - 1; max_index < 0) {
@@ -1166,8 +1168,7 @@ namespace confighttp {
     print_req(request);
 
     try {
-      std::string content = file_handler::read_file(config::stream.file_apps.c_str());
-      nlohmann::json file_tree = nlohmann::json::parse(content);
+      nlohmann::json file_tree = state_store::load_catalog(config::sunshine.database);
 
       // Legacy versions of Sunshine used strings for boolean and integers, let's convert them
       // List of keys to convert to boolean
@@ -1365,38 +1366,10 @@ namespace confighttp {
       // TODO: Input Validation
       nlohmann::json output_tree;
       nlohmann::json input_tree = nlohmann::json::parse(ss);
-      std::string file = file_handler::read_file(config::stream.file_apps.c_str());
-      BOOST_LOG(info) << file;
-      nlohmann::json file_tree = nlohmann::json::parse(file);
-
       normalize_optional_app_fields(input_tree);
-
-      auto &apps_node = file_tree["apps"];
-      int index = input_tree["index"].get<int>();  // this will intentionally cause an exception if the provided value is the wrong type
-
+      const int index = input_tree.at("index").get<int>();
       input_tree.erase("index");
-
-      if (index == -1) {
-        apps_node.push_back(input_tree);
-      } else {
-        nlohmann::json newApps = nlohmann::json::array();
-        for (size_t i = 0; i < apps_node.size(); ++i) {
-          if (i == index) {
-            newApps.push_back(input_tree);
-          } else {
-            newApps.push_back(apps_node[i]);
-          }
-        }
-        file_tree["apps"] = newApps;
-      }
-
-      // Sort the apps array by name
-      std::sort(apps_node.begin(), apps_node.end(), [](const nlohmann::json &a, const nlohmann::json &b) {
-        return a["name"].get<std::string>() < b["name"].get<std::string>();
-      });
-
-      file_handler::write_file(config::stream.file_apps.c_str(), file_tree.dump(4));
-      proc::refresh(config::stream.file_apps);
+      proc::update_app(index, &input_tree);
 
       output_tree["status"] = true;
       send_response(response, output_tree);
@@ -1453,26 +1426,13 @@ namespace confighttp {
 
     try {
       nlohmann::json output_tree;
-      nlohmann::json new_apps = nlohmann::json::array();
       const int index = std::stoi(request->path_match[1]);
 
       if (!check_app_index(response, index)) {
         return;
       }
 
-      std::string file = file_handler::read_file(config::stream.file_apps.c_str());
-      nlohmann::json file_tree = nlohmann::json::parse(file);
-      auto &apps = file_tree["apps"];
-
-      for (size_t i = 0; i < apps.size(); ++i) {
-        if (i != index) {
-          new_apps.push_back(apps[i]);
-        }
-      }
-      file_tree["apps"] = new_apps;
-
-      file_handler::write_file(config::stream.file_apps.c_str(), file_tree.dump(4));
-      proc::refresh(config::stream.file_apps);
+      proc::update_app(index, nullptr);
 
       output_tree["status"] = true;
       output_tree["result"] = std::format("application {} deleted", index);
@@ -1629,11 +1589,13 @@ namespace confighttp {
 
     print_req(request);
 
-    nvhttp::erase_all_clients();
-    proc::proc.terminate();
+    const bool removed = nvhttp::erase_all_clients();
+    if (removed) {
+      proc::proc.terminate();
+    }
 
     nlohmann::json output_tree;
-    output_tree["status"] = true;
+    output_tree["status"] = removed;
     send_response(response, output_tree);
   }
 
@@ -1683,7 +1645,19 @@ namespace confighttp {
     output_tree["platform"] = SUNSHINE_PLATFORM;
     output_tree["version"] = PROJECT_VERSION;
 
-    auto vars = config::parse_config(file_handler::read_file(config::sunshine.config_file.c_str()));
+    config::config_map_t vars;
+    try {
+      vars = state_store::load_settings(config::sunshine.database);
+      vars.erase("flags");
+    } catch (const std::system_error &e) {
+      BOOST_LOG(error) << "Cannot access the settings database: "sv << e.what();
+      bad_request(response, "Unable to read settings");
+      return;
+    } catch (const state_store::storage_error &e) {
+      BOOST_LOG(error) << "Cannot read settings: "sv << e.what();
+      bad_request(response, "Unable to read settings");
+      return;
+    }
 
     for (auto &[name, value] : vars) {
       output_tree[name] = std::move(value);
@@ -1717,19 +1691,14 @@ namespace confighttp {
   }
 
   /**
-   * @brief Save the configuration settings.
+   * @brief Replace the explicit settings in the active profile.
    * @param response The HTTP response object.
-   * @param request The HTTP request object.
-   * The body for the POST request should be JSON serialized in the following format:
-   * @code{.json}
-   * {
-   *   "key": "value"
-   * }
-   * @endcode
+   * @param request A JSON object containing the settings to keep.
    *
-   * @attention{It is recommended to ONLY save the config settings that differ from the default behavior.}
+   * Omit a setting or send null to restore its default. Unknown settings and invalid values
+   * return HTTP 400 and leave the previous configuration intact. Package defaults are read-only.
    *
-   * @api_examples{/api/config|:| POST|:| {"key":"value"}}
+   * @api_examples{/api/config|:| POST|:| {"port":47989,"upnp":"disabled"}}
    */
   void saveConfig(const resp_https_t &response, const req_https_t &request) {
     if (!check_content_type(response, request, "application/json")) {
@@ -1749,20 +1718,11 @@ namespace confighttp {
     std::stringstream ss;
     ss << request->content.rdbuf();
     try {
-      // TODO: Input Validation
-      std::stringstream config_stream;
       nlohmann::json output_tree;
-      nlohmann::json input_tree = nlohmann::json::parse(ss);
-      for (const auto &[k, v] : input_tree.items()) {
-        if (k == "update_defaults" || v.is_null() || (v.is_string() && v.get<std::string>().empty())) {
-          continue;
-        }
-
-        // v.dump() will dump valid json, which we do not want for strings in the config, right now
-        // we should migrate the config file to straight JSON and get rid of all this nonsense
-        config_stream << k << " = " << (v.is_string() ? v.get<std::string>() : v.dump()) << std::endl;
-      }
-      file_handler::write_file(config::sunshine.config_file.c_str(), config_stream.str());
+      auto input = nlohmann::json::parse(ss);
+      input.erase("update_defaults");
+      const auto settings = config::validated_settings(input);
+      state_store::save_settings(config::sunshine.database, settings);
       output_tree["status"] = true;
       send_response(response, output_tree);
     } catch (std::exception &e) {
@@ -1793,8 +1753,7 @@ namespace confighttp {
         return;
       }
 
-      std::string file = file_handler::read_file(config::stream.file_apps.c_str());
-      nlohmann::json file_tree = nlohmann::json::parse(file);
+      nlohmann::json file_tree = state_store::load_catalog(config::sunshine.database);
       auto &apps = file_tree["apps"];
 
       auto &app = apps[index];
@@ -1953,50 +1912,37 @@ namespace confighttp {
 
     print_req(request);
 
-    std::vector<std::string> errors = {};
-    std::stringstream ss;
-    std::stringstream config_stream;
-    ss << request->content.rdbuf();
     try {
-      // TODO: Input Validation
-      nlohmann::json output_tree;
-      nlohmann::json input_tree = nlohmann::json::parse(ss);
-      std::string username = input_tree.value("currentUsername", "");
-      std::string newUsername = input_tree.value("newUsername", "");
-      std::string password = input_tree.value("currentPassword", "");
-      std::string newPassword = input_tree.value("newPassword", "");
-      std::string confirmPassword = input_tree.value("confirmNewPassword", "");
+      const auto input_tree = nlohmann::json::parse(request->content);
+      const auto username = input_tree.value("currentUsername", "");
+      const auto password = input_tree.value("currentPassword", "");
+      auto newUsername = input_tree.value("newUsername", "");
+      const auto newPassword = input_tree.value("newPassword", "");
+      const auto confirmPassword = input_tree.value("confirmNewPassword", "");
       if (newUsername.empty()) {
         newUsername = username;
       }
       if (newUsername.empty()) {
-        errors.emplace_back("Invalid Username");
-      } else {
-        auto hash = util::hex(crypto::hash(password + config::sunshine.salt)).to_string();
-        if (config::sunshine.username.empty() || (boost::iequals(username, config::sunshine.username) && hash == config::sunshine.password)) {
-          if (newPassword.empty() || newPassword != confirmPassword) {
-            errors.emplace_back("Password Mismatch");
-          } else {
-            http::save_user_creds(config::sunshine.credentials_file, newUsername, newPassword);
-            http::reload_user_creds(config::sunshine.credentials_file);
-            output_tree["status"] = true;
-          }
-        } else {
-          errors.emplace_back("Invalid Current Credentials");
-        }
-      }
-
-      if (!errors.empty()) {
-        // join the errors array
-        std::string error_message = std::accumulate(errors.begin(), errors.end(), std::string(), [](const std::string &a, const std::string &b) {
-          return a.empty() ? b : a + ", " + b;
-        });
-        bad_request(response, error_message);
+        bad_request(response, "Invalid Username");
         return;
       }
-
-      send_response(response, output_tree);
-    } catch (std::exception &e) {
+      if (!config::sunshine.username.empty()) {
+        const auto hash = util::hex(crypto::hash(password + config::sunshine.salt)).to_string();
+        if (!boost::iequals(username, config::sunshine.username) || hash != config::sunshine.password) {
+          bad_request(response, "Invalid Current Credentials");
+          return;
+        }
+      }
+      if (newPassword.empty() || newPassword != confirmPassword) {
+        bad_request(response, "Password Mismatch");
+        return;
+      }
+      if (http::save_user_creds(config::sunshine.database, newUsername, newPassword) || http::reload_user_creds(config::sunshine.database)) {
+        bad_request(response, "Could not update the Web UI account");
+        return;
+      }
+      send_response(response, {{"status", true}});
+    } catch (const nlohmann::json::exception &e) {
       BOOST_LOG(warning) << "SavePassword: "sv << e.what();
       bad_request(response, e.what());
     }

@@ -6,14 +6,12 @@
 
 // standard includes
 #include <filesystem>
+#include <system_error>
 #include <utility>
 
 // lib includes
 #include <boost/asio/ssl/context.hpp>
 #include <boost/asio/ssl/context_base.hpp>
-#include <boost/property_tree/json_parser.hpp>
-#include <boost/property_tree/ptree.hpp>
-#include <boost/property_tree/xml_parser.hpp>
 #include <curl/curl.h>
 #include <Simple-Web-Server/server_http.hpp>
 #include <Simple-Web-Server/server_https.hpp>
@@ -29,22 +27,13 @@
 #include "platform/common.h"
 #include "process.h"
 #include "rtsp.h"
+#include "state_store.h"
 #include "utility.h"
 #include "uuid.h"
 
 namespace http {
   using namespace std::literals;
   namespace fs = std::filesystem;
-  namespace pt = boost::property_tree;
-
-  int reload_user_creds(const std::string &file);
-  /**
-   * @brief Check whether the Web UI credentials file exists and is readable.
-   *
-   * @param file Path to the credentials file.
-   * @return True when the credentials file is present.
-   */
-  bool user_creds_exist(const std::string &file);
 
   std::string unique_id;  ///< Unique ID.
   net::net_e origin_web_ui_allowed;  ///< Origin web ui allowed.
@@ -66,86 +55,40 @@ namespace http {
     if ((!fs::exists(config::nvhttp.pkey) || !fs::exists(config::nvhttp.cert)) && create_creds(config::nvhttp.pkey, config::nvhttp.cert)) {
       return -1;
     }
-    if (!user_creds_exist(config::sunshine.credentials_file)) {
-      BOOST_LOG(info) << "Open the Web UI to set your new username and password and getting started";
-    } else if (reload_user_creds(config::sunshine.credentials_file)) {
-      return -1;
-    }
-    return 0;
+    return reload_user_creds(config::sunshine.database);
   }
 
-  /**
-   * @brief Save user creds.
-   *
-   * @param file Credentials file path.
-   * @param username Username to save.
-   * @param password Password to save.
-   * @param run_our_mouth Whether to log user-facing status messages.
-   * @return 0 on success, non-zero on failure.
-   */
-  int save_user_creds(const std::string &file, const std::string &username, const std::string &password, bool run_our_mouth) {
-    pt::ptree outputTree;
-
-    if (fs::exists(file)) {
-      try {
-        pt::read_json(file, outputTree);
-      } catch (std::exception &e) {
-        BOOST_LOG(error) << "Couldn't read user credentials: "sv << e.what();
-        return -1;
-      }
-    }
-
-    auto salt = crypto::rand_alphabet(16);
-    outputTree.put("username", username);
-    outputTree.put("salt", salt);
-    outputTree.put("password", util::hex(crypto::hash(password + salt)).to_string());
+  int save_user_creds(const std::string &file, const std::string &username, const std::string &password) {
     try {
-      pt::write_json(file, outputTree);
-    } catch (std::exception &e) {
-      BOOST_LOG(error) << "error writing to the credentials file, perhaps try this again as an administrator? Details: "sv << e.what();
-      return -1;
+      const auto salt = crypto::rand_alphabet(16);
+      state_store::save_account(file, {username, salt, util::hex(crypto::hash(password + salt)).to_string()});
+      BOOST_LOG(info) << "New credentials have been created"sv;
+      return 0;
+    } catch (const std::system_error &e) {
+      BOOST_LOG(error) << "Cannot access the Web UI account database for writing: "sv << e.what();
+    } catch (const state_store::storage_error &e) {
+      BOOST_LOG(error) << "Could not store Web UI account: "sv << e.what();
     }
-
-    BOOST_LOG(info) << "New credentials have been created"sv;
-    return 0;
+    return -1;
   }
 
-  /**
-   * @brief Check whether the Web UI credentials file exists and is readable.
-   */
-  bool user_creds_exist(const std::string &file) {
-    if (!fs::exists(file)) {
-      return false;
-    }
-
-    pt::ptree inputTree;
-    try {
-      pt::read_json(file, inputTree);
-      return inputTree.find("username") != inputTree.not_found() &&
-             inputTree.find("password") != inputTree.not_found() &&
-             inputTree.find("salt") != inputTree.not_found();
-    } catch (std::exception &e) {
-      BOOST_LOG(error) << "validating user credentials: "sv << e.what();
-    }
-
-    return false;
-  }
-
-  /**
-   * @brief Reload the Web UI credentials from disk.
-   */
   int reload_user_creds(const std::string &file) {
-    pt::ptree inputTree;
     try {
-      pt::read_json(file, inputTree);
-      config::sunshine.username = inputTree.get<std::string>("username");
-      config::sunshine.password = inputTree.get<std::string>("password");
-      config::sunshine.salt = inputTree.get<std::string>("salt");
-    } catch (std::exception &e) {
-      BOOST_LOG(error) << "loading user credentials: "sv << e.what();
-      return -1;
+      const auto account = state_store::load_account(file);
+      if (!account) {
+        BOOST_LOG(info) << "Open the Web UI to set your new username and password";
+        return 0;
+      }
+      config::sunshine.username = account->username;
+      config::sunshine.password = account->hash;
+      config::sunshine.salt = account->salt;
+      return 0;
+    } catch (const std::system_error &e) {
+      BOOST_LOG(error) << "Cannot access the Web UI account database for reading: "sv << e.what();
+    } catch (const state_store::storage_error &e) {
+      BOOST_LOG(error) << "Could not load Web UI account: "sv << e.what();
     }
-    return 0;
+    return -1;
   }
 
   /**

@@ -1,0 +1,9 @@
+/**
+ * @file settings_schema.h
+ * @brief Native copy of the configuration editor's setting definitions.
+ */
+#pragma once
+
+namespace config {
+  inline constexpr char settings_schema[] = R"schema(@SUNSHINE_SETTINGS_SCHEMA@)schema";  ///< Shared settings schema.
+}

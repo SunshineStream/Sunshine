@@ -1,4 +1,5 @@
 <script setup>
+import { numberInput } from '../../config_tabs.js'
 import { ref } from 'vue'
 import { Trash2 } from '@lucide/vue'
 import PlatformLayout from '../../../PlatformLayout.vue'
@@ -136,7 +137,7 @@ function addRemappingEntry() {
                 <label for="dd_wa_hdr_toggle_delay" class="form-label">
                   {{ $t('config.dd_wa_hdr_toggle_delay') }}
                 </label>
-                <input type="number" class="form-control" id="dd_wa_hdr_toggle_delay" placeholder="0" min="0" max="3000"
+                <input type="number" v-bind="numberInput('dd_wa_hdr_toggle_delay')" class="form-control" id="dd_wa_hdr_toggle_delay"
                        v-model="config.dd_wa_hdr_toggle_delay" />
                 <div class="form-text">
                   {{ $t('config.dd_wa_hdr_toggle_delay_desc_1') }}
@@ -152,7 +153,7 @@ function addRemappingEntry() {
                 <label for="dd_config_revert_delay" class="form-label">
                   {{ $t('config.dd_config_revert_delay') }}
                 </label>
-                <input type="number" class="form-control" id="dd_config_revert_delay" placeholder="3000" min="0"
+                <input type="number" v-bind="numberInput('dd_config_revert_delay')" class="form-control" id="dd_config_revert_delay"
                        v-model="config.dd_config_revert_delay" />
                 <div class="form-text">
                   {{ $t('config.dd_config_revert_delay_desc') }}

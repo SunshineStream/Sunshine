@@ -29,6 +29,11 @@
  * @brief Contains all the functions and variables related to the nvhttp (GameStream) server.
  */
 namespace nvhttp {
+  /**
+   * @brief Decode a legacy pairing snapshot without changing the active clients.
+   * @param contents Serialized GameStream identity and certificates.
+   */
+  void validate_clients(const std::string &contents);
 
   /**
    * @brief The protocol version.
@@ -374,11 +379,12 @@ namespace nvhttp {
 
   /**
    * @brief Remove all paired clients.
+   * @return True if the change was committed.
    * @examples
    * nvhttp::erase_all_clients();
    * @examples_end
    */
-  void erase_all_clients();
+  bool erase_all_clients();
 
   /**
    * @brief Get codec mode flags.
@@ -430,7 +436,7 @@ namespace nvhttp {
      * @param enabled Whether the client may connect.
      * @return Persistent UUID for the added client, or an empty string when invalid.
      */
-    std::string add_client(const std::string &name, std::string cert, bool enabled);
+    std::string add_client(std::string_view name, std::string_view cert, bool enabled);
 
     /**
      * @brief Duplicate a paired-client record to simulate legacy conflicting state.
@@ -459,8 +465,9 @@ namespace nvhttp {
 
     /**
      * @brief Reload paired-client authorization state from the configured state file.
+     * @return True when the state was loaded and validated.
      */
-    void reload_client_state();
+    bool reload_client_state();
   }  // namespace test_support
 #endif
 }  // namespace nvhttp

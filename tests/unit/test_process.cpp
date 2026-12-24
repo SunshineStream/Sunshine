@@ -3,6 +3,7 @@
  * @brief Test src/process.* functions.
  */
 // test includes
+#include "../state_store_test_utils.h"
 #include "../tests_common.h"
 
 // standard includes
@@ -11,11 +12,13 @@
 #include <format>
 #include <fstream>
 #include <optional>
+#include <stdexcept>
 #include <system_error>
 #include <thread>
 
 // lib includes
 #include <boost/process/v1.hpp>
+#include <nlohmann/json.hpp>
 
 #ifdef _WIN32
   // lib includes
@@ -28,6 +31,7 @@
 
 // local includes
 #include <src/process.h>
+#include <src/state_store.h>
 #include <src/utility.h>
 
 namespace fs = std::filesystem;
@@ -49,7 +53,7 @@ namespace proc {
    * @param val_raw Text containing variable references.
    * @return Text with environment references expanded.
    */
-  std::string parse_env_val(boost::process::v1::native_environment &env, const std::string_view &val_raw);
+  std::string parse_env_val(boost::process::v1::environment &env, const std::string_view &val_raw);
 
   /**
    * @brief Check a prep-command launch and wait for successful completion.
@@ -171,20 +175,19 @@ TEST(ProcessTest, PrepLaunchErrorsAbortDesktopLaunch) {
   EXPECT_EQ(process.running(), 0);
 }
 
+/** @brief Only the outer closing parenthesis ends a variable reference such as $(ProgramFiles(x86)). */
+TEST(ProcessTest, MatchesNestedParenthesesInEnvironmentReferences) {
+  boost::process::v1::environment env;
+  env["SUNSHINE_TEST(x86)"] = "tools";
+
+  EXPECT_EQ(proc::parse_env_val(env, "$(SUNSHINE_TEST(x86))/bin"), "tools/bin");
+  EXPECT_THROW(proc::parse_env_val(env, "$(SUNSHINE_TEST(x86)"), std::out_of_range);
+}
+
 #ifdef _WIN32
 TEST(ProcessTest, ExpandsEnvironmentNamesWithoutChangingTheirCase) {
-  auto env = boost::this_process::environment();
-  const std::string key = "SUNSHINE_RANGE_SEARCH_REGRESSION";
-  const auto original = env.find(key);
-  const std::optional<std::string> saved = original == env.end() ? std::nullopt : std::optional {original->to_string()};
-  const auto restore = util::fail_guard([&env, &key, &saved]() {
-    if (saved.has_value()) {
-      env[key] = *saved;
-    } else {
-      env[key].clear();
-    }
-  });
-  env[key] = "case-preserved";
+  boost::process::v1::environment env;
+  env["SUNSHINE_RANGE_SEARCH_REGRESSION"] = "case-preserved";
 
   EXPECT_EQ(proc::parse_env_val(env, "before-$(sunshine_range_search_regression)-after"), "before-case-preserved-after");
   EXPECT_EQ(proc::parse_env_val(env, "$(SUNSHINE_RANGE_SEARCH_REGRESSION)"), "case-preserved");
@@ -518,37 +521,29 @@ TEST_F(ProcessPNGTest, ValidateAppImagePath_OldSteamDefault) {
  */
 class ProcessRefreshTest: public BaseTest {  // NOSONAR(cpp:S3656): protected members are intentional for test fixture subclassing
 protected:
-  void SetUp() override {
-    BaseTest::SetUp();
-    test_dir = fs::temp_directory_path() / "sunshine_process_refresh_test";  // NOSONAR(cpp:S5443): safe for tests
-    fs::create_directories(test_dir);
-  }
-
-  void TearDown() override {
-    if (fs::exists(test_dir)) {
-      fs::remove_all(test_dir);
-    }
-    BaseTest::TearDown();
-  }
-
   /**
-   * @brief Write a minimal valid apps.json file.
-   *
-   * @param path Target path for the JSON file.
-   * @param app_names List of application names to include.
+   * @brief Replace the catalog, importing legacy shortcuts on first use.
+   * @param path Isolated database for the test.
+   * @param app_names Applications in display order.
    */
-  void writeAppsJson(const fs::path &path, const std::vector<std::string> &app_names) const {
-    std::ofstream file(path);
-    file << "{\n  \"env\": {},\n  \"apps\": [\n";
-    for (size_t i = 0; i < app_names.size(); ++i) {
-      file << R"(    { "name": ")" << app_names[i] << R"(" })";
-      if (i + 1 < app_names.size()) {
-        file << ",";
-      }
-      file << "\n";
+  void saveApps(const fs::path &path, const std::vector<std::string> &app_names) const {
+    using json = nlohmann::ordered_json;
+    json catalog {{"env", json::object()}, {"apps", json::array()}};
+    for (const auto &name : app_names) {
+      catalog["apps"].push_back({{"name", name}});
     }
-    file << "  ]\n}\n";
-    file.close();
+    if (fs::exists(path)) {
+      state_store::edit_catalog(path, [&catalog](auto &current) {
+        current = catalog;
+      });
+    } else {
+      state_store::initialize(path, [&catalog] {
+        state_store::profile_t profile;
+        profile.catalog = catalog;
+        profile.legacy_ids = proc::legacy_app_ids(catalog);
+        return profile;
+      });
+    }
 
     // Artificially advance the modification time to guarantee strict monotonicity
     // across tests. This prevents the static last_apps_file_update in refresh()
@@ -558,7 +553,8 @@ protected:
     fs::last_write_time(path, new_time);
   }
 
-  fs::path test_dir;
+  test_utils::ScopedStateDirectory directory;  ///< Owns the SQLite files.
+  const fs::path test_dir = directory.path;  ///< Temporary directory for refresh tests.
 };
 
 /**
@@ -674,6 +670,75 @@ TEST_F(ProcessUpdateTest, UpdateAppsAndEnv_PreservesSessionEnvironment) {
   }
 }
 
+/**
+ * @brief Verify the actual GameStream IDs assigned during import and subsequent Web UI edits.
+ */
+TEST_F(ProcessRefreshTest, LegacyAppIdsSurviveWebEditsAndResorting) {
+  using json = nlohmann::json;
+  auto previous = std::move(proc::proc);
+  auto previous_file = config::sunshine.database;
+  const auto path = test_dir / "apps.sqlite3";
+  config::sunshine.database = path.string();
+  auto restore = util::fail_guard([&previous, &previous_file]() {
+    config::sunshine.database = previous_file;
+    proc::proc = std::move(previous);
+  });
+  saveApps(path, {"Desktop", "Steam", "Steam"});
+  const auto desktop = std::get<0>(proc::calculate_app_id("Desktop", "", 0));
+  const auto steam = std::get<0>(proc::calculate_app_id("Steam", "", 1));
+  const auto duplicate = std::get<1>(proc::calculate_app_id("Steam", "", 2));
+  proc::refresh(path.string());
+  const auto &apps = proc::proc.get_apps();
+  ASSERT_EQ(apps.size(), 3U);
+  EXPECT_EQ(apps[0].id, desktop);
+  EXPECT_EQ(apps[1].id, steam);
+  EXPECT_EQ(apps[2].id, duplicate);
+
+  const json renamed {{"name", "Z Desktop"}, {"image-path", "cover.png"}};
+  proc::update_app(0, &renamed);
+  ASSERT_EQ(apps.size(), 3U);
+  EXPECT_EQ(apps[2].id, desktop);
+  EXPECT_EQ(apps[2].name, "Z Desktop");
+  EXPECT_EQ(apps[2].image_path, "cover.png");
+  EXPECT_EQ(apps[0].id, steam);
+  EXPECT_EQ(apps[1].id, duplicate);
+
+  const json addition {{"name", "A"}, {"sunshine-id", std::stoi(desktop)}};
+  EXPECT_THROW(proc::update_app(0, &addition), std::invalid_argument);
+  proc::update_app(-1, &addition);
+  ASSERT_EQ(apps.size(), 4U);
+  const auto added = apps.front().id;
+  EXPECT_NE(added, desktop);
+  EXPECT_NE(added, steam);
+  EXPECT_NE(added, duplicate);
+  proc::update_app(0, nullptr);
+  proc::update_app(-1, &addition);
+  EXPECT_NE(apps.front().id, added);
+
+  state_store::edit_catalog(path, [](auto &catalog) {
+    std::swap(catalog.at("apps").front(), catalog.at("apps").back());
+  });
+  const auto reopened = proc::parse(path);
+  ASSERT_TRUE(reopened);
+  ASSERT_EQ(reopened->get_apps().size(), 4U);
+  EXPECT_EQ(reopened->get_apps().front().id, desktop);
+}
+
+/** @brief An unreadable database or malformed entry must never produce a partial catalog. */
+TEST_F(ProcessRefreshTest, RejectsMissingStorageAndMalformedApplicationFields) {
+  const auto database = test_dir / "catalog.sqlite3";
+  EXPECT_FALSE(proc::parse(test_dir / "missing" / "catalog.sqlite3"));
+  saveApps(database, {"Desktop"});
+  state_store::edit_catalog(database, [](auto &catalog) {
+    catalog.at("apps").front().erase("name");
+  });
+  EXPECT_FALSE(proc::parse(database));
+  state_store::edit_catalog(database, [](auto &catalog) {
+    catalog.at("apps").front()["name"] = "$(unterminated";
+  });
+  EXPECT_FALSE(proc::parse(database));
+}
+
 TEST_F(ProcessRefreshTest, Refresh_ParsesFileOnFirstCall) {
   // The first call to refresh() must always parse the file, regardless
   // of what file_time_type{} compares to relative to the file timestamp.
@@ -681,8 +746,8 @@ TEST_F(ProcessRefreshTest, Refresh_ParsesFileOnFirstCall) {
   // NOTE: Because refresh() uses static local variables (has_parsed, last_apps_file_update),
   // this test exercises the very first call in this test process.  Subsequent
   // tests that call refresh() share the same static state.
-  const fs::path apps_file = test_dir / "apps_initial.json";
-  writeAppsJson(apps_file, {"TestApp1", "TestApp2"});
+  const fs::path apps_file = test_dir / "apps_initial.sqlite3";
+  saveApps(apps_file, {"TestApp1", "TestApp2"});
 
   // Save and clear global proc
   auto saved = std::move(proc::proc);
@@ -703,8 +768,8 @@ TEST_F(ProcessRefreshTest, Refresh_ParsesFileOnFirstCall) {
 }
 
 TEST_F(ProcessRefreshTest, Refresh_SkipsUnchangedFile) {
-  const fs::path apps_file = test_dir / "apps_skip.json";
-  writeAppsJson(apps_file, {"OriginalApp"});
+  const fs::path apps_file = test_dir / "apps_skip.sqlite3";
+  saveApps(apps_file, {"OriginalApp"});
 
   auto saved = std::move(proc::proc);
   proc::proc = proc::proc_t {};
@@ -726,8 +791,8 @@ TEST_F(ProcessRefreshTest, Refresh_SkipsUnchangedFile) {
 }
 
 TEST_F(ProcessRefreshTest, Refresh_ReparseAfterFileModified) {
-  const fs::path apps_file = test_dir / "apps_modified.json";
-  writeAppsJson(apps_file, {"BeforeEdit"});
+  const fs::path apps_file = test_dir / "apps_modified.sqlite3";
+  saveApps(apps_file, {"BeforeEdit"});
 
   auto saved = std::move(proc::proc);
   proc::proc = proc::proc_t {};
@@ -737,7 +802,7 @@ TEST_F(ProcessRefreshTest, Refresh_ReparseAfterFileModified) {
   EXPECT_EQ(proc::proc.get_apps()[0].name, "BeforeEdit");
 
   // Rewrite to ensure a new timestamp
-  writeAppsJson(apps_file, {"AfterEdit"});
+  saveApps(apps_file, {"AfterEdit"});
 
   proc::refresh(apps_file.string());
   ASSERT_EQ(proc::proc.get_apps().size(), 1u);
@@ -748,8 +813,8 @@ TEST_F(ProcessRefreshTest, Refresh_ReparseAfterFileModified) {
 }
 
 TEST_F(ProcessRefreshTest, Refresh_ReparseAfterFileMtimeDecreased) {
-  const fs::path apps_file = test_dir / "apps_reverted.json";
-  writeAppsJson(apps_file, {"Initial"});
+  const fs::path apps_file = test_dir / "apps_reverted.sqlite3";
+  saveApps(apps_file, {"Initial"});
 
   auto saved = std::move(proc::proc);
   proc::proc = proc::proc_t {};
@@ -760,7 +825,7 @@ TEST_F(ProcessRefreshTest, Refresh_ReparseAfterFileMtimeDecreased) {
 
   // Write a new file but artificially set its timestamp to the PAST
   // simulating a backup restoration or git checkout
-  writeAppsJson(apps_file, {"OlderBackup"});
+  saveApps(apps_file, {"OlderBackup"});
   auto past_time = fs::file_time_type::clock::now() - std::chrono::hours(1);
   fs::last_write_time(apps_file, past_time);
 
@@ -775,8 +840,8 @@ TEST_F(ProcessRefreshTest, Refresh_ReparseAfterFileMtimeDecreased) {
 TEST_F(ProcessRefreshTest, Refresh_PreservesRunningAppDuringReparse) {
   // This is the critical regression test: refreshing the app list while an
   // app is running must not lose the active process state.
-  const fs::path apps_file = test_dir / "apps_running.json";
-  writeAppsJson(apps_file, {"Desktop"});
+  const fs::path apps_file = test_dir / "apps_running.sqlite3";
+  saveApps(apps_file, {"Desktop"});
 
   auto saved = std::move(proc::proc);
   proc::proc = proc::proc_t {};
@@ -803,7 +868,7 @@ TEST_F(ProcessRefreshTest, Refresh_PreservesRunningAppDuringReparse) {
   ASSERT_EQ(proc::proc.running(), desktop_id);
 
   // Simulate an external edit to the apps file
-  writeAppsJson(apps_file, {"Desktop", "NewApp"});
+  saveApps(apps_file, {"Desktop", "NewApp"});
 
   // Act — refresh while the app is "running"
   proc::refresh(apps_file.string());

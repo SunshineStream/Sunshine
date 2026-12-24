@@ -336,6 +336,7 @@ function add_arch_deps() {
     'qt6-base'
     'qt6-svg'
     'shaderc'
+    'sqlite'
     'udev'
     'vulkan-icd-loader'
     'wayland'
@@ -381,6 +382,7 @@ function add_debian_based_deps() {
     "libopus-dev"
     "libpipewire-0.3-dev"
     "libpulse-dev"
+    "libsqlite3-dev"
     "libssl-dev"
     "libsystemd-dev"
     "libudev-dev"
@@ -525,6 +527,7 @@ function add_fedora_deps() {
     "qt6-qtbase-devel"
     "qt6-qtsvg-devel"
     "rpm-build"  # if you want to build an RPM binary package
+    "sqlite-devel"
     "vulkan-loader-devel"
     "wget"  # necessary for CUDA installation
     "which"  # necessary for cuda install with `run` file

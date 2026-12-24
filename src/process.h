@@ -13,8 +13,12 @@
 #endif
 
 // standard includes
+#include <filesystem>
 #include <optional>
 #include <unordered_map>
+
+// lib includes
+#include <nlohmann/json_fwd.hpp>
 
 // local includes
 #include "config.h"
@@ -189,7 +193,7 @@ namespace proc {
   };
 
   /**
-   * @brief Calculate a stable id based on name and image data
+   * @brief Calculate the legacy shortcut IDs during the first application import.
    * @return Tuple of id calculated without index (for use if no collision) and one with.
    *
    * @param app_name App name.
@@ -217,16 +221,32 @@ namespace proc {
   /**
    * @brief Refresh cached platform state from the operating system.
    *
-   * @param file_name File name.
+   * @param file_name Path to the Sunshine database.
+   * @param force Reload an explicit edit even when timestamps match.
    */
-  void refresh(const std::string &file_name);
+  void refresh(const std::filesystem::path &file_name, bool force = false);
+
+  /**
+   * @brief Add, edit or remove an application without changing another application's ID.
+   * @param index Existing position, or -1 to append.
+   * @param app Normalized application from the Web UI, or null to delete.
+   */
+  void update_app(int index, const nlohmann::json *app);
+
+  /**
+   * @brief Compute original Moonlight shortcuts before importing a legacy catalog.
+   * @param catalog Ordered application definitions including environment variables.
+   * @return IDs in original order.
+   */
+  std::vector<int> legacy_app_ids(const nlohmann::ordered_json &catalog);
+
   /**
    * @brief Parse serialized text into the corresponding runtime representation.
    *
-   * @param file_name File name.
+   * @param file_name Path to the Sunshine database.
    * @return Parsed value or parse status.
    */
-  std::optional<proc::proc_t> parse(const std::string &file_name);
+  std::optional<proc::proc_t> parse(const std::filesystem::path &file_name);
 
   /**
    * @brief Initialize proc functions

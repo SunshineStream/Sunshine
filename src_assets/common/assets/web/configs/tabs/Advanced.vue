@@ -1,4 +1,5 @@
 <script setup>
+import { numberInput } from '../config_tabs.js'
 import { ref } from 'vue'
 import PlatformLayout from '../../PlatformLayout.vue'
 import Checkbox from '../../Checkbox.vue'
@@ -17,7 +18,7 @@ const config = ref(props.config)
     <!-- FEC Percentage -->
     <div class="mb-3">
       <label for="fec_percentage" class="form-label">{{ $t('config.fec_percentage') }}</label>
-      <input type="number" class="form-control" id="fec_percentage" placeholder="20" min="0" max="100" v-model="config.fec_percentage" />
+      <input type="number" v-bind="numberInput('fec_percentage')" class="form-control" id="fec_percentage" v-model="config.fec_percentage" />
       <div class="form-text">{{ $t('config.fec_percentage_desc') }}</div>
     </div>
 
@@ -31,7 +32,7 @@ const config = ref(props.config)
     <!-- Min Threads -->
     <div class="mb-3">
       <label for="min_threads" class="form-label">{{ $t('config.min_threads') }}</label>
-      <input type="number" class="form-control" id="min_threads" placeholder="2" min="1" v-model="config.min_threads" />
+      <input type="number" v-bind="numberInput('min_threads')" class="form-control" id="min_threads" v-model="config.min_threads" />
       <div class="form-text">{{ $t('config.min_threads_desc') }}</div>
     </div>
 

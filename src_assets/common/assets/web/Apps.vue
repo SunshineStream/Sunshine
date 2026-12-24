@@ -82,10 +82,18 @@
                 <edit :size="16" class="icon"></edit>
                 {{ $t('apps.edit') }}
               </button>
+              <button type="button" class="btn btn-sm btn-outline-secondary" @click="copyApp(app)"
+                :disabled="copyTarget !== null && !copyStatus"
+                :title="$t('apps.copy_json')" :aria-label="$t('apps.copy_json')">
+                <copy :size="16" class="icon"></copy>
+              </button>
               <button class="btn btn-sm btn-danger" @click="showDeleteModal(index)">
                 <trash-2 :size="16" class="icon"></trash-2>
               </button>
             </div>
+            <output class="small">
+              <span v-if="copyTarget === app && copyStatus" class="d-block mt-2">{{ $t(copyStatus) }}</span>
+            </output>
           </div>
         </div>
       </div>
@@ -579,6 +587,7 @@
     ArrowUp,
     ArrowUpDown,
     Check,
+    Copy,
     Edit,
     FileText,
     Folder,
@@ -662,6 +671,7 @@
       ArrowUp,
       ArrowUpDown,
       Check,
+      Copy,
       Edit,
       FileText,
       Folder,
@@ -682,6 +692,8 @@
     data() {
       return {
         apps: [],
+        copyTarget: null,
+        copyStatus: "",
         editForm: null,
         editFormError: "",
         detachedCmd: "",
@@ -810,6 +822,22 @@
         this.openEditModal();
       },
       /**
+       * @brief Copy one saved application without its host-specific shortcut ID.
+       * @param {object} app Application shown on the selected card.
+       */
+      async copyApp(app) {
+        this.copyTarget = app;
+        this.copyStatus = "";
+        const settings = { ...app };
+        delete settings["sunshine-id"];
+        try {
+          await navigator.clipboard.writeText(JSON.stringify(settings, null, 2));
+          this.copyStatus = "apps.copy_success";
+        } catch {
+          this.copyStatus = "apps.copy_failed";
+        }
+      },
+      /**
        * @brief Open an application for editing with nullish optional fields defaulted.
        * @param {number} id Index of the application to edit.
        */
@@ -849,6 +877,7 @@
         return fetch("./api/apps")
           .then((r) => r.json())
           .then((r) => {
+            this.copyTarget = null;
             this.apps = r.apps;
           });
       },

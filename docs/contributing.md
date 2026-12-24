@@ -10,6 +10,35 @@ Read our contribution guide in our organization level
 
 ## Project Patterns
 
+### SQLite profile migrations
+
+Version 1 creates the complete profile, including the unique client ID index. The `migrations`
+table has one row per applied version. Version 1 is the oldest SQLite schema Sunshine can open.
+
+1. Append a `migration_t` to `migrations` in `src/state_store_migrations.h`. Its position determines
+   the version. Leave released entries in place.
+2. Write the SQL to upgrade from the preceding version and the SQL to downgrade to it. Preserve
+   settings, pairings and shortcut IDs in both directions. For example, an upgrade that creates an
+   index can drop that index on downgrade.
+3. Let `apply_migrations` in `src/state_store.cpp` manage the version rows and transaction. It runs
+   upgrades in order and downgrades in reverse. Keep transaction commands out of the SQL so a
+   failed step rolls back the schema, data and version rows together.
+4. In `tests/unit/test_state_store.cpp`, exercise a fresh database and a populated fixture from the
+   preceding schema. Check downgrade, re-upgrade and retry after failure. The `test_migrations`
+   fixture shows how to exercise both directions without shipping an extra version.
+
+### Settings validation
+
+Define each setting's type, default, numeric `min` and `max`, or allowed `choices` in
+`src_assets/common/assets/web/configs/config_tabs.json`. CMake embeds these definitions in Sunshine.
+The Web UI reads the same file. In `src/settings.cpp`, `config::setting_value` checks individual
+values during import, startup and API saves. The REST handler calls `config::validated_settings`
+before replacing any saved settings. Test invalid requests in `tests/unit/test_confighttp.cpp` and
+check that the previous settings survive.
+
+To hide a value in configuration logs, add its key to `config::redacted_config` in `src/config.h`.
+Allowed choices control which values Sunshine accepts. They have no effect on log masking.
+
 ### Web UI
 * The Web UI uses [Vite](https://vitejs.dev) as its build system.
 * The Web UI is a [Vue Router](https://router.vuejs.org) single-page application. Vite builds one `index.html` entry

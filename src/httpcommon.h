@@ -27,17 +27,23 @@ namespace http {
    * @return Created creds object or status.
    */
   int create_creds(const std::string &pkey, const std::string &cert);
+  /**
+   * @brief Store a salted password hash and username in the active database.
+   * @param file SQLite path.
+   * @param username New Web UI username.
+   * @param password New Web UI password.
+   * @return Zero on success.
+   */
   int save_user_creds(
     const std::string &file,
     const std::string &username,
-    const std::string &password,
-    bool run_our_mouth = false
+    const std::string &password
   );
 
   /**
-   * @brief Reload Web UI user credentials from disk.
+   * @brief Reload Web UI user credentials from SQLite.
    *
-   * @param file Destination path for the downloaded content.
+   * @param file SQLite path.
    * @return 0 when credentials reload successfully; nonzero on failure.
    */
   int reload_user_creds(const std::string &file);

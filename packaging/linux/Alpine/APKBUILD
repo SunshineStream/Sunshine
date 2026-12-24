@@ -71,6 +71,7 @@ makedepends="
 	samurai
 	sdl2-dev
 	shaderc-dev
+	sqlite-dev
 	vulkan-loader-dev
 	wayland-dev
 	zlib-dev

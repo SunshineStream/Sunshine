@@ -76,6 +76,7 @@
 
         <!-- Tab content -->
         <div class="config-content">
+          <div v-if="saveError" class="alert alert-danger" role="alert">{{ saveError }}</div>
           <div class="alert alert-success mb-4" v-if="saved && !restarted">
             <b>{{ $t('_common.success') }}</b> {{ $t('config.apply_note') }}
           </div>
@@ -143,7 +144,7 @@
   import { computed, toRaw } from 'vue'
   import Navbar from './Navbar.vue'
   import { apiFetch } from './fetch_utils'
-  import configTabs from './configs/config_tabs.json'
+  import configTabs from './configs/config_tabs.js'
   import General from './configs/tabs/General.vue'
   import Inputs from './configs/tabs/Inputs.vue'
   import Network from './configs/tabs/Network.vue'
@@ -220,6 +221,7 @@
       return {
         platform: "",
         saved: false,
+        saveError: "",
         restarted: false,
         config: null,
         updateDefaults: {},
@@ -352,6 +354,7 @@
         return structuredClone(toRaw(this.config));
       },
       save() {
+        this.saveError = "";
         this.saved = false;
         this.restarted = false;
 
@@ -373,14 +376,17 @@
             'Content-Type': 'application/json'
           },
           body: JSON.stringify(config),
-        }).then((r) => {
+        }).then(async (r) => {
           if (r.status === 200) {
             this.saved = true
             return this.saved
           }
-          else {
-            return false
-          }
+          const error = await r.json()
+          this.saveError = error.error || error.message || this.$t('config.save_failed')
+          return false
+        }).catch(() => {
+          this.saveError = this.$t('config.save_failed')
+          return false
         });
       },
       apply() {

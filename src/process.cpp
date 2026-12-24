@@ -8,8 +8,13 @@
 #include <algorithm>
 #include <array>
 #include <filesystem>
+#include <fstream>
+#include <limits>
 #include <mutex>
+#include <set>
+#include <sstream>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -23,6 +28,7 @@
 #include <boost/property_tree/ptree.hpp>
 #include <boost/range/algorithm/find_if.hpp>
 #include <boost/token_functions.hpp>
+#include <nlohmann/json.hpp>
 #include <openssl/evp.h>
 #include <openssl/sha.h>
 
@@ -34,6 +40,7 @@
 #include "logging.h"
 #include "platform/common.h"
 #include "process.h"
+#include "state_store.h"
 #include "system_tray.h"
 #include "utility.h"
 
@@ -359,7 +366,7 @@ namespace proc {
       return _app_id;
     } else if (_app.auto_detach && _process.native_exit_code() == 0 && std::chrono::steady_clock::now() - _app_launch_time < 5s) {
       BOOST_LOG(info) << "App exited gracefully within 5 seconds of launch. Treating the app as a detached command."sv;
-      BOOST_LOG(info) << "Adjust this behavior in the Applications tab or apps.json if this is not what you want."sv;
+      BOOST_LOG(info) << "Adjust this behavior in the Applications tab if this is not what you want."sv;
       placebo = true;
       return _app_id;
     }
@@ -473,31 +480,28 @@ namespace proc {
   }
 
   /**
-   * @brief Find the closing parenthesis for an environment-variable expression.
+   * @brief Find the matching parenthesis, allowing nested parentheses in a variable name.
    *
    * @param begin Iterator positioned at the opening parenthesis.
    * @param end End iterator for the expression being scanned.
-   * @return Iterator for the matching closing parenthesis, or end when unmatched.
+   * @return Iterator for the matching closing parenthesis.
+   * @throws std::out_of_range If the expression is unterminated.
    */
   std::string_view::iterator find_match(std::string_view::iterator begin, std::string_view::iterator end) {
-    int stack = 0;
-
-    --begin;
-    do {
-      ++begin;
-      switch (*begin) {
-        case '(':
-          ++stack;
-          break;
-        case ')':
-          --stack;
+    int depth = 0;
+    auto pos = begin;
+    while (pos != end) {
+      if (*pos == '(') {
+        ++depth;
+      } else if (*pos == ')') {
+        --depth;
+        if (depth == 0) {
+          return pos;
+        }
       }
-    } while (begin != end && stack != 0);
-
-    if (begin == end) {
-      throw std::out_of_range("Missing closing bracket \')\'");
+      ++pos;
     }
-    return begin;
+    throw std::out_of_range("Missing closing bracket ')'");
   }
 
   /**
@@ -507,7 +511,7 @@ namespace proc {
    * @param val_raw Raw value that may contain $(NAME) substitutions.
    * @return Value with recognized environment-variable substitutions expanded.
    */
-  std::string parse_env_val(boost::process::v1::native_environment &env, const std::string_view &val_raw) {
+  std::string parse_env_val(boost::process::v1::environment &env, const std::string_view &val_raw) {
     auto pos = std::begin(val_raw);
     auto dollar = std::find(pos, std::end(val_raw), '$');
 
@@ -726,33 +730,39 @@ namespace proc {
     auto input_with_index = ss.str();
 
     // CRC32 then truncate to signed 32-bit range due to client limitations
-    auto id_no_index = std::to_string(abs((int32_t) calculate_crc32(input_no_index)));
-    auto id_with_index = std::to_string(abs((int32_t) calculate_crc32(input_with_index)));
+    const auto legacy_id = [](const std::string &input) {
+      const auto hash = static_cast<int32_t>(calculate_crc32(input));
+      // INT_MIN has no positive signed counterpart. Zero requests a fresh ID.
+      return std::to_string(hash == std::numeric_limits<int32_t>::min() ? 0 : std::abs(hash));
+    };
+    auto id_no_index = legacy_id(input_no_index);
+    auto id_with_index = legacy_id(input_with_index);
 
     return std::make_tuple(id_no_index, id_with_index);
   }
 
-  /**
-   * @brief Parse serialized text into the corresponding runtime representation.
-   */
-  std::optional<proc::proc_t> parse(const std::string &file_name) {
-    pt::ptree tree;
-
-    try {
-      pt::read_json(file_name, tree);
+  namespace {
+    /**
+     * @brief Expand the same environment, names and artwork for both legacy import and launch.
+     * @param catalog Application and environment records in display order.
+     * @param shortcuts Receives old IDs during import, otherwise use the persistent IDs.
+     * @return A complete replacement for the cached launch definitions.
+     */
+    proc_t expand_catalog(const nlohmann::ordered_json &catalog, std::vector<int> *shortcuts) {
+      pt::ptree tree;
+      std::istringstream input(catalog.dump());
+      pt::read_json(input, tree);
 
       auto &apps_node = tree.get_child("apps"s);
       auto &env_vars = tree.get_child("env"s);
 
-      auto this_env = boost::this_process::environment();
+      boost::process::v1::environment this_env = boost::this_process::environment();
 
       for (auto &[name, val] : env_vars) {
         this_env[name] = parse_env_val(this_env, val.get_value<std::string>());
       }
 
-      std::set<std::string, std::less<>> ids;
       std::vector<proc::ctx_t> apps;
-      int i = 0;
       for (auto &[_, app_node] : apps_node) {
         proc::ctx_t ctx;
 
@@ -838,16 +848,6 @@ namespace proc {
         ctx.wait_all = wait_all.value_or(true);
         ctx.exit_timeout = std::chrono::seconds {exit_timeout.value_or(5)};
 
-        auto possible_ids = calculate_app_id(name, ctx.image_path, i++);
-        if (ids.count(std::get<0>(possible_ids)) == 0) {
-          // Avoid using index to generate id if possible
-          ctx.id = std::get<0>(possible_ids);
-        } else {
-          // Fallback to include index on collision
-          ctx.id = std::get<1>(possible_ids);
-        }
-        ids.insert(ctx.id);
-
         ctx.name = std::move(name);
         ctx.prep_cmds = std::move(prep_cmds);
         ctx.detached = std::move(detached);
@@ -855,19 +855,95 @@ namespace proc {
         apps.emplace_back(std::move(ctx));
       }
 
+      std::set<std::string, std::less<>> used;
+      for (size_t index = 0; index < apps.size(); ++index) {
+        auto &app = apps[index];
+        if (!shortcuts) {
+          app.id = std::to_string(catalog.at("apps").at(index).at("sunshine-id").get<int>());
+        } else {
+          const auto [plain, indexed] = calculate_app_id(app.name, app.image_path, static_cast<int>(index));
+          const auto &id = used.contains(plain) ? indexed : plain;
+          used.insert(id);
+          shortcuts->push_back(std::stoi(id));
+        }
+      }
       return proc::proc_t {
-        this_env,
+        std::move(this_env),
         std::move(apps)
       };
-    } catch (std::exception &e) {
-      BOOST_LOG(error) << e.what();
     }
 
+    /**
+     * @brief Apply one edit to a catalog while retaining the assigned ID of an existing entry.
+     * @param catalog Isolated catalog inside the write transaction.
+     * @param index Application position, or -1 to append.
+     * @param app New definition, or null to delete the selected application.
+     */
+    void edit_app(nlohmann::ordered_json &catalog, int index, const nlohmann::json *app) {
+      auto &apps = catalog.at("apps");
+      if (app && !app->at("name").is_string()) {
+        throw std::invalid_argument("Expected an application name");
+      }
+      if (!apps.is_array()) {
+        throw std::invalid_argument("Expected an application list");
+      }
+      if (index == -1 && app) {
+        auto entry = nlohmann::ordered_json(*app);
+        entry.erase("sunshine-id");
+        apps.push_back(std::move(entry));
+      } else {
+        const auto id = apps.at(index).at("sunshine-id").get<int>();
+        if (app) {
+          if (app->contains("sunshine-id") && app->at("sunshine-id") != id) {
+            throw std::invalid_argument("Application list changed, please reload");
+          }
+          apps.at(index) = *app;
+          apps.at(index)["sunshine-id"] = id;
+        } else {
+          apps.erase(static_cast<size_t>(index));
+        }
+      }
+      if (app) {
+        std::stable_sort(apps.begin(), apps.end(), [](const auto &left, const auto &right) {
+          return left.at("name") < right.at("name");
+        });
+      }
+    }
+  }  // namespace
+
+  std::vector<int> legacy_app_ids(const nlohmann::ordered_json &catalog) {
+    std::vector<int> result;
+    expand_catalog(catalog, &result);
+    return result;
+  }
+
+  std::optional<proc_t> parse(const std::filesystem::path &database) {
+    try {
+      return expand_catalog(state_store::load_catalog(database), nullptr);
+    } catch (const nlohmann::json::exception &e) {
+      BOOST_LOG(error) << "Invalid application catalog: "sv << e.what();
+    } catch (const pt::ptree_error &e) {
+      BOOST_LOG(error) << "Invalid application fields: "sv << e.what();
+    } catch (const std::out_of_range &e) {
+      BOOST_LOG(error) << "Invalid application definition: "sv << e.what();
+    } catch (const std::system_error &e) {
+      BOOST_LOG(error) << "Could not access the application catalog: "sv << e.what();
+    } catch (const state_store::storage_error &e) {
+      BOOST_LOG(error) << "Could not load applications: "sv << e.what();
+    }
     return std::nullopt;
   }
 
+  void update_app(int index, const nlohmann::json *app) {
+    const std::filesystem::path path(config::sunshine.database);
+    state_store::edit_catalog(path, [index, app](nlohmann::ordered_json &catalog) {
+      edit_app(catalog, index, app);
+    });
+    refresh(path, true);
+  }
+
   /**
-   * @brief Refresh cached platform state from the operating system.
+   * @brief Refresh application definitions from SQLite without interrupting a running session.
    *
    * This function compares the current last modified time of the file to the time it was last parsed.
    * If the file has been modified since it was last parsed (or if it has never been parsed),
@@ -882,14 +958,17 @@ namespace proc {
    * are updated — active process state (_app_id, _process, _process_group, etc.) is preserved
    * so that the in-flight streaming session can still be terminated properly.
    */
-  void refresh(const std::string &file_name) {
-    static std::optional<std::filesystem::file_time_type> last_apps_file_update;  ///< Timestamp of the last successful apps.json parse, or nullopt if never parsed.
+  void refresh(const std::filesystem::path &file_name, bool force) {
+    static std::mutex refresh_mutex;  ///< Protect the refresh cache across HTTP requests.
+    std::scoped_lock lock(refresh_mutex);
+    static std::filesystem::path last_file;  ///< File associated with the cached modification time.
+    static std::optional<std::filesystem::file_time_type> last_apps_file_update;  ///< Timestamp of the last successful database read, or nullopt if never parsed.
 
     std::error_code ec;
     auto current_time = std::filesystem::last_write_time(file_name, ec);
 
     // Only skip parsing when we have a known-good timestamp and the file hasn't changed
-    if (last_apps_file_update && !ec && current_time == *last_apps_file_update) {
+    if (!force && last_file == file_name && last_apps_file_update && !ec && current_time == *last_apps_file_update) {
       return;
     }
 
@@ -897,7 +976,11 @@ namespace proc {
 
     if (proc_opt) {
       proc.update_apps_and_env(std::move(*proc_opt));
-      last_apps_file_update = current_time;
+      last_file = file_name;
+      last_apps_file_update = std::filesystem::last_write_time(file_name, ec);
+      if (ec) {
+        last_apps_file_update.reset();
+      }
     }
   }
 }  // namespace proc

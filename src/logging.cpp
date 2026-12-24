@@ -268,7 +268,7 @@ namespace logging {
       << "Usage: "sv << name << " [options] [/path/to/configuration_file] [--cmd]"sv << std::endl
       << "    Any configurable option can be overwritten with: \"name=value\""sv << std::endl
       << std::endl
-      << "    Note: The configuration will be created if it doesn't exist."sv << std::endl
+      << "    Sunshine imports a legacy configuration once and stores changes in SQLite."sv << std::endl
       << std::endl
       << "    --help                    | print help"sv << std::endl
       << "    --creds username password | set user credentials for the Web manager"sv << std::endl

@@ -37,6 +37,13 @@ foreach(update_option IN ITEMS SUNSHINE_DEFAULT_UPDATE_CHECK_COMMAND SUNSHINE_DE
 endforeach()
 configure_file(cmake/prep/update_defaults.h.in generated/sunshine/update_defaults.h @ONLY ESCAPE_QUOTES)
 
+# Embed the same definitions that Vite imports, including in packages with prebuilt Web UI assets.
+set(SUNSHINE_SETTINGS_FILE "${CMAKE_SOURCE_DIR}/src_assets/common/assets/web/configs/config_tabs.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${SUNSHINE_SETTINGS_FILE}")
+file(READ "${SUNSHINE_SETTINGS_FILE}" SUNSHINE_SETTINGS_SCHEMA)
+configure_file(cmake/prep/settings_schema.h.in generated/sunshine/settings_schema.h @ONLY)
+unset(SUNSHINE_SETTINGS_SCHEMA)
+
 option(BUILD_DOCS "Build documentation" ON)
 option(BUILD_TESTS "Build tests" ON)
 option(NPM_OFFLINE "Use offline npm packages. You must ensure packages are in your npm cache." OFF)

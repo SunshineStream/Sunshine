@@ -162,7 +162,8 @@ body:
     attributes:
       label: Apps
       description: |
-        If this is an issue with launching a game or app, please copy and paste your `apps.json` file.
+        For launch issues, open Applications in the Web UI and select Copy JSON on the affected application.
+        Review the pasted JSON and remove private paths and secrets before submitting. Keep your database private.
       render: json
     validations:
       required: false

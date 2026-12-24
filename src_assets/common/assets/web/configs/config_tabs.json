@@ -3,191 +3,184 @@
     "id": "general",
     "nameKey": "config.category_general",
     "options": {
-      "locale": "en",
-      "sunshine_name": "",
-      "min_log_level": 2,
-      "global_prep_cmd": [],
-      "notify_pre_releases": "disabled",
-      "update_source": "github",
-      "update_check_command": "",
-      "update_check_interval": 0,
-      "update_command_enabled": "disabled",
-      "update_command": "",
-      "system_tray": "enabled"
+      "locale": {"type": "string", "default": "en", "overridable": false, "choices": ["bg", "cs", "de", "en", "en_GB", "en_US", "es", "fr", "hu", "it", "ja", "ko", "pl", "pt", "pt_BR", "ru", "sv", "tr", "uk", "vi", "zh", "zh_TW"]},
+      "sunshine_name": {"type": "string", "default": "", "overridable": false},
+      "min_log_level": {"type": "integer", "default": 2, "overridable": false, "choices": ["0", "1", "2", "3", "4", "5", "6"]},
+      "global_prep_cmd": {"type": "commands", "default": [], "overridable": false},
+      "notify_pre_releases": {"type": "boolean", "default": "disabled", "overridable": false},
+      "update_source": {"type": "string", "default": "github", "overridable": false, "choices": ["github", "winget", "homebrew", "cloudsmith", "pacman", "aur", "flathub", "copr", "custom"]},
+      "update_check_command": {"type": "string", "default": "", "overridable": false},
+      "update_check_interval": {"type": "integer", "default": 0, "overridable": false, "min": 0, "max": 8760},
+      "update_command_enabled": {"type": "boolean", "default": "disabled", "overridable": false},
+      "update_command": {"type": "string", "default": "", "overridable": false},
+      "system_tray": {"type": "boolean", "default": "enabled", "overridable": false}
     }
   },
   {
     "id": "input",
     "nameKey": "config.category_input",
     "options": {
-      "controller": "enabled",
-      "gamepad_driver": "",
-      "gamepad": "auto",
-      "ds4_back_as_touchpad_click": "enabled",
-      "motion_as_ds4": "enabled",
-      "touchpad_as_ds4": "enabled",
-      "virtualhid_randomize_mac": "enabled",
-      "back_button_timeout": -1,
-      "keyboard": "enabled",
-      "key_repeat_delay": 500,
-      "key_repeat_frequency": 24.9,
-      "always_send_scancodes": "enabled",
-      "key_rightalt_to_key_win": "disabled",
-      "mouse": "enabled",
-      "high_resolution_scrolling": "enabled",
-      "native_pen_touch": "enabled",
-      "keybindings": "[0x10,0xA0,0x11,0xA2,0x12,0xA4]"
+      "controller": {"type": "boolean", "default": "enabled", "overridable": true},
+      "gamepad_driver": {"type": "string", "default": "", "overridable": false, "choices": ["all", "virtualhid", "vigembus", "none"]},
+      "gamepad": {"type": "string", "default": "auto", "overridable": true, "choices": ["auto", "generic", "x360", "xone", "xseries", "ds4", "ds5", "switch"]},
+      "ds4_back_as_touchpad_click": {"type": "boolean", "default": "enabled", "overridable": true},
+      "motion_as_ds4": {"type": "boolean", "default": "enabled", "overridable": true},
+      "touchpad_as_ds4": {"type": "boolean", "default": "enabled", "overridable": true},
+      "virtualhid_randomize_mac": {"type": "boolean", "default": "enabled", "overridable": true},
+      "back_button_timeout": {"type": "integer", "default": -1, "overridable": true},
+      "keyboard": {"type": "boolean", "default": "enabled", "overridable": true},
+      "key_repeat_delay": {"type": "integer", "default": 500, "overridable": true, "min": 0},
+      "key_repeat_frequency": {"type": "number", "default": 24.9, "overridable": true, "min": 0},
+      "always_send_scancodes": {"type": "boolean", "default": "enabled", "overridable": true},
+      "key_rightalt_to_key_win": {"type": "boolean", "default": "disabled", "overridable": true},
+      "mouse": {"type": "boolean", "default": "enabled", "overridable": true},
+      "high_resolution_scrolling": {"type": "boolean", "default": "enabled", "overridable": true},
+      "native_pen_touch": {"type": "boolean", "default": "enabled", "overridable": true},
+      "keybindings": {"type": "pairs", "default": "[0x10,0xA0,0x11,0xA2,0x12,0xA4]", "overridable": true}
     }
   },
   {
     "id": "av",
     "nameKey": "config.category_audio_video",
     "options": {
-      "audio_sink": "",
-      "virtual_sink": "",
-      "stream_audio": "enabled",
-      "install_steam_audio_drivers": "enabled",
-      "external_audio": "disabled",
-      "adapter_name": "",
-      "output_name": "",
-      "dd_configuration_option": "disabled",
-      "dd_resolution_option": "auto",
-      "dd_manual_resolution": "",
-      "dd_refresh_rate_option": "auto",
-      "dd_manual_refresh_rate": "",
-      "dd_hdr_option": "auto",
-      "dd_wa_hdr_toggle_delay": 0,
-      "dd_config_revert_delay": 3000,
-      "dd_config_revert_on_disconnect": "disabled",
-      "dd_mode_remapping": {
-        "mixed": [],
-        "resolution_only": [],
-        "refresh_rate_only": []
-      },
-      "max_bitrate": 0,
-      "max_stream_resolution": "",
-      "minimum_fps_target": 0
+      "audio_sink": {"type": "string", "default": "", "overridable": true},
+      "virtual_sink": {"type": "string", "default": "", "overridable": true},
+      "stream_audio": {"type": "boolean", "default": "enabled", "overridable": true},
+      "install_steam_audio_drivers": {"type": "boolean", "default": "enabled", "overridable": false},
+      "external_audio": {"type": "boolean", "default": "disabled", "overridable": true},
+      "adapter_name": {"type": "string", "default": "", "overridable": false},
+      "output_name": {"type": "string", "default": "", "overridable": false},
+      "dd_configuration_option": {"type": "string", "default": "disabled", "overridable": true, "choices": ["disabled", "verify_only", "ensure_active", "ensure_primary", "ensure_only_display"]},
+      "dd_resolution_option": {"type": "string", "default": "auto", "overridable": true, "choices": ["disabled", "auto", "manual"]},
+      "dd_manual_resolution": {"type": "string", "default": "", "overridable": true},
+      "dd_refresh_rate_option": {"type": "string", "default": "auto", "overridable": true, "choices": ["disabled", "auto", "manual"]},
+      "dd_manual_refresh_rate": {"type": "string", "default": "", "overridable": true},
+      "dd_hdr_option": {"type": "string", "default": "auto", "overridable": true, "choices": ["disabled", "auto"]},
+      "dd_wa_hdr_toggle_delay": {"type": "integer", "default": 0, "overridable": true, "min": 0, "max": 3000},
+      "dd_config_revert_delay": {"type": "integer", "default": 3000, "overridable": true, "min": 0},
+      "dd_config_revert_on_disconnect": {"type": "boolean", "default": "disabled", "overridable": true},
+      "dd_mode_remapping": {"type": "remapping", "default": {"mixed": [], "resolution_only": [], "refresh_rate_only": []}, "overridable": true},
+      "max_bitrate": {"type": "integer", "default": 0, "overridable": true},
+      "max_stream_resolution": {"type": "resolution", "default": "", "overridable": true},
+      "minimum_fps_target": {"type": "number", "default": 0, "overridable": true, "min": 0, "max": 1000}
     }
   },
   {
     "id": "network",
     "nameKey": "config.category_network",
     "options": {
-      "upnp": "disabled",
-      "address_family": "ipv4",
-      "bind_address": "",
-      "port": 47989,
-      "origin_web_ui_allowed": "lan",
-      "csrf_allowed_origins": "",
-      "web_ui_base_path": "",
-      "external_ip": "",
-      "lan_encryption_mode": 0,
-      "wan_encryption_mode": 1,
-      "ping_timeout": 10000,
-      "packetsize": 0,
-      "dscp_tagging": "enabled"
+      "upnp": {"type": "boolean", "default": "disabled", "overridable": false},
+      "address_family": {"type": "string", "default": "ipv4", "overridable": false, "choices": ["ipv4", "both"]},
+      "bind_address": {"type": "string", "default": "", "overridable": false},
+      "port": {"type": "integer", "default": 47989, "overridable": false, "min": 1029, "max": 65514},
+      "origin_web_ui_allowed": {"type": "string", "default": "lan", "overridable": false, "choices": ["pc", "lan", "wan"]},
+      "csrf_allowed_origins": {"type": "origins", "default": "", "overridable": false},
+      "web_ui_base_path": {"type": "mount", "default": "", "overridable": false},
+      "external_ip": {"type": "string", "default": "", "overridable": false},
+      "lan_encryption_mode": {"type": "integer", "default": 0, "overridable": false, "choices": ["0", "1", "2"]},
+      "wan_encryption_mode": {"type": "integer", "default": 1, "overridable": false, "choices": ["0", "1", "2"]},
+      "ping_timeout": {"type": "integer", "default": 10000, "overridable": false, "min": -1},
+      "packetsize": {"type": "integer", "default": 0, "overridable": false, "min": 0, "max": 65535},
+      "dscp_tagging": {"type": "boolean", "default": "enabled", "overridable": false}
     }
   },
   {
     "id": "files",
     "nameKey": "config.category_config_files",
     "options": {
-      "file_apps": "",
-      "credentials_file": "",
-      "log_path": "",
-      "pkey": "",
-      "cert": "",
-      "file_state": ""
+      "log_path": {"type": "string", "default": "", "overridable": false},
+      "pkey": {"type": "string", "default": "", "overridable": false},
+      "cert": {"type": "string", "default": "", "overridable": false}
     }
   },
   {
     "id": "advanced",
     "nameKey": "config.category_advanced",
     "options": {
-      "fec_percentage": 20,
-      "qp": 28,
-      "min_threads": 2,
-      "hevc_mode": 0,
-      "av1_mode": 0,
-      "mpeg2_mode": 0,
-      "h263p_mode": 0,
-      "capture": "",
-      "fp16_sdr_gamma_encoded": "disabled",
-      "kms_vblank_capture": "disabled",
-      "encoder": ""
+      "fec_percentage": {"type": "integer", "default": 20, "overridable": true, "min": 0, "max": 100},
+      "qp": {"type": "integer", "default": 28, "overridable": true},
+      "min_threads": {"type": "integer", "default": 2, "overridable": true, "min": 1},
+      "hevc_mode": {"type": "integer", "default": 0, "overridable": true, "choices": ["0", "1", "2", "3"]},
+      "av1_mode": {"type": "integer", "default": 0, "overridable": true, "choices": ["0", "1", "2", "3"]},
+      "mpeg2_mode": {"type": "integer", "default": 0, "overridable": true, "choices": ["0", "1", "2"]},
+      "h263p_mode": {"type": "integer", "default": 0, "overridable": true, "choices": ["0", "1", "2"]},
+      "capture": {"type": "string", "default": "", "overridable": false, "choices": ["wlr", "x11", "portal", "nvfbc", "kms", "kwin", "ddx", "wgc"]},
+      "fp16_sdr_gamma_encoded": {"type": "boolean", "default": "disabled", "overridable": true},
+      "kms_vblank_capture": {"type": "boolean", "default": "disabled", "overridable": true},
+      "encoder": {"type": "string", "default": "", "overridable": false, "choices": ["nvenc", "quicksync", "amdvce", "vulkan", "vaapi", "videotoolbox", "software"]}
     }
   },
   {
     "id": "nv",
     "nameKey": "config.category_nvidia_nvenc_encoder",
     "options": {
-      "nvenc_preset": 1,
-      "nvenc_twopass": "quarter_res",
-      "nvenc_spatial_aq": "disabled",
-      "nvenc_vbv_increase": 0,
-      "nvenc_realtime_hags": "enabled",
-      "nvenc_split_encode": "driver_decides",
-      "nvenc_latency_over_power": "enabled",
-      "nvenc_opengl_vulkan_on_dxgi": "enabled",
-      "nvenc_h264_cavlc": "disabled"
+      "nvenc_preset": {"type": "integer", "default": 1, "overridable": true, "choices": ["1", "2", "3", "4", "5", "6", "7"]},
+      "nvenc_twopass": {"type": "string", "default": "quarter_res", "overridable": true, "choices": ["disabled", "quarter_res", "full_res"]},
+      "nvenc_spatial_aq": {"type": "boolean", "default": "disabled", "overridable": true},
+      "nvenc_vbv_increase": {"type": "integer", "default": 0, "overridable": true, "min": 0, "max": 400},
+      "nvenc_realtime_hags": {"type": "boolean", "default": "enabled", "overridable": true},
+      "nvenc_split_encode": {"type": "string", "default": "driver_decides", "overridable": true, "choices": ["disabled", "driver_decides", "enabled"]},
+      "nvenc_latency_over_power": {"type": "boolean", "default": "enabled", "overridable": true},
+      "nvenc_opengl_vulkan_on_dxgi": {"type": "boolean", "default": "enabled", "overridable": false},
+      "nvenc_h264_cavlc": {"type": "boolean", "default": "disabled", "overridable": true}
     }
   },
   {
     "id": "qsv",
     "nameKey": "config.category_intel_quicksync_encoder",
     "options": {
-      "qsv_preset": "medium",
-      "qsv_coder": "auto",
-      "qsv_slow_hevc": "disabled"
+      "qsv_preset": {"type": "string", "default": "medium", "overridable": true, "choices": ["veryfast", "faster", "fast", "medium", "slow", "slower", "slowest"]},
+      "qsv_coder": {"type": "string", "default": "auto", "overridable": true, "choices": ["auto", "cabac", "cavlc"]},
+      "qsv_slow_hevc": {"type": "boolean", "default": "disabled", "overridable": true}
     }
   },
   {
     "id": "amd",
     "nameKey": "config.category_amd_amf_encoder",
     "options": {
-      "amd_usage": "ultralowlatency",
-      "amd_rc": "vbr_latency",
-      "amd_enforce_hrd": "disabled",
-      "amd_max_au_size": "",
-      "amd_quality": "balanced",
-      "amd_preanalysis": "disabled",
-      "amd_vbaq": "enabled",
-      "amd_coder": "auto"
+      "amd_usage": {"type": "string", "default": "ultralowlatency", "overridable": true, "choices": ["transcoding", "webcam", "lowlatency_high_quality", "lowlatency", "ultralowlatency"]},
+      "amd_rc": {"type": "string", "default": "vbr_latency", "overridable": true, "choices": ["cbr", "cqp", "vbr_latency", "vbr_peak"]},
+      "amd_enforce_hrd": {"type": "boolean", "default": "disabled", "overridable": true},
+      "amd_max_au_size": {"type": "integer", "default": "", "overridable": true, "min": -1, "max": 2147483647},
+      "amd_quality": {"type": "string", "default": "balanced", "overridable": true, "choices": ["speed", "balanced", "quality"]},
+      "amd_preanalysis": {"type": "boolean", "default": "disabled", "overridable": true},
+      "amd_vbaq": {"type": "boolean", "default": "enabled", "overridable": true},
+      "amd_coder": {"type": "string", "default": "auto", "overridable": true, "choices": ["auto", "cabac", "cavlc"]}
     }
   },
   {
     "id": "vt",
     "nameKey": "config.category_videotoolbox_encoder",
     "options": {
-      "vt_coder": "auto",
-      "vt_realtime": "enabled"
+      "vt_coder": {"type": "string", "default": "auto", "overridable": true, "choices": ["auto", "cabac", "cavlc"]},
+      "vt_realtime": {"type": "boolean", "default": "enabled", "overridable": true}
     }
   },
   {
     "id": "vaapi",
     "nameKey": "config.category_vaapi_encoder",
     "options": {
-      "vaapi_blbrc": "disabled",
-      "vaapi_quality": "auto",
-      "vaapi_rc": "auto",
-      "vaapi_strict_rc_buffer": "disabled"
+      "vaapi_blbrc": {"type": "boolean", "default": "disabled", "overridable": true},
+      "vaapi_quality": {"type": "string", "default": "auto", "overridable": true, "choices": ["auto", "speed", "balanced", "quality"]},
+      "vaapi_rc": {"type": "string", "default": "auto", "overridable": true, "choices": ["auto", "avbr", "vbr", "cbr", "cqp", "icq", "qvbr"]},
+      "vaapi_strict_rc_buffer": {"type": "boolean", "default": "disabled", "overridable": true}
     }
   },
   {
     "id": "vulkan",
     "nameKey": "config.category_vulkan_encoder",
     "options": {
-      "vk_tune": 2,
-      "vk_rc_mode": 2,
-      "vk_quality": "balanced"
+      "vk_tune": {"type": "integer", "default": 2, "overridable": true, "choices": ["0", "1", "2", "3"]},
+      "vk_rc_mode": {"type": "integer", "default": 2, "overridable": true, "choices": ["0", "1", "2", "4"]},
+      "vk_quality": {"type": "string", "default": "balanced", "overridable": true, "choices": ["speed", "balanced", "quality"]}
     }
   },
   {
     "id": "sw",
     "nameKey": "config.category_software_encoder",
     "options": {
-      "sw_preset": "superfast",
-      "sw_tune": "zerolatency"
+      "sw_preset": {"type": "string", "default": "superfast", "overridable": true, "choices": ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"]},
+      "sw_tune": {"type": "string", "default": "zerolatency", "overridable": true, "choices": ["film", "animation", "grain", "stillimage", "fastdecode", "zerolatency"]}
     }
   }
 ]

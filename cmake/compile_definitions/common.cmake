@@ -185,6 +185,13 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/permissions.h"
         "${CMAKE_SOURCE_DIR}/src/process.cpp"
         "${CMAKE_SOURCE_DIR}/src/process.h"
+        "${CMAKE_SOURCE_DIR}/src/legacy_config.cpp"
+        "${CMAKE_SOURCE_DIR}/src/legacy_config.h"
+        "${CMAKE_SOURCE_DIR}/src/settings.cpp"
+        "${CMAKE_SOURCE_DIR}/src/settings.h"
+        "${CMAKE_SOURCE_DIR}/src/state_store.cpp"
+        "${CMAKE_SOURCE_DIR}/src/state_store.h"
+        "${CMAKE_SOURCE_DIR}/src/state_store_migrations.h"
         "${CMAKE_SOURCE_DIR}/src/network.cpp"
         "${CMAKE_SOURCE_DIR}/src/network.h"
         "${CMAKE_SOURCE_DIR}/src/move_by_copy.h"
@@ -238,6 +245,7 @@ list(APPEND SUNSHINE_EXTERNAL_LIBRARIES
         libdisplaydevice::display_device
         lizardbyte::common
         nlohmann_json::nlohmann_json
+        SQLite3::SQLite3
         ${Opus_LIBRARY}
         ${FFMPEG_LIBRARIES}
         ${Boost_LIBRARIES}

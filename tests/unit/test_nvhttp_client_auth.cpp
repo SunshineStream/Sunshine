@@ -5,11 +5,13 @@
 
 // test includes
 #include "../certificate_test_utils.h"
+#include "../state_store_test_utils.h"
 #include "../tests_common.h"
 
 // standard includes
 #include <atomic>
 #include <filesystem>
+#include <fstream>
 #include <thread>
 #include <type_traits>
 #include <vector>
@@ -17,6 +19,7 @@
 // local includes
 #include <src/config.h>
 #include <src/nvhttp.h>
+#include <src/state_store.h>
 
 namespace fs = std::filesystem;
 
@@ -28,20 +31,15 @@ static_assert(std::is_same_v<decltype(&nvhttp::pin), bool (*)(std::string_view, 
 class ClientAuthorizationTest: public BaseTest {
 protected:
   /**
-   * @brief Redirect persisted client state to the test build directory.
+   * @brief Redirect persisted client state to a local test directory.
    */
   void SetUp() override {
     BaseTest::SetUp();
-    original_state_file = config::nvhttp.file_state;
+    original_state_file = config::sunshine.database;
     original_fresh_state = config::sunshine.flags[config::flag::FRESH_STATE];
-    state_file = fs::path {SUNSHINE_TEST_BIN_DIR} / "client_authorization_state.json";
-
-    config::nvhttp.file_state = state_file.string();
+    config::sunshine.database = (directory.path / "sunshine.db").string();
     config::sunshine.flags[config::flag::FRESH_STATE] = false;
     nvhttp::test_support::reset_client_state();
-
-    std::error_code remove_error;
-    fs::remove(state_file, remove_error);
   }
 
   /**
@@ -49,16 +47,14 @@ protected:
    */
   void TearDown() override {
     nvhttp::test_support::reset_client_state();
-    std::error_code remove_error;
-    fs::remove(state_file, remove_error);
 
-    config::nvhttp.file_state = original_state_file;
+    config::sunshine.database = original_state_file;
     config::sunshine.flags[config::flag::FRESH_STATE] = original_fresh_state;
     BaseTest::TearDown();
   }
 
 private:
-  fs::path state_file;  ///< Task-specific persisted state fixture.
+  test_utils::ScopedStateDirectory directory;  ///< Isolated client database and configuration.
   std::string original_state_file;  ///< State-file setting restored after each test.
   bool original_fresh_state;  ///< Fresh-state flag restored after each test.
 };
@@ -118,7 +114,7 @@ TEST_F(ClientAuthorizationTest, MultipleClientsPersistAndUnpairIndependently) {
 
   nvhttp::test_support::reset_client_state();
   EXPECT_FALSE(nvhttp::test_support::authorize_client_certificate(enabled_credentials.x509));
-  nvhttp::test_support::reload_client_state();
+  ASSERT_TRUE(nvhttp::test_support::reload_client_state());
 
   EXPECT_TRUE(nvhttp::test_support::authorize_client_certificate(enabled_credentials.x509));
   EXPECT_FALSE(nvhttp::test_support::authorize_client_certificate(disabled_credentials.x509));
@@ -131,7 +127,7 @@ TEST_F(ClientAuthorizationTest, MultipleClientsPersistAndUnpairIndependently) {
 
   nvhttp::erase_all_clients();
   nvhttp::test_support::reset_client_state();
-  nvhttp::test_support::reload_client_state();
+  ASSERT_TRUE(nvhttp::test_support::reload_client_state());
   EXPECT_FALSE(nvhttp::test_support::authorize_client_certificate(disabled_credentials.x509));
   EXPECT_FALSE(nvhttp::test_support::authorize_client_certificate(expired_credentials.x509));
 }
@@ -171,10 +167,42 @@ TEST_F(ClientAuthorizationTest, RePairingReplacesDuplicateCertificateIdentity) {
   EXPECT_TRUE(nvhttp::test_support::authorize_client_certificate(other_credentials.x509));
 
   nvhttp::test_support::reset_client_state();
-  nvhttp::test_support::reload_client_state();
+  ASSERT_TRUE(nvhttp::test_support::reload_client_state());
   EXPECT_EQ(nvhttp::get_all_clients().size(), 2);
   EXPECT_TRUE(nvhttp::test_support::authorize_client_certificate(paired_credentials.x509));
   EXPECT_TRUE(nvhttp::test_support::authorize_client_certificate(other_credentials.x509));
+}
+
+TEST_F(ClientAuthorizationTest, FailedLoadPreservesPairingsUntilAValidSnapshotIsAvailable) {
+  const fs::path state = config::sunshine.database;
+  std::ofstream(state) << "{broken";
+  EXPECT_FALSE(nvhttp::test_support::reload_client_state());
+  ASSERT_TRUE(fs::remove(state));
+  state_store::save_clients(state, R"({"root":{"named_devices":[]}})");
+  EXPECT_FALSE(nvhttp::test_support::reload_client_state());
+  state_store::save_clients(state, R"({"root":{"uniqueid":"original"}})");
+  ASSERT_TRUE(nvhttp::test_support::reload_client_state());
+
+  const auto credentials = test_utils::certificates::generate_ca_credentials();
+  ASSERT_FALSE(nvhttp::test_support::add_client("paired", credentials.x509, true).empty());
+  state_store::save_clients(state, R"({"root":{"named_devices":[]}})");
+  EXPECT_FALSE(nvhttp::test_support::reload_client_state());
+  EXPECT_TRUE(nvhttp::test_support::authorize_client_certificate(credentials.x509));
+}
+
+TEST_F(ClientAuthorizationTest, FailedWriteDoesNotAuthorizeOrAcknowledgeChanges) {
+  const auto credentials = test_utils::certificates::generate_ca_credentials();
+  const auto uuid = nvhttp::test_support::add_client("paired", credentials.x509, false);
+  ASSERT_FALSE(uuid.empty());
+  const auto state = config::sunshine.database;
+  config::sunshine.database = (fs::path(state) / "missing" / "sunshine.db").string();
+  EXPECT_FALSE(nvhttp::set_client_enabled(uuid, true));
+  EXPECT_FALSE(nvhttp::test_support::authorize_client_certificate(credentials.x509));
+  EXPECT_FALSE(nvhttp::unpair_client(uuid));
+  EXPECT_FALSE(nvhttp::erase_all_clients());
+  EXPECT_TRUE(nvhttp::test_support::add_client("retry", credentials.x509, true).empty());
+  EXPECT_EQ(nvhttp::get_cert_by_uuid(uuid), credentials.x509);
+  config::sunshine.database = state;
 }
 
 TEST_F(ClientAuthorizationTest, ConcurrentStateChangesRemainConsistent) {
