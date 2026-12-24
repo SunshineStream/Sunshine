@@ -30,7 +30,7 @@
     "date-fns": "4.4.0",
     "marked": "18.0.12",
     "vue": "3.5.48",
-    "vue-i18n": "11.5.2",
+    "vue-i18n": "11.6.0",
     "vue-router": "5.7.6",
     "vue3-simple-icons": "16.10.0"
   },
