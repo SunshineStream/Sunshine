@@ -133,7 +133,7 @@
     },
     methods: {
       /**
-       * @brief Refresh pending requests without overwriting a newer poll or a confirmed operation.
+       * @brief Refresh pending requests while preserving newer lists and pairing action feedback.
        */
       async loadPendingPairings() {
         const refreshId = ++this.refreshId;
@@ -157,7 +157,7 @@
             return;
           }
           console.error('Failed to load pending pairing requests', error);
-          this.status = {type: 'danger', message: this.i18n.t('pin.load_failure')};
+          this.status ??= {type: 'danger', message: this.i18n.t('pin.load_failure')};
         }
       },
 

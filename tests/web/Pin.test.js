@@ -125,6 +125,27 @@ describe('PIN pairing', () => {
     await flushPromises()
   })
 
+  it('preserves the uncertain pairing result when a pending poll fails', async () => {
+    const poll = Promise.withResolvers()
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      fetch.mockReturnValueOnce(poll.promise)
+        .mockResolvedValueOnce(Response.json({ csrf_token: token }))
+        .mockRejectedValueOnce(new Error('Connection closed before the response'))
+
+      vi.advanceTimersByTime(2000)
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(wrapper.get('[role="alert"]').text()).toBe('pin.request_failure')
+
+      poll.resolve(Response.error())
+      await flushPromises()
+      expect(wrapper.get('[role="alert"]').text()).toBe('pin.request_failure')
+    } finally {
+      log.mockRestore()
+    }
+  })
+
   it('reports a failure from the current poll', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
