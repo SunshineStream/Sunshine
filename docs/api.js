@@ -1,45 +1,27 @@
 function generateExamples(endpoint, method, body = null) {
-  let curlBodyString = '';
-  let curlHeaderString = '';
-  let psBodyString = '';
-  let psContentTypeString = '';
-  let psBodyParams = '';
-
-  if (body) {
-    const curlJsonString = JSON.stringify(body).replaceAll('"', String.raw`\"`);
-    curlBodyString = ` -d "${curlJsonString}"`;
-    curlHeaderString = ' -H "Content-Type: application/json"';
-    psBodyString = `-Body (ConvertTo-Json ${JSON.stringify(body)})`;
-    psContentTypeString = '-ContentType \'application/json\'';
-    psBodyParams = ' `\n  ' + psBodyString + ' `\n  ' + psContentTypeString;
-  }
+  const path = endpoint.trim();
+  const url = 'https://localhost:47990' + path;
+  const verb = method.trim();
+  const json = JSON.stringify(body);
+  const curlBody = body ? ` --json '${json.replaceAll("'", "'\\''")}'` : '';
+  const pythonBody = body ? `, json=json.loads(${JSON.stringify(json)})` : '';
+  const jsBody = body ? `,
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(${json})` : '';
+  const psBody = body ? ` \`
+  -ContentType 'application/json' -Body '${json.replaceAll("'", "''")}'` : '';
 
   return {
-    cURL: `curl -u user:pass${curlHeaderString} -X ${method.trim()} -k https://localhost:47990${endpoint.trim()}${curlBodyString}`,
-    Python: `import json
-import requests
-from requests.auth import HTTPBasicAuth
-
-requests.${method.trim().toLowerCase()}(
-    auth=HTTPBasicAuth('user', 'pass'),
-    url='https://localhost:47990${endpoint.trim()}',
-    verify=False,${body ? `\n    json=${JSON.stringify(body)},` : ''}
-).json()`,
-    JavaScript: `fetch('https://localhost:47990${endpoint.trim()}', {
-  method: '${method.trim()}',
-  headers: {
-    'Authorization': 'Basic ' + btoa('user:pass'),${body ? `\n    'Content-Type': 'application/json',` : ''}
-  }${body ? `,\n  body: JSON.stringify(${JSON.stringify(body)}),` : ''}
-})
-.then(response => response.json())
-.then(data => console.log(data));`,
+    cURL: `curl --cookie "$cookies" -X ${verb} '${url}'${curlBody}`,
+    Python: `${body ? 'import json\n' : ''}response = session.${verb.toLowerCase()}('${url}'${pythonBody})
+response.raise_for_status()`,
+    JavaScript: `fetch('.${path}', {
+  method: '${verb}'${jsBody}
+}).then(response => console.log(response.status));`,
     PowerShell: `Invoke-RestMethod \`
-  -SkipCertificateCheck \`
-  -Uri 'https://localhost:47990${endpoint.trim()}' \`
-  -Method ${method.trim()} \`
-  -Headers @{
-    Authorization = 'Basic ' + [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes('user:pass'))
-  }${psBodyParams}`
+  -WebSession $sunshineSession \`
+  -Uri '${url}' \`
+  -Method ${verb}${psBody}`
   };
 }
 

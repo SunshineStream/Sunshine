@@ -267,7 +267,7 @@
       }
     },
     created() {
-      fetch("./api/config")
+      apiFetch("./api/config")
         .then((r) => r.json())
         .then((r) => {
           // Compare saves against the native package defaults, including an explicit switch back to GitHub.

@@ -805,7 +805,7 @@
       },
       created() {
         this._logsCopyTimeout = null;
-        fetch("./api/config")
+        apiFetch("./api/config")
           .then((r) => r.json())
           .then((r) => {
             this.platform = r.platform;
@@ -835,7 +835,7 @@
         /** Refresh the current platform's permission status. */
         async refreshPermissions() {
           try {
-            const response = await fetch('./api/permissions');
+            const response = await apiFetch('./api/permissions');
             if (!response.ok) throw new Error(this.$t('troubleshooting.permissions_error'));
             this.permissions = (await response.json()).permissions || [];
             this.permissionError = '';
@@ -864,7 +864,7 @@
           }
         },
         refreshLogs() {
-          fetch("./api/logs",)
+          apiFetch("./api/logs",)
             .then((r) => r.text())
             .then((r) => {
               this.logs = r;
@@ -917,7 +917,7 @@
           });
         },
         toggleClient(uuid, enabled) {
-          fetch("./api/clients/update", {
+          apiFetch("./api/clients/update", {
             method: "POST",
             headers: {
               'Content-Type': 'application/json'
@@ -928,7 +928,7 @@
           });
         },
         refreshClients() {
-          fetch("./api/clients/list")
+          apiFetch("./api/clients/list")
             .then((response) => response.json())
             .then((response) => {
               if (response.status === true && response.named_certs && response.named_certs.length) {
@@ -1084,7 +1084,7 @@
             });
         },
         refreshVirtualInputStatus() {
-          fetch("./api/virtual-input/status")
+          apiFetch("./api/virtual-input/status")
             .then((r) => r.json())
             .then((r) => {
               const virtualhid = r.virtualhid || {};
@@ -1216,7 +1216,7 @@
         refreshLicenseStatus() {
           this.licenseBusy = true;
           this.licenseError = '';
-          fetch("./api/virtual-input/license")
+          apiFetch("./api/virtual-input/license")
             .then(async (response) => {
               const status = await response.json();
               if (!response.ok) {
