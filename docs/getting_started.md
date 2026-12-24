@@ -612,9 +612,9 @@ systemctl --user --now enable app-dev.lizardbyte.app.Sunshine
 ```
 
 > [!NOTE]
-> The full service name lets XDG Desktop Portal identify Sunshine. Native Linux packages that install
-> the systemd user service also include the `sunshine.service` alias, so you can run
-> `systemctl --user enable --now sunshine` even on a fresh install.
+> The full service name lets XDG Desktop Portal identify Sunshine. On a fresh install of a native Linux
+> package that ships the systemd user service, you can also run `systemctl --user enable --now sunshine`.
+> Use the full service name if you have already enabled the service.
 
 ### macOS
 On first launch, Sunshine requests Screen Recording and keyboard and mouse control when those features are enabled.
