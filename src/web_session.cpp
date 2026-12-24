@@ -75,7 +75,7 @@ namespace confighttp {
     if (active.size() == max_sessions) {
       active.pop_front();
     }
-    active.push_back({input, expires});
+    active.emplace_back(input, expires);
     return input + "." + *signature;
   }
 
@@ -87,8 +87,7 @@ namespace confighttp {
     const auto input = token.substr(0, separator);
     const auto signature = token.substr(separator + 1);
     std::scoped_lock lock(mutex);
-    const auto session = std::ranges::find(active, input, &session_t::input);
-    if (session == active.end() || session->expires <= now) {
+    if (const auto session = std::ranges::find(active, input, &session_t::input); session == active.end() || session->expires <= now) {
       return false;
     }
     const auto expected = sign(key, input);
@@ -115,12 +114,11 @@ namespace confighttp {
       const auto end = cookies.find(';');
       auto field = cookies.substr(0, end);
       field.remove_prefix(std::min(field.find_first_not_of(" \t"), field.size()));
-      const auto equals = field.find('=');
-      if (equals != std::string_view::npos && field.substr(0, equals) == session_cookie_name) {
+      if (field.starts_with(session_cookie_name) && field.substr(session_cookie_name.size()).starts_with('=')) {
         if (token) {
           return {};
         }
-        token = field.substr(equals + 1);
+        token = field.substr(session_cookie_name.size() + 1);
       }
       if (end == std::string_view::npos) {
         break;
