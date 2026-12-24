@@ -29,6 +29,7 @@ extern "C" {
 #include <boost/endian/buffers.hpp>
 
 // local includes
+#include "app_config.h"
 #include "config.h"
 #include "globals.h"
 #include "input.h"
@@ -1367,7 +1368,7 @@ namespace input {
       return;
     }
 
-    if (config::input.high_resolution_scrolling) {
+    if (app_config::current().high_resolution_scrolling) {
       platf::scroll(platf_input, util::endian::big(packet->scrollAmt1));
     } else {
       input->accumulated_vscroll_delta += util::endian::big(packet->scrollAmt1);
@@ -1390,7 +1391,7 @@ namespace input {
       return;
     }
 
-    if (config::input.high_resolution_scrolling) {
+    if (app_config::current().high_resolution_scrolling) {
       platf::hscroll(platf_input, util::endian::big(packet->scrollAmount));
     } else {
       input->accumulated_hscroll_delta += util::endian::big(packet->scrollAmount);

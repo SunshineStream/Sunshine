@@ -458,6 +458,12 @@ namespace config {
   extern stream_t stream;
   extern nvhttp_t nvhttp;
   extern input_t input;
+
+  /**
+   * @brief List gamepad profile names accepted by this platform.
+   * @return Stable names including automatic selection.
+   */
+  const std::vector<std::string_view> &get_supported_gamepad_options();
   extern sunshine_t sunshine;
 
 #ifdef SUNSHINE_TESTS

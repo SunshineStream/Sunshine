@@ -1152,7 +1152,20 @@ namespace confighttp {
   }
 
   /**
-   * @brief Get the list of available applications.
+   * @brief Describe the settings that applications can override without restarting the host.
+   * @return Supported profiles and switch values for the application editor.
+   */
+  nlohmann::json app_config_options() {
+    nlohmann::json options = nlohmann::json::object();
+    options["gamepad"] = app_config::gamepads();
+    for (const auto &option : app_config::switches) {
+      options[option.name] = {true, false};
+    }
+    return options;
+  }
+
+  /**
+   * @brief Get the list of available applications and supported per-app values in `config-options`.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
    *
@@ -1204,10 +1217,38 @@ namespace confighttp {
         }
       }
 
+      file_tree["config-options"] = app_config_options();
       send_response(response, file_tree);
     } catch (std::exception &e) {
       BOOST_LOG(warning) << "GetApps: "sv << e.what();
       bad_request(response, e.what());
+    }
+  }
+
+  /**
+   * @brief Check the optional settings object against the app file reader's allowlist.
+   * @param app Application from the editor.
+   * @throws std::invalid_argument If an override cannot be applied as submitted.
+   */
+  void normalize_app_config(nlohmann::json &app) {
+    const auto overrides = app.find("config");
+    if (overrides == app.end()) {
+      return;
+    }
+    if (overrides->is_null() || (overrides->is_object() && overrides->empty())) {
+      app.erase(overrides);
+      return;
+    }
+    if (!overrides->is_object()) {
+      throw std::invalid_argument("Application config must be an object");
+    }
+
+    app_config::settings_t settings;
+    for (const auto &[key, value] : overrides->items()) {
+      const bool valid_type = key == "gamepad" ? value.is_string() : value.is_boolean();
+      if (!valid_type || !app_config::apply(settings, key, value.is_string() ? value.get<std::string>() : value.dump())) {
+        throw std::invalid_argument("Invalid application setting: " + key);
+      }
     }
   }
 
@@ -1306,6 +1347,7 @@ namespace confighttp {
     normalize_prep_cmd_field(input_tree);
     normalize_detached_field(input_tree);
     normalize_image_path_field(input_tree);
+    normalize_app_config(input_tree);
   }
 
   /**
@@ -1324,6 +1366,7 @@ namespace confighttp {
    *   "auto-detach": true,
    *   "wait-all": true,
    *   "exit-timeout": 5,
+   *   "config": {"gamepad": "ds4", "stream_audio": false},
    *   "prep-cmd": [
    *     {
    *       "do": "Command to prepare",

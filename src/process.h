@@ -17,6 +17,7 @@
 #include <unordered_map>
 
 // local includes
+#include "app_config.h"
 #include "config.h"
 #include "platform/common.h"
 #include "rtsp.h"
@@ -79,6 +80,7 @@ namespace proc {
     bool auto_detach;  ///< Whether the process should detach automatically.
     bool wait_all;  ///< Whether Sunshine waits for all child processes.
     std::chrono::seconds exit_timeout;  ///< Exit timeout.
+    std::optional<app_config::settings_t> settings;  ///< App-specific settings when configured.
   };
 
   /**
@@ -170,6 +172,15 @@ namespace proc {
 #endif
 
   private:
+    friend app_config::settings_t app_config::current();
+
+    /**
+     * @brief Publish launch settings or clear them on termination.
+     * @param settings New settings, or nullopt to restore host defaults.
+     */
+    void set_active_config(std::optional<app_config::settings_t> settings);
+
+    std::optional<app_config::settings_t> _active_config;  ///< Stable across app list refreshes and resumes.
     int _app_id;
 
     boost::process::v1::environment _env;

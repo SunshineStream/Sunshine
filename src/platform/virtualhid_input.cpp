@@ -22,6 +22,7 @@
 #include <lizardbyte/common/env.h>
 
 // local includes
+#include "src/app_config.h"
 #include "src/config.h"
 #include "src/logging.h"
 #include "virtualhid_input.h"
@@ -277,7 +278,7 @@ namespace platf::virtualhid {
       result.buttons.set(misc1, support.supports_misc1_button && (flags & MISC_BUTTON));
       result.buttons.set(touchpad, support.supports_touchpad_button && (flags & TOUCHPAD_BUTTON));
 
-      if (support.supports_touchpad_button && config::input.ds4_back_as_touchpad_click && configured_gamepad_supports_touchpad() && (flags & BACK)) {
+      if (support.supports_touchpad_button && (flags & BACK) && app_config::current().ds4_back_as_touchpad_click && configured_gamepad_supports_touchpad()) {
         result.buttons.set(touchpad);
       }
 
@@ -735,15 +736,16 @@ namespace platf::virtualhid {
       return -1;
     }
 
-    const auto select_profile = [](const gamepad_arrival_t &arrival) {
-      return select_gamepad_profile(arrival, config::input.gamepad, config::input.motion_as_ds4, config::input.touchpad_as_ds4);
+    const auto settings = app_config::current();
+    const auto select_profile = [&settings](const gamepad_arrival_t &arrival) {
+      return select_gamepad_profile(arrival, settings.gamepad, settings.motion_as_ds4, settings.touchpad_as_ds4);
     };
     const auto create_profile = [&](std::string_view selection) {
       auto profile = profile_for_name(selection).profile();
       profile.name = std::format("Sunshine {}", profile.name);
       apply_target_seat(profile);
       BOOST_LOG(info) << "Gamepad "sv << id.globalIndex << " will be "sv << profile.name
-                      << (config::input.gamepad == "auto"sv ? ""sv : " (manual selection)"sv);
+                      << (settings.gamepad == "auto"sv ? ""sv : " (manual selection)"sv);
 
       lvh::CreateGamepadOptions options;
       options.profile = profile;
@@ -752,7 +754,7 @@ namespace platf::virtualhid {
     };
     const auto selected = select_profile(metadata);
     auto created = create_profile(selected);
-    if (!created && metadata.model != gamepad_model_t::unspecified && config::input.gamepad == "auto"sv) {
+    if (!created && metadata.model != gamepad_model_t::unspecified && settings.gamepad == "auto"sv) {
       auto family_metadata = metadata;
       family_metadata.model = gamepad_model_t::unspecified;
       if (const auto fallback = select_profile(family_metadata); fallback != selected) {
@@ -1134,20 +1136,22 @@ namespace platf::virtualhid {
   }
 
   bool configured_gamepad_supports_touchpad() {
-    if (config::input.gamepad == "auto"sv) {
+    const auto settings = app_config::current();
+    if (settings.gamepad == "auto"sv) {
       return true;
     }
 
-    const auto profile = profile_for_name(config::input.gamepad).profile();
+    const auto profile = profile_for_name(settings.gamepad).profile();
     return lvh::gamepad_profile_support(profile).supports_touchpad;
   }
 
   bool configured_gamepad_supports_controller_extensions() {
-    if (config::input.gamepad == "auto"sv) {
+    const auto settings = app_config::current();
+    if (settings.gamepad == "auto"sv) {
       return true;
     }
 
-    const auto profile = profile_for_name(config::input.gamepad).profile();
+    const auto profile = profile_for_name(settings.gamepad).profile();
     const auto &support = lvh::gamepad_profile_support(profile);
     return support.supports_touchpad || support.supports_motion;
   }

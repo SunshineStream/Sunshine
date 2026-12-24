@@ -244,6 +244,11 @@ namespace confighttp {
   void resetPortalToken(const resp_https_t &response, const req_https_t &request);
 
   /**
+   * @brief Return the application list and supported per-app settings.
+   */
+  void getApps(const resp_https_t &response, const req_https_t &request);
+
+  /**
    * @brief Save an application with optional fields normalized before persistence.
    */
   void saveApp(const resp_https_t &response, const req_https_t &request);

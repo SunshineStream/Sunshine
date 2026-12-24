@@ -351,6 +351,7 @@ protected:
     server->resource["^/pairing-test$"]["GET"] = confighttp::getPendingPairings;
     server->resource["^/pairing-test$"]["POST"] = confighttp::savePin;
     server->resource["^/portal-token-reset-test$"]["POST"] = confighttp::resetPortalToken;
+    server->resource["^/api/apps$"]["GET"] = confighttp::getApps;
     server->resource["^/api/apps$"]["POST"] = confighttp::saveApp;
     server->default_resource["GET"] = confighttp::getFallbackPage;
 
@@ -2618,6 +2619,31 @@ TEST_F(ConfigHttpTest, SaveAppNormalizesOptionalImagePath) {
   }
 }
 
+TEST_F(ConfigHttpTest, AppConfigValidatesOverridesBeforeSaving) {
+  using json = nlohmann::json;
+  ScopedSaveAppAppsFile apps_file("app_config");
+  std::ofstream(config::stream.file_apps) << R"({"env":{},"apps":[]})";
+  const auto headers = authenticated_json_headers();
+  json app {{"name", "Game"}, {"index", -1}};
+  for (const auto &invalid : {json("bad"), json {{"port", true}}, json {{"stream_audio", "false"}}, json {{"gamepad", "invalid"}}}) {
+    app["config"] = invalid;
+    const auto response = client->request("POST", "/api/apps", app.dump(), headers);
+    EXPECT_EQ(response->status_code, "400 Bad Request");
+  }
+  app["config"] = {{"gamepad", "auto"}, {"stream_audio", false}};
+  ASSERT_EQ(client->request("POST", "/api/apps", app.dump(), headers)->status_code, "200 OK");
+  const auto response = client->request("GET", "/api/apps", "", headers);
+  ASSERT_EQ(response->status_code, "200 OK");
+  const auto data = json::parse(response->content.string());
+  ASSERT_EQ(data.at("apps").size(), 1U);
+  EXPECT_EQ(data.at("apps").at(0).at("config"), app.at("config"));
+  EXPECT_EQ(data.at("config-options").at("gamepad"), json(app_config::gamepads()));
+  EXPECT_EQ(data.at("config-options").at("stream_audio"), json::array({true, false}));
+  EXPECT_FALSE(data.at("config-options").contains("port"));
+  std::ifstream file(config::stream.file_apps);
+  EXPECT_FALSE(json::parse(file).contains("config-options"));
+}
+
 TEST_F(ConfigHttpTest, SaveAppOmitsNullOptionalFieldsAndPreservesConfiguredValues) {
   using json = nlohmann::json;
   ScopedSaveAppAppsFile apps_file("save_app_optional_fields");
@@ -2629,6 +2655,7 @@ TEST_F(ConfigHttpTest, SaveAppOmitsNullOptionalFieldsAndPreservesConfiguredValue
 
   json null_fields {
     {"name", "Null optional"},
+    {"config", nullptr},
     {"index", -1},
     {"prep-cmd", nullptr},
     {"detached", nullptr},
