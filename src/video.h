@@ -113,14 +113,15 @@ namespace video {
   void include_virtual_display(std::vector<std::string> &display_names, const std::optional<std::string> &virtual_display);
 
   /**
-   * @brief Select the virtual display, whatever display was selected before.
-   * @param display_names Display names, with the virtual display.
-   * @param virtual_display The virtual display's name, or nothing if there is none.
-   * @param required Whether only the virtual display may be captured.
-   * @param display_index Index of the selected display. It does not change if there is no virtual display.
-   * @return False if no display must be captured, because the virtual display is missing.
+   * @brief Select the display for the last switch request of the client.
+   *
+   * @param event Shared monitor-switch event produced by input handling.
+   * @param display_names Refreshed display names, with the virtual display if there is one.
+   * @param display_index Selected display. On Linux, a stream of the virtual display always selects that display.
+   * @param applied_generation Last switch applied by the calling worker.
+   * @return False if the virtual display is gone, so that no display must be captured.
    */
-  bool select_virtual_display(const std::vector<std::string> &display_names, const std::optional<std::string> &virtual_display, bool required, int &display_index);
+  bool apply_display_switch(const safe::mail_raw_t::event_t<int> &event, const std::vector<std::string> &display_names, int &display_index, std::uint64_t &applied_generation);
 
   /**
    * @brief Map an FFmpeg hardware device type to Sunshine's memory type.

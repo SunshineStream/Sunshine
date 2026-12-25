@@ -407,7 +407,7 @@ namespace kwin {
         BOOST_LOG(error) << "[kwingrab] no wl_output found"sv;
         return -1;
       }
-      // In place of a virtual display, another output would show the client a desktop it didn't ask for.
+      // In place of a virtual display, another output would show the client a desktop it did not ask for.
       const auto selected = find_output(outputs, output_name, config::video.virtual_display);
       if (selected == outputs.end()) {
         BOOST_LOG(error) << "[kwingrab] output "sv << output_name << " not found"sv;

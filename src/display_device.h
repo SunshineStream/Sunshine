@@ -105,7 +105,7 @@ namespace display_device {
    * released; until then, later calls fail with a message to try again.
    *
    * Sunshine holds one DisplayLease. A launch or resume at the mode already up keeps the display; at another mode,
-   * the lease's change_mode replaces it. A failed mode change can leave the lease without a display; the next launch or resume creates it again.
+   * the lease's change_mode changes or replaces it. A failed mode change can leave the lease without a display; the next launch or resume creates it again.
    *
    * @param video_config User's video related configuration.
    * @param session Session information; the display is created at its width, height and frame rate.
@@ -143,13 +143,11 @@ namespace display_device {
   [[nodiscard]] std::optional<std::string> virtual_display_name();
 
   /**
-   * @brief Check whether the stream's virtual display is gone, e.g. because the OS or another app disabled it. Capture
-   *        must stop instead of falling back to another display.
-   * @param video_config User's video related configuration.
-   * @return True if a virtual display is held but no longer up. On Linux, also if one is configured but not held, as
-   *         after the app quits.
+   * @brief Check whether the stream's virtual display is gone while Sunshine still holds it, e.g. because macOS
+   *        or another app disabled it. Capture must stop instead of falling back to another display.
+   * @return True if a virtual display is held but no longer up.
    */
-  [[nodiscard]] bool virtual_display_missing(const config::video_t &video_config);
+  [[nodiscard]] bool virtual_display_lost();
 
   /**
    * @brief Check whether a virtual display is waiting until it's safe to remove it (the session is locked or
@@ -161,8 +159,9 @@ namespace display_device {
   /**
    * @brief Environment for app commands describing the virtual display, if one is up.
    *
-   * SUNSHINE_VIRTUAL_DISPLAY_ID is its display id. On macOS, SUNSHINE_VIRTUAL_DISPLAY_INDEX is its index with the
-   * main display first and the other displays in CoreGraphics' order, which is how Wine numbers monitors.
+   * SUNSHINE_VIRTUAL_DISPLAY_ID is its display id on macOS, its output name on Linux. On macOS,
+   * SUNSHINE_VIRTUAL_DISPLAY_INDEX is its index with the main display first and the other displays in CoreGraphics'
+   * order, which is how Wine numbers monitors.
    *
    * @return Variable names and values; empty without a virtual display.
    */

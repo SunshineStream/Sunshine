@@ -225,7 +225,7 @@ namespace display_device {
         switch (reason) {
           case vdd::UnavailableReason::SessionLocked:
 #ifdef __linux__
-            // KWin's backend gives this reason for each session that it can't use.
+            // KWin's backend gives this reason for each session that it cannot use.
             return "Can't start the stream: the host is locked, or Sunshine can't connect to its KDE Plasma session. Sign in or unlock it. If it is unlocked, restart Sunshine in that session.";
 #else
             return "Can't start the stream: " + std::string {host} + " is locked. Unlock it, then start the stream again.";
@@ -1196,14 +1196,14 @@ namespace display_device {
       vdd::OperationResult result;
       std::shared_ptr<vdd::DisplayLease> acquired;
       if (lease) {
-        // The same mode keeps the display; another replaces it. A display a failed change lost is created again.
+        // The same mode keeps the display; another changes or replaces it. A display a failed change lost is created again.
         result = lease->change_mode(mode);
       } else {
         auto acquire_result {backend->acquire({.display_id = VIRTUAL_DISPLAY_ID, .mode = mode, .display_name = "Sunshine", .physical_size = {}, .hdr_max_luminance_nits = 0})};
         result = {.status = acquire_result.status, .reason = acquire_result.reason, .detail = std::move(acquire_result.detail)};
         acquired = std::move(acquire_result.lease);
       }
-      // Gone after the call: it replaced the display, or a failed change lost it.
+      // Not the same after the call: it changed or replaced the display, or a failed change lost it.
       const bool changed {result.ok() || (lease && lease->display().target.name.empty())};
 
       std::shared_ptr<vdd::DisplayLease> late;
@@ -1305,13 +1305,9 @@ namespace display_device {
     return name.empty() ? std::nullopt : std::optional {std::move(name)};
   }
 
-  bool virtual_display_missing([[maybe_unused]] const config::video_t &video_config) {
-#ifdef __linux__
-    return video_config.virtual_display && !virtual_display_name();
-#else
+  bool virtual_display_lost() {
     std::lock_guard lock {VD_DATA.mutex};
     return VD_DATA.lease && VD_DATA.lease->display().target.name.empty();
-#endif
   }
 
   bool virtual_display_removal_pending() {

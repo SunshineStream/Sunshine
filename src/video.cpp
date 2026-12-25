@@ -1734,9 +1734,13 @@ namespace video {
     }
   }
 
-  bool select_virtual_display(const std::vector<std::string> &display_names, const std::optional<std::string> &virtual_display, bool required, int &display_index) {
+  bool apply_display_switch(const safe::mail_raw_t::event_t<int> &event, const std::vector<std::string> &display_names, int &display_index, std::uint64_t &applied_generation) {
+    capture_display_switches().poll(event).apply(display_index, display_names.size(), applied_generation);
+#ifdef __linux__
+    // A stream of the virtual display stays on it, because another display is a screen that the client did not ask for.
+    const auto virtual_display = display_device::virtual_display_name();
     if (!virtual_display) {
-      return !required;
+      return !config::video.virtual_display;
     }
     const auto name = std::ranges::find(display_names, *virtual_display);
     if (name == display_names.end()) {
@@ -1744,24 +1748,8 @@ namespace video {
     }
     display_index = static_cast<int>(name - display_names.begin());
     return true;
-  }
-
-  /**
-   * @brief Select the display for the last switch request of the client.
-   *
-   * @param event Shared monitor-switch event produced by input handling.
-   * @param display_names Refreshed display names.
-   * @param display_index Selected display.
-   * @param applied_generation Last switch applied by the calling worker.
-   * @return False if the virtual display is gone, so that no display must be captured.
-   */
-  bool apply_display_switch(const safe::mail_raw_t::event_t<int> &event, const std::vector<std::string> &display_names, int &display_index, std::uint64_t &applied_generation) {
-    capture_display_switches().poll(event).apply(display_index, display_names.size(), applied_generation);
-#ifdef __linux__
-    // A stream of the virtual display stays on it, because another display is a screen that the client didn't ask for.
-    return select_virtual_display(display_names, display_device::virtual_display_name(), config::video.virtual_display, display_index);
 #else
-    return !display_device::virtual_display_missing(config::video);
+    return !display_device::virtual_display_lost();
 #endif
   }
 
@@ -1864,7 +1852,6 @@ namespace video {
     int display_p = -1;
     refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
     if (!apply_display_switch(switch_display_event, display_names, display_p, applied_display_generation)) {
-      // Another display would show the client a screen it didn't ask for.
       BOOST_LOG(error) << "The virtual display went away; not starting capture"sv;
       return;
     }
@@ -2060,8 +2047,6 @@ namespace video {
 
               // Process any pending display switch with the new list of displays
               if (!apply_display_switch(switch_display_event, display_names, display_p, applied_display_generation)) {
-                // Another display would show the client a screen it didn't ask for, so end the stream. Checked after the
-                // refresh, which picks another display if this one is gone.
                 BOOST_LOG(error) << "The virtual display went away; ending the stream"sv;
                 return;
               }
@@ -3091,8 +3076,6 @@ namespace video {
 
       // Process any pending display switch with the new list of displays
       if (!apply_display_switch(switch_display_event, display_names, display_p, applied_display_generation)) {
-        // Another display would show the client a screen it didn't ask for, so end the stream. Checked after the
-        // refresh, which picks another display if this one is gone.
         BOOST_LOG(error) << "The virtual display went away; ending the stream"sv;
         return encode_e::capture_error;
       }

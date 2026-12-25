@@ -1866,7 +1866,7 @@ namespace pipewire {
             pipewire.frame_cv().notify_all();
             return status;
           case timeout:
-            if (display_device::virtual_display_missing(config::video)) {
+            if (config::video.virtual_display && !display_device::virtual_display_name()) {
               // A stream that never started does not report that its source is gone.
               pipewire.frame_cv().notify_all();
               return reinit;
