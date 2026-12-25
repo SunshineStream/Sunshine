@@ -10,6 +10,48 @@ and applications to Sunshine.
 > When a working directory is not specified, it defaults to the folder where the target application resides.
 
 
+## Keyboard shortcuts for an application
+
+In **Applications**, edit an app and select **Add Shortcut**. Enter the button label, choose any modifiers,
+then select the key. For example, if an emulator saves with Ctrl+F5 and loads with F8, add **Save state**
+and **Load state** to that emulator. Save the application and refresh the app list on the client.
+
+A compatible client can show these buttons during a stream. The client must support shortcut discovery
+and keyboard input must be enabled in Sunshine. Each button sends one chord to the focused window.
+Choose bindings the application already recognizes. Adding a button does not change the application's bindings.
+
+### Configuration and client support
+
+The optional `shortcuts` array belongs to one entry in `apps.json`. The example above looks like this in that file.
+
+```json
+{
+  "name": "Emulator",
+  "shortcuts": [
+    { "name": "Save state", "key": 116, "modifiers": 2 },
+    { "name": "Load state", "key": 119, "modifiers": 0 }
+  ]
+}
+```
+
+Sunshine accepts up to 16 shortcuts per app in list order. Use a single-line label of up to 64 characters.
+Labels are literal text. The main key is a decimal Windows virtual-key code for A–Z, 0–9, F1–F24,
+Tab, Enter, Escape or Space. Combine the Moonlight modifier bits for Shift (1), Ctrl (2) and Alt (4),
+or use 0 for no modifiers. Sunshine skips invalid entries.
+
+Paired clients can request `GET /applist?shortcuts=1` over HTTPS. Each configured `App` includes a
+`Shortcut` element per button after its `ID`. The same app list without the query parameter omits these elements.
+
+```xml
+<Shortcut key="116" modifiers="2">Save state</Shortcut>
+<Shortcut key="119" modifiers="0">Load state</Shortcut>
+```
+
+Use the label as plain text. On a user tap during that app's stream, send a normal keyboard press and
+release through Moonlight's existing input channel. For **Save state**, call
+`LiSendKeyboardEvent(116, KEY_ACTION_DOWN, MODIFIER_CTRL)` followed by
+`LiSendKeyboardEvent(116, KEY_ACTION_UP, MODIFIER_CTRL)`. Listing the shortcuts never sends input.
+
 ## Common Examples
 
 ### Desktop

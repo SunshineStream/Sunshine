@@ -703,6 +703,24 @@ TEST_F(ProcessRefreshTest, ClientDisplaySettingsReachEachCommandThroughShutdown)
 }
 #endif
 
+TEST_F(ProcessRefreshTest, ParsesShortcutsOnlyForTheirOwnApplication) {
+  const auto path = test_dir / "shortcuts.json";
+  std::ofstream {path} << R"json({"env":{"ACTION":"private"},"apps":[
+    {"name":"Emulator","shortcuts":[{"name":"$(ACTION)","key":116,"modifiers":2}]},
+    {"name":"Desktop"}
+  ]})json";
+
+  const auto registry = proc::parse(path.string());
+  ASSERT_TRUE(registry);
+  const auto &apps = registry->get_apps();
+  ASSERT_EQ(apps.size(), 2U);
+  ASSERT_EQ(apps.front().shortcuts.size(), 1U);
+  EXPECT_EQ(apps.front().shortcuts.front().name, "$(ACTION)");
+  EXPECT_EQ(apps.front().shortcuts.front().key, 116);
+  EXPECT_EQ(apps.front().shortcuts.front().modifiers, 2);
+  EXPECT_TRUE(apps.back().shortcuts.empty());
+}
+
 TEST_F(ProcessRefreshTest, UpdateAppsAndEnv_UpdatesAppsList) {
   // Build an initial proc_t with one app
   boost::process::v1::environment env = boost::this_process::environment();

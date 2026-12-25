@@ -31,6 +31,7 @@ describe('optional application fields', () => {
   const defaults = {
     'prep-cmd': [],
     detached: [],
+    shortcuts: [],
     'exclude-global-prep-cmd': false,
     elevated: false,
     'auto-detach': true,
@@ -67,6 +68,7 @@ describe('optional application fields', () => {
       ...defaults,
       'prep-cmd': [{ do: 'prepare', undo: 'restore', elevated: false }],
       detached: ['background'],
+      shortcuts: [{ name: 'Save', key: 116, modifiers: 2 }],
       'auto-detach': false,
       'wait-all': false,
       'exit-timeout': 0,
@@ -83,5 +85,49 @@ describe('optional application fields', () => {
     expect(ctx.editForm).toEqual({ ...app, index: 0 })
     expect(JSON.parse(apiFetch.mock.calls[0][1].body)).toEqual({ ...app, index: 0 })
     expect(app).not.toHaveProperty('index')
+  })
+})
+
+describe('application shortcuts', () => {
+  it('adds a named shortcut to a new application and sends numeric key and modifier codes', () => {
+    const ctx = editContext({})
+    Apps.methods.newApp.call(ctx)
+    Apps.methods.addShortcut.call(ctx)
+    expect(ctx.editForm.shortcuts).toEqual([{ name: '', key: 112, modifiers: 0 }])
+    Object.assign(ctx.editForm.shortcuts[0], { name: 'Close', key: 115, modifiers: 4 })
+    Apps.methods.save.call(ctx)
+    expect(JSON.parse(apiFetch.mock.calls[0][1].body).shortcuts).toEqual([{ name: 'Close', key: 115, modifiers: 4 }])
+  })
+
+  it('removes the final shortcut without changing the original application while editing', () => {
+    const app = { name: 'Emulator', shortcuts: [{ name: 'Load', key: 119, modifiers: 0 }] }
+    const ctx = editContext(app)
+    Apps.methods.editApp.call(ctx, 0)
+    ctx.editForm.shortcuts.splice(0, 1)
+    Apps.methods.save.call(ctx)
+    expect(app.shortcuts).toHaveLength(1)
+    expect(JSON.parse(apiFetch.mock.calls[0][1].body)).not.toHaveProperty('shortcuts')
+  })
+
+  it.each([
+    { name: ' ' }, { name: 'A'.repeat(65) }, { name: 'a\u0000b' }, { key: 16 }, { key: 136 },
+    { modifiers: -1 }, { modifiers: 8 }, { modifiers: 1.5 },
+  ])('rejects an invalid shortcut %o', invalid => {
+    const ctx = editContext({ shortcuts: [{ name: 'Save', key: 116, modifiers: 2, ...invalid }] })
+    Apps.methods.editApp.call(ctx, 0)
+    Apps.methods.save.call(ctx)
+    expect(ctx.editFormError).toBe('apps.shortcut_invalid')
+    expect(apiFetch).not.toHaveBeenCalled()
+  })
+
+  it('limits each app to 16 shortcuts', () => {
+    const shortcuts = Array.from({ length: 17 }, (_, i) => ({ name: String(i), key: 112 + i, modifiers: 7 }))
+    const ctx = editContext({ shortcuts })
+    Apps.methods.editApp.call(ctx, 0)
+    Apps.methods.save.call(ctx)
+    expect(apiFetch).not.toHaveBeenCalled()
+    ctx.editForm.shortcuts.pop()
+    Apps.methods.save.call(ctx)
+    expect(apiFetch).toHaveBeenCalledOnce()
   })
 })

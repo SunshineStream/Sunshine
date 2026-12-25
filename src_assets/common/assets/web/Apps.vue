@@ -126,6 +126,42 @@
               <input type="text" class="form-control" id="appName" aria-describedby="appNameHelp" v-model="editForm.name" />
               <div id="appNameHelp" class="form-text">{{ $t('apps.app_name_desc') }}</div>
             </div>
+            <fieldset class="mb-3" aria-describedby="shortcut-help">
+              <legend class="form-label fs-6">{{ $t('apps.shortcuts') }}</legend>
+              <div class="form-text mt-0 mb-2" id="shortcut-help">{{ $t('apps.shortcuts_desc') }}</div>
+              <div v-for="(shortcut, i) in editForm.shortcuts" :key="i" class="row g-2 mb-2">
+                <div class="col-12 col-sm-5">
+                  <label :for="`shortcut-name-${i}`" class="visually-hidden">{{ $t('apps.shortcut_name') }}</label>
+                  <input :id="`shortcut-name-${i}`" v-model.trim="shortcut.name" type="text"
+                    class="form-control" maxlength="64" :placeholder="$t('apps.shortcut_name')" />
+                </div>
+                <div class="col">
+                  <label :for="`shortcut-modifiers-${i}`" class="visually-hidden">{{ $t('apps.shortcut_modifiers') }}</label>
+                  <select :id="`shortcut-modifiers-${i}`" v-model="shortcut.modifiers" class="form-select">
+                    <option v-for="(label, mask) in shortcutModifiers" :key="mask" :value="mask">
+                      {{ label || $t('apps.shortcut_no_modifiers') }}
+                    </option>
+                  </select>
+                </div>
+                <div class="col-4 col-sm-2">
+                  <label :for="`shortcut-key-${i}`" class="visually-hidden">{{ $t('apps.shortcut_key') }}</label>
+                  <select :id="`shortcut-key-${i}`" v-model="shortcut.key" class="form-select">
+                    <option v-for="key in shortcutKeys" :key="key.code" :value="key.code">{{ key.label }}</option>
+                  </select>
+                </div>
+                <div class="col-auto">
+                  <button type="button" class="btn btn-outline-danger" :aria-label="$t('apps.shortcut_remove', { number: i + 1 })"
+                          @click="editForm.shortcuts.splice(i, 1)">
+                    <trash-2 :size="16" class="icon"></trash-2>
+                  </button>
+                </div>
+              </div>
+              <button type="button" class="btn btn-outline-primary btn-sm" :disabled="editForm.shortcuts.length >= 16"
+                      @click="addShortcut">
+                <plus :size="16" class="icon"></plus>
+                {{ $t('apps.shortcut_add') }}
+              </button>
+            </fieldset>
             <!-- output -->
             <div class="mb-3">
               <label for="appOutput" class="form-label">{{ $t('apps.output_name') }}</label>
@@ -653,6 +689,26 @@
         }).filter(Boolean));
   }
 
+  // The index is the Moonlight keyboard packet's Shift (1), Ctrl (2) and Alt (4) mask.
+  const shortcutModifiers = ["", "Shift", "Ctrl", "Ctrl+Shift", "Alt", "Alt+Shift", "Ctrl+Alt", "Ctrl+Alt+Shift"];
+  const shortcutKeys = [
+    ...Array.from({ length: 24 }, (_, i) => ({ code: 112 + i, label: `F${i + 1}` })),
+    ...Array.from("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", label => ({ code: label.charCodeAt(0), label })),
+    { code: 9, label: "Tab" }, { code: 13, label: "Enter" }, { code: 27, label: "Esc" }, { code: 32, label: "Space" },
+  ];
+
+  /**
+   * @brief Validate a shortcut before sending the application to Sunshine.
+   * @param {object} shortcut Editable shortcut from the application form.
+   * @returns {boolean} Whether the label and keyboard chord can be advertised.
+   */
+  function validShortcut(shortcut) {
+    return typeof shortcut.name === "string" && shortcut.name.trim().length > 0 &&
+      [...shortcut.name.trim()].length <= 64 && !/[\p{Cc}\uFFFE\uFFFF]/u.test(shortcut.name) &&
+      shortcutKeys.some(key => key.code === shortcut.key) &&
+      Number.isInteger(shortcut.modifiers) && shortcut.modifiers >= 0 && shortcut.modifiers < shortcutModifiers.length;
+  }
+
   export default {
     components: {
       Navbar,
@@ -682,6 +738,8 @@
     data() {
       return {
         apps: [],
+        shortcutKeys,
+        shortcutModifiers,
         editForm: null,
         editFormError: "",
         detachedCmd: "",
@@ -793,6 +851,7 @@
       newApp() {
         this.editForm = {
           name: "",
+          shortcuts: [],
           output: "",
           cmd: "",
           index: -1,
@@ -816,6 +875,10 @@
       editApp(id) {
         this.editForm = structuredClone(toRaw(this.apps[id]));
         this.editForm.index = id;
+        const shortcuts = this.editForm.shortcuts;
+        this.editForm.shortcuts = Array.isArray(shortcuts)
+          ? shortcuts.map(item => ({ name: item?.name, key: item?.key, modifiers: item?.modifiers }))
+          : [];
         const defaults = {
           "prep-cmd": [],
           detached: [],
@@ -876,6 +939,12 @@
       },
       deletePrepCmd(index) {
         this.editForm["prep-cmd"].splice(index, 1);
+      },
+      /**
+       * @brief Add a new shortcut with no modifiers and F1 as the initial key.
+       */
+      addShortcut() {
+        this.editForm.shortcuts.push({ name: "", key: 112, modifiers: 0 });
       },
       addDetached() {
         this.editForm.detached.push("");
@@ -1026,6 +1095,12 @@
       },
       save() {
         this.editFormError = "";
+        const shortcuts = this.editForm.shortcuts ?? [];
+        if (shortcuts.length > 16 || !shortcuts.every(validShortcut)) {
+          this.editFormError = this.$t('apps.shortcut_invalid');
+          this.$refs.editModal.querySelector('.modal-body').scrollTop = 0;
+          return;
+        }
         const currentImagePath = this.editForm["image-path"] == null ? "" : String(this.editForm["image-path"]).trim();
         this.editForm["image-path"] = currentImagePath.replaceAll('"', '');
 
@@ -1039,12 +1114,14 @@
           return;
         }
 
+        const app = { ...this.editForm };
+        if (!shortcuts.length) delete app.shortcuts;
         apiFetch("./api/apps", {
           method: "POST",
           headers: {
             'Content-Type': 'application/json'
           },
-          body: JSON.stringify(this.editForm),
+          body: JSON.stringify(app),
         }).then((r) => {
           if (r.status === 200) document.location.reload();
         });
