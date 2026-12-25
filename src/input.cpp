@@ -833,7 +833,9 @@ namespace input {
     };
   }
 
-  /// The move to the center that center_pointer() repeats, until the client sets a position or its connection ends.
+  /**
+   * @brief Move to the center that center_pointer() repeats until the client sets a position or its connection ends.
+   */
   struct pending_center_t {
     std::mutex mutex;  ///< Protects the other members.
     std::optional<platf::touch_port_t> bounds;  ///< Pointer bounds with the output, if a move is pending.
