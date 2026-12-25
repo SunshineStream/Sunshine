@@ -98,7 +98,7 @@ namespace {
   }
 
   /**
-   * @brief Send one wheel packet through the input queue and dispatch it synchronously.
+   * @brief Queue one wheel packet and dispatch it after passthrough releases the queue lock.
    * @param stream_input Input stream under test.
    * @param axis Vertical or horizontal scroll event.
    * @param delta Signed client scroll distance.
@@ -121,6 +121,7 @@ namespace {
       packet.scrollAmount = util::endian::big(delta);
       send(packet, SS_HSCROLL_MAGIC);
     }
+    input::testing::process_queued_messages(stream_input);
   }
 
   /**
@@ -671,7 +672,9 @@ TEST_F(InputGamepadSessionTest, RefreshesSharedVirtualInputAfterLicenseStateChan
 TEST_F(InputGamepadSessionTest, ScalesHighResolutionScrollIndependentlyPerAxis) {
   using enum lvh::MouseEventKind;
   auto stream_input = input::alloc(std::make_shared<safe::mail_raw_t>(), "scroll-axes");
-  input::testing::set_input_task_sink(input::testing::process_queued_messages);
+  input::testing::set_input_task_sink([](auto) {
+    // Leave dispatch to send_scroll() outside the queue lock.
+  });
   config::input.high_resolution_scrolling = true;
   send_scroll(stream_input, vertical_scroll, 17);
   ASSERT_NE(context().mouse, nullptr);
@@ -701,7 +704,9 @@ TEST_F(InputGamepadSessionTest, ScalesHighResolutionScrollIndependentlyPerAxis) 
 TEST_F(InputGamepadSessionTest, AccumulatesScaledScrollUntilAFullTick) {
   using enum lvh::MouseEventKind;
   auto stream_input = input::alloc(std::make_shared<safe::mail_raw_t>(), "scroll-ticks");
-  input::testing::set_input_task_sink(input::testing::process_queued_messages);
+  input::testing::set_input_task_sink([](auto) {
+    // Leave dispatch to send_scroll() outside the queue lock.
+  });
   config::input.high_resolution_scrolling = false;
   config::input.scroll_speed = 200;
   send_scroll(stream_input, horizontal_scroll, 60);
