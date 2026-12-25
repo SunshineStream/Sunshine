@@ -246,8 +246,14 @@ namespace wl {
     return parse_pci_bus_id(link.filename().string());
   }
 
-  bool cuda_can_import(const std::optional<pci_bus_id> &compositor, const std::optional<pci_bus_id> &cuda, std::string_view egl_vendor) {
-    return compositor && cuda == compositor && egl_vendor.contains("NVIDIA");
+  bool cuda_can_import(bool compositor_reported, const std::optional<pci_bus_id> &compositor, const std::optional<pci_bus_id> &cuda, std::string_view egl_vendor, std::optional<bool> intel_gpu) {
+    if (!egl_vendor.contains("NVIDIA")) {
+      return false;
+    }
+    if (compositor_reported) {
+      return compositor && cuda == compositor;
+    }
+    return intel_gpu.has_value() && !*intel_gpu;
   }
 
   monitor_t::monitor_t(wl_output *output):

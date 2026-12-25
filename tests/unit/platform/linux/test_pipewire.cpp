@@ -109,12 +109,12 @@ namespace {
      * @brief Set up a display with local import capabilities but no negotiated format.
      * @param type Encoder memory type.
      * @param dma_formats Number of DMA-BUF formats available locally.
-     * @param nvidia Whether the display GPU is NVIDIA.
+     * @param nvidia Whether CUDA can import DMA-BUFs from the display GPU.
      */
     negotiation_display_t(platf::mem_type_e type, int dma_formats, bool nvidia = false) {
       mem_type = type;
       n_dmabuf_infos = dma_formats;
-      display_is_nvidia = nvidia;
+      cuda_can_import_dmabuf = nvidia;
       width = 640;
       height = 480;
       shared_state = std::make_shared<pipewire::shared_state_t>();

@@ -156,11 +156,20 @@ TEST(WaylandGpuTest, ReadsThePciAddressOfADevice) {
 TEST(WaylandGpuTest, CudaImportsOnlyFromItsOwnGpu) {
   constexpr wl::pci_bus_id first {.bus = 1};
   constexpr wl::pci_bus_id second {.bus = 2};
-  EXPECT_TRUE(wl::cuda_can_import(first, first, "NVIDIA"));
-  EXPECT_FALSE(wl::cuda_can_import(first, second, "NVIDIA")) << "another NVIDIA GPU";
-  EXPECT_FALSE(wl::cuda_can_import(first, std::nullopt, "NVIDIA")) << "CUDA does not report its GPU";
-  EXPECT_FALSE(wl::cuda_can_import(std::nullopt, first, "NVIDIA")) << "the compositor's GPU is not on a PCI bus";
-  EXPECT_FALSE(wl::cuda_can_import(std::nullopt, std::nullopt, "NVIDIA"));
-  EXPECT_FALSE(wl::cuda_can_import(first, first, "Mesa Project")) << "modifiers of another driver";
+  EXPECT_TRUE(wl::cuda_can_import(true, first, first, "NVIDIA", true)) << "an Intel GPU does not matter";
+  EXPECT_FALSE(wl::cuda_can_import(true, first, second, "NVIDIA", true)) << "another NVIDIA GPU";
+  EXPECT_FALSE(wl::cuda_can_import(true, first, std::nullopt, "NVIDIA", true)) << "CUDA does not report its GPU";
+  EXPECT_FALSE(wl::cuda_can_import(true, std::nullopt, first, "NVIDIA", true)) << "the compositor's GPU is not on a PCI bus";
+  EXPECT_FALSE(wl::cuda_can_import(true, std::nullopt, std::nullopt, "NVIDIA", true));
+  EXPECT_FALSE(wl::cuda_can_import(true, first, first, "Mesa Project", true)) << "modifiers of another driver";
+}
+
+TEST(WaylandGpuTest, CudaImportDependsOnIntelOnlyWithoutAReport) {
+  constexpr wl::pci_bus_id gpu {.bus = 1};
+  EXPECT_FALSE(wl::cuda_can_import(true, std::nullopt, gpu, "NVIDIA", false)) << "the reported GPU decides";
+  EXPECT_FALSE(wl::cuda_can_import(false, std::nullopt, gpu, "NVIDIA", true)) << "the compositor can render on the Intel GPU";
+  EXPECT_TRUE(wl::cuda_can_import(false, std::nullopt, gpu, "NVIDIA", false)) << "only NVIDIA GPUs";
+  EXPECT_FALSE(wl::cuda_can_import(false, std::nullopt, gpu, "NVIDIA", std::nullopt)) << "no known GPU vendor";
+  EXPECT_FALSE(wl::cuda_can_import(false, std::nullopt, gpu, "Mesa Project", false)) << "modifiers of another driver";
 }
 #endif

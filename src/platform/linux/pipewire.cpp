@@ -738,10 +738,10 @@ namespace pipewire {
      * @param target_framerate Target framerate expressed as AVRational.
      * @param dmabuf_infos Dmabuf infos.
      * @param n_dmabuf_infos N dmabuf infos.
-     * @param display_is_nvidia Whether CUDA can import DMA-BUFs from the display GPU.
+     * @param cuda_can_import_dmabuf Whether CUDA can import DMA-BUFs from the display GPU.
      * @return 0 when the PipeWire stream is configured; nonzero on negotiation failure.
      */
-    int ensure_stream(const platf::mem_type_e mem_type, const uint32_t width, const uint32_t height, const AVRational target_framerate, const struct dmabuf_format_info_t *dmabuf_infos, const int n_dmabuf_infos, const bool display_is_nvidia) {
+    int ensure_stream(const platf::mem_type_e mem_type, const uint32_t width, const uint32_t height, const AVRational target_framerate, const struct dmabuf_format_info_t *dmabuf_infos, const int n_dmabuf_infos, const bool cuda_can_import_dmabuf) {
       pw_thread_loop_lock(loop);
       int result = 0;
       if (!stream_data.stream) {
@@ -769,7 +769,7 @@ namespace pipewire {
         // be imported into CUDA, so we fall back to memory buffers in that case.
         bool use_dmabuf = n_dmabuf_infos > 0 && (mem_type == platf::mem_type_e::vaapi ||
                                                  mem_type == platf::mem_type_e::vulkan ||
-                                                 (mem_type == platf::mem_type_e::cuda && display_is_nvidia));
+                                                 (mem_type == platf::mem_type_e::cuda && cuda_can_import_dmabuf));
         // Explicit sync needs a consumer that reports when its reads of the DMA-BUF complete, which the
         // GL to CUDA converter does through egl::finish_reads(), and a PipeWire library that knows it.
         stream_data.sync.reads_reported = use_dmabuf && mem_type == platf::mem_type_e::cuda;
@@ -1719,7 +1719,7 @@ namespace pipewire {
       }
 
       // Start PipeWire now so format negotiation can proceed before capture start
-      if (pipewire.ensure_stream(mem_type, width, height, target_framerate, dmabuf_infos.data(), n_dmabuf_infos, display_is_nvidia) < 0) {
+      if (pipewire.ensure_stream(mem_type, width, height, target_framerate, dmabuf_infos.data(), n_dmabuf_infos, cuda_can_import_dmabuf) < 0) {
         BOOST_LOG(error) << "[pipewire] Failed to ensure pipewire stream. pipewire_t::init() failed.";
         return -1;
       }
@@ -1832,7 +1832,7 @@ namespace pipewire {
 
       auto next_frame = std::chrono::steady_clock::now();
 
-      if (pipewire.ensure_stream(mem_type, width, height, target_framerate, dmabuf_infos.data(), n_dmabuf_infos, display_is_nvidia) < 0) {
+      if (pipewire.ensure_stream(mem_type, width, height, target_framerate, dmabuf_infos.data(), n_dmabuf_infos, cuda_can_import_dmabuf) < 0) {
         BOOST_LOG(error) << "[pipewire] Failed to ensure pipewire stream. capture() failed with error.";
         return capture_error;
       }
@@ -2138,37 +2138,25 @@ namespace pipewire {
       const char *const egl_vendor = eglQueryString(egl_display.get(), EGL_VENDOR);
       const std::string_view vendor {egl_vendor ? egl_vendor : ""};
 
-      // If the compositor doesn't report its GPU, detect if this is a pure NVIDIA system (not hybrid Intel+NVIDIA)
+      // If the compositor does not report its GPU, detect if this is a pure NVIDIA system (not hybrid Intel+NVIDIA)
       // On hybrid systems, the wayland compositor typically runs on Intel,
       // so DMA-BUFs from portal will come from Intel and cannot be imported into CUDA.
-      // Check if Intel GPU exists - if so, assume hybrid system and disable CUDA DMA-BUF.
-      bool has_intel_gpu = std::ifstream("/sys/class/drm/card0/device/vendor").good() ||
-                           std::ifstream("/sys/class/drm/card1/device/vendor").good();
-      if (compositor_gpu.has_value()) {
-        display_is_nvidia = wl::cuda_can_import(wl::device_pci_id(*compositor_gpu), cuda_gpu, vendor);
-        BOOST_LOG(info) << "[pipewire] "sv << (display_is_nvidia ? "The compositor renders on the CUDA GPU - DMA-BUF will be enabled for CUDA"sv : "The compositor is not known to render on the CUDA GPU - CUDA will use memory buffers"sv);
-      } else if (has_intel_gpu) {
-        // Read vendor IDs to check for Intel (0x8086)
-        auto check_intel = [](const std::string &path) {
-          if (std::ifstream f(path); f.good()) {
-            std::string vendor;
-            f >> vendor;
-            return vendor == "0x8086";
-          }
-          return false;
-        };
-        bool intel_present = check_intel("/sys/class/drm/card0/device/vendor") ||
-                             check_intel("/sys/class/drm/card1/device/vendor");
-        if (intel_present) {
-          BOOST_LOG(info) << "[pipewire] Hybrid GPU system detected (Intel + discrete) - CUDA will use memory buffers"sv;
-          display_is_nvidia = false;
-        } else {
-          // No Intel GPU found, check if NVIDIA is present
-          if (vendor.contains("NVIDIA")) {
-            BOOST_LOG(info) << "[pipewire] Pure NVIDIA system - DMA-BUF will be enabled for CUDA"sv;
-            display_is_nvidia = true;
-          }
+      std::optional<bool> intel_gpu;
+      for (const auto *const path : {"/sys/class/drm/card0/device/vendor", "/sys/class/drm/card1/device/vendor"}) {
+        if (std::ifstream file {path}; file.good()) {
+          std::string vendor_id;
+          file >> vendor_id;
+          intel_gpu = intel_gpu.value_or(false) || vendor_id == "0x8086";
         }
+      }
+
+      cuda_can_import_dmabuf = wl::cuda_can_import(compositor_gpu.has_value(), compositor_gpu ? wl::device_pci_id(*compositor_gpu) : std::nullopt, cuda_gpu, vendor, intel_gpu);
+      if (compositor_gpu.has_value()) {
+        BOOST_LOG(info) << "[pipewire] "sv << (cuda_can_import_dmabuf ? "The compositor renders on the CUDA GPU - DMA-BUF will be enabled for CUDA"sv : "The compositor is not known to render on the CUDA GPU - CUDA will use memory buffers"sv);
+      } else if (intel_gpu.value_or(false)) {
+        BOOST_LOG(info) << "[pipewire] Hybrid GPU system detected (Intel + discrete) - CUDA will use memory buffers"sv;
+      } else if (cuda_can_import_dmabuf) {
+        BOOST_LOG(info) << "[pipewire] Pure NVIDIA system - DMA-BUF will be enabled for CUDA"sv;
       }
 
       if (eglQueryDmaBufFormatsEXT && eglQueryDmaBufModifiersEXT) {
@@ -2192,7 +2180,7 @@ namespace pipewire {
      * @return Negotiated storage, or the provisional storage while negotiation is pending.
      */
     uint32_t capture_buffer_type() const {
-      if (mem_type == platf::mem_type_e::cuda && !display_is_nvidia) {
+      if (mem_type == platf::mem_type_e::cuda && !cuda_can_import_dmabuf) {
         return SPA_DATA_MemPtr;
       }
       if (buffer_type != SPA_ID_INVALID) {
@@ -2300,7 +2288,7 @@ namespace pipewire {
 
     platf::mem_type_e mem_type = platf::mem_type_e::system;  ///< Requested encoder memory type.
     int n_dmabuf_infos = 0;  ///< Number of locally importable DMA-BUF formats advertised at startup.
-    bool display_is_nvidia = false;  ///< Whether CUDA can import DMA-BUFs from the display GPU.
+    bool cuda_can_import_dmabuf = false;  ///< Whether CUDA can import DMA-BUFs from the display GPU.
     pipewire_t pipewire;  ///< Pipewire.
     std::shared_ptr<shared_state_t> shared_state;  ///< Shared state.
   };

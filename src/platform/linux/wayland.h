@@ -943,12 +943,18 @@ namespace wl {
 
   /**
    * @brief Check whether CUDA can import the DMA-BUFs of the compositor.
-   * @param compositor GPU that the compositor renders on, or nullopt if it is not on a PCI bus.
+   *
+   * The GPU that the compositor reports decides. Without a report, a system with an Intel GPU counts as a
+   * hybrid system, where the compositor typically renders on the Intel GPU.
+   *
+   * @param compositor_reported Whether the compositor reports the GPU that it renders on.
+   * @param compositor PCI address of that GPU, or nullopt if it is not on a PCI bus.
    * @param cuda GPU that CUDA encodes on, if known.
    * @param egl_vendor Vendor of the EGL display that lists the buffer modifiers. Only NVIDIA's modifiers fit CUDA.
-   * @return True if both are the same GPU and the modifiers come from NVIDIA's driver.
+   * @param intel_gpu Whether the system has an Intel GPU, or nullopt if no GPU vendor is known.
+   * @return True if the modifiers come from NVIDIA's driver and the buffers are expected on the CUDA GPU.
    */
-  bool cuda_can_import(const std::optional<pci_bus_id> &compositor, const std::optional<pci_bus_id> &cuda, std::string_view egl_vendor);
+  bool cuda_can_import(bool compositor_reported, const std::optional<pci_bus_id> &compositor, const std::optional<pci_bus_id> &cuda, std::string_view egl_vendor, std::optional<bool> intel_gpu);
 
   /**
    * @brief Refresh the monitor list reported by the display server.
