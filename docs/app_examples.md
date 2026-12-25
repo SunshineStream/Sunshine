@@ -197,6 +197,11 @@ and applications to Sunshine.
 
 ##### Linux
 
+Sunshine runs each **Do** and **Undo** command directly. If you use shell features such as
+`${SUNSHINE_CLIENT_WIDTH}` or `&&`, wrap the entire command in `sh -c "..."` in each field that needs them.
+Otherwise, the program receives the literal arguments. The Flatpak build adds `flatpak-spawn --host`
+automatically and passes the client width, height and frame rate to the host.
+
 ###### X11
 
 | Prep Step | Command                                                                                                                               |
@@ -303,9 +308,29 @@ unmaintained and do not support newer Mutter features such as HDR and VRR.
 > ```
 >
 > These will also give you the supported display properties for each monitor. You can select them either by
-> hard-coding their corresponding number (e.g. ``kscreen-doctor output.HDMI-A1.mode.0``) or using the above
+> hard-coding their corresponding number (e.g. ``kscreen-doctor output.HDMI-A-1.mode.0``) or using the above
 > ``do`` command to fetch the resolution requested by your Moonlight client
 > (which has a chance of not being supported by your monitor).
+
+**Two monitors**
+
+Pass both outputs to a single `kscreen-doctor` command so KDE applies the changes together.
+This example starts with two 1920×1080 displays at 60 Hz and 100% scale. `DP-1` is primary and
+`DP-2` sits to its right. Use `kscreen-doctor -o` to check your output names, modes, positions and
+priorities before changing either display.
+
+**Do** changes the mode on `DP-1` to match the client and disables `DP-2`.
+
+```bash
+sh -c "kscreen-doctor \"output.DP-1.mode.${SUNSHINE_CLIENT_WIDTH}x${SUNSHINE_CLIENT_HEIGHT}@${SUNSHINE_CLIENT_FPS}\" output.DP-2.disable"
+```
+
+**Undo** restores both modes and the primary display. Set the position of `DP-2` explicitly because
+enabling it alone can leave the displays overlapping. Here, `1920,0` puts its left edge at the right edge of `DP-1`.
+
+```bash
+kscreen-doctor output.DP-1.mode.1920x1080@60 output.DP-2.enable output.DP-2.mode.1920x1080@60 output.DP-2.position.1920,0 output.DP-2.priority.2 output.DP-1.priority.1
+```
 
 ###### NVIDIA
 
