@@ -6,6 +6,7 @@
 
 // standard includes
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -33,7 +34,7 @@ namespace proc {
    * @param name Trimmed label from apps.json.
    * @return True for a nonempty, single-line label of up to 64 characters.
    */
-  inline bool is_shortcut_label(const std::string &name) {
+  inline bool is_shortcut_label(const std::string_view name) {
     auto current = name.begin();
     int length = 0;
     while (current != name.end()) {
@@ -53,24 +54,21 @@ namespace proc {
    */
   inline std::vector<shortcut_t> parse_shortcuts(const boost::property_tree::ptree &app) {
     std::vector<shortcut_t> shortcuts;
-    const auto entries = app.get_child_optional("shortcuts");
-    if (!entries) {
-      return shortcuts;
-    }
-
-    for (const auto &[member, entry] : *entries) {
-      // Property Tree represents JSON array elements with empty member names.
-      if (!member.empty() || shortcuts.size() == 16) {
-        break;
+    if (const auto entries = app.get_child_optional("shortcuts")) {
+      for (const auto &[member, entry] : *entries) {
+        // Property Tree represents JSON array elements with empty member names.
+        if (!member.empty() || shortcuts.size() == 16) {
+          break;
+        }
+        auto name = entry.get<std::string>("name", "");
+        boost::trim(name);
+        const auto key = entry.get("key", 0);
+        const auto modifiers = entry.get("modifiers", -1);
+        if (!is_shortcut_label(name) || !is_shortcut_key(key) || modifiers < 0 || modifiers > 7) {
+          continue;
+        }
+        shortcuts.emplace_back(std::move(name), key, modifiers);
       }
-      auto name = entry.get<std::string>("name", "");
-      boost::trim(name);
-      const auto key = entry.get("key", 0);
-      const auto modifiers = entry.get("modifiers", -1);
-      if (!is_shortcut_label(name) || !is_shortcut_key(key) || modifiers < 0 || modifiers > 7) {
-        continue;
-      }
-      shortcuts.push_back({std::move(name), key, modifiers});
     }
     return shortcuts;
   }

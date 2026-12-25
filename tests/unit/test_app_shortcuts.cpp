@@ -76,7 +76,7 @@ namespace {
     app.id = "123";
     app.name = "Emulator";
     app.cmd = "private launch arguments";
-    app.shortcuts.push_back({"Save", 116, 2});
+    app.shortcuts.emplace_back("Save", 116, 2);
     std::ostringstream xml;
     pt::write_xml(xml, nvhttp::make_app_list(applications, false, false));
     EXPECT_TRUE(xml.str().ends_with(R"(<root status_code="200"><App><IsHdrSupported>0</IsHdrSupported><AppTitle>Emulator</AppTitle><ID>123</ID></App></root>)"));

@@ -693,7 +693,7 @@
   const shortcutModifiers = ["", "Shift", "Ctrl", "Ctrl+Shift", "Alt", "Alt+Shift", "Ctrl+Alt", "Ctrl+Alt+Shift"];
   const shortcutKeys = [
     ...Array.from({ length: 24 }, (_, i) => ({ code: 112 + i, label: `F${i + 1}` })),
-    ...Array.from("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", label => ({ code: label.charCodeAt(0), label })),
+    ...Array.from("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", label => ({ code: label.codePointAt(0), label })),
     { code: 9, label: "Tab" }, { code: 13, label: "Enter" }, { code: 27, label: "Esc" }, { code: 32, label: "Space" },
   ];
 
