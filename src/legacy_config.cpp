@@ -36,6 +36,22 @@ namespace config {
     }
 
     /**
+     * @brief Consume one physical line, treating CRLF as a single line ending.
+     * @param contents Remaining input, advanced past the line and its optional terminator.
+     * @return Line without surrounding spaces or tabs.
+     */
+    std::string_view take_line(std::string_view &contents) {
+      const auto end = contents.find_first_of("\r\n");
+      const auto line = trim(contents.substr(0, end));
+      if (end == std::string_view::npos) {
+        contents = {};
+      } else {
+        contents.remove_prefix(end + (contents.substr(end).starts_with("\r\n") ? 2 : 1));
+      }
+      return line;
+    }
+
+    /**
      * @brief Track multiline arrays and objects, ignoring delimiters and hashes inside strings.
      * @param text One physical line.
      * @param delimiters Opening and closing characters of the outer container.
@@ -225,13 +241,7 @@ namespace config {
     size_t number = 0;
     while (!contents.empty()) {
       ++number;
-      const auto end = contents.find_first_of("\r\n");
-      auto line = trim(contents.substr(0, end));
-      if (end == std::string_view::npos) {
-        contents = {};
-      } else {
-        contents.remove_prefix(end + (contents.substr(end).starts_with("\r\n") ? 2 : 1));
-      }
+      auto line = take_line(contents);
       if (line.empty() || line.front() == '#') {
         continue;
       }

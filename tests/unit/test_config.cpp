@@ -64,6 +64,18 @@ TEST(ConfigParsingTest, DuplicateKeysPreserveFirstValueAfterIgnoredEmptyEntry) {
   EXPECT_EQ(entries.size(), 2);
 }
 
+/** @brief Count physical lines across mixed endings and retain a final setting without a newline. */
+TEST(ConfigParsingTest, CountsMixedLineEndingsInImportWarnings) {
+  auto &warnings = config::sunshine.import_warnings;
+  const auto before = warnings.size();
+  const auto entries = config::parse_legacy_config("# header\r\n\rencoder = software\ninvalid\r\n\tport = 48001 ");
+  ASSERT_EQ(warnings.size(), before + 1);
+  EXPECT_EQ(warnings.back(), "Cannot migrate configuration line 4");
+  warnings.resize(before);
+  EXPECT_EQ(entries.at("encoder"), "software");
+  EXPECT_EQ(entries.at("port"), "48001");
+}
+
 /** @brief Escaped quotes must not turn a hash or bracket inside a command into syntax. */
 TEST(ConfigParsingTest, PreservesEscapedQuotesAndCommentsInCommands) {
   const auto entries = config::parse_legacy_config(R"(global_prep_cmd = [
