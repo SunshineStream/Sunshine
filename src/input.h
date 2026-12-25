@@ -5,6 +5,7 @@
 #pragma once
 
 // standard includes
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -220,6 +221,13 @@ namespace input {
      * @brief Release every mouse button Sunshine tracks as pressed, as a disconnect does.
      */
     void release_held_mouse_buttons();
+
+    /**
+     * @brief Run the timer task of center_pointer() on the calling thread.
+     *
+     * @param now Time that the task reads from the clock.
+     */
+    void finish_center_pointer(std::chrono::steady_clock::time_point now);
 
     /**
      * @brief Validate raw protocol input bytes for a unit test.

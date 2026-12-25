@@ -9,6 +9,7 @@
 // standard includes
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cstdint>
@@ -175,6 +176,70 @@ namespace {
     platf::virtualhid::input_context_t *context_ = nullptr;  ///< Fake input context installed in the global backend.
     lvh::Runtime *runtime_ = nullptr;  ///< Fake runtime installed in the global input backend.
     config::input_t original_input_;  ///< Input configuration restored after each test.
+  };
+
+  /**
+   * @brief Fixture with a client on a 1920x1080 output and a task pool that runs no task before release_worker().
+   */
+  class InputCenterPointerTest: public InputGamepadSessionTest {
+  protected:
+    /**
+     * @brief Connect the client, start the task pool and block its worker.
+     */
+    void SetUp() override {
+      InputGamepadSessionTest::SetUp();
+      if (HasFatalFailure()) {
+        return;
+      }
+      port.width = port.env_width = port.logical_width = port.env_logical_width = 1920;
+      port.height = port.env_height = port.logical_height = port.env_logical_height = 1080;
+      port.scalar_inv = port.scalar_tpcoords = 1.0F;
+      stream_input = input::alloc(session_mail, "pointer-client");
+      session_mail->event<input::touch_port_t>(mail::touch_port)->raise(port);
+      // The first move on an output replaces the virtual mouse, and its event count starts again.
+      input::center_pointer(port);
+      ASSERT_NE(context().mouse, nullptr);
+
+      task_pool.start(1);
+      task_pool.push([this] {
+        blocked_.set_value();
+        released_.wait(false);
+      });
+      blocked_.get_future().wait();
+    }
+
+    /**
+     * @brief Cancel the move, run the queued tasks and stop the task pool.
+     */
+    void TearDown() override {
+      if (task_pool.running()) {
+        input::testing::finish_center_pointer(std::chrono::steady_clock::time_point::max());
+        release_worker();
+        // The queued tasks use the fake devices.
+        auto last_task = task_pool.push([] {
+        });
+        last_task.wait();
+        task_pool.stop();
+        task_pool.join();
+      }
+      InputGamepadSessionTest::TearDown();
+    }
+
+    /**
+     * @brief Let the worker run the queued tasks and the timers.
+     */
+    void release_worker() {
+      released_ = true;
+      released_.notify_all();
+    }
+
+    input::touch_port_t port {};  ///< Geometry of the streamed output.
+    safe::mail_t session_mail = std::make_shared<safe::mail_raw_t>();  ///< Mailbox of the connection.
+    std::shared_ptr<input::input_t> stream_input;  ///< Input state of the client.
+
+  private:
+    std::promise<void> blocked_;  ///< Set when the worker is blocked.
+    std::atomic_bool released_ = false;  ///< Whether the worker can continue.
   };
 }  // namespace
 
@@ -1452,106 +1517,77 @@ TEST_F(InputGamepadSessionTest, OnlyAStartingStreamOfTheVirtualDisplayMovesThePo
   EXPECT_TRUE(moves(port, true));
 }
 
-TEST_F(InputGamepadSessionTest, ClientCancelsTheDelayedMoveToTheCenter) {
-  auto session_mail = std::make_shared<safe::mail_raw_t>();
-  auto stream_input = input::alloc(session_mail, "pointer-client");
-  input::touch_port_t port {};
-  port.width = port.env_width = port.logical_width = port.env_logical_width = 1920;
-  port.height = port.env_height = port.logical_height = port.env_logical_height = 1080;
-  port.scalar_inv = port.scalar_tpcoords = 1.0F;
-  session_mail->event<input::touch_port_t>(mail::touch_port)->raise(port);
-  task_pool.start(1);
-  const auto stop = util::fail_guard([] {
-    task_pool.stop();
-    task_pool.join();
-  });
-  const auto pointer_after = [this, &stream_input](std::chrono::milliseconds delay, bool client_moves) {
-    std::promise<float> pointer;
-    task_pool.pushDelayed([&] {
-      if (client_moves) {
-        input::testing::send_absolute_mouse_packet(stream_input, 10, 20, 1920, 1080);
-      }
-      pointer.set_value(context().mouse->last_submitted_event().absolute_x);
-    },
-                          delay);
-    return pointer.get_future().get();
-  };
-
-  // Timers of other tests can still send events in the first 100 ms.
-  pointer_after(150ms, false);
+TEST_F(InputCenterPointerTest, ClientPositionCancelsTheRepeat) {
   input::center_pointer(port);
-  pointer_after(0ms, false);
-  const auto first_moves = context().mouse->submit_count();
-  EXPECT_FLOAT_EQ(pointer_after(0ms, true), 10.0F);
-  EXPECT_EQ(context().mouse->submit_count(), first_moves + 1);
-  EXPECT_FLOAT_EQ(pointer_after(600ms, false), 10.0F) << "the client keeps the pointer";
+  const auto before = context().mouse->submit_count();
+  input::testing::send_absolute_mouse_packet(stream_input, 10, 20, 1920, 1080);
+  input::testing::finish_center_pointer(std::chrono::steady_clock::time_point::max());
+  EXPECT_EQ(context().mouse->submit_count(), before + 1);
+  EXPECT_FLOAT_EQ(context().mouse->last_submitted_event().absolute_x, 10.0F) << "the client keeps the pointer";
+}
 
+TEST_F(InputCenterPointerTest, OnlyTheTimerOfTheLastCallRepeatsTheMove) {
+  const auto before = context().mouse->submit_count();
   input::center_pointer(port);
-  EXPECT_FLOAT_EQ(pointer_after(0ms, false), 960.0F);
-  const auto moves = context().mouse->submit_count();
-  EXPECT_FLOAT_EQ(pointer_after(600ms, false), 960.0F);
-  EXPECT_EQ(context().mouse->submit_count(), moves + 2) << "the kernel drops the same position, so another one comes first";
+  const auto first_due = std::chrono::steady_clock::now() + 500ms;
+  while (std::chrono::steady_clock::now() + 500ms == first_due) {
+    // The second call must come at a later time of the clock.
+  }
+  input::center_pointer(port);
+  const auto last_due = std::chrono::steady_clock::now() + 500ms;
 
-  // A client that moves the pointer from its position needs the move to the center first.
-  input::center_pointer(port);
-  pointer_after(0ms, false);
-  std::promise<void> pressed;
-  const auto before_press = context().mouse->submit_count();
-  task_pool.push([&] {
-    input::testing::send_mouse_button_packet(stream_input, 1, false);
-    input::testing::send_mouse_button_packet(stream_input, 1, true);
-    pressed.set_value();
-  });
-  pressed.get_future().get();
-  pointer_after(100ms, false);
-  EXPECT_EQ(context().mouse->submit_count(), before_press + 4) << "two moves, then the press and the release";
-  pointer_after(600ms, false);
-  EXPECT_EQ(context().mouse->submit_count(), before_press + 4) << "not again";
+  input::testing::finish_center_pointer(first_due);
+  EXPECT_EQ(context().mouse->submit_count(), before);
+  input::testing::finish_center_pointer(last_due);
+  EXPECT_EQ(context().mouse->submit_count(), before + 2) << "the kernel drops the same position, so another one comes first";
+  EXPECT_FLOAT_EQ(context().mouse->last_submitted_event().absolute_x, 960.0F);
+  input::testing::finish_center_pointer(last_due);
+  EXPECT_EQ(context().mouse->submit_count(), before + 2) << "not again";
+}
 
-  // The compositor can miss an early relative move and the center before it, so the timer still repeats the center.
+TEST_F(InputCenterPointerTest, ClickMovesThePointerToTheCenterFirst) {
   input::center_pointer(port);
-  pointer_after(0ms, false);
-  const auto before_move = context().mouse->submit_count();
-  std::promise<void> moved;
-  task_pool.push([&] {
+  const auto before = context().mouse->submit_count();
+  input::testing::send_mouse_button_packet(stream_input, BUTTON_RIGHT, false);
+  input::testing::send_mouse_button_packet(stream_input, BUTTON_RIGHT, true);
+  EXPECT_EQ(context().mouse->submit_count(), before + 4) << "two moves, then the press and the release";
+  EXPECT_FLOAT_EQ(context().mouse->last_submitted_event().absolute_x, 0.0F) << "the button comes last";
+  input::testing::finish_center_pointer(std::chrono::steady_clock::time_point::max());
+  EXPECT_EQ(context().mouse->submit_count(), before + 4) << "not again";
+}
+
+// The compositor can miss an early relative move and the center before it, so the timer still repeats the center.
+TEST_F(InputCenterPointerTest, TimerRepeatsTheMoveAfterARelativeMove) {
+  input::center_pointer(port);
+  auto relative = task_pool.push([this] {
     input::testing::send_relative_mouse_packet(stream_input, 5, 5);
-    moved.set_value();
+    return context().mouse->last_submitted_event();
   });
-  moved.get_future().get();
-  EXPECT_EQ(context().mouse->submit_count(), before_move + 1);
-  pointer_after(600ms, false);
-  EXPECT_EQ(context().mouse->submit_count(), before_move + 3);
+  // Timers run in the order of their times, so this one comes directly after the timer of center_pointer().
+  auto repeated = task_pool.pushDelayed([this] {
+    return context().mouse->last_submitted_event();
+  },
+                                        500ms);
+  release_worker();
+  EXPECT_EQ(relative.get().kind, lvh::MouseEventKind::relative_motion);
+  const auto event = repeated.future.get();
+  EXPECT_EQ(event.kind, lvh::MouseEventKind::absolute_motion);
+  EXPECT_FLOAT_EQ(event.absolute_x, 960.0F);
+}
 
-  // The end of an earlier connection keeps the move for the connection that replaced it, but the end of that one cancels it.
-  const auto other_mail = std::make_shared<safe::mail_raw_t>();
-  const auto other_input = input::alloc(other_mail, "other-client");  // Keeps the virtual mouse.
+TEST_F(InputCenterPointerTest, OnlyTheEndOfTheCurrentConnectionCancelsTheRepeat) {
   const auto next_mail = std::make_shared<safe::mail_raw_t>();
   const auto next_input = input::alloc(next_mail, "pointer-client");
-  pointer_after(150ms, false);
+  const auto before = context().mouse->submit_count();
   input::center_pointer(port);
-  pointer_after(0ms, false);
-  const auto before_reset = context().mouse->submit_count();
   input::reset(stream_input, session_mail);
-  pointer_after(600ms, false);
-  EXPECT_EQ(context().mouse->submit_count(), before_reset + 2);
-  input::center_pointer(port);
-  pointer_after(0ms, false);
-  input::reset(next_input, next_mail);
-  pointer_after(0ms, false);
-  const auto after_reset = context().mouse->submit_count();
-  pointer_after(600ms, false);
-  EXPECT_EQ(context().mouse->submit_count(), after_reset);
+  input::testing::finish_center_pointer(std::chrono::steady_clock::time_point::max());
+  EXPECT_EQ(context().mouse->submit_count(), before + 2) << "another connection replaced this one";
 
-  // The timer of an earlier call does not end the wait of a later one.
   input::center_pointer(port);
-  pointer_after(300ms, false);
-  input::center_pointer(port);
-  pointer_after(0ms, false);
-  const auto before_timers = context().mouse->submit_count();
-  pointer_after(300ms, false);
-  EXPECT_EQ(context().mouse->submit_count(), before_timers);
-  pointer_after(300ms, false);
-  EXPECT_EQ(context().mouse->submit_count(), before_timers + 2);
+  input::reset(next_input, next_mail);
+  input::testing::finish_center_pointer(std::chrono::steady_clock::time_point::max());
+  EXPECT_EQ(context().mouse->submit_count(), before + 2);
 }
 
 TEST_F(InputGamepadSessionTest, RetargetsNativeTouchAndPenWithoutApplyingTheMonitorOffsetTwice) {

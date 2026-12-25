@@ -2782,6 +2782,10 @@ namespace input {
       reset_mouse_buttons();
     }
 
+    void finish_center_pointer(std::chrono::steady_clock::time_point now) {
+      ::input::finish_center_pointer(true, now);
+    }
+
     bool is_valid_input_packet(std::span<const std::uint8_t> packet) {
       return ::input::validate_input_packet(packet);
     }
