@@ -1549,9 +1549,10 @@ TEST_F(InputCenterPointerTest, ClickMovesThePointerToTheCenterFirst) {
   input::center_pointer(port);
   const auto before = context().mouse->submit_count();
   input::testing::send_mouse_button_packet(stream_input, BUTTON_RIGHT, false);
+  EXPECT_EQ(context().mouse->submit_count(), before + 3) << "two moves and the press";
+  EXPECT_EQ(context().mouse->last_submitted_event().kind, lvh::MouseEventKind::button) << "the press comes after the moves";
   input::testing::send_mouse_button_packet(stream_input, BUTTON_RIGHT, true);
-  EXPECT_EQ(context().mouse->submit_count(), before + 4) << "two moves, then the press and the release";
-  EXPECT_FLOAT_EQ(context().mouse->last_submitted_event().absolute_x, 0.0F) << "the button comes last";
+  EXPECT_EQ(context().mouse->submit_count(), before + 4) << "the release does not move the pointer";
   input::testing::finish_center_pointer(std::chrono::steady_clock::time_point::max());
   EXPECT_EQ(context().mouse->submit_count(), before + 4) << "not again";
 }
