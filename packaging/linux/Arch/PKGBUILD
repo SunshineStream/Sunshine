@@ -34,7 +34,6 @@ fi
 depends=(
   'avahi'
   'curl'
-  'gcc-libs'
   'gtk3'
   'hicolor-icon-theme'
   'libayatana-appindicator'
@@ -44,6 +43,7 @@ depends=(
   'libmfx'
   'libpipewire'
   'libpulse'
+  'libstdc++'
   'libva'
   'libx11'
   'libxcb'
