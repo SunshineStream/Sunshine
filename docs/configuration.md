@@ -1445,7 +1445,9 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
 
             **Linux:** this needs KDE Plasma 6.8 or newer on Wayland and a build with systemd that is not a Flatpak. [capture](#capture) must be
             automatic or `kwin`. The display is SDR only. Reconnecting at another mode changes the mode of the same
-            display. Sunshine does not change your monitors, but KWin saves an arrangement for each set of displays. If you
+            display.
+
+            Sunshine does not change your monitors, but KWin saves an arrangement for each set of displays. If you
             turn off or move a monitor during a stream, KWin does that again in the next stream. After the stream, the
             earlier arrangement returns. KWin also turns on sleeping displays when it adds the virtual display.
 
