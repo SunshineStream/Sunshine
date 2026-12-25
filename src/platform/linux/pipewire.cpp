@@ -338,9 +338,10 @@ namespace pipewire {
    * hold therefore lives for as long as anything may still read the DMA-BUF: destroying it
    * marks the release point and hands the buffer back to PipeWire.
    *
-   * Consumers report their pending GPU reads through egl::read_sync_t. Those fences are
-   * attached to the release point, so that the producer waits for them on its side and
-   * nothing has to block on the CPU.
+   * Consumers report their pending GPU reads through egl::read_sync_t. For a buffer with a
+   * timeline, those fences are attached to the release point, so that the producer waits for
+   * them on its side and nothing has to block on the CPU. For any other buffer, the consumer
+   * finishes its reads itself.
    */
   class buffer_hold_t: public egl::read_sync_t {
   public:
