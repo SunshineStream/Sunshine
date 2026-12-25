@@ -179,6 +179,25 @@ namespace {
   };
 
   /**
+   * @brief Describe a desktop with one unscaled 1920x1080 output.
+   * @return The touch port of the output.
+   */
+  input::touch_port_t full_hd_port() {
+    input::touch_port_t port {};
+    port.width = 1920;
+    port.height = 1080;
+    port.env_width = 1920;
+    port.env_height = 1080;
+    port.logical_width = 1920;
+    port.logical_height = 1080;
+    port.env_logical_width = 1920;
+    port.env_logical_height = 1080;
+    port.scalar_inv = 1.0F;
+    port.scalar_tpcoords = 1.0F;
+    return port;
+  }
+
+  /**
    * @brief Fixture with a client on a 1920x1080 output and a task pool that runs no task before release_worker().
    */
   class InputCenterPointerTest: public InputGamepadSessionTest {
@@ -191,9 +210,7 @@ namespace {
       if (HasFatalFailure()) {
         return;
       }
-      port.width = port.env_width = port.logical_width = port.env_logical_width = 1920;
-      port.height = port.env_height = port.logical_height = port.env_logical_height = 1080;
-      port.scalar_inv = port.scalar_tpcoords = 1.0F;
+      port = full_hd_port();
       stream_input = input::alloc(session_mail, "pointer-client");
       session_mail->event<input::touch_port_t>(mail::touch_port)->raise(port);
       // The first move on an output replaces the virtual mouse, and its event count starts again.
@@ -217,6 +234,7 @@ namespace {
         release_worker();
         // The queued tasks use the fake devices.
         auto last_task = task_pool.push([] {
+          // Only the end of the queue matters.
         });
         last_task.wait();
         task_pool.stop();
@@ -1494,9 +1512,7 @@ TEST_F(InputGamepadSessionTest, OnlyAStartingStreamOfTheVirtualDisplayMovesThePo
 
   auto stream_input = input::alloc(std::make_shared<safe::mail_raw_t>(), "pointer-client");
   ASSERT_NE(context().mouse, nullptr);
-  input::touch_port_t port {};
-  port.width = port.env_width = port.logical_width = port.env_logical_width = 1920;
-  port.height = port.env_height = port.logical_height = port.env_logical_height = 1080;
+  auto port = full_hd_port();
   port.output_name = display_device::virtual_display_name().value();
   auto physical_port = port;
   physical_port.output_name = "DP-1";
