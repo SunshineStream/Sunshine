@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <filesystem>
+#include <format>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -162,18 +163,33 @@ namespace proc {
     return cmd_path.parent_path();
   }
 
-  std::string prepare_command(const std::string &command) {
+  std::string prepare_command(const std::string &command, [[maybe_unused]] const boost::process::v1::environment &env) {
 #ifdef SUNSHINE_BUILD_FLATPAK
     constexpr auto host_command_prefix = "flatpak-spawn --host "sv;
     const auto stripped_command = boost::trim_copy(command);
-    if (stripped_command.empty() || stripped_command.starts_with(host_command_prefix)) {
-      if (!stripped_command.empty()) {
-        BOOST_LOG(warning) << "Command ["sv << stripped_command << "] already includes [flatpak-spawn --host], which is no longer required for Flatpak builds."sv;
-      }
-      return stripped_command;
+    if (stripped_command.empty()) {
+      return {};
     }
 
-    return std::string {host_command_prefix} + stripped_command;
+    std::string_view target {stripped_command};
+    if (target.starts_with(host_command_prefix)) {
+      BOOST_LOG(warning) << "Command ["sv << stripped_command << "] already includes [flatpak-spawn --host], which is no longer required for Flatpak builds."sv;
+      target.remove_prefix(host_command_prefix.size());
+    }
+
+    // The host helper starts with its own environment. Only forward numeric display
+    // settings so client names and other free-form values never become launcher arguments.
+    std::string result {host_command_prefix};
+    for (const auto *name : {"SUNSHINE_CLIENT_WIDTH", "SUNSHINE_CLIENT_HEIGHT", "SUNSHINE_CLIENT_FPS"}) {
+      if (const auto entry = env.find(name); entry != env.end()) {
+        const auto value = entry->to_string();
+        if (!value.empty() && value.find_first_not_of("0123456789") == std::string::npos) {
+          result += std::format("--env={}={} ", name, value);
+        }
+      }
+    }
+    result += target;
+    return result;
 #else
     return command;
 #endif
@@ -291,7 +307,7 @@ namespace proc {
         continue;
       }
 
-      const auto command = prepare_command(cmd.do_cmd);
+      const auto command = prepare_command(cmd.do_cmd, _env);
       boost::filesystem::path working_dir = _app.working_dir.empty() ?
                                               find_working_directory(command, _env) :
                                               boost::filesystem::path(_app.working_dir);
@@ -304,7 +320,7 @@ namespace proc {
     }
 
     for (auto &cmd : _app.detached) {
-      const auto command = prepare_command(cmd);
+      const auto command = prepare_command(cmd, _env);
       boost::filesystem::path working_dir = _app.working_dir.empty() ?
                                               find_working_directory(command, _env) :
                                               boost::filesystem::path(_app.working_dir);
@@ -321,7 +337,7 @@ namespace proc {
       BOOST_LOG(info) << "Executing [Desktop]"sv;
       placebo = true;
     } else {
-      const auto command = prepare_command(_app.cmd);
+      const auto command = prepare_command(_app.cmd, _env);
       boost::filesystem::path working_dir = _app.working_dir.empty() ?
                                               find_working_directory(command, _env) :
                                               boost::filesystem::path(_app.working_dir);
@@ -394,7 +410,7 @@ namespace proc {
         continue;
       }
 
-      const auto command = prepare_command(cmd.undo_cmd);
+      const auto command = prepare_command(cmd.undo_cmd, _env);
       boost::filesystem::path working_dir = _app.working_dir.empty() ?
                                               find_working_directory(command, _env) :
                                               boost::filesystem::path(_app.working_dir);

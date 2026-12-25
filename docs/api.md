@@ -49,6 +49,9 @@ curl -u user:pass -H "X-CSRF-Token: your_token_here" \
 ## DELETE /api/apps/{index}
 @copydoc confighttp::deleteApp()
 
+## GET /api/audio-sinks
+@copydoc confighttp::getAudioSinks()
+
 ## GET /api/browse
 @copydoc confighttp::browseDirectory()
 
@@ -81,6 +84,9 @@ curl -u user:pass -H "X-CSRF-Token: your_token_here" \
 
 ## GET /api/logs
 @copydoc confighttp::getLogs()
+
+## GET /api/displays
+@copydoc confighttp::getDisplays()
 
 ## POST /api/password
 @copydoc confighttp::savePassword()

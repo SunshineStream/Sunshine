@@ -1077,7 +1077,12 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>Description</td>
         <td colspan="2">
-            The name of the audio sink used for audio loopback.
+            Choose **Automatic** in the Audio Sink menu to use the default, or select a detected device.
+            Sunshine lists PulseAudio or PipeWire sink names on Linux and FreeBSD, input names on macOS,
+            and active playback endpoints on Windows. Selecting a Windows endpoint saves its device ID.
+            Choose **Enter manually** to specify a name or ID for a device that is disconnected or
+            created only when a stream starts. Sunshine preserves saved values even if discovery fails.
+            Reopen the Audio/Video tab to refresh the list.
             @tip{To find the name of the audio sink follow these instructions.
             <br>
             <br>
@@ -1100,8 +1105,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
             <br>
             **macOS:**
             <br>
-            Sunshine can only access microphones on macOS due to system limitations.
-            To stream system audio use
+            Choose **Automatic** for built-in system audio capture. To capture from a virtual input, use
             [Soundflower](https://github.com/mattingalls/Soundflower) or
             [BlackHole](https://github.com/ExistentialAudio/BlackHole).
             <br>
@@ -1114,8 +1118,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
             @endcode
             If you have multiple audio devices with identical names, use the Device ID instead.
             }
-            @attention{If you want to mute the host speakers, use
-            [virtual_sink](#virtual_sink) instead.}
+            @attention{On Windows, see [virtual_sink](#virtual_sink) to mute the host speakers while streaming.}
         </td>
     </tr>
     <tr>
@@ -1148,21 +1151,18 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>Description</td>
         <td colspan="2">
-            The audio device that's virtual, like Steam Streaming Speakers. This allows Sunshine to stream audio,
-            while muting the speakers.
-            @tip{See [audio_sink](#audio_sink)!}
-            @tip{These are some options for virtual sound devices.
-            * Stream Streaming Speakers (Linux, macOS, Windows)
-              * Steam must be installed.
-              * Enable [install_steam_audio_drivers](#install_steam_audio_drivers)
-                or use Steam Remote Play at least once to install the drivers.
-            * [Virtual Audio Cable](https://vb-audio.com/Cable) (macOS, Windows)
-            }
+            On Windows, Sunshine uses this device when the client requests that the host speakers be muted.
+            The Virtual Sink menu lists the same playback devices as [audio_sink](#audio_sink).
+            Each menu saves its own selection. Choose **Enter manually** to specify a name or device ID.
+            @attention{If you select physical speakers here, audio may still play on the host.}
+            @tip{With Steam installed, enable [install_steam_audio_drivers](#install_steam_audio_drivers)
+            or use Steam Remote Play at least once to install the drivers. You can also select another virtual
+            device such as [Virtual Audio Cable](https://vb-audio.com/Cable).}
         </td>
     </tr>
     <tr>
         <td>Default</td>
-        <td colspan="2">n/a</td>
+        <td colspan="2">Automatic uses Steam Streaming Speakers when available.</td>
     </tr>
     <tr>
         <td>Example</td>
@@ -1314,7 +1314,12 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
         <td>Description</td>
         <td colspan="2">
             Select the display you want to stream.
-            @tip{To find the appropriate values follow these instructions.
+            In the Web UI, open the Display Id menu. Choose **Automatic** for the default display,
+            select a detected display, or choose **Enter manually…** to enter an ID or output name.
+            Windows and macOS save the device ID even when the menu shows a friendly name.
+            Linux and FreeBSD list outputs from the last capture probe. X11 lists only active outputs.
+            A saved value that is missing from the menu stays in the manual field.
+            @tip{If a display is missing from the menu, check the Sunshine log.
             <br>
             <br>
             **FreeBSD/Linux:**
@@ -1343,7 +1348,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
             Info: Detected display: Monitor-0 (id: 3) connected: true
             Info: Detected display: Monitor-1 (id: 2) connected: true
             @endcode
-            You need to use the id value inside the parenthesis, e.g. `3`.
+            You can also enter a numeric display ID manually, e.g. `3`.
             <br>
             <br>
             **Windows:**

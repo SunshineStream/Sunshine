@@ -2,14 +2,14 @@
   <Navbar></Navbar>
   <div id="content" class="container">
     <h1 class="my-4 text-center">{{ $t('pin.pin_pairing') }}</h1>
-    <form class="form d-flex flex-column align-items-center" id="form" @submit.prevent="registerDevice">
+    <form class="form d-flex flex-column align-items-center" id="form" @submit.prevent="submitPairing('POST')">
       <div class="card flex-column d-flex p-4 mb-4">
         <div class="input-group mt-2">
           <label for="pairing-input" class="visually-hidden">{{ $t('pin.select_pairing') }}</label>
           <span class="input-group-text">
             <user-round-search :size="18" class="icon"></user-round-search>
           </span>
-          <select v-model="selectedPairingId" class="form-select" id="pairing-input" required>
+          <select v-model="selectedPairingId" class="form-select" id="pairing-input" :disabled="submitting" required>
             <option disabled value="">
               {{ pendingPairings.length ? $t('pin.select_pairing') : $t('pin.no_pending_pairings') }}
             </option>
@@ -20,9 +20,9 @@
           <button
             type="button"
             class="btn btn-outline-danger"
-            :disabled="!selectedPairingId"
+            :disabled="submitting || !selectedPairingId"
             :title="$t('pin.cancel_pairing')"
-            @click="cancelSelectedPairing"
+            @click="submitPairing('DELETE')"
           >
             <x :size="18" class="icon"></x>
           </button>
@@ -32,16 +32,16 @@
           <span class="input-group-text">
             <hash :size="18" class="icon"></hash>
           </span>
-          <input v-model="pin" type="text" pattern="\d{4}" maxlength="4" inputmode="numeric" :placeholder="`${$t('navbar.pin')}`" id="pin-input" class="form-control" required />
+          <input v-model="pin" type="text" pattern="\d{4}" maxlength="4" inputmode="numeric" :placeholder="`${$t('navbar.pin')}`" id="pin-input" class="form-control" :disabled="submitting" required />
         </div>
         <div class="input-group my-4">
           <label for="name-input" class="visually-hidden">{{ $t('pin.device_name') }}</label>
           <span class="input-group-text">
             <monitor :size="18" class="icon"></monitor>
           </span>
-          <input v-model="name" type="text" :placeholder="`${$t('pin.device_name')}`" id="name-input" class="form-control" required />
+          <input v-model="name" type="text" :placeholder="`${$t('pin.device_name')}`" id="name-input" class="form-control" :disabled="submitting" required />
         </div>
-        <button type="submit" class="btn btn-primary">
+        <button type="submit" class="btn btn-primary" :disabled="submitting">
           <forward :size="18" class="icon"></forward>
           {{ $t('pin.send') }}
         </button>
@@ -65,6 +65,42 @@
     X,
   } from '@lucide/vue'
 
+  /**
+   * @brief Fetch a token immediately before the mutation. Never replay a PIN submission.
+   * @param {'POST'|'DELETE'} method Pairing operation.
+   * @param {string} body Serialized request for the selected device.
+   * @returns {Promise<boolean>} The pairing result reported by Sunshine.
+   */
+  async function sendPairingRequest(method, body) {
+    const options = {mode: 'same-origin', redirect: 'error'};
+    const tokenResponse = await apiFetch('./api/csrf-token', {...options, cache: 'no-store'});
+    if (!tokenResponse.ok) {
+      throw new Error(`HTTP ${tokenResponse.status}`);
+    }
+    const {csrf_token: token} = await tokenResponse.json();
+    if (typeof token !== 'string' || !token.trim()) {
+      throw new Error('Missing pairing token');
+    }
+
+    const response = await apiFetch('./api/pin', {
+      ...options,
+      method,
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': token,
+      },
+      body,
+    });
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    const {status} = await response.json();
+    if (typeof status !== 'boolean') {
+      throw new TypeError('Expected a boolean pairing status');
+    }
+    return status;
+  }
+
   export default {
     components: {
       Navbar,
@@ -80,9 +116,12 @@
         name: '',
         pendingPairings: [],
         pin: '',
+        refreshId: 0,
+        appliedRefreshId: 0,
         refreshTimer: null,
         selectedPairingId: '',
         status: null,
+        submitting: false,
       };
     },
     mounted() {
@@ -94,9 +133,10 @@
     },
     methods: {
       /**
-       * Refresh the authenticated list of pairing requests awaiting approval.
+       * @brief Refresh pending requests while preserving newer lists and pairing action feedback.
        */
       async loadPendingPairings() {
+        const refreshId = ++this.refreshId;
         try {
           const response = await apiFetch('./api/pin', {method: 'GET'});
           if (!response.ok) {
@@ -104,69 +144,67 @@
           }
 
           const body = await response.json();
+          if (refreshId <= this.appliedRefreshId) {
+            return;
+          }
           this.pendingPairings = body.pairings || [];
           if (!this.pendingPairings.some((pairing) => pairing.id === this.selectedPairingId)) {
             this.selectedPairingId = this.pendingPairings.length === 1 ? this.pendingPairings[0].id : '';
           }
+          this.appliedRefreshId = refreshId;
         } catch (error) {
+          if (refreshId <= this.appliedRefreshId) {
+            return;
+          }
           console.error('Failed to load pending pairing requests', error);
-          this.status = {type: 'danger', message: this.i18n.t('pin.load_failure')};
+          this.status ??= {type: 'danger', message: this.i18n.t('pin.load_failure')};
         }
       },
 
       /**
-       * Apply the entered PIN only to the pairing request selected by the operator.
+       * @brief Approve or cancel the selected request with a fresh token from this Web UI.
+       * @param {'POST'|'DELETE'} method Pairing operation.
        */
-      async registerDevice() {
-        this.status = null;
+      async submitPairing(method) {
+        if (this.submitting) {
+          return;
+        }
         if (!this.selectedPairingId) {
           this.status = {type: 'danger', message: this.i18n.t('pin.select_pairing_required')};
           return;
         }
 
-        const body = JSON.stringify({
-          pairing_id: this.selectedPairingId,
-          pin: this.pin,
-          name: this.name,
-        });
-        const response = await apiFetch('./api/pin', {
-          method: "POST",
-          headers: {
-            'Content-Type': 'application/json'
-          },
-          body,
-        });
-        const result = await response.json();
-        if (result.status === true) {
-          this.status = {type: 'success', message: this.i18n.t('pin.pair_success')};
-          this.pin = '';
-          this.name = '';
-        } else {
-          this.status = {type: 'danger', message: this.i18n.t('pin.pair_failure')};
+        // Polling can change the selection while the token request is in flight.
+        const approve = method === 'POST';
+        const pairingId = this.selectedPairingId;
+        const body = JSON.stringify(approve
+          ? {pairing_id: pairingId, pin: this.pin, name: this.name}
+          : {pairing_id: pairingId});
+        this.status = null;
+        this.submitting = true;
+        try {
+          const success = await sendPairingRequest(method, body);
+          // Ignore polls started before the result, even if the next refresh stalls.
+          this.appliedRefreshId = this.refreshId;
+          if (success) {
+            this.pendingPairings = this.pendingPairings.filter((pairing) => pairing.id !== pairingId);
+            if (this.selectedPairingId === pairingId) {
+              this.selectedPairingId = '';
+            }
+            this.status = {type: 'success', message: this.i18n.t(approve ? 'pin.pair_success' : 'pin.cancel_success')};
+            if (approve) {
+              this.pin = '';
+              this.name = '';
+            }
+          } else {
+            this.status = {type: 'danger', message: this.i18n.t(approve ? 'pin.pair_failure' : 'pin.cancel_failure')};
+          }
+          void this.loadPendingPairings();
+        } catch {
+          this.status = {type: 'danger', message: this.i18n.t('pin.request_failure')};
+        } finally {
+          this.submitting = false;
         }
-        await this.loadPendingPairings();
-      },
-
-      /**
-       * Cancel the selected pending request without affecting other clients.
-       */
-      async cancelSelectedPairing() {
-        if (!this.selectedPairingId) {
-          return;
-        }
-
-        const response = await apiFetch('./api/pin', {
-          method: 'DELETE',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({pairing_id: this.selectedPairingId}),
-        });
-        const result = await response.json();
-        this.status = result.status === true
-          ? {type: 'success', message: this.i18n.t('pin.cancel_success')}
-          : {type: 'danger', message: this.i18n.t('pin.cancel_failure')};
-        await this.loadPendingPairings();
       }
     }
   }
