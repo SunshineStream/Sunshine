@@ -2520,6 +2520,22 @@ namespace video {
         }
       }
 
+#ifndef _WIN32
+      // Honor the client's opt-in intra-refresh request on the avcodec NVENC path.
+      // The native NVENC encoder (nvenc_base.cpp) already does this on Windows; without it,
+      // clients that rely on intra-refresh (e.g. moonlight-xbox) accumulate HEVC artifacts.
+      // FFmpeg uses gop_size as the intra-refresh period and keeps the real GOP infinite.
+      if (config.enableIntraRefresh == 1 && encoder.name == "nvenc"sv && config.videoFormat <= 1) {
+        ctx->gop_size = 300;
+        av_dict_set_int(&options, "intra-refresh", 1, 0);
+        if (retries == 0) {
+          // Not supported by every GPU; drop it on the fallback attempt
+          av_dict_set_int(&options, "single-slice-intra-refresh", 1, 0);
+        }
+        BOOST_LOG(info) << "NVENC: client requested intra-refresh; enabling with a 300 frame period";
+      }
+#endif
+
       auto bitrate = ((config::video.max_bitrate > 0) ? std::min(config.bitrate, config::video.max_bitrate) : config.bitrate) * 1000;
       BOOST_LOG(info) << "Streaming bitrate is " << bitrate;
       ctx->rc_max_rate = bitrate;
