@@ -592,8 +592,7 @@ namespace platf::audio {
       // Refill the sample buffer if needed
       while (sample_buf_pos - std::begin(sample_buf) < sample_size) {
         const auto previous_pos = sample_buf_pos;
-        const auto capture_result = _fill_buffer();
-        if (capture_result != capture_e::ok && (capture_result != capture_e::timeout || !continuous_audio)) {
+        if (const auto capture_result = _fill_buffer(); capture_result != capture_e::ok && (capture_result != capture_e::timeout || !continuous_audio)) {
           return capture_result;
         }
         if (!continuous_audio) {
