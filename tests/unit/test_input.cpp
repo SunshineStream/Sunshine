@@ -121,7 +121,7 @@ namespace {
       packet.scrollAmount = util::endian::big(delta);
       send(packet, SS_HSCROLL_MAGIC);
     }
-    input::testing::process_queued_messages(stream_input);
+    static_cast<void>(input::testing::process_queued_messages(stream_input));
   }
 
   /**
