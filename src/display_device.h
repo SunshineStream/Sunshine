@@ -39,7 +39,7 @@ namespace display_device {
    *
    * @examples
    * const config::video_t &video_config { config::video };
-   * const auto init_guard { init("/my/persitence/file.state", video_config) };
+   * const auto init_guard { init("/my/persistence/file.state", video_config) };
    * @examples_end
    */
   [[nodiscard]] std::unique_ptr<platf::deinit_t> init(const std::filesystem::path &persistence_filepath, const config::video_t &video_config);

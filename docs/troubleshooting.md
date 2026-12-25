@@ -86,7 +86,7 @@ If the host PC (running Sunshine) has a much faster connection to the network
 than the slowest segment of the network path to the client device (running
 Moonlight), massive packet loss can occur: Sunshine emits its stream in bursts
 every 16 ms (for 60 fps), but those bursts can't be passed on fast enough to the
-client and must be buffered by one of the network devices inbetween. If the
+client and must be buffered by one of the network devices in between. If the
 bitrate is high enough, these buffers will overflow and data will be discarded.
 
 This can easily happen if e.g., the host has a 2.5 Gbit/s connection and the
