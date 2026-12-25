@@ -53,8 +53,14 @@ namespace proc {
   proc_t proc;  ///< Global process registry used to track and terminate child processes.
 
   namespace {
-    // A status check can reap children and undo a launch. Serialize it with launch, cancel and refresh.
-    std::mutex lifecycle_mutex;
+    /**
+     * @brief Serialize child reaping and cleanup with launch, cancel and refresh.
+     * @return The shared lock for process lifecycle operations.
+     */
+    std::mutex &lifecycle_mutex() {
+      static std::mutex mutex;
+      return mutex;
+    }
   }  // namespace
 
   /**
@@ -235,7 +241,7 @@ namespace proc {
   }
 
   int proc_t::execute(int app_id, std::shared_ptr<rtsp_stream::launch_session_t> launch_session) {
-    std::lock_guard lock {lifecycle_mutex};
+    std::lock_guard lock {lifecycle_mutex()};
     // Ensure starting from a clean slate
     terminate_locked();
 
@@ -357,12 +363,12 @@ namespace proc {
   }
 
   int proc_t::running() {
-    std::lock_guard lock {lifecycle_mutex};
+    std::lock_guard lock {lifecycle_mutex()};
     return running_locked();
   }
 
   bool proc_t::on_last_disconnect() {
-    std::lock_guard lock {lifecycle_mutex};
+    std::lock_guard lock {lifecycle_mutex()};
     const bool resumable = running_locked() != 0;
     _watch_paused_app = resumable && !placebo;
     return resumable;
@@ -370,15 +376,14 @@ namespace proc {
 
   bool proc_t::poll_paused_app() {
     // Don't stall the RTSP handler on a launch or its prep commands.
-    std::unique_lock lock {lifecycle_mutex, std::try_to_lock};
-    if (!lock) {
-      return true;
+    if (std::unique_lock lock {lifecycle_mutex(), std::try_to_lock}; lock) {
+      if (_watch_paused_app) {
+        // A short-lived launcher can become detached during this check.
+        _watch_paused_app = running_locked() != 0 && !placebo;
+      }
+      return _watch_paused_app;
     }
-    if (_watch_paused_app) {
-      // A short-lived launcher can become detached during this check.
-      _watch_paused_app = running_locked() != 0 && !placebo;
-    }
-    return _watch_paused_app;
+    return true;
   }
 
   int proc_t::running_locked() {
@@ -421,7 +426,7 @@ namespace proc {
   }
 
   void proc_t::terminate() {
-    std::lock_guard lock {lifecycle_mutex};
+    std::lock_guard lock {lifecycle_mutex()};
     terminate_locked();
   }
 
@@ -503,7 +508,7 @@ namespace proc {
   }
 
   void proc_t::update_apps_and_env(proc_t &&other) {
-    std::lock_guard lock {lifecycle_mutex};
+    std::lock_guard lock {lifecycle_mutex()};
     if (_app_id > 0 || placebo) {
       // Preserve session-specific environment variables for the running app
       for (const auto &var : _env) {
