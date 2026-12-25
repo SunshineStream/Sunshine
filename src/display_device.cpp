@@ -234,8 +234,9 @@ namespace display_device {
             return "Can't start the stream: " + std::string {host} + "'s displays are asleep. Wake it, then start the stream again.";
           case vdd::UnavailableReason::Settling:
           case vdd::UnavailableReason::RemovalPending:
-          case vdd::UnavailableReason::BackendBusy:
             return "Can't start the stream: the previous virtual display is still being removed. Try again in a few seconds.";
+          case vdd::UnavailableReason::BackendBusy:
+            return "Can't start the stream: " + std::string {host} + "'s display system is not responding. Try again in a few seconds.";
           case vdd::UnavailableReason::None:
             break;
         }

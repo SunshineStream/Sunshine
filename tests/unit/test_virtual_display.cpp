@@ -138,6 +138,14 @@ TEST_F(VirtualDisplayTest, AsleepDisplaysAreReportedToClient) {
   EXPECT_TRUE(host()->created().empty()) << "not woken and retried";
 }
 
+TEST_F(VirtualDisplayTest, BusyBackendIsReportedToClient) {
+  host()->set_unavailable(vdd::UnavailableReason::BackendBusy);
+  const auto error {display_device::prepare_virtual_display(video_config, session)};
+  ASSERT_TRUE(error.has_value());
+  EXPECT_NE(error->find("is not responding"), std::string::npos) << *error;
+  EXPECT_FALSE(display_device::virtual_display_name().has_value());
+}
+
 TEST_F(VirtualDisplayTest, SettlingRemovalIsReportedToClient) {
   leave_pending_removal();
   host()->set_unavailable(vdd::UnavailableReason::None);  // Unlocked, but settling until complete_pending_removals.
