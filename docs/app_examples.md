@@ -25,6 +25,11 @@ and applications to Sunshine.
 > Steam is launched as a detached command because Steam starts with a process that self updates itself and the original
 > process is killed.
 
+On Linux, if you quit Steam before ending the stream, the default Big Picture close command can start Steam again
+and keep running. Sunshine waits up to the application's **Exit Timeout** (five seconds by default) for this
+command. If it is still running, Sunshine leaves Steam open and continues session cleanup. Other undo commands
+still run to completion in reverse order.
+
 @tabs_grouped{platform|:|
   @tab{FreeBSD |:| <!-- -->
     \| Field                        \| Value                                                \|
