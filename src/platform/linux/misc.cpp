@@ -1181,7 +1181,7 @@ namespace platf {
   static std::bitset<source::MAX_FLAGS> sources;
 
   /**
-   * @brief Replacement for the KMS display check in choose_kms_capture_if_none(), set by tests.
+   * @brief Replacement for the KMS or KWin display check in choose_kms_capture_if_none(), set by tests.
    *
    * @return Reference to the replacement, empty outside of tests.
    */
@@ -1338,7 +1338,7 @@ namespace platf {
    * KMS is the method whose availability depends on a display being lit at the moment it is checked. The others
    * depend on the session's environment or on a portal permission, which are settled at startup.
    *
-   * @return `true` when KMS capture is built and the configured capture method is KMS or automatic. KMS can't capture
+   * @return `true` when KMS capture is built and the configured capture method is KMS or automatic. KMS cannot capture
    *         a virtual display.
    */
   static bool kms_retry_allowed() {
@@ -1400,7 +1400,7 @@ namespace platf {
     }
 #endif
 #ifdef SUNSHINE_BUILD_KWIN
-    if (kwin_retry_allowed() && verify_kwin()) {
+    if (kwin_retry_allowed() && (kms_verifier_for_testing() ? kms_verifier_for_testing()() : verify_kwin())) {
       sources[source::KWIN] = true;
     }
 #endif
