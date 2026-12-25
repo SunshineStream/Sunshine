@@ -559,6 +559,7 @@ namespace rtsp_stream {
      * @brief Launch a new streaming session.
      * @note If the client does not begin streaming within the ping_timeout,
      *       the session will be discarded.
+     * @param reservation Launch slot that the caller reserved for the session.
      * @param launch_session Streaming session information.
      */
     void session_raise(launch_reservation_t reservation, std::shared_ptr<launch_session_t> launch_session) {
