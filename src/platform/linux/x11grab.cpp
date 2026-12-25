@@ -15,7 +15,7 @@
   #include <gtest/gtest.h>
 #endif
 
-// plaform includes
+// platform includes
 #include <sys/ipc.h>
 #include <sys/shm.h>
 #include <X11/extensions/Xfixes.h>

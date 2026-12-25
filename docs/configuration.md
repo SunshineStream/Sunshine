@@ -143,7 +143,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
     <tr>
         <td>uk</td>
-        <td>Ukranian</td>
+        <td>Ukrainian</td>
     </tr>
     <tr>
         <td>zh</td>

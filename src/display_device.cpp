@@ -620,7 +620,7 @@ namespace display_device {
     }
 
     /**
-     * @brief Remap the the requested display mode based on the config.
+     * @brief Remap the requested display mode based on the config.
      * @param video_config User's video related configuration.
      * @param session Session information.
      * @param config A reference to a config object that will be modified on success.
@@ -877,7 +877,7 @@ namespace display_device {
     DD_DATA.sm_instance = nullptr;
 
     // If we fail to create settings manager, this means platform is not supported, and
-    // we will need to provided error-free pass-trough in other methods
+    // we will need to provide error-free pass-through in other methods
     if (auto settings_manager {make_settings_manager(persistence_filepath, video_config)}) {
       DD_DATA.sm_instance = std::make_unique<RetryScheduler<SettingsManagerInterface>>(std::move(settings_manager));
 
