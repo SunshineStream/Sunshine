@@ -329,6 +329,11 @@ namespace proc {
 
     if (_app.cmd.empty()) {
       BOOST_LOG(info) << "Executing [Desktop]"sv;
+      if (_app.detached.empty()) {
+        // There is no child to reap if the client never finishes starting the stream.
+        launch_session->desktop_expired = std::make_shared<std::atomic_bool>(false);
+        _desktop_expired = launch_session->desktop_expired;
+      }
       placebo = true;
     } else {
       const auto command = prepare_command(_app.cmd, _env);
@@ -351,6 +356,11 @@ namespace proc {
   }
 
   int proc_t::running() {
+    // HTTP and HTTPS can poll the same launch concurrently. Only one poll may
+    // reap an expired Desktop and run its undo commands.
+    static std::mutex poll_mutex;
+    const std::lock_guard poll_lock {poll_mutex};
+
 #ifndef _WIN32
     // On POSIX OSes, we must periodically wait for our children to avoid
     // them becoming zombies. This must be synchronized carefully with
@@ -366,6 +376,11 @@ namespace proc {
 #endif
 
     if (placebo) {
+      if (_desktop_expired && _desktop_expired->load()) {
+        BOOST_LOG(info) << "Releasing Desktop after the initial RTSP handshake timed out"sv;
+        terminate();
+        return 0;
+      }
       return _app_id;
     } else if (_app.wait_all && _process_group && platf::process_group_running((std::uintptr_t) _process_group.native_handle())) {
       // The app is still running if any process in the group is still running
@@ -392,6 +407,7 @@ namespace proc {
   void proc_t::terminate() {
     input::terminate_gamepads();
     std::error_code ec;
+    _desktop_expired.reset();
     placebo = false;
     terminate_process_group(_process, _process_group, _app.exit_timeout);
     _process = boost::process::v1::child();

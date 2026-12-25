@@ -7,11 +7,13 @@
 
 // standard includes
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <memory>
 #include <optional>
 #include <system_error>
 #include <thread>
@@ -82,7 +84,65 @@ namespace {
     return boost::process::v1::child("/bin/sh", "-c", command, ec);
 #endif
   }
+
+  /**
+   * @brief Run a commandless Desktop without replacing the global process manager.
+   */
+  struct DesktopLaunchTest: BaseTest {
+    proc::proc_t process {};  ///< Local application state for the handshake.
+    std::shared_ptr<rtsp_stream::launch_session_t> launch = std::make_shared<rtsp_stream::launch_session_t>();  ///< Initial launch request.
+
+    void SetUp() override {
+      BaseTest::SetUp();
+      proc::ctx_t app {};
+      app.name = "Desktop";
+      app.id = "42";
+      process.get_apps().push_back(std::move(app));
+      ASSERT_EQ(process.execute(42, launch), 0);
+      ASSERT_EQ(process.running(), 42);
+    }
+
+    void TearDown() override {
+      process.terminate();
+      BaseTest::TearDown();
+    }
+  };
 }  // namespace
+
+TEST_F(DesktopLaunchTest, AbandonedHandshakeReleasesDesktopForAnotherClient) {
+  launch->expire_pending_desktop();
+  std::array<int, 2> results {};
+  {
+    std::jthread http {[&] {
+      results[0] = process.running();
+    }};
+    std::jthread https {[&] {
+      results[1] = process.running();
+    }};
+  }
+  EXPECT_EQ(results[0], 0);
+  EXPECT_EQ(results[1], 0);
+
+  ASSERT_EQ(process.execute(42, std::make_shared<rtsp_stream::launch_session_t>()), 0);
+  EXPECT_EQ(process.running(), 42);
+}
+
+TEST_F(DesktopLaunchTest, StartedDesktopSurvivesControlTimeoutAndFailedResume) {
+  launch->stream_started();
+  launch->expire_pending_desktop();
+  EXPECT_EQ(process.running(), 42);
+
+  const rtsp_stream::launch_session_t resume {};
+  resume.expire_pending_desktop();
+  EXPECT_EQ(process.running(), 42);
+}
+
+TEST_F(DesktopLaunchTest, OldHandshakeCannotReleaseAnotherLaunchOfTheSameApp) {
+  process.terminate();
+  ASSERT_EQ(process.execute(42, std::make_shared<rtsp_stream::launch_session_t>()), 0);
+  launch->expire_pending_desktop();
+  EXPECT_EQ(process.running(), 42);
+}
 
 TEST(ProcessTest, DesktopSkipsPermissionDeniedPrepLaunches) {
   boost::process::v1::child child;

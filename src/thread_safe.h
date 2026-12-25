@@ -67,6 +67,21 @@ namespace safe {
       return val;
     }
 
+    /**
+     * @brief Remove a pending value only if it still matches the caller's expectation.
+     * @param expected Value whose owner is requesting removal.
+     * @return True if this call removed the value.
+     */
+    bool clear_if(const status_t &expected) {
+      std::lock_guard lg {_lock};
+      if (!_continue || !_status || _status != expected) {
+        return false;
+      }
+
+      _status = util::false_v<status_t>;
+      return true;
+    }
+
     // pop and view should not be used interchangeably
     /**
      * @brief Remove and return the next queued item, waiting when requested.

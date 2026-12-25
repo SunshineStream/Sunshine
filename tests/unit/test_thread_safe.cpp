@@ -8,12 +8,34 @@
 
 // standard includes
 #include <cstdint>
+#include <memory>
 #include <type_traits>
 
 // local includes
 #include "src/thread_safe.h"
 
 static_assert(!std::is_convertible_v<std::uint32_t, safe::queue_t<int>>);
+
+/**
+ * @brief A delayed timeout can only remove its own pending request.
+ */
+TEST(ThreadSafeEvent, ClearIfPreservesAReplacementWithTheSameValue) {
+  safe::event_t<std::shared_ptr<int>> event;
+  const auto first = std::make_shared<int>(42);
+  const auto next = std::make_shared<int>(42);
+  EXPECT_FALSE(event.clear_if(first));
+  event.raise(first);
+  EXPECT_TRUE(event.clear_if(first));
+  EXPECT_FALSE(event.peek());
+
+  event.raise(next);
+  EXPECT_FALSE(event.clear_if(first));
+  EXPECT_EQ(event.try_pop(), next);
+
+  event.raise(next);
+  event.stop();
+  EXPECT_FALSE(event.clear_if(next));
+}
 
 /**
  * @brief Const event inspection observes state transitions without consuming the pending value.
