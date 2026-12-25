@@ -29,6 +29,7 @@ extern "C" {
 #include "logging.h"
 #include "network.h"
 #include "nvhttp.h"
+#include "process.h"
 #include "rtsp.h"
 #include "stream.h"
 #include "sync.h"
@@ -676,9 +677,9 @@ namespace rtsp_stream {
      * @brief Runs an iteration of the RTSP server loop
      */
     void iterate() {
-      // If we have a session, we will return to the server loop every
-      // 500ms to allow session cleanup to happen.
-      if (session_count() > 0) {
+      // Keep the cleanup tick after the last disconnect while a tracked app can still exit.
+      // Don't reap a paused app in the middle of its resume handshake.
+      if (session_count() > 0 || launch_event.peek() || proc::proc.poll_paused_app()) {
         io_context.run_one_for(500ms);
       } else {
         io_context.run_one();
