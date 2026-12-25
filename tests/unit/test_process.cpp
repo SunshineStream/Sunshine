@@ -6,6 +6,8 @@
 #include "../tests_common.h"
 
 // standard includes
+#include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
@@ -13,6 +15,7 @@
 #include <optional>
 #include <system_error>
 #include <thread>
+#include <vector>
 
 // lib includes
 #include <boost/process/v1.hpp>
@@ -647,6 +650,58 @@ protected:
     return proc::proc_t(std::move(env2), std::move(apps_new));
   }
 };
+
+#if defined(__linux__) && !defined(SUNSHINE_BUILD_FLATPAK)
+TEST_F(ProcessRefreshTest, ClientDisplaySettingsReachEachCommandThroughShutdown) {
+  auto session = std::make_shared<rtsp_stream::launch_session_t>();
+  session->width = 1920;
+  session->height = 1080;
+  session->fps = 60;
+
+  for (const bool explicit_dir : {false, true}) {
+    SCOPED_TRACE(explicit_dir);
+    const auto output = test_dir / (explicit_dir ? "explicit.log" : "automatic.log");
+    fs::remove(output);
+    proc::ctx_t app {};
+    app.id = "42";
+    app.output = output.string();
+    if (explicit_dir) {
+      app.working_dir = test_dir.string();
+    }
+    app.prep_cmds.emplace_back(R"(/bin/sh -c "echo do:$SUNSHINE_CLIENT_WIDTH")", "", false);
+    app.prep_cmds.emplace_back("", R"(/bin/sh -c "echo undo:$SUNSHINE_CLIENT_WIDTH")", false);
+    app.detached.emplace_back(R"(/bin/sh -c "echo detached:$SUNSHINE_CLIENT_HEIGHT")");
+    app.cmd = R"(/bin/sh -c "echo app:$SUNSHINE_CLIENT_FPS")";
+
+    boost::process::v1::environment env = boost::this_process::environment();
+    proc::proc_t process(std::move(env), {std::move(app)});
+    ASSERT_EQ(process.execute(42, session), 0);
+
+    // The main and detached commands can finish in either order. Wait for both before undo.
+    std::ifstream log(output);
+    std::string line;
+    std::vector<std::string> lines;
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (lines.size() < 3 && std::chrono::steady_clock::now() < deadline) {
+      if (std::getline(log, line)) {
+        lines.push_back(line);
+      } else {
+        log.clear();
+        std::this_thread::sleep_for(10ms);
+      }
+    }
+    process.terminate();
+    EXPECT_EQ(process.running(), 0);
+
+    ASSERT_EQ(lines.size(), 3u);
+    EXPECT_EQ(lines.front(), "do:1920");
+    EXPECT_NE(std::ranges::find(lines, "detached:1080"), lines.end());
+    EXPECT_NE(std::ranges::find(lines, "app:60"), lines.end());
+    ASSERT_TRUE(std::getline(log, line));
+    EXPECT_EQ(line, "undo:1920");
+  }
+}
+#endif
 
 TEST_F(ProcessRefreshTest, UpdateAppsAndEnv_UpdatesAppsList) {
   // Build an initial proc_t with one app
