@@ -118,14 +118,14 @@ namespace display_device {
    */
   struct stream_display_t {
     std::optional<std::string> error;  ///< Why the stream can't start, for the client; empty when the displays are ready.
-    bool changed_virtual_display;  ///< Whether the call created, replaced or lost the virtual display.
+    bool changed_virtual_display;  ///< Whether the call created, changed, replaced or lost the virtual display.
   };
 
   /**
    * @brief Get the displays ready for a launch or resume that no stream is using yet.
    *
    * Prepares the virtual display, configures the display and probes the encoders, in that order. If a step fails
-   * after the virtual display was created, replaced or lost, the display configuration is reverted, which releases
+   * after the virtual display was created, changed, replaced or lost, the display configuration is reverted, which releases
    * the virtual display; a display left as it was stays up for the next attempt.
    *
    * @param video_config User's video related configuration.
