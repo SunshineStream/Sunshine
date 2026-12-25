@@ -246,6 +246,43 @@ TEST_F(ConfigPersistenceTest, ImportsCustomPathsOnceAndKeepsCommandLineOverrides
   EXPECT_EQ(reopened.at("port"), "48999");
 }
 
+/** @brief The formatted display mapping in the guide must survive the one-time import. */
+TEST_F(ConfigPersistenceTest, ImportsMultilineDisplayRemappingOnce) {
+  const auto root = config_file().parent_path();
+  const auto file = root / "old.conf";
+  const config::config_map_t paths {{"file_apps", (root / "apps.json").string()}, {"file_state", (root / "state.json").string()}};
+  std::ofstream(file) << R"(dd_mode_remapping = { # ignore this closing brace }
+    "mixed": [
+      {
+        "requested_fps": "60",
+        "final_refresh_rate": "119.95"
+      }
+    ],
+    "resolution_only": [],
+    "refresh_rate_only": []
+  }
+  port = 48001)";
+
+  const auto settings = config::load_profile(config_file(), file, paths);
+  EXPECT_EQ(settings.at("port"), "48001");
+  const auto mapping = nlohmann::json::parse(settings.at("dd_mode_remapping"));
+  EXPECT_EQ(mapping.at("mixed").at(0).at("final_refresh_rate"), "119.95");
+  std::ofstream(file) << "port = 48002";
+  EXPECT_EQ(config::load_profile(config_file(), file, paths), settings);
+}
+
+/** @brief A missing brace must not consume the settings that follow it. */
+TEST(ConfigParsingTest, IsolatesIncompleteDisplayRemapping) {
+  const auto warnings = config::sunshine.import_warnings.size();
+  const auto entries = config::parse_legacy_config("dd_mode_remapping = {\r\n  \"mixed\": [\r\noutput_name = {partial\r\nport = 48001\r\n");
+  EXPECT_TRUE(config::parse_legacy_config("dd_mode_remapping = {").empty());
+  EXPECT_EQ(config::sunshine.import_warnings.size(), warnings + 2);
+  config::sunshine.import_warnings.resize(warnings);
+  EXPECT_FALSE(entries.contains("dd_mode_remapping"));
+  EXPECT_EQ(entries.at("output_name"), "{partial");
+  EXPECT_EQ(entries.at("port"), "48001");
+}
+
 TEST_F(ConfigPersistenceTest, InvalidAccountPreventsImportAndCanBeRepaired) {
   const auto root = config_file().parent_path();
   const auto state = root / "old.json";

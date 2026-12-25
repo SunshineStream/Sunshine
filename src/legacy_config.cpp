@@ -36,12 +36,13 @@ namespace config {
     }
 
     /**
-     * @brief Read continued lists without treating brackets or hashes inside quoted commands as syntax.
+     * @brief Track multiline arrays and objects, ignoring delimiters and hashes inside strings.
      * @param text One physical line.
+     * @param delimiters Opening and closing characters of the outer container.
      * @param depth Nesting level that carries over between lines.
      * @return Text preceding an optional comment.
      */
-    std::string_view strip_comment(std::string_view text, int &depth) {
+    std::string_view strip_comment(std::string_view text, std::string_view delimiters, int &depth) {
       bool quoted = false;
       bool escaped = false;
       for (size_t index = 0; index < text.size(); ++index) {
@@ -54,13 +55,24 @@ namespace config {
           quoted = !quoted;
         } else if (!quoted && ch == '#') {
           return trim(text.substr(0, index));
-        } else if (!quoted && ch == '[') {
+        } else if (!quoted && ch == delimiters.front()) {
           ++depth;
-        } else if (!quoted && ch == ']') {
+        } else if (!quoted && ch == delimiters.back()) {
           --depth;
         }
       }
       return trim(text);
+    }
+
+    /**
+     * @brief Recognize a new assignment after an unterminated display mapping.
+     * @param line Trimmed physical line of the old configuration.
+     * @return Whether the line starts with a setting name followed by an equals sign.
+     */
+    bool starts_assignment(std::string_view line) {
+      const auto equal = line.find('=');
+      const auto name = trim(line.substr(0, equal));
+      return equal != std::string_view::npos && !name.empty() && name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") == std::string_view::npos;
     }
 
     /** @brief Build initial applications without requiring installed JSON templates. */
@@ -223,6 +235,12 @@ namespace config {
       if (line.empty() || line.front() == '#') {
         continue;
       }
+      if (key == "dd_mode_remapping" && starts_assignment(line)) {
+        sunshine.import_warnings.emplace_back("Incomplete display mode remapping in legacy settings");
+        key.clear();
+        value.clear();
+        depth = 0;
+      }
       if (key.empty()) {
         const auto equal = line.find('=');
         if (equal == std::string_view::npos || trim(line.substr(0, equal)).empty()) {
@@ -232,8 +250,9 @@ namespace config {
         key = trim(line.substr(0, equal));
         line = trim(line.substr(equal + 1));
       }
-      value += strip_comment(line, depth);
-      if (value.starts_with('[') && depth > 0) {
+      const std::string_view delimiters = key == "dd_mode_remapping" ? "{}" : "[]";
+      value += strip_comment(line, delimiters, depth);
+      if (value.starts_with(delimiters.front()) && depth > 0) {
         value += '\n';
         continue;
       }
@@ -245,7 +264,7 @@ namespace config {
       depth = 0;
     }
     if (!key.empty()) {
-      sunshine.import_warnings.emplace_back(std::format("Incomplete list in legacy setting '{}'", key));
+      sunshine.import_warnings.emplace_back(std::format("Incomplete value in legacy setting '{}'", key));
     }
     return result;
   }
