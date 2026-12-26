@@ -428,6 +428,8 @@
     "qsv_slow_hevc": "Allow Slow HEVC Encoding",
     "qsv_slow_hevc_desc": "This can enable HEVC encoding on older Intel GPUs, at the cost of higher GPU usage and worse performance.",
     "restart_note": "Sunshine is restarting to apply changes.",
+    "scroll_speed": "Scroll Speed",
+    "scroll_speed_desc": "Adjust vertical and horizontal scrolling from the client. Use 100% for the original distance or 50% if your touchpad scrolls twice as fast as expected.",
     "search_options": "Search configuration options...",
     "stream_audio": "Stream Audio",
     "stream_audio_desc": "Whether to stream audio or not. Disabling this can be useful for streaming headless displays as second monitors.",

@@ -112,6 +112,33 @@ namespace {
   }
 
   /**
+   * @brief Queue one wheel packet and dispatch it after passthrough releases the queue lock.
+   * @param stream_input Input stream under test.
+   * @param axis Vertical or horizontal scroll event.
+   * @param delta Signed client scroll distance.
+   */
+  void send_scroll(std::shared_ptr<input::input_t> &stream_input, lvh::MouseEventKind axis, std::int16_t delta) {
+    const auto send = [&](auto packet, std::uint32_t magic) {
+      packet.header.size = util::endian::big<std::uint32_t>(sizeof(packet) - sizeof(packet.header.size));
+      packet.header.magic = util::endian::little(magic);
+      std::vector<std::uint8_t> bytes(sizeof(packet));
+      std::memcpy(bytes.data(), &packet, sizeof(packet));
+      input::passthrough(stream_input, std::move(bytes));
+    };
+    if (axis == lvh::MouseEventKind::vertical_scroll) {
+      NV_SCROLL_PACKET packet {};
+      packet.scrollAmt1 = util::endian::big(delta);
+      packet.scrollAmt2 = packet.scrollAmt1;
+      send(packet, SCROLL_MAGIC_GEN5);
+    } else {
+      SS_HSCROLL_PACKET packet {};
+      packet.scrollAmount = util::endian::big(delta);
+      send(packet, SS_HSCROLL_MAGIC);
+    }
+    static_cast<void>(input::testing::process_queued_messages(stream_input));
+  }
+
+  /**
    * @brief Fixture that installs a fake global virtual input backend.
    */
   class InputGamepadSessionTest: public ::testing::Test {
@@ -1045,6 +1072,64 @@ TEST_F(InputGamepadSessionTest, PreservesAnotherClientsHeldInputDuringReconnect)
   EXPECT_TRUE(context().keyboard->last_submitted_event().pressed);
   EXPECT_TRUE(context().mouse->last_submitted_event().pressed);
   input::reset(other);
+}
+
+/**
+ * @brief Preserve small touchpad movements without mixing axes or rounding each packet.
+ */
+TEST_F(InputGamepadSessionTest, ScalesHighResolutionScrollIndependentlyPerAxis) {
+  using enum lvh::MouseEventKind;
+  auto stream_input = input::alloc(std::make_shared<safe::mail_raw_t>(), "scroll-axes");
+  input::testing::set_input_task_sink([](auto) {
+    // Leave dispatch to send_scroll() outside the queue lock.
+  });
+  config::input.high_resolution_scrolling = true;
+  send_scroll(stream_input, vertical_scroll, 17);
+  ASSERT_NE(context().mouse, nullptr);
+  EXPECT_EQ(context().mouse->last_submitted_event().high_resolution_scroll, 17);
+
+  config::input.scroll_speed = 50;
+  const auto before = context().mouse->submit_count();
+  send_scroll(stream_input, vertical_scroll, 1);
+  send_scroll(stream_input, horizontal_scroll, -1);
+  EXPECT_EQ(context().mouse->submit_count(), before);
+  send_scroll(stream_input, vertical_scroll, 119);
+  EXPECT_EQ(context().mouse->last_submitted_event().kind, vertical_scroll);
+  EXPECT_EQ(context().mouse->last_submitted_event().high_resolution_scroll, 60);
+  send_scroll(stream_input, horizontal_scroll, -119);
+  EXPECT_EQ(context().mouse->last_submitted_event().kind, horizontal_scroll);
+  EXPECT_EQ(context().mouse->last_submitted_event().high_resolution_scroll, -60);
+
+  config::input.mouse = false;
+  send_scroll(stream_input, vertical_scroll, 120);
+  send_scroll(stream_input, horizontal_scroll, 120);
+  EXPECT_EQ(context().mouse->submit_count(), before + 2);
+}
+
+/**
+ * @brief Scale before rounding to wheel ticks and cancel opposite movements.
+ */
+TEST_F(InputGamepadSessionTest, AccumulatesScaledScrollUntilAFullTick) {
+  using enum lvh::MouseEventKind;
+  auto stream_input = input::alloc(std::make_shared<safe::mail_raw_t>(), "scroll-ticks");
+  input::testing::set_input_task_sink([](auto) {
+    // Leave dispatch to send_scroll() outside the queue lock.
+  });
+  config::input.high_resolution_scrolling = false;
+  config::input.scroll_speed = 200;
+  send_scroll(stream_input, horizontal_scroll, 60);
+  ASSERT_NE(context().mouse, nullptr);
+  EXPECT_EQ(context().mouse->last_submitted_event().high_resolution_scroll, 120);
+
+  config::input.scroll_speed = 50;
+  const auto before = context().mouse->submit_count();
+  send_scroll(stream_input, vertical_scroll, 120);
+  send_scroll(stream_input, vertical_scroll, -120);
+  send_scroll(stream_input, vertical_scroll, -239);
+  EXPECT_EQ(context().mouse->submit_count(), before);
+  send_scroll(stream_input, vertical_scroll, -1);
+  EXPECT_EQ(context().mouse->submit_count(), before + 1);
+  EXPECT_EQ(context().mouse->last_submitted_event().high_resolution_scroll, -120);
 }
 
 /**

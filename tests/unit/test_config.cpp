@@ -126,6 +126,7 @@ namespace {
       original_config_file_ = config::sunshine.config_file;
       original_gamepad_driver_ = config::input.gamepad_driver;
       original_gamepad_ = config::input.gamepad;
+      original_scroll_speed_ = config::input.scroll_speed;
       original_apps_file_ = config::stream.file_apps;
       config_file_ = std::filesystem::temp_directory_path() / "sunshine_test_config_persistence.conf";  // NOSONAR(cpp:S5443): safe for tests
       std::filesystem::remove(config_file_);
@@ -140,6 +141,7 @@ namespace {
       config::sunshine.config_file = std::move(original_config_file_);
       config::input.gamepad_driver = std::move(original_gamepad_driver_);
       config::input.gamepad = std::move(original_gamepad_);
+      config::input.scroll_speed = original_scroll_speed_;
       config::stream.file_apps = std::move(original_apps_file_);
       std::filesystem::remove(config_file_.parent_path() / "sunshine_test_config_apps.json");
       std::filesystem::remove(config_file_);
@@ -159,6 +161,7 @@ namespace {
     std::string original_config_file_;  ///< Active configuration path restored after each test.
     std::string original_gamepad_driver_;  ///< Gamepad driver preference restored after each test.
     std::string original_gamepad_;  ///< Gamepad profile restored after each test.
+    int original_scroll_speed_ {};  ///< Scroll speed restored after each test.
     std::string original_apps_file_;  ///< Applications file path restored after each test.
   };
 
@@ -211,6 +214,25 @@ TEST_F(ConfigPersistenceTest, AcceptsAllGamepadProfilesAcrossRepeatedConfigurati
     config::apply_config_for_test(std::string {"gamepad = "} + std::string {profile} + "\n");
     EXPECT_EQ(config::input.gamepad, profile);
   }
+}
+
+/**
+ * @brief Keep the current speed when a percentage is outside the supported range.
+ */
+TEST_F(ConfigPersistenceTest, ValidatesScrollSpeed) {
+  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
+  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
+  config::stream.file_apps = apps_file.string();
+
+  EXPECT_EQ(config::input.scroll_speed, 100);
+  config::apply_config_for_test("scroll_speed = 1\n");
+  EXPECT_EQ(config::input.scroll_speed, 1);
+  config::apply_config_for_test("scroll_speed = 0\n");
+  EXPECT_EQ(config::input.scroll_speed, 1);
+  config::apply_config_for_test("scroll_speed = 200\n");
+  EXPECT_EQ(config::input.scroll_speed, 200);
+  config::apply_config_for_test("scroll_speed = 201\n");
+  EXPECT_EQ(config::input.scroll_speed, 200);
 }
 
 TEST_F(ConfigPersistenceTest, ParsesFp16SdrGammaEncodedOption) {

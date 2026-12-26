@@ -340,6 +340,14 @@ watch(
               default="true"
     ></Checkbox>
 
+    <div class="mb-3" v-if="config.mouse === 'enabled'">
+      <label for="scroll_speed" class="form-label">{{ $t('config.scroll_speed') }}</label>
+      <output for="scroll_speed" class="ms-2">{{ config.scroll_speed }}%</output>
+      <input type="range" class="form-range" id="scroll_speed" min="1" max="200"
+             aria-describedby="scroll_speed_desc" v-model.number="config.scroll_speed" />
+      <div class="form-text" id="scroll_speed_desc">{{ $t('config.scroll_speed_desc') }}</div>
+    </div>
+
     <!-- Native pen/touch support -->
     <Checkbox v-if="config.mouse === 'enabled'"
               class="mb-3"

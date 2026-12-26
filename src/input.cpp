@@ -363,8 +363,8 @@ namespace input {
 
     input::touch_port_t touch_port {{0, 0, 0, 0, 0, 0}, 0, 0, 0.0f, 0.0f, 1.0f, 1.0f, 0, 0};  ///< Touch coordinate bounds for the current stream.
 
-    int32_t accumulated_vscroll_delta {};  ///< Accumulated vscroll delta.
-    int32_t accumulated_hscroll_delta {};  ///< Accumulated hscroll delta.
+    std::int32_t vscroll_remainder {};  ///< Unsent vertical movement in hundredths of a wheel unit.
+    std::int32_t hscroll_remainder {};  ///< Unsent horizontal movement in hundredths of a wheel unit.
   };
 
   /**
@@ -1358,7 +1358,21 @@ namespace input {
   }
 
   /**
-   * @brief Called to pass a vertical scroll message the platform backend.
+   * @brief Scale a client scroll movement before rounding to the host's scroll resolution.
+   * @param delta Signed distance in client wheel units.
+   * @param remainder Unsent hundredths of a wheel unit for this stream and axis.
+   * @return Signed distance ready to send to the platform backend.
+   */
+  int scale_scroll_delta(std::int16_t delta, std::int32_t &remainder) {
+    const int step = config::input.high_resolution_scrolling ? 1 : WHEEL_DELTA;
+    const int total = remainder + delta * config::input.scroll_speed;
+    const int distance = total / (100 * step) * step;
+    remainder = total - distance * 100;
+    return distance;
+  }
+
+  /**
+   * @brief Pass vertical scrolling to the platform backend.
    * @param input The input context pointer.
    * @param packet The scroll packet.
    */
@@ -1367,21 +1381,14 @@ namespace input {
       return;
     }
 
-    if (config::input.high_resolution_scrolling) {
-      platf::scroll(platf_input, util::endian::big(packet->scrollAmt1));
-    } else {
-      input->accumulated_vscroll_delta += util::endian::big(packet->scrollAmt1);
-      auto full_ticks = input->accumulated_vscroll_delta / WHEEL_DELTA;
-      if (full_ticks) {
-        // Send any full ticks that have accumulated and store the rest
-        platf::scroll(platf_input, full_ticks * WHEEL_DELTA);
-        input->accumulated_vscroll_delta -= full_ticks * WHEEL_DELTA;
-      }
+    const int distance = scale_scroll_delta(util::endian::big(packet->scrollAmt1), input->vscroll_remainder);
+    if (distance != 0) {
+      platf::scroll(platf_input, distance);
     }
   }
 
   /**
-   * @brief Called to pass a horizontal scroll message the platform backend.
+   * @brief Pass horizontal scrolling to the platform backend.
    * @param input The input context pointer.
    * @param packet The scroll packet.
    */
@@ -1390,16 +1397,9 @@ namespace input {
       return;
     }
 
-    if (config::input.high_resolution_scrolling) {
-      platf::hscroll(platf_input, util::endian::big(packet->scrollAmount));
-    } else {
-      input->accumulated_hscroll_delta += util::endian::big(packet->scrollAmount);
-      auto full_ticks = input->accumulated_hscroll_delta / WHEEL_DELTA;
-      if (full_ticks) {
-        // Send any full ticks that have accumulated and store the rest
-        platf::hscroll(platf_input, full_ticks * WHEEL_DELTA);
-        input->accumulated_hscroll_delta -= full_ticks * WHEEL_DELTA;
-      }
+    const int distance = scale_scroll_delta(util::endian::big(packet->scrollAmount), input->hscroll_remainder);
+    if (distance != 0) {
+      platf::hscroll(platf_input, distance);
     }
   }
 

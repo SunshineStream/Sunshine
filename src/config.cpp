@@ -2000,6 +2000,7 @@ namespace config {
     bool_f(vars, "always_send_scancodes", input.always_send_scancodes);
 
     bool_f(vars, "high_resolution_scrolling", input.high_resolution_scrolling);
+    int_between_f(vars, "scroll_speed", input.scroll_speed, {1, 200});
     bool_f(vars, "native_pen_touch", input.native_pen_touch);
 
     // Both flags can affect which release gets installed. Keep legacy numeric shorthand out of update decisions.

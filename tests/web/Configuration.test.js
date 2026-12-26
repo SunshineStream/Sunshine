@@ -399,6 +399,23 @@ describe('gamepad input configuration', () => {
     expect(wrapper.find('#touchpad_as_ds4').exists()).toBe(true)
   })
 
+  it('hides scroll speed when mouse input is disabled', () => {
+    expect(mountInputs('windows').find('#scroll_speed').exists()).toBe(false)
+  })
+
+  it.each(['enabled', 'disabled'])('adjusts scroll speed with high resolution %s', async resolution => {
+    const config = structuredClone(configTabs.find(tab => tab.id === 'input').options)
+    config.high_resolution_scrolling = resolution
+    const wrapper = mount(Inputs, { props: { platform: 'windows', config }, global: globalOptions })
+    const speed = wrapper.get('#scroll_speed')
+    expect(speed.element.value).toBe('100')
+    expect(speed.attributes('min')).toBe('1')
+    expect(speed.attributes('max')).toBe('200')
+    await speed.setValue('50')
+    expect(config.scroll_speed).toBe(50)
+    expect(wrapper.get('output[for="scroll_speed"]').text()).toBe('50%')
+  })
+
   it('shows the existing Enable Gamepad Input control on macOS', () => {
     const enabled = mountInputs('macos')
     expect(enabled.find('#controller').exists()).toBe(true)
