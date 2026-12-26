@@ -198,6 +198,29 @@ TEST_F(ConfigPersistenceTest, RejectsIncompleteOverridesBeforeOpeningCustomProfi
   }
 }
 
+/** @brief Alternate spellings of the default configuration must reopen the same saved profile. */
+TEST_F(ConfigPersistenceTest, ReopensDefaultDatabaseThroughEquivalentConfigPaths) {
+  namespace fs = std::filesystem;
+  const auto root = config_file().parent_path();
+  const auto standard = root / "sunshine.conf";
+  const auto other = root / "other";
+  ASSERT_TRUE(fs::create_directory(other));
+  state_store::save_settings(config_file(), {{"port", "48999"}});
+
+  for (const auto &file : {standard, root / "." / "sunshine.conf", other / ".." / "sunshine.conf"}) {
+    const auto database = config::database_for_config(file, root);
+    ASSERT_EQ(database, config_file());
+    const auto saved = state_store::load_settings(database);
+    EXPECT_EQ(saved.at("port"), "48999");
+  }
+  EXPECT_FALSE(fs::exists(root / "sunshine.conf.db"));
+  EXPECT_EQ(config::database_for_config(other / "sunshine.conf", root), other / "sunshine.conf.db");
+  EXPECT_EQ(config::database_for_config(root / "gaming.conf", root), root / "gaming.conf.db");
+  EXPECT_EQ(config::database_for_config("sunshine.conf", fs::current_path()), fs::current_path() / "sunshine.db");
+  const auto fresh = fs::absolute(root) / "fresh";
+  EXPECT_EQ(config::database_for_config(fresh / "." / "sunshine.conf", fresh), fresh / "sunshine.db");
+}
+
 /** @brief A preview profile stays authoritative until the user moves it to the new name. */
 TEST_F(ConfigPersistenceTest, PrefersCurrentDatabaseAndReusesPreviewWithoutCopying) {
   const auto root = config_file().parent_path();

@@ -1782,9 +1782,7 @@ namespace config {
       const auto equal = argument.find('=');
       if (equal == std::string_view::npos) {
         legacy_config = argument;
-        sunshine.database = legacy_config == platf::appdata() / "sunshine.conf" ?
-                              (platf::appdata() / "sunshine.db").string() :
-                              legacy_config.string() + ".db";
+        sunshine.database = database_for_config(legacy_config, platf::appdata()).string();
         return true;
       }
 

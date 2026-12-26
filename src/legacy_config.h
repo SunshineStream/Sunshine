@@ -12,6 +12,14 @@
 
 namespace config {
   /**
+   * @brief Select one database for the standard configuration and a separate database per custom path.
+   * @param file Configuration path supplied on the command line.
+   * @param directory Sunshine's default configuration directory.
+   * @return Preferred database path before checking for an existing profile.
+   */
+  std::filesystem::path database_for_config(const std::filesystem::path &file, const std::filesystem::path &directory);
+
+  /**
    * @brief Reuse a preview profile in place when the current database name is absent.
    * @param database Preferred database path for the selected configuration.
    * @return Path to open without copying or renaming an active database.

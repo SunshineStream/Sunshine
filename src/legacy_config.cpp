@@ -7,6 +7,7 @@
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -295,6 +296,27 @@ namespace config {
       sunshine.import_warnings.emplace_back(std::format("Incomplete value in legacy setting '{}'", key));
     }
     return result;
+  }
+
+  fs::path database_for_config(const fs::path &file, const fs::path &directory) {
+    if (file.filename() == "sunshine.conf") {
+      // Compare directories because the legacy file may be absent after migration.
+      const auto parent = file.has_parent_path() ? file.parent_path() : fs::path {"."};
+      std::error_code ec;
+      if (parent == directory || fs::equivalent(parent, directory, ec)) {
+        return directory / "sunshine.db";
+      }
+      if (ec == std::errc::no_such_file_or_directory) {
+        // The configuration directory is created only after parsing the command line.
+        const auto absolute = fs::absolute(file, ec);
+        if (!ec && absolute.lexically_normal() == directory / "sunshine.conf") {
+          return directory / "sunshine.db";
+        }
+      }
+    }
+    auto database = file;
+    database += ".db";
+    return database;
   }
 
   std::filesystem::path profile_database(const std::filesystem::path &database) {
