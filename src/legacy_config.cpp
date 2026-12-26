@@ -194,7 +194,7 @@ namespace config {
     /**
      * @brief Preserve the signed low 32 bits read by the legacy integer parser.
      * @param value A startup setting, optionally surrounded by double quotes.
-     * @return The decoded integer for a complete hexadecimal literal, otherwise no value.
+     * @return The decoded integer, including zero, or no value for non-hexadecimal input.
      */
     std::optional<int> legacy_hex_integer(std::string_view value) {
       if (value.size() >= 2 && value.front() == '"' && value.back() == '"') {
@@ -221,7 +221,7 @@ namespace config {
       }
       const auto &definitions = setting_definitions();
       if (const auto rule = definitions.find(key); rule != definitions.end() && rule->at("type") == "integer") {
-        if (const auto number = legacy_hex_integer(value)) {
+        if (const auto number = legacy_hex_integer(value); number.has_value()) {
           return setting_value(key, *number);
         }
       }

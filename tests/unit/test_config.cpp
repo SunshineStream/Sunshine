@@ -330,8 +330,8 @@ TEST_F(ConfigPersistenceTest, PreservesLegacyHexIntegersAtStartup) {
   const auto root = config_file().parent_path();
   const auto file = root / "old.conf";
   const config::config_map_t paths {{"file_apps", (root / "apps.json").string()}, {"file_state", (root / "state.json").string()}};
-  std::ofstream(file) << "min_threads = \"0x100000004\"\nback_button_timeout = 0xffffffff\noutput_name = 0x100000004\n";
-  const config::config_map_t saved {{"min_threads", "4"}, {"back_button_timeout", "-1"}, {"output_name", "0x100000004"}};
+  std::ofstream(file) << "min_threads = \"0x100000004\"\nback_button_timeout = 0xffffffff\nfec_percentage = 0x100000000\noutput_name = 0x100000004\n";
+  const config::config_map_t saved {{"min_threads", "4"}, {"back_button_timeout", "-1"}, {"fec_percentage", "0"}, {"output_name", "0x100000004"}};
   EXPECT_EQ(config::load_profile(config_file(), file, paths), saved);
 
   const auto overrides = config::load_profile(config_file(), file, {{"min_threads", "0x100000008"}, {"back_button_timeout", "\"0xfffffffe\""}});
