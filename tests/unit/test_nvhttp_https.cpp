@@ -1,6 +1,6 @@
 /**
  * @file tests/unit/test_nvhttp_https.cpp
- * @brief Exercise the GameStream HTTPS server and its application asset endpoint.
+ * @brief Exercise the GameStream HTTPS server, display controls and application asset endpoint.
  */
 
 // test includes
@@ -12,6 +12,7 @@
 #include <format>
 #include <fstream>
 #include <future>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -19,6 +20,8 @@
 #include <vector>
 
 // lib includes
+#include <boost/property_tree/xml_parser.hpp>
+#include <display_device/types.h>
 #include <Simple-Web-Server/client_https.hpp>
 
 #ifdef _WIN32
@@ -27,11 +30,14 @@
 #endif
 
 // local includes
+#include <src/config.h>
 #include <src/crypto.h>
 #include <src/nvhttp.h>
 #include <src/process.h>
 #include <src/utility.h>
 #include <src/uuid.h>
+#include <src/video.h>
+#include <src/video_capture_groups.h>
 
 namespace {
   using namespace std::chrono_literals;
@@ -54,7 +60,7 @@ namespace {
       std::ofstream {certificate_file} << credentials.x509;
       std::ofstream {private_key_file} << credentials.pkey;
 
-      server = nvhttp::test_support::make_https_server(certificate_file.string(), private_key_file.string(), handler_scope);
+      server = nvhttp::test_support::make_https_server(certificate_file.string(), private_key_file.string(), handler_scope, verify_clients);
       server->io_service = std::make_shared<boost::asio::io_context>();
       server->config.address = "127.0.0.1";
       server->config.port = 0;
@@ -84,6 +90,7 @@ namespace {
     std::unique_ptr<SimpleWeb::ServerBase<nvhttp::SunshineHTTPS>> server;  ///< Server running production accept and handshake callbacks.
     std::shared_ptr<SimpleWeb::ScopeRunner> handler_scope;  ///< Guard used by the server destructor.
     unsigned short port = 0;  ///< Assigned loopback port.
+    bool verify_clients = false;  ///< Require mutual TLS for session ownership tests.
     std::filesystem::path certificate_file;  ///< Generated server certificate.
     std::filesystem::path private_key_file;  ///< Generated server private key.
   };
@@ -187,6 +194,158 @@ namespace {
     client.close();
     server->io_service->run_for(2s);
     EXPECT_EQ(error_callbacks, 0);
+  }
+
+  /**
+   * @brief Require client certificates on the loopback listener.
+   */
+  struct PairedDisplayTest: NvhttpHttpsTest {
+    void SetUp() override {
+      verify_clients = true;
+      NvhttpHttpsTest::SetUp();
+    }
+  };
+
+  /**
+   * @brief Keep session ownership tied to the requesting connection after a second client connects.
+   */
+  TEST_F(PairedDisplayTest, InterleavedClientsKeepTheirOwnIdentityAndNeedAnActiveStream) {
+    const bool fresh = config::sunshine.flags[config::flag::FRESH_STATE];
+    config::sunshine.flags[config::flag::FRESH_STATE] = true;
+    nvhttp::test_support::reset_client_state();
+    auto reset = util::fail_guard([fresh]() {
+      nvhttp::test_support::reset_client_state();
+      config::sunshine.flags[config::flag::FRESH_STATE] = fresh;
+    });
+    const auto address = std::format("127.0.0.1:{}", port);
+    const auto client = [this, &address](const std::string &name) {
+      const auto credentials = crypto::gen_creds(name, 2048);
+      const auto cert = certificate_file.string() + name;
+      const auto key = private_key_file.string() + name;
+      auto cleanup = util::fail_guard([&cert, &key]() {
+        std::error_code ec;
+        fs::remove(cert, ec);
+        fs::remove(key, ec);
+      });
+      std::ofstream {cert} << credentials.x509;
+      std::ofstream {key} << credentials.pkey;
+      EXPECT_FALSE(nvhttp::test_support::add_client(name, credentials.x509, true).empty());
+      auto peer = std::make_unique<SimpleWeb::Client<SimpleWeb::HTTPS>>(address, false, cert, key);
+      peer->config.timeout = 5;
+      peer->config.timeout_connect = 5;
+      return peer;
+    };
+    const auto first = client("first");
+    const auto second = client("second");
+    std::jthread server_thread {[this]() {
+      server->io_service->run();
+    }};
+    auto stop_io = util::fail_guard([this, &first, &second]() {
+      first->stop();
+      second->stop();
+      server->io_service->stop();
+    });
+    const std::string path = "/session-owner?appid=1&rikeyid=1&rikey=00112233445566778899AABBCCDDEEFF";
+    EXPECT_EQ(first->request("GET", path)->content.string(), "first");
+    EXPECT_EQ(second->request("GET", path)->content.string(), "second");
+    EXPECT_EQ(first->request("GET", path)->content.string(), "first");
+    const auto denied = second->request("GET", "/displaylist")->content.string();
+    EXPECT_NE(denied.find("status_code=\"403\""), std::string::npos);
+  }
+
+  /**
+   * @brief The listener must never disclose or switch displays for a request without a streaming peer.
+   */
+  TEST_F(NvhttpHttpsTest, RejectsDisplayRequestsWithoutAClientCertificate) {
+    std::jthread server_thread {[this]() {
+      server->io_service->run();
+    }};
+    auto stop_io = util::fail_guard([this]() {
+      server->io_service->stop();
+    });
+    for (const auto &[method, path] : std::vector<std::pair<std::string, std::string>> {
+           {"GET", "/displaylist"},
+           {"POST", "/switchdisplay?name=Internal"}
+         }) {
+      SimpleWeb::Client<SimpleWeb::HTTPS> client {std::format("127.0.0.1:{}", port), false};
+      client.config.timeout_connect = 5;
+      client.config.timeout = 5;
+      std::istringstream body {client.request(method, path)->content.string()};
+      boost::property_tree::ptree reply;
+      boost::property_tree::read_xml(body, reply);
+      EXPECT_EQ(reply.get<int>("root.<xmlattr>.status_code"), 403);
+      EXPECT_FALSE(reply.get_child_optional("root.Display"));
+      EXPECT_FALSE(reply.get_child_optional("root.Queued"));
+    }
+  }
+
+  /**
+   * @brief Capture names, not library enumeration order or hardware identifiers, define the list.
+   */
+  TEST(GameStreamDisplayTest, MatchesGeometryBySelectorAndEscapesLabels) {
+    video::display_switch_state_t switches;
+    video::encoder_t encoder {};
+    EXPECT_EQ(nvhttp::display_list(switches, {}).get<int>("root.<xmlattr>.status_code"), 503);
+    switches.start_worker();
+    switches.publish(encoder, {"Left", "Other"}, 0);
+    display_device::EnumeratedDevice device;
+    device.m_device_id = "private-id";
+    device.m_display_name = "Left";
+    device.m_friendly_name = "Work & Play";
+    auto &info = device.m_info.emplace();
+    info.m_origin_point = {-1920, 0};
+    info.m_resolution = {1920, 1080};
+    info.m_primary = true;
+    const auto tree = nvhttp::display_list(switches, {{}, device});
+    std::ostringstream xml;
+    boost::property_tree::write_xml(xml, tree);
+    EXPECT_EQ(xml.str().find("private-id"), std::string::npos);
+    EXPECT_NE(xml.str().find("Work &amp; Play"), std::string::npos);
+    const auto &root = tree.get_child("root");
+    EXPECT_EQ(root.get<int>("<xmlattr>.status_code"), 200);
+    ASSERT_EQ(root.count("Display"), 2);
+    const auto &left = root.get_child("Display");
+    EXPECT_EQ(left.get<std::string>("Name"), "Left");
+    EXPECT_EQ(left.get<int>("Active"), 1);
+    EXPECT_EQ(left.get<int>("X"), -1920);
+    EXPECT_EQ(left.get<int>("Y"), 0);
+    EXPECT_EQ(left.get<int>("Width"), 1920);
+    EXPECT_EQ(left.get<int>("Height"), 1080);
+    EXPECT_EQ(left.get<int>("Primary"), 1);
+    const auto &other = root.back().second;
+    EXPECT_EQ(other.get<std::string>("Name"), "Other");
+    EXPECT_EQ(other.get<int>("Active"), 0);
+    EXPECT_FALSE(other.get_optional<int>("Width"));
+    switches.withdraw(encoder);
+    switches.stop_worker();
+  }
+
+  /**
+   * @brief A request needs exactly one nonempty selector from the live capture list.
+   */
+  TEST(GameStreamDisplayTest, ValidatesSwitchRequestsBeforeQueueing) {
+    video::display_switch_state_t switches;
+    video::encoder_t encoder {};
+    switches.start_worker();
+    switches.publish(encoder, {"Internal", "HDMI & DP"}, 0);
+    for (const auto *query : {"", "name=", "name=Internal&name=Internal"}) {
+      const auto reply = nvhttp::switch_display(switches, SimpleWeb::QueryString::parse(query));
+      EXPECT_EQ(reply.get<int>("root.<xmlattr>.status_code"), 400);
+    }
+    const auto missing = nvhttp::switch_display(switches, {{"name", "gone"}});
+    EXPECT_EQ(missing.get<int>("root.<xmlattr>.status_code"), 404);
+    EXPECT_EQ(missing.get<int>("root.Queued"), 0);
+    auto mailbox = std::make_shared<safe::mail_raw_t>();
+    const auto event = mailbox->event<int>("monitor");
+    EXPECT_EQ(switches.poll(event).generation, 0);
+    const auto accepted = nvhttp::switch_display(switches, SimpleWeb::QueryString::parse("name=HDMI%20%26%20DP"));
+    EXPECT_EQ(accepted.get<int>("root.<xmlattr>.status_code"), 200);
+    EXPECT_EQ(accepted.get<int>("root.Queued"), 1);
+    const auto pending = switches.poll(event);
+    ASSERT_TRUE(pending.name);
+    EXPECT_EQ(*pending.name, "HDMI & DP");
+    switches.withdraw(encoder);
+    switches.stop_worker();
   }
 
   /**

@@ -105,3 +105,43 @@ curl -u user:pass -H "X-CSRF-Token: your_token_here" \
 
 ## GET /api/virtual-input/status
 @copydoc confighttp::getVirtualInputStatus()
+
+## GameStream display controls
+
+These optional extensions use the GameStream HTTPS port (47984 by default) and the paired client's TLS certificate.
+The client must have a running stream. Use the same certificate that launched or resumed it. Read the
+`status_code` attribute on the XML `root` element. A client without a running stream receives `403`.
+Clients should hide the selector on hosts that do not support these endpoints.
+
+### GET /displaylist
+
+Use each `Display` element to build a selector. The list includes only outputs that all running capture backends
+can select by name. `Name` is the exact, case-sensitive selector. Display `FriendlyName` when present.
+`Active` is `1` when every backend is capturing that output. Desktop coordinates, pixel dimensions and
+`Primary` are optional because some capture backends cannot be matched to a desktop device.
+
+```xml
+<root status_code="200">
+  <Display>
+    <Name>Left</Name><Active>1</Active><FriendlyName>Studio</FriendlyName>
+    <X>-1920</X><Y>0</Y><Width>1920</Width><Height>1080</Height><Primary>0</Primary>
+  </Display>
+  <Display><Name>HDMI 2</Name><Active>0</Active></Display>
+</root>
+```
+
+If there are no selectable outputs or capture is restarting, the host returns `503`. Refresh the list after
+capture resumes. The list reflects the last successful capture initialization.
+
+### POST /switchdisplay?name=HDMI%202
+
+Percent-encode the selected `Name` as a single query parameter. Send an empty request body.
+The host returns `400` for a missing, empty or repeated name and `404` for an unavailable selector.
+
+```xml
+<root status_code="200"><Queued>1</Queued></root>
+```
+
+`Queued` acknowledges the request. Query the list again to confirm the active output after capture restarts.
+Like the display hotkeys, switching affects **all clients sharing the stream**. It leaves the host's primary
+display and saved output setting unchanged.
