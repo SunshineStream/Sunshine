@@ -223,6 +223,35 @@ TEST_F(ConfigPersistenceTest, ReopensDefaultDatabaseThroughEquivalentConfigPaths
   EXPECT_EQ(config::database_for_config(fresh / "." / "sunshine.conf", fresh), fresh / "sunshine.db");
 }
 
+/** @brief A case alias of the standard file must not import a second copy of the profile. */
+TEST_F(ConfigPersistenceTest, MatchesConfigurationCaseOnTheHostFilesystem) {
+  namespace fs = std::filesystem;
+  const auto root = config_file().parent_path();
+  const auto standard = root / "sunshine.conf";
+  const auto alternate = root / "Sunshine.CONF";
+#ifdef _WIN32
+  EXPECT_EQ(config::database_for_config(alternate, root), config_file());
+#endif
+  EXPECT_EQ(config::database_for_config(root / "other" / "Sunshine.CONF", root), root / "other" / "Sunshine.CONF.db");
+  std::ofstream(standard) << "port = 48888\n";
+  ASSERT_TRUE(fs::exists(standard));
+  state_store::save_settings(config_file(), {{"port", "48999"}});
+
+  if (fs::exists(alternate)) {
+    ASSERT_TRUE(fs::equivalent(standard, alternate));
+    const auto database = config::database_for_config(alternate, root);
+    ASSERT_EQ(database, config_file());
+    EXPECT_EQ(state_store::load_settings(database).at("port"), "48999");
+    ASSERT_TRUE(fs::remove(standard));
+    EXPECT_EQ(config::database_for_config(alternate, root), config_file());
+  } else {
+    EXPECT_EQ(config::database_for_config(alternate, root), root / "Sunshine.CONF.db");
+    std::ofstream(alternate) << "port = 47777\n";
+    ASSERT_FALSE(fs::equivalent(standard, alternate));
+    EXPECT_EQ(config::database_for_config(alternate, root), root / "Sunshine.CONF.db");
+  }
+}
+
 /** @brief A preview profile stays authoritative until the user moves it to the new name. */
 TEST_F(ConfigPersistenceTest, PrefersCurrentDatabaseAndReusesPreviewWithoutCopying) {
   const auto root = config_file().parent_path();

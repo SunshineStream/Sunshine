@@ -7,11 +7,15 @@
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <locale>
 #include <optional>
 #include <stdexcept>
 #include <system_error>
 #include <utility>
 #include <vector>
+
+// lib includes
+#include <boost/algorithm/string/predicate.hpp>
 
 // local includes
 #include "legacy_config.h"
@@ -28,6 +32,42 @@ namespace config {
 
   namespace {
     using document = nlohmann::ordered_json;
+
+    /**
+     * @brief Recognize case aliases of the default filename without combining distinct profiles.
+     * @param file Configuration path supplied at startup.
+     * @return Whether the filename selects the standard configuration in its directory.
+     */
+    bool standard_config_name(const fs::path &file) {
+      const fs::path standard {"sunshine.conf"};
+      const auto name = file.filename();
+      if (name == standard) {
+        return true;
+      }
+      if (!boost::iequals(name.native(), standard.native(), std::locale::classic())) {
+        return false;
+      }
+
+      // Check the actual filesystem, including case-sensitive directories on Windows.
+      const auto parent = file.parent_path();
+      std::error_code ec;
+      if (fs::exists(file, ec) || fs::exists(parent / standard, ec)) {
+        return fs::equivalent(file, parent / standard, ec);
+      }
+
+      // After migration the database may be the only remaining file.
+      const auto database = parent / "sunshine.db";
+      if (fs::exists(database, ec)) {
+        return fs::equivalent(database, parent / "SUNSHINE.DB", ec);
+      }
+
+      // With no profile yet, use the platform's usual filename convention.
+#ifdef _WIN32
+      return !ec;
+#else
+      return false;
+#endif
+    }
 
     /**
      * @brief Remove horizontal padding from one legacy key or value.
@@ -357,7 +397,7 @@ namespace config {
   }
 
   std::filesystem::path database_for_config(const std::filesystem::path &file, const std::filesystem::path &directory) {
-    if (file.filename() == "sunshine.conf") {
+    if (standard_config_name(file)) {
       // Compare directories because the legacy file may be absent after migration.
       const auto parent = file.has_parent_path() ? file.parent_path() : fs::path {"."};
       std::error_code ec;
@@ -367,7 +407,7 @@ namespace config {
       if (ec == std::errc::no_such_file_or_directory) {
         // The configuration directory is created only after parsing the command line.
         const auto absolute = fs::absolute(file, ec);
-        if (!ec && absolute.lexically_normal() == directory / "sunshine.conf") {
+        if (!ec && absolute.lexically_normal().parent_path() == directory) {
           return directory / "sunshine.db";
         }
       }
