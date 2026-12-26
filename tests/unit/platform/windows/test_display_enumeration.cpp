@@ -126,7 +126,7 @@ TEST(DisplayEnumerationTest, ListsOnlyCapturableDisplaysOfConfiguredAdapter) {
   fake_dxgi::adapter_t adapter {L"Adapter B", {&detached, &rejected, &capturable}};
   fake_dxgi::factory_t factory {{&adapter}};
   const adapter_name_override_t adapter_name {"Adapter B"};
-  probe_t probe {LR"(\\.\DISPLAY2)"};
+  probe_t probe {LR"(\\.\DISPLAY2)", {}};
 
   const auto names = platf::dxgi::enum_display_names(&factory, probe.function());
 
