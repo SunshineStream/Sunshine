@@ -74,6 +74,12 @@ namespace rtsp_stream {
   void test_accept_error(const boost::system::error_code &ec, void (*probe)(boost::asio::io_context &, boost::asio::ip::tcp::endpoint));
 
   /**
+   * @brief Check shutdown with a pending retry.
+   * @return True if the listener closes without another accept.
+   */
+  bool test_shutdown_during_retry();
+
+  /**
    * @brief Release a parsed RTSP message and its allocation.
    * @param message Message to release.
    */
@@ -152,6 +158,13 @@ TEST(RtspAcceptTest, DoesNotRetryCancelledAccept) {
     EXPECT_EQ(io.run_one_for(std::chrono::seconds(1)), 0u);
     EXPECT_TRUE(io.stopped());
   });
+}
+
+/**
+ * @brief Shutdown must cancel a pending retry and close the acceptor on the handler side.
+ */
+TEST(RtspAcceptTest, ShutdownCancelsPendingRetry) {
+  EXPECT_TRUE(rtsp_stream::test_shutdown_during_retry());
 }
 
 /**
