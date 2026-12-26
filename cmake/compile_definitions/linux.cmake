@@ -298,6 +298,11 @@ if(PIPEWIRE_FOUND AND GIO_FOUND AND ${SUNSHINE_ENABLE_PORTAL})
     add_compile_definitions(SUNSHINE_BUILD_PORTAL)
     list(APPEND PLATFORM_TARGET_FILES
             "${CMAKE_SOURCE_DIR}/src/platform/linux/portalgrab.cpp")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        list(APPEND PLATFORM_TARGET_FILES
+                "${CMAKE_SOURCE_DIR}/src/platform/linux/portal_input.cpp"
+                "${CMAKE_SOURCE_DIR}/src/platform/linux/portal_input.h")
+    endif()
 endif()
 
 # KWin ScreenCast (direct Wayland protocol, bypasses portal)

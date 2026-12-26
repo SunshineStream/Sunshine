@@ -9,6 +9,8 @@
   // standard includes
   #include <array>
   #include <atomic>
+  #include <chrono>
+  #include <condition_variable>
   #include <csignal>
   #include <cstdio>
   #include <cstdlib>
@@ -18,6 +20,7 @@
   #include <functional>
   #include <future>
   #include <map>
+  #include <mutex>
   #include <optional>
   #include <string>
   #include <thread>
@@ -35,6 +38,10 @@
   // local includes
   #include "src/logging.h"
   #include "src/platform/linux/misc.h"
+  #ifdef __linux__
+    #include "src/platform/linux/portal_input.h"
+    #include "src/platform/virtualhid_input.h"
+  #endif
 
 namespace platf {
   std::vector<std::string> portal_display_names(bool allow_start_timeout);
@@ -50,6 +57,24 @@ namespace {
   constexpr const char *PORTAL_XML = R"(
 <node>
   <interface name='org.freedesktop.portal.RemoteDesktop'>
+    <method name='NotifyPointerMotion'>
+      <arg type='o'/><arg type='a{sv}'/><arg type='d'/><arg type='d'/>
+    </method>
+    <method name='NotifyPointerMotionAbsolute'>
+      <arg type='o'/><arg type='a{sv}'/><arg type='u'/><arg type='d'/><arg type='d'/>
+    </method>
+    <method name='NotifyPointerButton'>
+      <arg type='o'/><arg type='a{sv}'/><arg type='i'/><arg type='u'/>
+    </method>
+    <method name='NotifyPointerAxisDiscrete'>
+      <arg type='o'/><arg type='a{sv}'/><arg type='u'/><arg type='i'/>
+    </method>
+    <method name='NotifyKeyboardKeycode'>
+      <arg type='o'/><arg type='a{sv}'/><arg type='i'/><arg type='u'/>
+    </method>
+    <method name='NotifyKeyboardKeysym'>
+      <arg type='o'/><arg type='a{sv}'/><arg type='i'/><arg type='u'/>
+    </method>
     <method name='CreateSession'>
       <arg type='a{sv}' direction='in'/>
       <arg type='o' direction='out'/>
@@ -175,6 +200,27 @@ namespace {
       return saw_restore_token_.load();
     }
 
+    /**
+     * @brief Specify grants returned by the next Start.
+     * @param devices Portal device mask, zero to omit the field.
+     */
+    void grant(std::uint32_t devices) {
+      devices_.store(devices);
+    }
+
+    /**
+     * @brief Wait for queued D-Bus notifications and return their arguments.
+     * @param count Expected number of notifications.
+     * @return Notifications received so far, in submission order.
+     */
+    std::vector<std::string> events(std::size_t count) {
+      std::unique_lock lock {mutex_};
+      ready_.wait_for(lock, std::chrono::seconds(2), [&] {
+        return events_.size() >= count;
+      });
+      return events_;
+    }
+
   private:
     /**
      * @brief Connect to the bus, claim the portal name and export the portal object.
@@ -230,6 +276,23 @@ namespace {
      */
     static void handle_method_call(GDBusConnection *conn, const gchar *sender, [[maybe_unused]] const gchar *object_path, [[maybe_unused]] const gchar *interface_name, const gchar *method_name, GVariant *parameters, GDBusMethodInvocation *invocation, gpointer user_data) {  // NOSONAR(cpp:S107): GDBusInterfaceMethodCallFunc signature.
       auto *portal = static_cast<fake_portal_t *>(user_data);
+      if (g_str_has_prefix(method_name, "Notify")) {
+        const gchar *path = nullptr;
+        g_variant_get_child(parameters, 0, "&o", &path);
+        std::string event = portal->session_restore_tokens_.contains(path) ? method_name : "invalid session";
+        for (gsize i = 2; i < g_variant_n_children(parameters); ++i) {
+          g_autoptr(GVariant) value = g_variant_get_child_value(parameters, i);
+          g_autofree gchar *printed = g_variant_print(value, false);
+          event += std::string {" "} + printed;
+        }
+        {
+          const std::scoped_lock lock {portal->mutex_};
+          portal->events_.push_back(std::move(event));
+        }
+        portal->ready_.notify_one();
+        g_dbus_method_invocation_return_value(invocation, nullptr);
+        return;
+      }
       if (g_str_equal(method_name, "OpenPipeWireRemote")) {
         g_autoptr(GUnixFDList) fd_list = g_unix_fd_list_new();
         const int fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
@@ -270,6 +333,9 @@ namespace {
             portal->saw_restore_token_.store(true);
           }
         } else if (g_str_equal(method_name, "Start")) {
+          if (const auto devices = portal->devices_.load(); devices != 0) {
+            g_variant_builder_add(&results, "{sv}", "devices", g_variant_new_uint32(devices));
+          }
           const auto session = portal->session_restore_tokens_.find(session_path);
           const bool restored_session = session != portal->session_restore_tokens_.end() && session->second;
           if (!restored_session || !portal->reject_restored_sessions_.load()) {
@@ -305,6 +371,10 @@ namespace {
     std::atomic<bool> saw_restore_token_ {false};
     std::atomic<bool> reject_restored_sessions_ {true};
     std::atomic<bool> emit_empty_streams_array_ {false};
+    std::atomic<std::uint32_t> devices_ {0};
+    std::mutex mutex_;
+    std::condition_variable ready_;
+    std::vector<std::string> events_;
     std::jthread thread_;
   };
 
@@ -440,7 +510,6 @@ namespace {
       return portal_;
     }
 
-  private:
     /**
      * @brief Set an environment variable for the test, remembering its previous value for TearDown.
      * @param name Variable name.
@@ -454,6 +523,7 @@ namespace {
       g_setenv(name.c_str(), value.c_str(), true);
     }
 
+  private:
     fake_portal_t portal_;
     GPid daemon_pid_ = 0;
     FILE *daemon_output_ = nullptr;
@@ -514,4 +584,112 @@ TEST_F(PortalRequestTest, KeepsRestoreTokenWhenStartReturnsStreams) {
   std::getline(file, token);
   EXPECT_EQ(token, "valid-token");
 }
+
+  #ifdef __linux__
+TEST_F(PortalRequestTest, DefaultInputKeepsVirtualDevices) {
+  set_env("SUNSHINE_PORTAL_INPUT", "0");
+  platf::virtualhid::input_context_t input {lvh::BackendKind::fake};
+  input.start_stream();
+  EXPECT_NE(input.keyboard, nullptr);
+  EXPECT_NE(input.mouse, nullptr);
+  EXPECT_NE(portal::input::connect_for_testing(), nullptr);
+}
+
+TEST_F(PortalRequestTest, PortalInputNeverCreatesPhysicalSeatDevicesWithoutAGrant) {
+  set_env("SUNSHINE_PORTAL_INPUT", "1");
+  platf::virtualhid::input_context_t input {lvh::BackendKind::fake};
+  input.start_stream();
+  ASSERT_NE(input.runtime, nullptr);
+  input.refresh_keyboard();
+  input.refresh_mouse();
+  platf::virtualhid::client_context_t client {input};
+  EXPECT_EQ(input.keyboard, nullptr);
+  EXPECT_EQ(input.mouse, nullptr);
+  EXPECT_EQ(client.touch, nullptr);
+  EXPECT_EQ(client.pen, nullptr);
+  auto session = portal::input::connect_for_testing();
+  ASSERT_NE(session, nullptr);
+  platf::virtualhid::move_mouse(input, 3, 4);
+  platf::virtualhid::keyboard_update(input, 'A', false, 0);
+  session.reset();
+  EXPECT_TRUE(fake_portal().events(0).empty());
+}
+
+TEST_F(PortalRequestTest, RoutesInputToTheGrantedStreamAndStopsOnClose) {
+  using namespace platf::virtualhid;
+  set_env("SUNSHINE_PORTAL_INPUT", "1");
+  input_context_t input {lvh::BackendKind::fake};
+  input.start_stream();
+  fake_portal().grant(portal::input::keyboard | portal::input::pointer);
+  auto session = portal::input::connect_for_testing();
+  ASSERT_NE(session, nullptr);
+  const platf::touch_port_t port {.offset_x = 7, .offset_y = 9, .width = 1234, .height = 567};
+  move_mouse(input, port, -3, 4);
+  abs_mouse(input, port, 17.5F, 29.0F);
+  button_mouse(input, 0, false);
+  button_mouse(input, BUTTON_RIGHT, false);
+  button_mouse(input, BUTTON_RIGHT, true);
+  scroll(input, 60);
+  hscroll(input, -240);
+  scroll(input, 60);
+  keyboard_update(input, 0xffff, false, 0);
+  keyboard_update(input, 'A', false, 0);
+  keyboard_update(input, 'A', true, 0);
+  keyboard_update(input, 0x0D, false, 0, true);
+  keyboard_update(input, 0x11, true, 0, true);
+  keyboard_update(input, 0x12, true, 0, true);
+  keyboard_update(input, '9', false, 0, true);
+  unicode(input, nullptr, 0);
+  unicode(input, "\xff", 1);
+  unicode(input, "A€", 4);
+  const std::vector<std::string> expected {
+    "NotifyPointerMotion -3.0 4.0",
+    "NotifyPointerMotionAbsolute 42 10.5 20.0",
+    "NotifyPointerButton 273 1",
+    "NotifyPointerButton 273 0",
+    "NotifyPointerAxisDiscrete 1 -2",
+    "NotifyPointerAxisDiscrete 0 -1",
+    "NotifyKeyboardKeycode 30 1",
+    "NotifyKeyboardKeycode 30 0",
+    "NotifyKeyboardKeycode 96 1",
+    "NotifyKeyboardKeycode 97 0",
+    "NotifyKeyboardKeycode 100 0",
+    "NotifyKeyboardKeycode 10 1",
+    "NotifyKeyboardKeysym 65 1",
+    "NotifyKeyboardKeysym 65 0",
+    "NotifyKeyboardKeysym 16785580 1",
+    "NotifyKeyboardKeysym 16785580 0",
+  };
+  EXPECT_EQ(fake_portal().events(expected.size()), expected);
+  session.reset();
+  move_mouse(input, 3, 4);
+  keyboard_update(input, 'Z', false, 0);
+  EXPECT_EQ(fake_portal().events(0), expected);
+}
+
+TEST_F(PortalRequestTest, RestrictsInputToTheLatestSessionsGrants) {
+  using namespace platf::virtualhid;
+  set_env("SUNSHINE_PORTAL_INPUT", "1");
+  input_context_t input {lvh::BackendKind::fake};
+  input.start_stream();
+  fake_portal().set_reject_restored_sessions(false);
+  fake_portal().grant(portal::input::pointer);
+  auto first = portal::input::connect_for_testing();
+  ASSERT_NE(first, nullptr);
+  keyboard_update(input, 'A', false, 0);
+  unicode(input, "x", 1);
+  move_mouse(input, 1, -2);
+  ASSERT_EQ(fake_portal().events(1), std::vector<std::string> {"NotifyPointerMotion 1.0 -2.0"});
+
+  fake_portal().grant(portal::input::keyboard);
+  auto second = portal::input::connect_for_testing();
+  ASSERT_NE(second, nullptr);
+  first.reset();
+  move_mouse(input, 8, 9);
+  button_mouse(input, BUTTON_LEFT, false);
+  scroll(input, 120);
+  keyboard_update(input, 0x70, false, 0);
+  EXPECT_EQ(fake_portal().events(2), (std::vector<std::string> {"NotifyPointerMotion 1.0 -2.0", "NotifyKeyboardKeycode 59 1"}));
+}
+  #endif
 #endif
