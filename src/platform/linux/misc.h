@@ -157,6 +157,13 @@ namespace platf {
   bool choose_kms_capture_if_none();
 
   /**
+   * @brief Check whether to resolve a legacy display index against the stream's connector list.
+   *
+   * @return True for KMS and wlroots, which accept indices during probing but enumerate connector names.
+   */
+  bool supports_display_indices();
+
+  /**
    * @brief Replace the KMS display check used by choose_kms_capture_if_none(), for tests.
    *
    * @param verifier Returns whether KMS has a display to capture; an empty function restores the real check.
