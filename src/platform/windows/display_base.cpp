@@ -44,6 +44,7 @@ enum _D3DKMT_GPU_PREFERENCE_QUERY_STATE : DWORD {
 using D3DKMT_GPU_PREFERENCE_QUERY_STATE = _D3DKMT_GPU_PREFERENCE_QUERY_STATE;  ///< GPU preference query state reported by D3DKMT.
 
 #include "display.h"
+#include "display_capture_policy.h"
 #include "misc.h"
 #include "src/config.h"
 #include "src/display_device.h"
@@ -524,7 +525,9 @@ namespace platf::dxgi {
             continue;
           }
 
-          if (desc.AttachedToDesktop && test_dxgi_duplication(adapter_tmp, output_tmp, false)) {
+          if (is_capture_output_eligible(desc.AttachedToDesktop, config::video.capture, [&] {
+                return test_dxgi_duplication(adapter_tmp, output_tmp, false);
+              })) {
             output = std::move(output_tmp);
 
             offset_x = desc.DesktopCoordinates.left;
@@ -1120,8 +1123,10 @@ namespace platf {
           << "    Resolution        : "sv << width << 'x' << height << std::endl
           << std::endl;
 
-        // Don't include the display in the list if we can't actually capture it
-        if (desc.AttachedToDesktop && dxgi::test_dxgi_duplication(adapter, output, true)) {
+        // Explicit WGC validates the output when it initializes. The other modes require the DDX probe.
+        if (dxgi::is_capture_output_eligible(desc.AttachedToDesktop, config::video.capture, [&] {
+              return dxgi::test_dxgi_duplication(adapter, output, true);
+            })) {
           display_names.emplace_back(std::move(device_name));
         }
       }
