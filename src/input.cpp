@@ -834,7 +834,7 @@ namespace input {
   }
 
   /**
-   * @brief Move to the center that center_pointer() repeats until the client sets a position or its connection ends.
+   * @brief Move to the center that center_pointer() makes and repeats until the client sets a position or its connection ends.
    */
   struct pending_center_t {
     std::mutex mutex;  ///< Protects the other members.
@@ -881,19 +881,29 @@ namespace input {
       return;
     }
     const auto bounds = platform_touch_port(port);
-    if (task_pool.running()) {
-      // The first move can create the virtual mouse, and the compositor misses events from before it opened the device.
-      std::lock_guard lock {pending_center.mutex};
-      pending_center.bounds = bounds;
-      pending_center.due = std::chrono::steady_clock::now() + 500ms;
-      // The timer of an earlier call comes before this time and does nothing.
-      task_pool.pushDelayed([] {
-        finish_center_pointer(true, std::chrono::steady_clock::now());
-      },
-                            500ms);
-    }
-    dispatch_input_task([bounds] {
+    if (!task_pool.running()) {
       move_to_center(bounds, 0);
+      return;
+    }
+    // The first move can create the virtual mouse, and the compositor misses events from before it opened the device.
+    std::lock_guard lock {pending_center.mutex};
+    pending_center.bounds = bounds;
+    pending_center.due = std::chrono::steady_clock::now() + 500ms;
+    // The timer of an earlier call comes before this time and does nothing.
+    task_pool.pushDelayed([] {
+      finish_center_pointer(true, std::chrono::steady_clock::now());
+    },
+                          500ms);
+    // The client can set a position or leave before the worker gets to this task.
+    task_pool.push([] {
+      std::optional<platf::touch_port_t> pending;
+      {
+        std::lock_guard guard {pending_center.mutex};
+        pending = pending_center.bounds;
+      }
+      if (pending) {
+        move_to_center(*pending, 0);
+      }
     });
   }
 

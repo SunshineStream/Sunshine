@@ -231,12 +231,8 @@ namespace {
     void TearDown() override {
       if (task_pool.running()) {
         input::testing::finish_center_pointer(std::chrono::steady_clock::time_point::max());
-        release_worker();
         // The queued tasks use the fake devices.
-        auto last_task = task_pool.push([] {
-          // Only the end of the queue matters.
-        });
-        last_task.wait();
+        run_queued_tasks();
         task_pool.stop();
         task_pool.join();
       }
@@ -249,6 +245,17 @@ namespace {
     void release_worker() {
       released_ = true;
       released_.notify_all();
+    }
+
+    /**
+     * @brief Release the worker and wait until it has run the queued tasks.
+     */
+    void run_queued_tasks() {
+      release_worker();
+      auto last_task = task_pool.push([] {
+        // Only the end of the queue matters.
+      });
+      last_task.wait();
     }
 
     input::touch_port_t port {};  ///< Geometry of the streamed output.
@@ -1533,13 +1540,33 @@ TEST_F(InputGamepadSessionTest, OnlyAStartingStreamOfTheVirtualDisplayMovesThePo
   EXPECT_TRUE(moves(port, true));
 }
 
-TEST_F(InputCenterPointerTest, ClientPositionCancelsTheRepeat) {
+TEST_F(InputCenterPointerTest, ClientPositionCancelsTheMoveAndTheRepeat) {
   input::center_pointer(port);
   const auto before = context().mouse->submit_count();
   input::testing::send_absolute_mouse_packet(stream_input, 10, 20, 1920, 1080);
   input::testing::finish_center_pointer(std::chrono::steady_clock::time_point::max());
   EXPECT_EQ(context().mouse->submit_count(), before + 1);
+  run_queued_tasks();
+  EXPECT_EQ(context().mouse->submit_count(), before + 1) << "the first move was still in the queue";
   EXPECT_FLOAT_EQ(context().mouse->last_submitted_event().absolute_x, 10.0F) << "the client keeps the pointer";
+}
+
+TEST_F(InputCenterPointerTest, EndOfTheConnectionCancelsTheQueuedMove) {
+  // The mouse goes away with the last client.
+  const auto other_input = input::alloc(std::make_shared<safe::mail_raw_t>(), "another-client");
+  input::center_pointer(port);
+  const auto before = context().mouse->submit_count();
+  input::reset(stream_input, session_mail);
+  run_queued_tasks();
+  EXPECT_EQ(context().mouse->submit_count(), before);
+}
+
+TEST_F(InputCenterPointerTest, QueuedMoveCentersThePointer) {
+  const auto before = context().mouse->submit_count();
+  input::center_pointer(port);
+  run_queued_tasks();
+  EXPECT_EQ(context().mouse->submit_count(), before + 1);
+  EXPECT_FLOAT_EQ(context().mouse->last_submitted_event().absolute_x, 960.0F);
 }
 
 TEST_F(InputCenterPointerTest, OnlyTheTimerOfTheLastCallRepeatsTheMove) {
