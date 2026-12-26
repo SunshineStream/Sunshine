@@ -242,26 +242,56 @@ namespace platf {
     return "00:00:00:00:00:00"s;
   }
 
-  /**
-   * @brief Synchronize thread desktop.
-   */
+  thread_desktop_t::~thread_desktop_t() {
+    if (attached_desktop && !SetThreadDesktop(original_desktop)) {
+      BOOST_LOG(warning) << "Failed to restore the thread desktop [0x"sv << util::hex(GetLastError()).to_string_view() << ']';
+      // The thread is still on the attached desktop, so its handle has to stay open
+      attached_desktop.release();
+    }
+  }
+
+  DWORD thread_desktop_t::attach(desktop_t desktop) {
+    if (!SetThreadDesktop(desktop.get())) {
+      return GetLastError();
+    }
+
+    // Close the previous desktop only now that the thread no longer uses it
+    attached_desktop = std::move(desktop);
+    return ERROR_SUCCESS;
+  }
+
+  HDESK thread_desktop_t::get() {
+    return attached_desktop.get();
+  }
+
+  desktop_t open_input_desktop() {
+    return desktop_t {OpenInputDesktop(DF_ALLOWOTHERACCOUNTHOOK, FALSE, GENERIC_ALL)};
+  }
+
   HDESK syncThreadDesktop() {
-    auto hDesk = OpenInputDesktop(DF_ALLOWOTHERACCOUNTHOOK, FALSE, GENERIC_ALL);
-    if (!hDesk) {
+    thread_local thread_desktop_t thread_desktop;
+
+    auto desktop = open_input_desktop();
+    if (!desktop) {
       auto err = GetLastError();
       BOOST_LOG(error) << "Failed to Open Input Desktop [0x"sv << util::hex(err).to_string_view() << ']';
 
       return nullptr;
     }
 
-    if (!SetThreadDesktop(hDesk)) {
-      auto err = GetLastError();
+    if (auto err = thread_desktop.attach(std::move(desktop))) {
       BOOST_LOG(error) << "Failed to sync desktop to thread [0x"sv << util::hex(err).to_string_view() << ']';
+
+      return nullptr;
     }
 
-    CloseDesktop(hDesk);
+    return thread_desktop.get();
+  }
 
-    return hDesk;
+  input_desktop_guard_t::input_desktop_guard_t() {
+    if (auto desktop = open_input_desktop()) {
+      attach(std::move(desktop));
+    }
   }
 
   /**
