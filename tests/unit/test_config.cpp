@@ -249,6 +249,9 @@ TEST_F(ConfigPersistenceTest, MatchesConfigurationCaseOnTheHostFilesystem) {
     std::ofstream(alternate) << "port = 47777\n";
     ASSERT_FALSE(fs::equivalent(standard, alternate));
     EXPECT_EQ(config::database_for_config(alternate, root), root / "Sunshine.CONF.db");
+    ASSERT_TRUE(fs::remove(standard));
+    ASSERT_TRUE(fs::remove(alternate));
+    EXPECT_EQ(config::database_for_config(alternate, root), root / "Sunshine.CONF.db");
   }
 }
 

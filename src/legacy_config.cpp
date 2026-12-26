@@ -35,6 +35,7 @@ namespace config {
 
     /**
      * @brief Recognize case aliases of the default filename without combining distinct profiles.
+     * @details When the legacy file is gone, check the database name for case equivalence.
      * @param file Configuration path supplied at startup.
      * @return Whether the filename selects the standard configuration in its directory.
      */
@@ -55,9 +56,7 @@ namespace config {
         return fs::equivalent(file, parent / standard, ec);
       }
 
-      // After migration the database may be the only remaining file.
-      const auto database = parent / "sunshine.db";
-      if (fs::exists(database, ec)) {
+      if (const auto database = parent / "sunshine.db"; fs::exists(database, ec)) {
         return fs::equivalent(database, parent / "SUNSHINE.DB", ec);
       }
 
