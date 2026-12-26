@@ -33,8 +33,10 @@ full desktop bounds used for mouse coordinate mapping.
 
 For native touch or pen input on KDE Wayland, Sunshine maps its virtual devices to the streamed display.
 Use Plasma 6.5.1 or later, which fixes changing a device's assigned output. Display layouts with monitors
-left of or above the desktop origin are supported. Other Wayland compositors retain their device mapping
-settings; assign Sunshine's virtual touchscreen and pen tablet through the compositor's input configuration.
+left of or above the desktop origin are supported.
+
+On other Wayland compositors, assign Sunshine's virtual touchscreen and pen tablet through the compositor's
+input settings. See [GNOME Wayland sends taps to the wrong monitor](#gnome-wayland-sends-taps-to-the-wrong-monitor).
 
 ### Web UI Access
 Can't access the web UI?
@@ -265,6 +267,44 @@ Then reload udev:
 ```bash
 sudo udevadm control --reload-rules && sudo udevadm trigger -s input
 ```
+
+### GNOME Wayland sends taps to the wrong monitor
+
+If Moonlight shows the right display but taps land on another monitor or appear offset, GNOME may have
+assigned Sunshine's virtual touchscreen to the wrong output. You can change this mapping without changing
+which display Sunshine captures.
+
+Start a stream with native touch enabled. In the host's GNOME session, open a terminal outside any Flatpak
+sandbox. Run the following commands as the desktop user without `sudo`. You'll need `gdctl` and `gsettings`.
+
+```bash
+grep -B1 -F 'libvirtualhid Touchscreen' /proc/bus/input/devices
+gdctl show
+```
+
+* From the line above `libvirtualhid Touchscreen`, read `Vendor` and `Product`. Enter them as `vendor:product`
+  in lowercase, keeping the leading zeros. If the touchscreen is missing, check `native_pen_touch` before continuing.
+* In `gdctl show`, find the **streamed monitor** by its connector and resolution. Copy its **Vendor**,
+  **Product** and **Serial** in that order. If two monitors share all three values, add the streamed monitor's
+  connector as a fourth value, for example `['ABC', 'Display', '0000', 'DP-2']`.
+
+Replace the example values below with yours. Keep this terminal open so you can restore the previous mapping.
+
+```bash
+device=1209:0004
+touchscreen="org.gnome.desktop.peripherals.touchscreen:/org/gnome/desktop/peripherals/touchscreens/$device/"
+previous=$(gsettings get "$touchscreen" output)
+gsettings set "$touchscreen" output "['MetaVendor', 'MetaVirtualMonitor', '0x01']"
+```
+
+Tap near each corner in Moonlight to check the alignment. GNOME remembers the mapping across streams.
+To switch displays, rerun only the last command with the new monitor's values.
+
+To undo the change, run `echo "$previous"` in the same terminal.
+
+* If you see `['', '', '']`, run `gsettings reset "$touchscreen" output` to restore automatic mapping.
+  Setting the empty values explicitly prevents GNOME from choosing a monitor automatically.
+* If you see a monitor, run `gsettings set "$touchscreen" output "$previous"` to restore that mapping.
 
 ### KMS Streaming fails
 KMS screencasting requires elevated privileges which are not allowed for Flatpak or AppImage packages.
