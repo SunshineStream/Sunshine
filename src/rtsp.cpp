@@ -715,6 +715,7 @@ namespace rtsp_stream {
   private:
 #ifdef SUNSHINE_TESTS
     friend void test_accept_error(const boost::system::error_code &, void (*)(asio::io_context &, tcp::endpoint));
+    friend bool test_shutdown_during_retry();
 #endif
     std::unordered_map<std::string_view, cmd_func_t> _map_cmd_cb;
 
@@ -745,6 +746,25 @@ namespace rtsp_stream {
     listener.acceptor.listen();
     listener.handle_accept(ec);
     probe(listener.io_context, listener.acceptor.local_endpoint());
+  }
+
+  /**
+   * @brief Stop the listener while an accept retry is pending.
+   * @return True if the handler closes the listener and the cancelled wait cannot rearm it.
+   */
+  bool test_shutdown_during_retry() {
+    rtsp_server_t listener;
+    listener.acceptor.open(tcp::v4());
+    listener.handle_accept(asio::error::invalid_argument);
+    listener.stop();
+    if (!listener.io_context.stopped() || !listener.acceptor.is_open()) {
+      return false;
+    }
+
+    listener.close();
+    // Drain the cancelled wait so a retry that incorrectly rearms the listener is observable.
+    listener.io_context.restart();
+    return !listener.acceptor.is_open() && listener.io_context.run_one_for(1s) == 1 && !listener.next_socket;
   }
 #endif
 
