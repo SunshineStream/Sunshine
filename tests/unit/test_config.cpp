@@ -283,6 +283,23 @@ TEST_F(ConfigPersistenceTest, ImportsMultilineDisplayRemappingOnce) {
   EXPECT_EQ(config::load_profile(config_file(), file, paths), settings);
 }
 
+/** @brief The old list reader accepted bare key pairs and a final comma. */
+TEST(ConfigParsingTest, ImportsLegacyKeybindingLists) {
+  auto &warnings = config::sunshine.import_warnings;
+  const auto before = warnings.size();
+  const auto bare = config::parse_legacy_config("keybindings = 0x4A, 0x4B, 65, 66 # remap\n");
+  const auto multiline = config::parse_legacy_config("keybindings = [\n  0x4A, 0x4B,\n  65, 66,\n]");
+  EXPECT_EQ(warnings.size(), before);
+  EXPECT_TRUE(config::parse_legacy_config("keybindings = 65, 66, 67,").empty());
+  EXPECT_EQ(warnings.size(), before + 1);
+  warnings.resize(before);
+  ASSERT_TRUE(bare.contains("keybindings"));
+  ASSERT_TRUE(multiline.contains("keybindings"));
+  EXPECT_EQ(bare.at("keybindings"), "[0x4A, 0x4B, 65, 66]");
+  EXPECT_EQ(multiline.at("keybindings"), "[\n0x4A, 0x4B,\n65, 66]");
+  EXPECT_THROW(config::setting_value("keybindings", "65, 66"), std::invalid_argument);
+}
+
 /** @brief A missing brace must not consume the settings that follow it. */
 TEST(ConfigParsingTest, IsolatesIncompleteDisplayRemapping) {
   const auto warnings = config::sunshine.import_warnings.size();

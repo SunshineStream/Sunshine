@@ -148,6 +148,22 @@ namespace config {
     }
 
     /**
+     * @brief Convert the old list reader's optional brackets and trailing comma to the editor format.
+     * @param value Key codes from the legacy configuration.
+     * @return Bracketed list for the usual key pair validation.
+     */
+    std::string import_keybindings(std::string_view value) {
+      if (value.starts_with('[') && value.ends_with(']')) {
+        value = value.substr(1, value.size() - 2);
+      }
+      const auto last = value.find_last_not_of(" \t\r\n");
+      if (last != std::string_view::npos && last > 0 && value[last] == ',') {
+        value = value.substr(0, last);
+      }
+      return std::format("[{}]", value);
+    }
+
+    /**
      * @brief Normalize imported values and report skipped keys without exposing their contents.
      * @param result Preferences accepted so far.
      * @param key Legacy option name.
@@ -159,6 +175,9 @@ namespace config {
         return;
       }
       try {
+        if (key == "keybindings") {
+          value = import_keybindings(value);
+        }
         // Preserve the old reader's low 32 bits for oversized hexadecimal integer preferences.
         if (value.starts_with("0x") && value.size() > 10 && value.find_first_not_of("0123456789abcdefABCDEF", 2) == std::string::npos && setting_definitions().contains(key) && setting_definitions().at(key).at("type") == "integer") {
           value.erase(2, value.size() - 10);
