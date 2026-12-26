@@ -32,24 +32,35 @@
 namespace nvhttp {
 
   /**
-   * @brief Run a probe until it succeeds, trying again for a while after it fails.
+   * @brief The clock, the pause and the stop signal of a probe retry, passed in so tests can fake them.
+   */
+  struct probe_wait_t {
+    std::function<std::chrono::steady_clock::time_point()> now;  ///< Current time.
+    std::function<void(std::chrono::milliseconds)> sleep;  ///< Pauses for a duration, or less once cancelled.
+    std::function<bool()> cancelled;  ///< Whether to stop trying (Sunshine is shutting down).
+  };
+
+  /**
+   * @brief Run a probe until it succeeds, trying again until a deadline after it fails.
    *
    * Used before a stream starts, with the encoder probe: a display that was off (power saving) when the request
    * arrived may still be lighting up, woken by something reacting to that same request.
    *
+   * The probe always runs once unless already cancelled, even past the deadline. A pause never goes past the
+   * deadline: the last one is cut to the time left, and one more attempt follows it. Cancelling stops the
+   * retry before the next attempt, and a probe that succeeds after the cancellation is not accepted.
+   *
    * @param probe Returns `0` once it succeeds.
-   * @param wait How long after the first attempt to keep trying.
+   * @param deadline When to stop trying.
    * @param interval Pause between attempts.
-   * @param now Current time.
-   * @param sleep Pauses for a duration.
-   * @return `0` once the probe succeeds, `-1` if it still fails when the wait is over.
+   * @param wait Clock, pause and stop signal.
+   * @return `0` once the probe succeeds, `-1` if it still fails at the deadline or the retry was cancelled.
    */
   int probe_until_ready(
     const std::function<int()> &probe,
-    std::chrono::milliseconds wait,
+    std::chrono::steady_clock::time_point deadline,
     std::chrono::milliseconds interval,
-    const std::function<std::chrono::steady_clock::time_point()> &now,
-    const std::function<void(std::chrono::milliseconds)> &sleep
+    const probe_wait_t &wait
   );
 
   /**
@@ -64,6 +75,27 @@ namespace nvhttp {
    * @return The result of the last run of the probe.
    */
   int probe_again_if_display_appeared(const std::function<int()> &probe, const std::function<bool()> &has_display);
+
+  /**
+   * @brief Probe before a stream: probe_until_ready(), run again if a display appeared meanwhile, in one wait.
+   *
+   * Both runs share one deadline, set when this is called. A second run with no time left makes a single
+   * attempt and does not pause.
+   *
+   * @param probe Returns `0` once it succeeds.
+   * @param has_display Whether any display can be captured now.
+   * @param wait_time How long to keep trying, both runs together.
+   * @param interval Pause between attempts.
+   * @param wait Clock, pause and stop signal.
+   * @return `0` once the last run of the probe succeeds, `-1` otherwise.
+   */
+  int probe_for_stream(
+    const std::function<int()> &probe,
+    const std::function<bool()> &has_display,
+    std::chrono::milliseconds wait_time,
+    std::chrono::milliseconds interval,
+    const probe_wait_t &wait
+  );
 
   /**
    * @brief The protocol version.

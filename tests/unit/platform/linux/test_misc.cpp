@@ -235,6 +235,50 @@ TEST_F(CaptureSources, DisplayRetriesKmsInAutomaticMode) {
   EXPECT_EQ(platf::display(platf::mem_type_e::unknown, {}, video::config_t {}), nullptr);
   EXPECT_EQ(checks, 1);
 }
+
+// Every screen blanked: KMS, chosen or still to be chosen, has no display until one is lit.
+TEST_F(CaptureSources, KmsWaitsForADisplayUntilOneIsLit) {
+  bool lit = false;
+  platf::set_kms_verifier_for_testing([&lit] {
+    return lit;
+  });
+  EXPECT_TRUE(platf::kms_waiting_for_display());
+
+  lit = true;
+  EXPECT_FALSE(platf::kms_waiting_for_display());
+  EXPECT_TRUE(platf::choose_kms_capture_if_none());
+  EXPECT_FALSE(platf::kms_waiting_for_display());
+
+  lit = false;
+  EXPECT_TRUE(platf::kms_waiting_for_display());
+}
+
+// Another capture method already chosen: KMS isn't waiting for anything, and its displays aren't enumerated.
+TEST_F(CaptureSources, AnotherChosenCaptureMethodSkipsTheKmsCheck) {
+  config::video.capture.clear();
+  if (!platf::choose_other_capture_for_testing()) {
+    GTEST_SKIP() << "KMS is the only capture method built";
+  }
+  int checks = 0;
+  platf::set_kms_verifier_for_testing([&checks] {
+    ++checks;
+    return false;
+  });
+  EXPECT_FALSE(platf::kms_waiting_for_display());
+  EXPECT_EQ(checks, 0);
+}
+
+// Another capture method configured and none chosen: KMS can't be chosen later, so it isn't enumerated either.
+TEST_F(CaptureSources, AnotherConfiguredCaptureMethodSkipsTheKmsCheck) {
+  config::video.capture = "x11";
+  int checks = 0;
+  platf::set_kms_verifier_for_testing([&checks] {
+    ++checks;
+    return false;
+  });
+  EXPECT_FALSE(platf::kms_waiting_for_display());
+  EXPECT_EQ(checks, 0);
+}
   #endif
 
 #endif  // __linux__

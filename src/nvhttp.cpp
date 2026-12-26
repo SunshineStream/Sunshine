@@ -15,7 +15,6 @@
 #include <functional>
 #include <mutex>
 #include <string>
-#include <thread>
 #include <utility>
 
 // lib includes
@@ -50,20 +49,25 @@ namespace nvhttp {
 
   int probe_until_ready(
     const std::function<int()> &probe,
-    std::chrono::milliseconds wait,
+    std::chrono::steady_clock::time_point deadline,
     std::chrono::milliseconds interval,
-    const std::function<std::chrono::steady_clock::time_point()> &now,
-    const std::function<void(std::chrono::milliseconds)> &sleep
+    const probe_wait_t &wait
   ) {
-    const auto deadline = now() + wait;
-    while (probe()) {
-      if (now() >= deadline) {
+    while (!wait.cancelled()) {
+      if (probe() == 0) {
+        return wait.cancelled() ? -1 : 0;
+      }
+      const auto left = std::chrono::floor<std::chrono::milliseconds>(deadline - wait.now());
+      if (left <= 0ms) {
         return -1;
       }
       BOOST_LOG(info) << "No working encoder yet (a display waking up?): trying again"sv;
-      sleep(interval);
+      wait.sleep(std::min(interval, left));
+      if (wait.now() > deadline) {
+        return -1;
+      }
     }
-    return 0;
+    return -1;
   }
 
   int probe_again_if_display_appeared(const std::function<int()> &probe, const std::function<bool()> &has_display) {
@@ -76,23 +80,50 @@ namespace nvhttp {
     return probe();
   }
 
+  int probe_for_stream(
+    const std::function<int()> &probe,
+    const std::function<bool()> &has_display,
+    std::chrono::milliseconds wait_time,
+    std::chrono::milliseconds interval,
+    const probe_wait_t &wait
+  ) {
+    const auto deadline = wait.now() + wait_time;
+    const auto probe_until_deadline = [&probe, &wait, deadline, interval] {
+      return probe_until_ready(probe, deadline, interval, wait);
+    };
+    return probe_again_if_display_appeared(probe_until_deadline, has_display);
+  }
+
   /**
    * @brief Probe the encoders for a stream about to start, giving displays up to 10 seconds to light up.
    *
    * A launch request can find every display off (power saving), and whatever wakes them (the host
    * reacting to the request) needs a moment; refusing at once made the first request always fail.
-   * A display lighting up during a probe gets the encoders probed once more.
-   * @return 0 once an encoder works, nonzero if none does within the wait.
+   * A display lighting up during a probe gets the encoders probed once more, within the same 10 seconds.
+   * Only KMS is asked whether a display is lit: it is the capture method that lists no display while
+   * every screen is blanked, and asking the others would start capture work (DXGI, a portal session).
+   * Sunshine shutting down ends the wait.
+   * @return 0 once an encoder works, nonzero if none does within the wait or Sunshine is shutting down.
    */
   static int probe_encoders_for_stream() {
-    const auto probe = [] {
-      return probe_until_ready(video::probe_encoders, 10s, 500ms, std::chrono::steady_clock::now, [](std::chrono::milliseconds duration) {
-        std::this_thread::sleep_for(duration);
-      });
+    const auto shutdown = mail::man->event<bool>(mail::shutdown);
+    const probe_wait_t wait {
+      .now = std::chrono::steady_clock::now,
+      .sleep = [&shutdown](std::chrono::milliseconds duration) {
+        shutdown->view(duration);
+      },
+      .cancelled = [&shutdown] {
+        return shutdown->peek();
+      },
     };
-    return probe_again_if_display_appeared(probe, [] {
-      return !platf::display_names(platf::mem_type_e::system).empty();
-    });
+    const auto has_display = [] {
+#ifdef SUNSHINE_BUILD_DRM
+      return !platf::kms_waiting_for_display();
+#else
+      return true;
+#endif
+    };
+    return probe_for_stream(video::probe_encoders, has_display, 10s, 500ms, wait);
   }
 
   static constexpr std::string_view EMPTY_PROPERTY_TREE_ERROR_MSG = "Property tree is empty. Probably, control flow got interrupted by an unexpected C++ exception. This is a bug in Sunshine. Moonlight-qt will report Malformed XML (missing root element)."sv;

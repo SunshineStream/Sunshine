@@ -1063,6 +1063,18 @@ namespace platf {
    */
   std::vector<std::string> display_names(mem_type_e hwdevice_type);
 
+#ifdef SUNSHINE_BUILD_DRM
+  /**
+   * @brief Check for KMS capture having no lit display, without opening another capture backend.
+   *
+   * KMS lists only lit displays, so with every screen blanked (power saving) it has none. With another capture
+   * method chosen, or KMS neither chosen nor allowed by the configured capture method, nothing is enumerated.
+   *
+   * @return `true` if KMS is chosen, or may still be chosen, and no display is lit.
+   */
+  bool kms_waiting_for_display();
+#endif
+
   /**
    * @brief Check if GPUs/drivers have changed since the last call to this function.
    * @return `true` if a change has occurred or if it is unknown whether a change occurred.
