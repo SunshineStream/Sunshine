@@ -395,7 +395,7 @@ namespace input {
    */
   struct retained_input_state_t {
     std::mutex mutex;  ///< Synchronizes retained session access across transport threads.
-    retained_input_map_t inputs;  ///< Paused input sessions keyed by paired-client identity.
+    retained_input_map_t inputs;  ///< Active and paused input sessions keyed by paired-client identity.
   };
 
   /**
@@ -2570,35 +2570,43 @@ namespace input {
   /**
    * @brief Allocate and initialize platform input state for a stream.
    */
-  std::shared_ptr<input_t> alloc(safe::mail_t mail, std::string session_id) {
+  std::shared_ptr<input_t> alloc(safe::mail_t mail, std::string session_id, bool first_session) {
     std::shared_ptr<input_t> input;
-    bool resumed = false;
+    std::shared_ptr<input_t> previous;
     {
       auto &state = retained_input_state();
       std::lock_guard lock {state.mutex};
-      const auto iter = state.inputs.find(session_id);
-      if (iter != state.inputs.end()) {
-        input = iter->second;
-        resumed = true;
+      if (const auto iter = state.inputs.find(session_id); iter != state.inputs.end()) {
+        previous = iter->second;
+        input = previous;
       } else {
         input = std::make_shared<input_t>(
           mail->event<input::touch_port_t>(mail::touch_port),
           mail->queue<platf::gamepad_feedback_msg_t>(mail::gamepad_feedback)
         );
+        // With several retained clients there is no unambiguous controller owner.
+        if (first_session && state.inputs.size() == 1 && state.inputs.begin()->second->active_connections == 0) {
+          previous = std::move(state.inputs.begin()->second);
+          state.inputs.clear();
+        }
         state.inputs.try_emplace(std::move(session_id), input);
       }
 
       // The previous transport can time out after the replacement has already started typing.
       const bool replacing = switch_input_connection(*input, mail);
       ++input->active_connections;
-      dispatch_input_task([input, mail = std::move(mail), resumed, replacing]() {
+      dispatch_input_task([input, mail = std::move(mail), previous = std::move(previous), replacing]() {
         if (replacing) {
           reset_input_state(input);
         }
         if (platf_input) {
           platf::virtualhid::get_input_context(platf_input).start_stream();
         }
-        if (resumed) {
+        if (previous) {
+          // Transfer only controllers, after the outgoing transport's queued reset.
+          if (previous != input) {
+            input->gamepads.swap(previous->gamepads);
+          }
           rebind_input(input, mail);
         }
       });
