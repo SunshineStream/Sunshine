@@ -28,6 +28,7 @@
 #include "graphics.h"
 #include "kms_display.h"
 #include "kms_plane.h"
+#include "kms_readback.h"
 #include "kms_vblank.h"
 #include "kms_vblank_wait.h"
 #include "src/config.h"
@@ -677,6 +678,7 @@ namespace platf {
         }
 
         version_t ver {drmGetVersion(fd.el)};
+        is_vkms = ver && ver->name && ver->name == "vkms"sv;
         BOOST_LOG(info) << path << " -> "sv << ((ver && ver->name) ? ver->name : "UNKNOWN");
 
         // Open the render node for this card to share with libva.
@@ -1005,6 +1007,7 @@ namespace platf {
         return plane_it_t {fd.el, plane_res->planes + plane_res->count_planes};
       }
 
+      bool is_vkms = false;  ///< Whether the card is the kernel virtual KMS driver.
       file_t fd;  ///< DRM card file descriptor.
       file_t render_fd;  ///< Render fd.
       plane_res_t plane_res;  ///< Plane res.
@@ -1987,10 +1990,40 @@ namespace platf {
           return status;
         }
 
+        if (!pull_free_image_cb(img_out)) {
+          return platf::capture_e::interrupted;
+        }
+
+        if (!read_frame(sd, *img_out)) {
+          return capture_e::capture_error;
+        }
+
+        img_out->frame_timestamp = frame_timestamp;
+
+        if (cursor && captured_cursor.visible) {
+          blend_cursor(*img_out);
+        }
+
+        return capture_e::ok;
+      }
+
+      /**
+       * @brief Read the captured rectangle into system memory.
+       *
+       * @param sd DMA-BUF planes for the framebuffer.
+       * @param img Allocated image receiving the captured pixels.
+       * @return True if the rectangle was copied directly or imported through OpenGL.
+       */
+      bool read_frame(const egl::surface_descriptor_t &sd, img_t &img) {
+        // Avoid mapping a foreign GEM object through the VKMS software renderer.
+        if (card.is_vkms && read_linear_frame(sd, img_offset_x, img_offset_y, img, drmIoctl)) {
+          return true;
+        }
+
         auto rgb_opt = egl::import_source(display.get(), sd);
 
         if (!rgb_opt) {
-          return capture_e::capture_error;
+          return false;
         }
 
         auto &rgb = *rgb_opt;
@@ -2004,19 +2037,9 @@ namespace platf {
         gl::ctx.GetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &h);
         BOOST_LOG(debug) << "width and height: w "sv << w << " h "sv << h;
 
-        if (!pull_free_image_cb(img_out)) {
-          return platf::capture_e::interrupted;
-        }
+        gl::ctx.GetTextureSubImage(rgb->tex[0], 0, img_offset_x, img_offset_y, 0, width, height, 1, GL_BGRA, GL_UNSIGNED_BYTE, img.height * img.row_pitch, img.data);
 
-        gl::ctx.GetTextureSubImage(rgb->tex[0], 0, img_offset_x, img_offset_y, 0, width, height, 1, GL_BGRA, GL_UNSIGNED_BYTE, img_out->height * img_out->row_pitch, img_out->data);
-
-        img_out->frame_timestamp = frame_timestamp;
-
-        if (cursor && captured_cursor.visible) {
-          blend_cursor(*img_out);
-        }
-
-        return capture_e::ok;
+        return true;
       }
 
       /**
