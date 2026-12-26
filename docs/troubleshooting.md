@@ -196,13 +196,17 @@ Stop any running Sunshine service. In a terminal on the host desktop, start Suns
 sunshine hevc_mode=1
 ```
 
+For AppImage or Flatpak, use the [command for your package](getting_started.md#arguments) with
+`hevc_mode=1` in place of `--help`.
+
 This skips the HEVC test without editing your settings. Look for `Found H.264 encoder` in the log to see
 which encoder Sunshine selected. For example, `h264_vaapi` means hardware H.264 encoding is available.
 Choose H.264 in Moonlight if you previously forced HEVC.
 
 If Sunshine starts, stop the test instance and set [hevc_mode](configuration.md#hevc_mode) in the
-`sunshine.conf` used by your service (usually `~/.config/sunshine/sunshine.conf`). Replace any existing
-`hevc_mode` line to avoid duplicate settings.
+`sunshine.conf` used by your service. The usual path is `~/.config/sunshine/sunshine.conf` for native packages
+and AppImage, or `~/.var/app/dev.lizardbyte.app.Sunshine/config/sunshine/sunshine.conf` for Flatpak.
+Replace any existing `hevc_mode` line to avoid duplicate settings.
 
 ```ini
 hevc_mode = 1
