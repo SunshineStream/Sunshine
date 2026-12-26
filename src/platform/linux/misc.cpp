@@ -393,7 +393,7 @@ namespace platf {
   /**
    * @brief Get path of the XDG Portal restore token.
    *
-   * @return Path of token that may include the session desktop as a suffix (e.g. .gnome, .kde).
+   * @return Desktop and instance token path, an empty path for an invalid instance, or the legacy path without Portal.
    */
   std::filesystem::path get_xdg_restore_token_path() {
 #ifdef SUNSHINE_BUILD_PORTAL

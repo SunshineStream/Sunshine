@@ -63,10 +63,11 @@ namespace {
     /**
      * @brief Resolve a token path through the production resolver.
      * @param desktop Desktop identifier to normalize and validate.
+     * @param instance Service identifier within the desktop session.
      * @return Selected path in the private token directory.
      */
-    std::filesystem::path resolve(const std::string &desktop = "KDE") const {
-      return portal::get_saved_token_path_for_testing(token_directory_, desktop);
+    std::filesystem::path resolve(const std::string &desktop = "KDE", const std::string &instance = {}) const {
+      return portal::get_saved_token_path_for_testing(token_directory_, desktop, instance);
     }
 
     /**
@@ -133,6 +134,36 @@ INSTANTIATE_TEST_SUITE_P(
     portal_desktop_suffix_t {"kde.name", "unknown"}
   )
 );
+
+TEST_F(PortalTokenTest, ResetOnlyRemovesTheSelectedInstanceToken) {
+  ASSERT_NO_FATAL_FAILURE(write_token("portal_token.kde", "primary"));
+  ASSERT_NO_FATAL_FAILURE(write_token("portal_token.kde.Screen_2", "second"));
+  ASSERT_NO_FATAL_FAILURE(write_token("portal_token.kde.Screen-3", "third"));
+  ASSERT_NO_FATAL_FAILURE(write_token("portal_token.gnome.Screen_2", "other-desktop"));
+
+  ASSERT_TRUE(std::filesystem::remove(resolve("KDE", "Screen_2")));
+  EXPECT_FALSE(std::filesystem::exists(token_directory() / "portal_token.kde.Screen_2"));
+  EXPECT_EQ(read_token("portal_token.kde"), "primary");
+  EXPECT_EQ(read_token("portal_token.kde.Screen-3"), "third");
+  EXPECT_EQ(read_token("portal_token.gnome.Screen_2"), "other-desktop");
+}
+
+TEST_F(PortalTokenTest, NamedInstanceLeavesLegacyTokenForDefaultService) {
+  ASSERT_NO_FATAL_FAILURE(write_token("portal_token", "legacy-token"));
+  EXPECT_EQ(resolve("KDE", "screen2"), token_directory() / "portal_token.kde.screen2");
+  EXPECT_EQ(resolve("", "screen2"), token_directory() / "portal_token.unknown.screen2");
+  EXPECT_EQ(read_token("portal_token"), "legacy-token");
+  EXPECT_EQ(resolve(), token_directory() / "portal_token.kde");
+  EXPECT_EQ(read_token("portal_token.kde"), "legacy-token");
+}
+
+TEST_F(PortalTokenTest, InvalidInstanceCannotUseTheDefaultToken) {
+  ASSERT_NO_FATAL_FAILURE(write_token("portal_token", "legacy-token"));
+  for (const auto *instance : {"../other", "screen/2", "a.b", "two words", "a\\b"}) {
+    EXPECT_TRUE(resolve("KDE", instance).empty()) << instance;
+  }
+  EXPECT_EQ(read_token("portal_token"), "legacy-token");
+}
 
 TEST_F(PortalTokenTest, MigratesLegacyTokenAndPreservesContents) {
   ASSERT_NO_FATAL_FAILURE(write_token("portal_token", "legacy-token"));

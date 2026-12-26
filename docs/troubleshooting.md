@@ -235,8 +235,26 @@ open **Troubleshooting**, and select **Reset XDG Portal Capture**. Sunshine dele
 Approve the Remote Desktop prompt again and select the display to capture when it appears.
 
 > [!TIP]
-> If Sunshine uses a custom configuration directory, you may need to delete the `portal_token` file (which may
-> include a suffix such as .kde or .gnome) from the custom directory and restart Sunshine manually in lieu of the Web UI.
+> If the Web UI is unavailable, stop the service, delete its token file from the Sunshine application data directory
+> and start the service again. The default filename includes the desktop name, for example `portal_token.gnome`.
+
+If two Sunshine services share an application data directory on the same desktop, they also share a saved screen choice.
+Using separate configuration files alone doesn't prevent one service from replacing the other's token.
+To keep the first service's selection, leave it unchanged and set this environment variable in the second service's
+systemd override.
+
+```ini
+[Service]
+Environment=SUNSHINE_PORTAL_TOKEN_ID=screen2
+```
+
+Reload the user service definitions with `systemctl --user daemon-reload`, restart the second service, and approve its
+display once. On KDE, the second service now saves `portal_token.kde.screen2` alongside the original `portal_token.kde`.
+Resetting capture in either Web UI affects only that service's token. Pairing data and the application's identity in
+desktop permission settings stay unchanged.
+
+Use a distinct, stable identifier for each additional service. Letters, digits, underscores and hyphens are allowed.
+An unset or empty identifier uses the original token. An invalid identifier disables token persistence for that service.
 
 Users of the KDE Plasma desktop can bypass manual permission setup either by switching to `kwin` capture or setting
 the following configuration to enable permanent capture authorization for Sunshine via Portal capture:
