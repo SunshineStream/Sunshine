@@ -172,6 +172,8 @@
     "bind_address_desc": "Set an IP address that exists on this host. An IPv4 address works with either address-family mode; an IPv6 address requires dual-stack mode. If left blank, Sunshine will bind to all available addresses for the configured address family.",
     "capture": "Force a Specific Capture Method",
     "capture_desc": "On automatic mode Sunshine will use the first one that works. NvFBC requires patched nvidia drivers.",
+    "capture_wlr_shm": "wlroots (shared memory)",
+    "capture_wlr_shm_desc": "Try this if wlroots shows a black or striped picture. Copying frames through system memory can increase CPU usage. Vulkan encoding requires DMA-BUF and cannot use this mode.",
     "category_advanced": "Advanced",
     "category_amd_amf_encoder": "AMD AMF Encoder",
     "category_audio_video": "Audio/Video",

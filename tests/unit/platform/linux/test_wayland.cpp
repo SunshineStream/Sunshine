@@ -514,6 +514,26 @@ TEST(WaylandCaptureTest, AsksOutrightAfterARequestThatCouldNotBeWithdrawn) {
   EXPECT_EQ(wl::next_screencopy_request(false, requested_cursor, false, true, true), copy_with_damage);
 }
 
+TEST(WaylandCaptureTest, ExplicitSharedMemoryBypassesDmabufForRamAndHardwareEncoders) {
+  using enum platf::mem_type_e;
+  for (const bool force_ram : {false, true}) {
+    for (const auto type : {system, vaapi, cuda}) {
+      EXPECT_EQ(wl::select_capture_path(type, "wlr-shm", force_ram), wl::capture_path_e::shm);
+    }
+    EXPECT_EQ(wl::select_capture_path(vulkan, "wlr-shm", force_ram), wl::capture_path_e::unsupported);
+  }
+}
+
+TEST(WaylandCaptureTest, DefaultAndWlrRetainDmabufAndRamFallback) {
+  using enum platf::mem_type_e;
+  for (const auto capture : {""sv, "wlr"sv}) {
+    EXPECT_EQ(wl::select_capture_path(system, capture, false), wl::capture_path_e::ram);
+    EXPECT_EQ(wl::select_capture_path(vaapi, capture, false), wl::capture_path_e::vram);
+    EXPECT_EQ(wl::select_capture_path(vaapi, capture, true), wl::capture_path_e::ram);
+    EXPECT_EQ(wl::select_capture_path(vulkan, capture, true), wl::capture_path_e::vram);
+  }
+}
+
 TEST(WaylandCaptureTest, UsesVramForVaapi) {
   EXPECT_TRUE(wl::use_vram_capture(platf::mem_type_e::vaapi));
 }
