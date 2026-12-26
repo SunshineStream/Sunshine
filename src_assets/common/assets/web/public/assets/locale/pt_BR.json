@@ -88,7 +88,7 @@
     "global_prep_name": "Comandos de Preparação Global",
     "image": "Imagem:",
     "image_desc": "Caminho da aplicação icon/imagem/imagem que será enviado para o cliente. Imagem deve ser um arquivo PNG. Se não estiver definido, Sunshine irá enviar a imagem da caixa padrão.",
-    "loading": "Carregandochar@@0",
+    "loading": "Carregando...",
     "name": "Nome:",
     "no_applications": "Nenhum aplicativo foi adicionado ainda",
     "no_covers_found": "Nenhuma tampa encontrada",
