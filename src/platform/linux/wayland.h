@@ -175,6 +175,36 @@ namespace wl {
    */
   bool use_vram_capture(platf::mem_type_e hwdevice_type, const render_node_pci_reader_t &read_render_pci = {}, const cuda_device_pci_reader_t &read_cuda_pci = {});
 
+  inline constexpr std::string_view shm_capture = "wlr-shm";  ///< Explicit shared-memory screencopy setting.
+
+  /**
+   * @brief Buffer path used to deliver wlroots frames to the encoder.
+   */
+  enum class capture_path_e {
+    vram,  ///< Hand the DMA-BUF to the encoder.
+    ram,  ///< Read the DMA-BUF through EGL or accept a shared-memory frame.
+    shm,  ///< Request shared memory from the first frame, bypassing DMA-BUF.
+    unsupported  ///< The encoder cannot consume the requested buffer type.
+  };
+
+  /**
+   * @brief Select a wlroots capture path before allocating a display or probing its GPU.
+   * @param type Encoder memory type.
+   * @param capture Configured capture method.
+   * @param force_ram Whether a previous VRAM capture received shared memory.
+   * @return The compatible buffer path, or unsupported when Vulkan needs DMA-BUF.
+   */
+  capture_path_e select_capture_path(platf::mem_type_e type, std::string_view capture, bool force_ram);
+
+  /**
+   * @brief Check the compositor requirements for explicit shared-memory capture.
+   *
+   * @param has_shm Whether the compositor provided a usable wl_shm interface.
+   * @param screencopy_version Version of the compositor's screencopy protocol.
+   * @return True when Sunshine can select a shared-memory buffer at buffer_done.
+   */
+  bool validate_shm_capture(bool has_shm, std::uint32_t screencopy_version);
+
   /**
    * @brief Determine whether wlroots capture should ask for frames with `copy_with_damage`.
    *

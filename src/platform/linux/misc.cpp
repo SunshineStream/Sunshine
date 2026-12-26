@@ -69,6 +69,9 @@
 #include "src/platform/common.h"
 #include "src/platform/permissions.h"
 #include "vaapi.h"
+#ifdef SUNSHINE_BUILD_WAYLAND
+  #include "wayland.h"
+#endif
 
 #ifdef SUNSHINE_BUILD_X11
   #include "x11grab.h"
@@ -1603,7 +1606,7 @@ namespace platf {
     }
 #endif
 #ifdef SUNSHINE_BUILD_WAYLAND
-    if (((selected_capture.empty() && sources.none()) || selected_capture == "wlr") && verify_wl()) {
+    if (((selected_capture.empty() && sources.none()) || selected_capture == "wlr" || selected_capture == wl::shm_capture) && verify_wl()) {
       sources[source::WAYLAND] = true;
     }
 #endif

@@ -22,6 +22,7 @@
 // local includes
 #include "cuda.h"
 #include "display_geometry.h"
+#include "src/config.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/video.h"
@@ -260,6 +261,26 @@ namespace wl {
     return false;
   }
 
+  capture_path_e select_capture_path(platf::mem_type_e type, std::string_view capture, bool force_ram) {
+    const bool needs_dmabuf = type == platf::mem_type_e::vulkan;
+    if (capture == shm_capture) {
+      return needs_dmabuf ? capture_path_e::unsupported : capture_path_e::shm;
+    }
+    return (needs_dmabuf || !force_ram) && use_vram_capture(type) ? capture_path_e::vram : capture_path_e::ram;
+  }
+
+  bool validate_shm_capture(bool has_shm, std::uint32_t screencopy_version) {
+    if (!has_shm) {
+      BOOST_LOG(error) << "[wlgrab] Shared memory requires wl_shm"sv;
+      return false;
+    }
+    if (screencopy_version < 3) {
+      BOOST_LOG(error) << "[wlgrab] Shared memory requires screencopy version 3 or later, got "sv << screencopy_version;
+      return false;
+    }
+    return true;
+  }
+
   bool use_damage_capture(std::uint32_t screencopy_version, double stream_fps, std::int32_t refresh_mhz) {
     return screencopy_version >= 2 && stream_fps > 0 && refresh_mhz / 1000.0 >= stream_fps * 1.5;
   }
@@ -362,7 +383,7 @@ namespace wl {
       // Cross-GPU NVENC cannot import tiled dmabufs, so resolve once here whether capture
       // must allocate linear buffers instead. The render node cannot change mid-stream, and
       // snapshot() runs per frame and must not redo device queries (or repeat warnings) per frame.
-      prefer_linear_capture = mem_type == platf::mem_type_e::cuda && !capture_node_is_cuda_device();
+      prefer_linear_capture = dmabuf.allow_dmabuf && mem_type == platf::mem_type_e::cuda && !capture_node_is_cuda_device();
 #endif
 
       if (display.init()) {
@@ -698,6 +719,14 @@ namespace wl {
         return -1;
       }
 
+      if (!dmabuf.allow_dmabuf) {
+        if (!validate_shm_capture(interface.shm_interface != nullptr, interface.screencopy_version)) {
+          return -1;
+        }
+        BOOST_LOG(info) << "[wlgrab] Using shared memory for wlroots capture"sv;
+        return 0;
+      }
+
       egl_display = egl::make_display(display.get());
       if (!egl_display) {
         BOOST_LOG(warning) << "[wlgrab] EGL init failed, using SHM-only capture"sv;
@@ -909,7 +938,12 @@ namespace platf {
       return nullptr;
     }
 
-    if ((hwdevice_type == vulkan || !wl::force_ram_capture) && wl::use_vram_capture(hwdevice_type)) {
+    const auto path = wl::select_capture_path(hwdevice_type, config::video.capture, wl::force_ram_capture);
+    if (path == wl::capture_path_e::unsupported) {
+      BOOST_LOG(error) << "[wlgrab] Vulkan encoding requires DMA-BUF. Use wlr instead of wlr-shm"sv;
+      return nullptr;
+    }
+    if (path == wl::capture_path_e::vram) {
       auto wlr = std::make_shared<wl::wlr_vram_t>();
       if (wlr->init(hwdevice_type, display_name, config)) {
         return nullptr;
@@ -926,11 +960,12 @@ namespace platf {
       BOOST_LOG(warning) << "This build does not include CUDA support. Falling back to GPU -> RAM -> GPU for NVENC."sv;
     }
 #endif
-    if (wl::force_ram_capture) {
+    if (wl::force_ram_capture && path == wl::capture_path_e::ram) {
       BOOST_LOG(info) << "[wlgrab] Using RAM capture path (DMA-BUF unavailable)"sv;
     }
 
     auto wlr = std::make_shared<wl::wlr_ram_t>();
+    wlr->dmabuf.allow_dmabuf = path != wl::capture_path_e::shm;
     if (wlr->init(hwdevice_type, display_name, config)) {
       return nullptr;
     }
