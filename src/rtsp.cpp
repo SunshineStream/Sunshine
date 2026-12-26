@@ -434,6 +434,41 @@ namespace rtsp_stream {
     std::shared_ptr<launch_session_t> session;  ///< Launch session claimed by this RTSP socket.
   };
 
+  void pending_launch_t::raise(std::shared_ptr<launch_session_t> launch, std::chrono::milliseconds timeout) {
+    std::lock_guard lock {mutex};
+    if (session) {
+      return;
+    }
+
+    session = std::move(launch);
+    timer.expires_after(timeout);
+    // Cancellation cannot recall a successful completion already queued for dispatch.
+    timer.async_wait([this, id = session->id](const boost::system::error_code &ec) {
+      if (ec) {
+        return;
+      }
+
+      if (const auto expired = clear(id)) {
+        BOOST_LOG(debug) << "Event timeout: "sv << expired->unique_id;
+      }
+    });
+  }
+
+  std::shared_ptr<launch_session_t> pending_launch_t::current() {
+    std::lock_guard lock {mutex};
+    return session;
+  }
+
+  std::shared_ptr<launch_session_t> pending_launch_t::clear(uint32_t id) {
+    std::lock_guard lock {mutex};
+    if (!session || session->id != id) {
+      return {};
+    }
+
+    timer.cancel();
+    return std::exchange(session, nullptr);
+  }
+
   /**
    * @brief RTSP listener that matches incoming clients to pending launch sessions.
    */
@@ -522,10 +557,8 @@ namespace rtsp_stream {
 
       auto socket = std::move(next_socket);
 
-      auto launch_session {launch_event.view(0s)};
-      if (launch_session) {
-        // Associate the current RTSP session with this socket and start reading
-        socket->session = launch_session;
+      socket->session = pending_launch.current();
+      if (socket->session) {
         socket->read();
       } else {
         // This can happen due to normal things like port scanning, so let's not make these visible by default
@@ -562,42 +595,15 @@ namespace rtsp_stream {
      * @param launch_session Streaming session information.
      */
     void session_raise(std::shared_ptr<launch_session_t> launch_session) {
-      // If a launch event is still pending, don't overwrite it.
-      if (launch_event.view(0s)) {
-        return;
-      }
-
-      // Raise the new launch session to prepare for the RTSP handshake
-      launch_event.raise(std::move(launch_session));
-
-      // Arm the timer to expire this launch session if the client times out
-      raised_timer.expires_after(config::stream.ping_timeout);
-      raised_timer.async_wait([this](const boost::system::error_code &ec) {
-        if (!ec) {
-          auto discarded = launch_event.pop(0s);
-          if (discarded) {
-            BOOST_LOG(debug) << "Event timeout: "sv << discarded->unique_id;
-          }
-        }
-      });
+      pending_launch.raise(std::move(launch_session), config::stream.ping_timeout);
     }
 
     /**
-     * @brief Clear state for the oldest launch session.
+     * @brief Release a pending handshake when its control connection arrives.
      * @param launch_session_id The ID of the session to clear.
      */
     void session_clear(uint32_t launch_session_id) {
-      // We currently only support a single pending RTSP session,
-      // so the ID should always match the one for that session.
-      auto launch_session = launch_event.view(0s);
-      if (launch_session) {
-        if (launch_session->id != launch_session_id) {
-          BOOST_LOG(error) << "Attempted to clear unexpected session: "sv << launch_session_id << " vs "sv << launch_session->id;
-        } else {
-          raised_timer.cancel();
-          launch_event.pop();
-        }
-      }
+      pending_launch.clear(launch_session_id);
     }
 
     /**
@@ -608,8 +614,6 @@ namespace rtsp_stream {
       auto lg = _session_slots.lock();
       return (int) _session_slots->size();
     }
-
-    safe::event_t<std::shared_ptr<launch_session_t>> launch_event;  ///< Launch event.
 
     /**
      * @brief Clear launch sessions.
@@ -701,7 +705,7 @@ namespace rtsp_stream {
 
     boost::asio::io_context io_context;
     tcp::acceptor acceptor {io_context};
-    boost::asio::steady_timer raised_timer {io_context};
+    pending_launch_t pending_launch {io_context};
 
     std::shared_ptr<socket_t> next_socket;
   };
