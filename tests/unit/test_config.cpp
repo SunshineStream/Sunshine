@@ -289,10 +289,14 @@ TEST(ConfigParsingTest, ImportsLegacyKeybindingLists) {
   const auto before = warnings.size();
   const auto bare = config::parse_legacy_config("keybindings = 0x4A, 0x4B, 65, 66 # remap\n");
   const auto multiline = config::parse_legacy_config("keybindings = [\n  0x4A, 0x4B,\n  65, 66,\n]");
+  const auto empty = config::parse_legacy_config("keybindings = []");
   EXPECT_EQ(warnings.size(), before);
+  EXPECT_TRUE(config::parse_legacy_config("keybindings = [,]").empty());
   EXPECT_TRUE(config::parse_legacy_config("keybindings = 65, 66, 67,").empty());
-  EXPECT_EQ(warnings.size(), before + 1);
+  EXPECT_EQ(warnings.size(), before + 2);
   warnings.resize(before);
+  ASSERT_TRUE(empty.contains("keybindings"));
+  EXPECT_EQ(empty.at("keybindings"), "[]");
   ASSERT_TRUE(bare.contains("keybindings"));
   ASSERT_TRUE(multiline.contains("keybindings"));
   EXPECT_EQ(bare.at("keybindings"), "[0x4A, 0x4B, 65, 66]");

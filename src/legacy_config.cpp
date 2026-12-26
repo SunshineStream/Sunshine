@@ -148,7 +148,7 @@ namespace config {
     }
 
     /**
-     * @brief Convert the old list reader's optional brackets and trailing comma to the editor format.
+     * @brief Normalize legacy key pairs while keeping a lone comma invalid.
      * @param value Key codes from the legacy configuration.
      * @return Bracketed list for the usual key pair validation.
      */
@@ -156,8 +156,7 @@ namespace config {
       if (value.starts_with('[') && value.ends_with(']')) {
         value = value.substr(1, value.size() - 2);
       }
-      const auto last = value.find_last_not_of(" \t\r\n");
-      if (last != std::string_view::npos && last > 0 && value[last] == ',') {
+      if (const auto last = value.find_last_not_of(" \t\r\n"); last != std::string_view::npos && last > 0 && value[last] == ',') {
         value = value.substr(0, last);
       }
       return std::format("[{}]", value);
