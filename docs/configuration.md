@@ -1334,6 +1334,9 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
             Info: Detected display: DVI-D-1 (id: 4) connected: false
             @endcode
             It is recommended to use the stable display connector name (text right before the parenthesis, e.g. DP-0) for this value.
+            With KMS, leave this setting empty to follow the primary display on KDE Wayland when Sunshine is built
+            with KWin support. If the compositor does not report an output order or the primary display is unavailable
+            to the capture backend, Sunshine uses the first detected display.
             With KMS (kmsgrab) or wlroots (wlgrab), use the exact connector name from the capture backend's monitor list
             in the Sunshine log. If a numeric setting does not match an enumerated output, Sunshine selects the first
             detected display instead. Replace the number with the connector name of the intended display.

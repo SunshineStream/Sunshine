@@ -39,6 +39,27 @@
     #include <src/platform/linux/cuda.h>
   #endif
 
+  #ifdef SUNSHINE_BUILD_KWIN
+/**
+ * @brief Only the first name in the last complete compositor order selects the primary output.
+ */
+TEST(WaylandOutputOrderTest, WaitsForEachCompleteList) {
+  wl::output_order_t order;
+  order.output(nullptr, "DP-1");
+  order.output(nullptr, "DP-3");
+  EXPECT_TRUE(order.primary.empty());
+  order.done(nullptr);
+  EXPECT_EQ(order.primary, "DP-1");
+
+  order.output(nullptr, "DP-3");
+  EXPECT_EQ(order.primary, "DP-1");
+  order.done(nullptr);
+  EXPECT_EQ(order.primary, "DP-3");
+  order.done(nullptr);
+  EXPECT_TRUE(order.primary.empty());
+}
+  #endif
+
 namespace {
   struct fake_gbm_bo_t {
     int plane_count {};
