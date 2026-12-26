@@ -8,6 +8,7 @@
 #include <array>
 #include <format>
 #include <functional>
+#include <optional>
 #include <type_traits>
 #include <utility>
 
@@ -297,6 +298,42 @@ namespace platf::audio {
 
     const HRESULT status = CoInitializeEx(nullptr, COINIT_MULTITHREADED | COINIT_SPEED_OVER_MEMORY);  ///< COM initialization result on this thread.
   };
+
+  /**
+   * @brief Access the COM guard for this audio worker.
+   * @return The current thread's initialization, if owned by Sunshine.
+   */
+  static std::optional<co_init_t> &audio_thread_com() {
+    // The controller can be created, used and released on different threads.
+    // Only the thread that initialized COM can balance that call.
+    thread_local std::optional<co_init_t> com;
+    return com;
+  }
+
+  /**
+   * @brief Keep COM initialized on each worker that uses the shared audio controller.
+   * @return True when COM is available in our MTA or the caller's existing apartment.
+   */
+  static bool ensure_audio_thread_com() {
+    auto &com = audio_thread_com();
+    if (com) {
+      return true;
+    }
+
+    const auto status = com.emplace().status;
+    if (SUCCEEDED(status)) {
+      return true;
+    }
+
+    // A caller-owned apartment may have gone away by the next audio request.
+    com.reset();
+    if (status == RPC_E_CHANGED_MODE) {
+      return true;
+    }
+
+    BOOST_LOG(error) << "Couldn't initialize COM for audio: [0x"sv << util::hex(status).to_string_view() << ']';
+    return false;
+  }
 
   /**
    * @brief RAII wrapper that initializes and clears a Windows PROPVARIANT.
@@ -930,6 +967,10 @@ namespace platf::audio {
     }
 
     bool is_sink_available(const std::string &sink) override {
+      if (!ensure_audio_thread_com()) {
+        return false;
+      }
+
       const auto match_list = match_all_fields(utf_utils::from_utf8(sink));
       const auto matched = find_device_id(match_list);
       return static_cast<bool>(matched);
@@ -1000,6 +1041,10 @@ namespace platf::audio {
      * @return Microphone capture object for the requested audio layout.
      */
     std::unique_ptr<mic_t> microphone(const std::uint8_t *mapping, int channels, std::uint32_t sample_rate, std::uint32_t frame_size, bool continuous_audio, [[maybe_unused]] bool host_audio_enabled) override {
+      if (!ensure_audio_thread_com()) {
+        return nullptr;
+      }
+
       auto mic = std::make_unique<mic_wasapi_t>();
 
       // External routing pins capture to the configured sink; otherwise prefer the session's assigned sink.
@@ -1119,6 +1164,10 @@ namespace platf::audio {
     int set_sink(const std::string &sink) override {
       if (config::audio.external_audio) {
         return 0;
+      }
+
+      if (!ensure_audio_thread_com()) {
+        return -1;
       }
 
       auto device_id = set_format(sink);
@@ -1416,6 +1465,10 @@ namespace platf::audio {
      */
     template<typename CreateInstance = decltype(&CoCreateInstance)>
     int init(const CreateInstance &create_instance = &CoCreateInstance) {
+      if (!ensure_audio_thread_com()) {
+        return -1;
+      }
+
       if (!config::audio.external_audio) {
         auto status = create_instance(
           CLSID_CPolicyConfigClient,
@@ -1529,6 +1582,25 @@ namespace platf::audio {
     int initialize_audio_control(const std::function<std::remove_pointer_t<decltype(&CoCreateInstance)>> &create_instance) {
       audio_control_t control;
       return control.init(create_instance);
+    }
+
+    /**
+     * @brief Destroy the worker's guard before Windows can clean up COM at thread exit.
+     */
+    void release_audio_thread_com() {
+      audio_thread_com().reset();
+    }
+
+    /**
+     * @brief Provide a controller for testing workers that reuse an existing audio context.
+     * @param enumerator Endpoint enumerator supplied by the test.
+     * @return A controller that can look up devices without changing system audio settings.
+     */
+    std::unique_ptr<platf::audio_control_t> shared_audio_control(IMMDeviceEnumerator &enumerator) {
+      auto control = std::make_unique<audio_control_t>();
+      enumerator.AddRef();
+      control->device_enum.reset(&enumerator);
+      return control;
     }
 
     /**

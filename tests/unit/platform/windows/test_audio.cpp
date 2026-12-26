@@ -12,6 +12,7 @@
   #include <cstdlib>
   #include <cstring>
   #include <functional>
+  #include <thread>
   #include <tuple>
   #include <type_traits>
 
@@ -31,6 +32,8 @@ namespace platf::audio {
 namespace platf::audio::tests {
   std::vector<WAVEFORMATEXTENSIBLE> virtual_sink_waveformats(WORD channel_count);
   int initialize_audio_control(const std::function<std::remove_pointer_t<decltype(&CoCreateInstance)>> &create_instance);
+  void release_audio_thread_com();
+  std::unique_ptr<platf::audio_control_t> shared_audio_control(IMMDeviceEnumerator &enumerator);
   std::optional<sink_t> configured_sink_info();
   int set_external_sink(const std::string &sink);
   bool sink_device_available(const std::string &sink, IMMDeviceEnumerator *device_enum);
@@ -40,6 +43,16 @@ namespace platf::audio::tests {
 }  // namespace platf::audio::tests
 
 namespace {
+  /**
+   * @brief Check for an explicit MTA, excluding implicit membership from another thread.
+   * @return True if this thread has initialized COM in the multithreaded apartment.
+   */
+  bool in_explicit_mta() {
+    APTTYPE type {};
+    APTTYPEQUALIFIER qualifier {};
+    return CoGetApartmentType(&type, &qualifier) == S_OK && type == APTTYPE_MTA && qualifier != APTTYPEQUALIFIER_IMPLICIT_MTA;
+  }
+
   class fake_property_store_t final: public IPropertyStore {
   public:
     explicit fake_property_store_t(std::wstring friendly_name):
@@ -209,6 +222,7 @@ namespace {
     }
 
     HRESULT STDMETHODCALLTYPE EnumAudioEndpoints(EDataFlow flow, DWORD states, IMMDeviceCollection **devices) override {
+      enumerated_in_mta = in_explicit_mta();
       EXPECT_EQ(flow, eRender);
       EXPECT_EQ(states, DEVICE_STATE_ACTIVE);
       if (FAILED(enumeration_status)) {
@@ -253,6 +267,7 @@ namespace {
     fake_device_t device;
     fake_device_collection_t collection;
     HRESULT enumeration_status = S_OK;
+    bool enumerated_in_mta = false;  ///< Whether the lookup ran on a COM-initialized worker.
     HRESULT get_device_status = S_OK;
     int get_device_calls = 0;
     int get_default_device_calls = 0;
@@ -404,6 +419,80 @@ TEST_F(ExternalAudioTest, InitializesWithoutPolicyInterface) {
   EXPECT_EQ(platf::audio::tests::initialize_audio_control(&create_capture_interface), 0);
   EXPECT_EQ(policy_request_count(), 0);
   EXPECT_EQ(enumerator_request_count(), 1);
+}
+
+TEST_F(ExternalAudioTest, InitializesComBeforePolicyActivationAndReleasesItOnTheWorker) {
+  config::audio.external_audio = false;
+  bool initialized_at_activation = false;
+  std::jthread worker {[&initialized_at_activation] {
+    const auto factory = [&](const auto &...args) {
+      initialized_at_activation = in_explicit_mta();
+      return create_capture_interface(args...);
+    };
+    EXPECT_NE(platf::audio::tests::initialize_audio_control(factory), 0);
+    EXPECT_TRUE(in_explicit_mta());
+    platf::audio::tests::release_audio_thread_com();
+    EXPECT_FALSE(in_explicit_mta());
+  }};
+  worker.join();
+  EXPECT_EQ(policy_request_count(), 1);
+  EXPECT_TRUE(initialized_at_activation);
+}
+
+TEST_F(ExternalAudioTest, InitializesComOnASeparateCaptureWorkerBeforeLookingUpTheSink) {
+  fake_device_enumerator_t enumerator {L"configured-id"};
+  enumerator.get_device_status = E_FAIL;
+  const auto control = platf::audio::tests::shared_audio_control(enumerator);
+  std::jthread worker {[&control] {
+    EXPECT_FALSE(control->microphone(nullptr, 2, 48000, 240, false, false));
+    EXPECT_TRUE(in_explicit_mta());
+  }};
+  worker.join();
+  EXPECT_TRUE(enumerator.enumerated_in_mta);
+  EXPECT_EQ(enumerator.get_device_calls, 1);
+}
+
+TEST_F(ExternalAudioTest, InitializesComOnSinkRetryAndRestoreWorkers) {
+  config::audio.external_audio = false;
+  fake_device_enumerator_t enumerator {L"configured-id"};
+  const auto control = platf::audio::tests::shared_audio_control(enumerator);
+  std::jthread retry {[&control] {
+    EXPECT_TRUE(control->is_sink_available("configured-id"));
+  }};
+  retry.join();
+  EXPECT_TRUE(enumerator.enumerated_in_mta);
+
+  enumerator.enumerated_in_mta = false;
+  std::jthread restore {[&control] {
+    // Stop at lookup, before the controller would change the system default.
+    EXPECT_NE(control->set_sink("missing-id"), 0);
+  }};
+  restore.join();
+  EXPECT_TRUE(enumerator.enumerated_in_mta);
+}
+
+TEST_F(ExternalAudioTest, BalancesOneComReferenceAcrossRepeatedRequestsInAnExistingMta) {
+  std::jthread worker {[] {
+    ASSERT_EQ(CoInitializeEx(nullptr, COINIT_MULTITHREADED), S_OK);
+    EXPECT_EQ(platf::audio::tests::initialize_audio_control(&create_capture_interface), 0);
+    EXPECT_EQ(platf::audio::tests::initialize_audio_control(&create_capture_interface), 0);
+    CoUninitialize();
+    EXPECT_TRUE(in_explicit_mta());
+    platf::audio::tests::release_audio_thread_com();
+    EXPECT_FALSE(in_explicit_mta());
+  }};
+}
+
+TEST_F(ExternalAudioTest, PreservesTheCallersApartmentAndRetriesAfterItCloses) {
+  std::jthread worker {[] {
+    ASSERT_EQ(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED), S_OK);
+    EXPECT_EQ(platf::audio::tests::initialize_audio_control(&create_capture_interface), 0);
+    EXPECT_EQ(CoInitializeEx(nullptr, COINIT_MULTITHREADED), RPC_E_CHANGED_MODE);
+    CoUninitialize();
+
+    EXPECT_EQ(platf::audio::tests::initialize_audio_control(&create_capture_interface), 0);
+    EXPECT_TRUE(in_explicit_mta());
+  }};
 }
 
 TEST_F(ExternalAudioTest, InitializationRequiresEndpointEnumerator) {
