@@ -90,6 +90,73 @@ namespace {
       return desktop_name(handle) == name;
     }
   };
+
+  /**
+   * @brief Desktops the display device callbacks ran on.
+   */
+  struct callback_desktops_t {
+    std::wstring enumerated_on;  ///< Desktop used to enumerate devices.
+    std::wstring mapped_on;  ///< Desktop used to map an output name.
+    std::wstring applied_on;  ///< Desktop used to apply settings.
+    std::wstring reverted_on;  ///< Desktop used to revert settings.
+  };
+
+  /**
+   * @brief Settings manager that records the callback desktops without changing any display settings.
+   */
+  class desktop_recording_manager_t: public display_device::SettingsManagerInterface {
+  public:
+    /**
+     * @brief Record the callback desktops in the given struct.
+     *
+     * @param desktops Struct to record the desktops in.
+     */
+    explicit desktop_recording_manager_t(callback_desktops_t &desktops):
+        desktops {&desktops} {
+    }
+
+    /**
+     * @brief Record the desktop and list one device.
+     */
+    [[nodiscard]] display_device::EnumeratedDeviceList enumAvailableDevices() const override {
+      desktops->enumerated_on = desktop_name(current_desktop());
+      return {{.m_device_id = "panel", .m_friendly_name = "Panel"}};
+    }
+
+    /**
+     * @brief Record the desktop and map the device ID to itself.
+     */
+    [[nodiscard]] std::string getDisplayName(const std::string &id) const override {
+      desktops->mapped_on = desktop_name(current_desktop());
+      return id;
+    }
+
+    /**
+     * @brief Record the desktop and report success.
+     */
+    [[nodiscard]] ApplyResult applySettings(const display_device::SingleDisplayConfiguration &) override {
+      desktops->applied_on = desktop_name(current_desktop());
+      return ApplyResult::Ok;
+    }
+
+    /**
+     * @brief Record the desktop and report success.
+     */
+    [[nodiscard]] RevertResult revertSettings() override {
+      desktops->reverted_on = desktop_name(current_desktop());
+      return RevertResult::Ok;
+    }
+
+    /**
+     * @brief Report success.
+     */
+    [[nodiscard]] bool resetPersistence() override {
+      return true;
+    }
+
+  private:
+    callback_desktops_t *desktops;  ///< Struct the desktops are recorded in.
+  };
 }  // namespace
 
 /**
@@ -242,67 +309,30 @@ TEST_F(WindowsThreadDesktopTest, RunsDisplayDeviceCallsOnInputDesktop) {
   }
   const auto expected = desktop_name(input.get());
   ASSERT_FALSE(expected.empty());
+  callback_desktops_t desktops;
 
-  run_on_new_thread([this, &expected]() {
-    /**
-     * @brief Record the callback desktops without changing any display settings.
-     */
-    struct manager_t: display_device::SettingsManagerInterface {
-      mutable std::wstring enumerated_on;  ///< Desktop used to enumerate devices.
-      mutable std::wstring mapped_on;  ///< Desktop used to map an output name.
-      std::wstring applied_on;  ///< Desktop used to apply settings.
-      std::wstring reverted_on;  ///< Desktop used to revert settings.
-
-      [[nodiscard]] display_device::EnumeratedDeviceList enumAvailableDevices() const override {
-        enumerated_on = desktop_name(current_desktop());
-        return {{.m_device_id = "panel", .m_friendly_name = "Panel"}};
-      }
-
-      [[nodiscard]] std::string getDisplayName(const std::string &id) const override {
-        mapped_on = desktop_name(current_desktop());
-        return id;
-      }
-
-      [[nodiscard]] ApplyResult applySettings(const display_device::SingleDisplayConfiguration &) override {
-        applied_on = desktop_name(current_desktop());
-        return ApplyResult::Ok;
-      }
-
-      [[nodiscard]] RevertResult revertSettings() override {
-        reverted_on = desktop_name(current_desktop());
-        return RevertResult::Ok;
-      }
-
-      [[nodiscard]] bool resetPersistence() override {
-        return true;
-      }
-    };
-
+  run_on_new_thread([this, &desktops]() {
     platf::thread_desktop_t caller;
     ASSERT_EQ(caller.attach(std::move(first.desktop)), ERROR_SUCCESS);
     const auto reset = util::fail_guard([]() {
       display_device::test_reset_display_device();
     });
-    auto manager = std::make_unique<manager_t>();
-    auto *observed = manager.get();
-    display_device::test_install_settings_manager(std::move(manager), display_device::test_make_watched_persistence());
+    display_device::test_install_settings_manager(std::make_unique<desktop_recording_manager_t>(desktops), display_device::test_make_watched_persistence());
 
     EXPECT_EQ(display_device::enumerate_devices().size(), 1u);
-    EXPECT_EQ(observed->enumerated_on, expected);
     EXPECT_EQ(current_desktop(), first.handle);
-
     EXPECT_EQ(display_device::map_output_name("panel"), "panel");
-    EXPECT_EQ(observed->mapped_on, expected);
     EXPECT_EQ(current_desktop(), first.handle);
-
     display_device::configure_display(display_device::SingleDisplayConfiguration {});
-    EXPECT_EQ(observed->applied_on, expected);
     EXPECT_EQ(current_desktop(), first.handle);
-
     display_device::revert_configuration();
-    EXPECT_EQ(observed->reverted_on, expected);
     EXPECT_EQ(current_desktop(), first.handle);
   });
+
+  EXPECT_EQ(desktops.enumerated_on, expected);
+  EXPECT_EQ(desktops.mapped_on, expected);
+  EXPECT_EQ(desktops.applied_on, expected);
+  EXPECT_EQ(desktops.reverted_on, expected);
 }
 
 TEST(WindowsInputDesktopTest, GuardRestoresThreadDesktop) {
