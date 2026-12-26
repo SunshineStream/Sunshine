@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
+import { apiFetch } from '../../fetch_utils'
 import {$tp} from '../../platform-i18n'
 import PlatformLayout from '../../PlatformLayout.vue'
 import AdapterNameSelector from './audiovideo/AdapterNameSelector.vue'
@@ -33,7 +34,7 @@ const devices = computed(() => {
 
 onMounted(async () => {
   try {
-    const response = await fetch('./api/audio-sinks')
+    const response = await apiFetch('./api/audio-sinks')
     if (response.ok) {
       sinks.value = (await response.json()).sinks ?? null
     }

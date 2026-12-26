@@ -193,6 +193,9 @@ protected:
     server->config.timeout_request = 5;
     server->config.timeout_content = 300;
 
+    server->resource["^/api/login$"]["POST"] = confighttp::login;
+    server->resource["^/api/logout$"]["POST"] = confighttp::logout;
+
     // Add a route to test authentication directly
     server->resource["^/auth-test$"]["GET"] = [](
                                                 const std::shared_ptr<SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> &response,
@@ -407,8 +410,24 @@ protected:
     BaseTest::TearDown();
   }
 
-  static std::string create_auth_header(const std::string &username, const std::string &password) {
-    return "Basic " + SimpleWeb::Crypto::Base64::encode(username + ":" + password);
+  std::string cookie;  ///< Session shared by requests within one test.
+
+  /**
+   * @brief Sign in once through the real login handler and reuse the resulting cookie.
+   * @return Cookie request header value.
+   */
+  std::string session_cookie() {
+    if (cookie.empty() && !config::sunshine.username.empty()) {
+      const auto response = client->request("POST", "/api/login", R"({"username":"testuser","password":"testpass"})", {{"Content-Type", "application/json"}});
+      EXPECT_EQ(response->status_code, "200 OK");
+      const auto header = response->header.find("Set-Cookie");
+      if (header == response->header.end()) {
+        ADD_FAILURE() << "Login did not set a session cookie";
+        return {};
+      }
+      cookie = header->second.substr(0, header->second.find(';'));
+    }
+    return cookie;
   }
 
   /**
@@ -418,13 +437,13 @@ protected:
    */
   SimpleWeb::CaseInsensitiveMultimap authenticated_json_headers() {
     SimpleWeb::CaseInsensitiveMultimap auth_headers;
-    auth_headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+    auth_headers.emplace("Cookie", session_cookie());
     const auto token_response = client->request("GET", "/csrf-token-test", "", auth_headers);
     EXPECT_EQ(token_response->status_code, "200 OK");
     const auto csrf_token = nlohmann::json::parse(token_response->content.string()).at("csrf_token").get<std::string>();
 
     SimpleWeb::CaseInsensitiveMultimap headers;
-    headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+    headers.emplace("Cookie", session_cookie());
     headers.emplace("Content-Type", "application/json");
     headers.emplace("X-CSRF-Token", csrf_token);
     return headers;
@@ -568,14 +587,14 @@ TEST_P(AuthenticatedConfigHttpEndpointTest, RejectsUnauthenticatedRequest) {
   const auto &request = GetParam();
   const auto response = client->request(request.method, request.path, request.body);
   ASSERT_EQ(response->status_code, "401 Unauthorized");
-  EXPECT_NE(response->header.find("WWW-Authenticate"), response->header.end());
+  EXPECT_EQ(response->header.count("WWW-Authenticate"), 0);
 }
 
 INSTANTIATE_TEST_SUITE_P(
   ConfigHttpEndpoints,
   AuthenticatedConfigHttpEndpointTest,
   testing::Values(
-    endpoint_request_t {"Page", "GET", "/page-test", ""},
+    endpoint_request_t {"Logout", "POST", "/api/logout", ""},
     endpoint_request_t {"CsrfToken", "GET", "/csrf-token-test", ""},
     endpoint_request_t {"BrowseDirectory", "GET", "/browse-test", ""},
     endpoint_request_t {"PairingList", "GET", "/pairing-test", ""},
@@ -590,7 +609,7 @@ INSTANTIATE_TEST_SUITE_P(
 TEST_P(CsrfProtectedConfigHttpEndpointTest, RejectsCrossOriginRequestWithoutToken) {
   const auto &request = GetParam();
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
   headers.emplace("Origin", "https://example.invalid");
 
   const auto response = client->request(request.method, request.path, request.body, headers);
@@ -602,6 +621,7 @@ INSTANTIATE_TEST_SUITE_P(
   ConfigHttpEndpoints,
   CsrfProtectedConfigHttpEndpointTest,
   testing::Values(
+    endpoint_request_t {"Logout", "POST", "/api/logout", ""},
     endpoint_request_t {"CsrfValidation", "POST", "/csrf-validate-test", ""},
     endpoint_request_t {"PortalTokenReset", "POST", "/portal-token-reset-test", ""},
     endpoint_request_t {"VirtualInputLicenseUpdate", "POST", "/virtual-input-license-test", R"({"action":"validate"})"}
@@ -612,7 +632,7 @@ INSTANTIATE_TEST_SUITE_P(
 TEST_P(InvalidVirtualInputLicenseRequestTest, ReturnsExpectedError) {
   const auto &request = GetParam();
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
   headers.emplace("Origin", std::format("https://localhost:{}", port));
 
   const auto response = client->request("POST", "/virtual-input-license-test", request.body, headers);
@@ -655,7 +675,7 @@ TEST_F(ConfigHttpTest, PairingMutationsRejectUnauthenticatedRestRequests) {
 TEST_F(ConfigHttpTest, PairingMutationsRejectCrossOriginRestRequestsWithoutCsrfToken) {
   const std::string pairing_id = insert_pending_pairing();
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
   headers.emplace("Content-Type", "application/json");
   headers.emplace("Origin", "https://example.invalid");
 
@@ -715,10 +735,11 @@ TEST_F(ConfigHttpTest, PairingAcceptsTokenFromLanWithoutLoggingIt) {
  */
 TEST_F(ConfigHttpTest, RedactsCsrfQueryParameterInRequestLog) {
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("cookie", session_cookie());
   const auto response = client->request("GET", "/pairing-test?csrf_token=private-query-value&check=visible-value", "", headers);
   ASSERT_EQ(response->status_code, "200 OK");
   EXPECT_TRUE(log_checker::line_contains("test_sunshine.log", "check -- visible-value"));
+  EXPECT_TRUE(log_checker::line_contains("test_sunshine.log", "cookie -- CREDENTIALS REDACTED", true));
   EXPECT_TRUE(log_checker::line_contains("test_sunshine.log", "csrf_token -- CREDENTIALS REDACTED"));
   EXPECT_FALSE(log_checker::line_contains("test_sunshine.log", "private-query-value"));
 }
@@ -726,7 +747,7 @@ TEST_F(ConfigHttpTest, RedactsCsrfQueryParameterInRequestLog) {
 TEST_F(ConfigHttpTest, PairingRestApiListsAuthenticatedPendingRequests) {
   const std::string pairing_id = insert_pending_pairing();
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
 
   const auto response = client->request("GET", "/pairing-test", "", headers);
   ASSERT_EQ(response->status_code, "200 OK");
@@ -748,7 +769,7 @@ TEST_F(ConfigHttpTest, PairingRestApiRejectsMalformedFieldsWithoutConsumingReque
   };
 
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
   headers.emplace("Content-Type", "application/json");
   for (const auto &request : invalid_requests) {
     const auto response = client->request("POST", "/pairing-test", request.dump(), headers);
@@ -763,7 +784,7 @@ TEST_F(ConfigHttpTest, PairingRestApiRejectsMalformedFieldsWithoutConsumingReque
 TEST_F(ConfigHttpTest, PairingRestApiCancelsOnlyExplicitRequest) {
   const std::string pairing_id = insert_pending_pairing();
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
   headers.emplace("Content-Type", "application/json");
 
   const auto response = client->request(
@@ -780,7 +801,7 @@ TEST_F(ConfigHttpTest, PairingRestApiCancelsOnlyExplicitRequest) {
 TEST_F(ConfigHttpTest, PairingRestApiReportsIncompleteHandshakeAsFailure) {
   const std::string pairing_id = insert_pending_pairing();
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
   headers.emplace("Content-Type", "application/json");
 
   const auto response = client->request(
@@ -804,7 +825,7 @@ TEST_F(ConfigHttpTest, PortalTokenResetHandlesSavedTokenForCurrentPlatform) {
   std::ofstream(token_path) << "saved-token";
 
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
   headers.emplace("Origin", std::format("https://localhost:{}", port));
 
   const auto response = client->request("POST", "/portal-token-reset-test", "", headers);
@@ -820,7 +841,7 @@ TEST_F(ConfigHttpTest, PortalTokenResetHandlesSavedTokenForCurrentPlatform) {
 
 TEST_F(ConfigHttpTest, PortalTokenResetSucceedsWhenTokenDoesNotExist) {
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
   headers.emplace("Origin", std::format("https://localhost:{}", port));
 
   const auto response = client->request("POST", "/portal-token-reset-test", "", headers);
@@ -835,7 +856,7 @@ TEST_F(ConfigHttpTest, PortalTokenResetReportsDeletionFailure) {
   std::ofstream(token_path / "contents") << "not empty";
 
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
   headers.emplace("Origin", std::format("https://localhost:{}", port));
 
   const auto response = client->request("POST", "/portal-token-reset-test", "", headers);
@@ -860,7 +881,7 @@ TEST_F(ConfigHttpTest, PortalTokenResetUsesSessionResolverAndPreservesOtherDeskt
   });
 
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
   headers.emplace("Origin", std::format("https://localhost:{}", port));
   const auto response = client->request("POST", "/portal-token-reset-test", "", headers);
 
@@ -883,7 +904,7 @@ TEST_F(ConfigHttpTest, PortalTokenResetRemovesMigratedLegacyToken) {
   });
 
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
   headers.emplace("Origin", std::format("https://localhost:{}", port));
   const auto response = client->request("POST", "/portal-token-reset-test", "", headers);
 
@@ -901,15 +922,13 @@ TEST_F(ConfigHttpTest, AuthenticateRejectsNoAuth) {
   const auto response = client->request("GET", "/auth-test");
   ASSERT_EQ(response->status_code, "401 Unauthorized");
 
-  // Check for WWW-Authenticate header
-  const auto www_auth = response->header.find("WWW-Authenticate");
-  ASSERT_NE(www_auth, response->header.end());
+  EXPECT_EQ(response->header.count("WWW-Authenticate"), 0);
 }
 
 // Test: confighttp::authenticate() accepts valid credentials
 TEST_F(ConfigHttpTest, AuthenticateAcceptsValidCredentials) {
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
 
   const auto response = client->request("GET", "/auth-test", "", headers);
   ASSERT_EQ(response->status_code, "200 OK");
@@ -918,22 +937,55 @@ TEST_F(ConfigHttpTest, AuthenticateAcceptsValidCredentials) {
   ASSERT_EQ(body, "authenticated");
 }
 
-// Test: confighttp::authenticate() rejects invalid password
-TEST_F(ConfigHttpTest, AuthenticateRejectsInvalidPassword) {
-  SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "wrongpass"));
-
+TEST_F(ConfigHttpTest, BasicCredentialsNoLongerAuthenticate) {
+  const SimpleWeb::CaseInsensitiveMultimap headers {{"Authorization", "Basic " + SimpleWeb::Crypto::Base64::encode("testuser:testpass")}};
   const auto response = client->request("GET", "/auth-test", "", headers);
-  ASSERT_EQ(response->status_code, "401 Unauthorized");
+  EXPECT_EQ(response->status_code, "401 Unauthorized");
+  EXPECT_EQ(response->header.count("WWW-Authenticate"), 0);
 }
 
-// Test: confighttp::authenticate() is case-insensitive for username
-TEST_F(ConfigHttpTest, AuthenticateCaseInsensitiveUsername) {
-  SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("TESTUSER", "testpass"));
+TEST_F(ConfigHttpTest, LoginRejectsInvalidCredentialsAndMalformedRequests) {
+  const SimpleWeb::CaseInsensitiveMultimap json {{"Content-Type", "application/json"}};
+  const auto wrong = client->request("POST", "/api/login", R"({"username":"testuser","password":"wrongpass"})", json);
+  EXPECT_EQ(wrong->status_code, "401 Unauthorized");
+  EXPECT_EQ(wrong->header.count("Set-Cookie"), 0);
+  EXPECT_EQ(wrong->header.count("WWW-Authenticate"), 0);
+  for (const auto *body : {"{", "[]", "{}", R"({"username":"testuser","password":1})"}) {
+    const auto response = client->request("POST", "/api/login", body, json);
+    EXPECT_EQ(response->status_code, "400 Bad Request");
+    EXPECT_EQ(response->header.count("Set-Cookie"), 0);
+  }
+  const std::string body = R"({"username":"testuser","password":"testpass"})";
+  EXPECT_EQ(client->request("POST", "/api/login", body)->status_code, "400 Bad Request");
+  auto blocked = json;
+  blocked.emplace("Origin", "https://untrusted.example");
+  EXPECT_EQ(client->request("POST", "/api/login", body, blocked)->status_code, "400 Bad Request");
+}
 
-  const auto response = client->request("GET", "/auth-test", "", headers);
-  ASSERT_EQ(response->status_code, "200 OK");
+TEST_F(ConfigHttpTest, SessionCookieControlsLoginViewAndLogoutRevokesIt) {
+  const auto origin = std::format("https://localhost:{}", port);
+  const auto login = client->request("POST", "/api/login", R"({"username":"TESTUSER","password":"testpass"})", {{"Content-Type", "application/json"}, {"Origin", origin}});
+  ASSERT_EQ(login->status_code, "200 OK");
+  ASSERT_EQ(login->header.count("Set-Cookie"), 1);
+  const auto value = login->header.find("Set-Cookie")->second;
+  EXPECT_TRUE(value.starts_with("__Host-Sunshine="));
+  for (const auto *attribute : {"Path=/", "Secure", "HttpOnly", "SameSite=Strict", "Max-Age=28800"}) {
+    EXPECT_TRUE(value.contains(attribute)) << attribute;
+  }
+  EXPECT_EQ(login->content.string(), R"({"status":true})");
+  const SimpleWeb::CaseInsensitiveMultimap headers {{"Cookie", value.substr(0, value.find(';'))}, {"Origin", origin}};
+  EXPECT_EQ(client->request("GET", "/auth-test", "", headers)->status_code, "200 OK");
+  const auto locale = client->request("GET", "/locale-test", "", headers);
+  const auto signed_in = nlohmann::json::parse(locale->content.string());
+  EXPECT_EQ(signed_in.at("login_required"), false);
+  const auto logout = client->request("POST", "/api/logout", "", headers);
+  ASSERT_EQ(logout->status_code, "200 OK");
+  ASSERT_EQ(logout->header.count("Set-Cookie"), 1);
+  EXPECT_TRUE(logout->header.find("Set-Cookie")->second.contains("Max-Age=0"));
+  EXPECT_EQ(client->request("GET", "/auth-test", "", headers)->status_code, "401 Unauthorized");
+  const auto expired = client->request("GET", "/locale-test", "", headers);
+  const auto signed_out = nlohmann::json::parse(expired->content.string());
+  EXPECT_EQ(signed_out.at("login_required"), true);
 }
 
 // Test: confighttp::send_unauthorized() sends proper 401 response
@@ -941,10 +993,7 @@ TEST_F(ConfigHttpTest, SendUnauthorizedResponse) {
   const auto response = client->request("GET", "/unauthorized-test");
   ASSERT_EQ(response->status_code, "401 Unauthorized");
 
-  // Check for WWW-Authenticate header
-  const auto www_auth = response->header.find("WWW-Authenticate");
-  ASSERT_NE(www_auth, response->header.end());
-  ASSERT_TRUE(www_auth->second.find("Basic realm") != std::string::npos);
+  EXPECT_EQ(response->header.count("WWW-Authenticate"), 0);
 
   // Check security headers
   assert_security_headers(response);
@@ -1051,7 +1100,7 @@ TEST_F(ConfigHttpTest, CheckContentTypeWithCharset) {
 // Test: CSRF token generation
 TEST_F(ConfigHttpTest, CSRFTokenGeneration) {
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
 
   const auto response = client->request("GET", "/csrf-token-test", "", headers);
   ASSERT_EQ(response->status_code, "200 OK");
@@ -1069,7 +1118,7 @@ TEST_F(ConfigHttpTest, CSRFTokenGeneration) {
 // Test: CSRF token validation with valid token in header
 TEST_F(ConfigHttpTest, CSRFValidationWithValidTokenInHeader) {
   SimpleWeb::CaseInsensitiveMultimap auth_headers;
-  auth_headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  auth_headers.emplace("Cookie", session_cookie());
 
   // First, get a CSRF token
   const auto token_response = client->request("GET", "/csrf-token-test", "", auth_headers);
@@ -1081,8 +1130,9 @@ TEST_F(ConfigHttpTest, CSRFValidationWithValidTokenInHeader) {
 
   // Now make a POST request with the token
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
   headers.emplace("X-CSRF-Token", csrf_token);
+  headers.emplace("Origin", "https://unlisted.example");
 
   const auto response = client->request("POST", "/csrf-validate-test", "", headers);
   ASSERT_EQ(response->status_code, "200 OK");
@@ -1094,7 +1144,7 @@ TEST_F(ConfigHttpTest, CSRFValidationWithValidTokenInHeader) {
 // Test: CSRF token validation with missing token (cross-origin request)
 TEST_F(ConfigHttpTest, CSRFValidationWithMissingToken) {
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
   // Don't set Origin or Referer - this simulates a request that doesn't match allowed origins
   // The server will require CSRF token
 
@@ -1118,7 +1168,7 @@ TEST_F(ConfigHttpTest, CSRFValidationWithMissingToken) {
 // Test: CSRF token validation with invalid token (cross-origin request)
 TEST_F(ConfigHttpTest, CSRFValidationWithInvalidToken) {
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
   // Don't set Origin or Referer - force CSRF validation
   headers.emplace("X-CSRF-Token", "invalid_token_12345678901234567890");
 
@@ -1137,7 +1187,7 @@ TEST_F(ConfigHttpTest, CSRFValidationWithInvalidToken) {
 // Test: CSRF same-origin exemption with Origin header
 TEST_F(ConfigHttpTest, CSRFSameOriginExemptionWithOrigin) {
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
   headers.emplace("Origin", std::format("https://localhost:{}", port));
 
   // Make a POST request without CSRF token but with same-origin Origin header
@@ -1151,7 +1201,7 @@ TEST_F(ConfigHttpTest, CSRFSameOriginExemptionWithOrigin) {
 // Test: CSRF same-origin exemption with Referer header
 TEST_F(ConfigHttpTest, CSRFSameOriginExemptionWithReferer) {
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
   headers.emplace("Referer", std::format("https://localhost:{}/some/page", port));
 
   // Make a POST request without CSRF token but with same-origin Referer header
@@ -1165,7 +1215,7 @@ TEST_F(ConfigHttpTest, CSRFSameOriginExemptionWithReferer) {
 // Test: confighttp::getPage() serves HTML with authentication
 TEST_F(ConfigHttpTest, GetPageWithAuth) {
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
 
   const auto response = client->request("GET", "/page-test", "", headers);
   ASSERT_EQ(response->status_code, "200 OK");
@@ -1186,7 +1236,7 @@ TEST_F(ConfigHttpTest, GetPageWithAuth) {
   ASSERT_TRUE(body.find("</html>") != std::string::npos);
 }
 
-// Test: confighttp::getPage() works without authentication when require_auth=false
+// Test: confighttp::getPage() works without authentication when require_setup=false
 TEST_F(ConfigHttpTest, GetPageWithoutAuthRequired) {
   const auto response = client->request("GET", "/page-noauth-test");
   ASSERT_EQ(response->status_code, "200 OK");
@@ -1224,7 +1274,7 @@ TEST_F(ConfigHttpTest, GetPageNoRedirectWhenUsernameEmpty) {
 // Test: browser routes fall back to the SPA entry document
 TEST_F(ConfigHttpTest, BrowserRouteFallsBackToSpaEntry) {
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
 
   for (const std::string_view path : {"/future-browser-route", "/apiary", "/assets2"}) {
     const auto response = client->request("GET", std::string {path}, "", headers);
@@ -1270,7 +1320,7 @@ protected:
    */
   std::shared_ptr<SimpleWeb::Client<SimpleWeb::HTTPS>::Response> get_authenticated(const std::string &path) {
     SimpleWeb::CaseInsensitiveMultimap headers;
-    headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+    headers.emplace("Cookie", session_cookie());
     return client->request("GET", path, "", headers);
   }
 };
@@ -1457,7 +1507,7 @@ protected:
   std::shared_ptr<SimpleWeb::Client<SimpleWeb::HTTPS>::Response> get(const std::string &path, const bool authenticated = true) {
     SimpleWeb::CaseInsensitiveMultimap headers;
     if (authenticated) {
-      headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+      headers.emplace("Cookie", session_cookie());
     }
     return production_client->request("GET", path, "", headers);
   }
@@ -1474,6 +1524,34 @@ protected:
     EXPECT_EQ(response->header.find("Location")->second, location) << path;
   }
 };
+
+TEST_F(WebUiProductionRoutesTest, CredentialChangeRevokesExistingSessionsAndRequiresNewCredentials) {
+  const auto saved_file = config::sunshine.credentials_file;
+  const auto restore_file = util::fail_guard([&saved_file]() {
+    config::sunshine.credentials_file = saved_file;
+  });
+  config::sunshine.credentials_file = (test_web_dir / "session-creds.json").string();
+  ASSERT_NO_FATAL_FAILURE(start_production_server("/proxy"));
+  const SimpleWeb::CaseInsensitiveMultimap json {{"Content-Type", "application/json"}};
+  auto headers = json;
+  headers.emplace("Cookie", session_cookie());
+  const auto change = production_client->request(
+    "POST",
+    "/proxy/api/password",
+    R"({"currentUsername":"testuser","currentPassword":"testpass","newPassword":"updated","confirmNewPassword":"updated"})",
+    headers
+  );
+  ASSERT_EQ(change->status_code, "200 OK");
+  EXPECT_EQ(get("/proxy/api/csrf-token")->status_code, "401 Unauthorized");
+  const std::string path = "/proxy/api/login";
+  EXPECT_EQ(production_client->request("POST", path, R"({"username":"testuser","password":"testpass"})", json)->status_code, "401 Unauthorized");
+  const auto login = production_client->request("POST", path, R"({"username":"testuser","password":"updated"})", json);
+  ASSERT_EQ(login->status_code, "200 OK");
+  ASSERT_EQ(login->header.count("Set-Cookie"), 1);
+  const auto value = login->header.find("Set-Cookie")->second;
+  const SimpleWeb::CaseInsensitiveMultimap updated {{"Cookie", value.substr(0, value.find(';'))}};
+  EXPECT_EQ(production_client->request("POST", "/proxy/api/logout", "", updated)->status_code, "200 OK");
+}
 
 // Test: the "/welcome" base path serves Home on its landing page instead of redirecting to itself
 TEST_F(WebUiProductionRoutesTest, WelcomeBasePathServesHomeWhenCredentialsExist) {
@@ -1542,8 +1620,11 @@ TEST_F(WebUiProductionRoutesTest, BasePathsEqualToPageRoutesDispatchRelativeToTh
     expect_page(base_path + "/unknown/deep/link", base_href);
     expect_redirect(base_path + "/welcome", base_href);
 
-    // The landing page requires authentication even when the base path is a page route such as "/apps"
-    EXPECT_EQ(get(base_path + "/", false)->status_code, "401 Unauthorized");
+    // The sign-in form uses the same entry document at the originally requested URL.
+    EXPECT_EQ(get(base_path + "/", false)->status_code, "200 OK");
+    const auto initial = get(base_path + "/api/configLocale", false);
+    const auto state = nlohmann::json::parse(initial->content.string());
+    EXPECT_EQ(state.at("login_required"), true);
     const auto logout = get(base_path + "/logout", false);
     ASSERT_EQ(logout->status_code, "200 OK");
     EXPECT_NE(logout->content.string().find(std::format(R"(<base href="{}" />)", base_href)), std::string::npos);
@@ -1573,7 +1654,7 @@ TEST_F(WebUiProductionRoutesTest, LogoutBasePathIsRejectedSoDirectLogoutStaysPub
 
     // An invalid value falls back to the root, as in config::parse()
     ASSERT_NO_FATAL_FAILURE(start_production_server(""));
-    expect_page("/logout", "/");
+    expect_redirect("/logout", "/");
     EXPECT_EQ(get("/logout", false)->status_code, "200 OK");
   }
 }
@@ -1732,7 +1813,7 @@ protected:
 // Test: browseDirectory returns 200 with valid JSON for a real directory
 TEST_F(BrowseDirectoryTest, BrowseListsValidDirectory) {
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
 
   const auto response = client->request("GET", browse_url(browse_test_dir.string()), "", headers);
   ASSERT_EQ(response->status_code, "200 OK");
@@ -1753,7 +1834,7 @@ TEST_F(BrowseDirectoryTest, BrowseListsValidDirectory) {
 // Test: returned 'path' field matches the requested directory
 TEST_F(BrowseDirectoryTest, BrowseResponsePathMatchesRequest) {
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
 
   const auto response = client->request("GET", browse_url(browse_test_dir.string()), "", headers);
   ASSERT_EQ(response->status_code, "200 OK");
@@ -1767,7 +1848,7 @@ TEST_F(BrowseDirectoryTest, BrowseResponsePathMatchesRequest) {
 // Test: returned 'parent' field is the parent of 'path'
 TEST_F(BrowseDirectoryTest, BrowseResponseParentIsCorrect) {
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
 
   const auto response = client->request("GET", browse_url(browse_test_dir.string()), "", headers);
   ASSERT_EQ(response->status_code, "200 OK");
@@ -1781,7 +1862,7 @@ TEST_F(BrowseDirectoryTest, BrowseResponseParentIsCorrect) {
 // Test: entries contain the expected subdirectories and files with correct types
 TEST_F(BrowseDirectoryTest, BrowseResponseContainsExpectedEntries) {
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
 
   const auto response = client->request("GET", browse_url(browse_test_dir.string()), "", headers);
   ASSERT_EQ(response->status_code, "200 OK");
@@ -1809,7 +1890,7 @@ TEST_F(BrowseDirectoryTest, BrowseResponseContainsExpectedEntries) {
 // Test: every entry has non-empty 'name', 'type', and 'path' fields
 TEST_F(BrowseDirectoryTest, BrowseEntryFieldsArePresent) {
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
 
   const auto response = client->request("GET", browse_url(browse_test_dir.string()), "", headers);
   ASSERT_EQ(response->status_code, "200 OK");
@@ -1829,7 +1910,7 @@ TEST_F(BrowseDirectoryTest, BrowseEntryFieldsArePresent) {
 // Test: entries are sorted – all directories appear before any file
 TEST_F(BrowseDirectoryTest, BrowseEntriesSortedDirsFirst) {
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
 
   const auto response = client->request("GET", browse_url(browse_test_dir.string()), "", headers);
   ASSERT_EQ(response->status_code, "200 OK");
@@ -1849,7 +1930,7 @@ TEST_F(BrowseDirectoryTest, BrowseEntriesSortedDirsFirst) {
 // Test: entries within each group (dirs / files) are sorted case-insensitively
 TEST_F(BrowseDirectoryTest, BrowseEntriesSortedAlphabeticallyWithinGroups) {
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
 
   const auto response = client->request("GET", browse_url(browse_test_dir.string()), "", headers);
   ASSERT_EQ(response->status_code, "200 OK");
@@ -1878,7 +1959,7 @@ TEST_F(BrowseDirectoryTest, BrowseEntriesSortedAlphabeticallyWithinGroups) {
 // Test: type=directory filter excludes files from the listing
 TEST_F(BrowseDirectoryTest, BrowseTypeDirFilterExcludesFiles) {
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
 
   const auto response = client->request("GET", browse_url(browse_test_dir.string(), "directory"), "", headers);
   ASSERT_EQ(response->status_code, "200 OK");
@@ -1899,7 +1980,7 @@ TEST_F(BrowseDirectoryTest, BrowseTypeDirFilterExcludesFiles) {
 // Test: type=file returns both files and directories
 TEST_F(BrowseDirectoryTest, BrowseTypeFileReturnsBoth) {
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
 
   const auto response = client->request("GET", browse_url(browse_test_dir.string(), "file"), "", headers);
   ASSERT_EQ(response->status_code, "200 OK");
@@ -1920,7 +2001,7 @@ TEST_F(BrowseDirectoryTest, BrowseTypeFileReturnsBoth) {
 // Test: type=executable still includes directories for navigation
 TEST_F(BrowseDirectoryTest, BrowseTypeExecutableIncludesDirs) {
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
 
   const auto response = client->request("GET", browse_url(browse_test_dir.string(), "executable"), "", headers);
   ASSERT_EQ(response->status_code, "200 OK");
@@ -1937,7 +2018,7 @@ TEST_F(BrowseDirectoryTest, BrowseTypeExecutableIncludesDirs) {
 // Test: type=executable excludes plain (non-executable) files
 TEST_F(BrowseDirectoryTest, BrowseTypeExecutableExcludesNonExecutableFiles) {
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
 
   const auto response = client->request("GET", browse_url(browse_test_dir.string(), "executable"), "", headers);
   ASSERT_EQ(response->status_code, "200 OK");
@@ -1958,7 +2039,7 @@ TEST_F(BrowseDirectoryTest, BrowseTypeExecutableExcludesNonExecutableFiles) {
 // Test: type=executable includes the known executable file
 TEST_F(BrowseDirectoryTest, BrowseTypeExecutableIncludesExecutableFile) {
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
 
   const auto response = client->request("GET", browse_url(browse_test_dir.string(), "executable"), "", headers);
   ASSERT_EQ(response->status_code, "200 OK");
@@ -1979,7 +2060,7 @@ TEST_F(BrowseDirectoryTest, BrowseTypeExecutableIncludesExecutableFile) {
 // Test: supplying a file path navigates to its parent directory
 TEST_F(BrowseDirectoryTest, BrowseFilepathNavigatesToParentDirectory) {
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
 
   const std::filesystem::path file_path = browse_test_dir / "file_alpha.txt";
   const auto response = client->request("GET", browse_url(file_path.string()), "", headers);
@@ -1994,7 +2075,7 @@ TEST_F(BrowseDirectoryTest, BrowseFilepathNavigatesToParentDirectory) {
 // Test: a non-existent child path falls back to the existing parent directory
 TEST_F(BrowseDirectoryTest, BrowseNonexistentChildPathFallsBackToParent) {
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
 
   const std::filesystem::path nonexistent = browse_test_dir / "does_not_exist_xyz";
   const auto response = client->request("GET", browse_url(nonexistent.string()), "", headers);
@@ -2009,7 +2090,7 @@ TEST_F(BrowseDirectoryTest, BrowseNonexistentChildPathFallsBackToParent) {
 // Test: a path where both the target and its parent don't exist returns 400
 TEST_F(BrowseDirectoryTest, BrowseTrulyNonexistentPathReturnsBadRequest) {
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
 
   // Construct a deeply non-existent path (parent also doesn't exist)
   const std::string nonexistent = "/sunshine_nonexistent_xyz_54321/also_nonexistent";
@@ -2020,7 +2101,7 @@ TEST_F(BrowseDirectoryTest, BrowseTrulyNonexistentPathReturnsBadRequest) {
 // Test: omitting the path parameter returns a valid response (defaults to a browsable location)
 TEST_F(BrowseDirectoryTest, BrowseEmptyPathReturnsValidResponse) {
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
 
   const auto response = client->request("GET", "/browse-test", "", headers);
   ASSERT_EQ(response->status_code, "200 OK");
@@ -2036,7 +2117,7 @@ TEST_F(BrowseDirectoryTest, BrowseEmptyPathReturnsValidResponse) {
 // Test (Windows): empty/root path returns the list of logical drive letters
 TEST_F(BrowseDirectoryTest, BrowseWindowsEmptyPathReturnsDriveList) {
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
 
   const auto response = client->request("GET", "/browse-test", "", headers);
   ASSERT_EQ(response->status_code, "200 OK");
@@ -2060,7 +2141,7 @@ TEST_F(BrowseDirectoryTest, BrowseWindowsEmptyPathReturnsDriveList) {
 // Test (Unix): browsing "/" returns path == "/" and parent == "/" (at root, parent == self)
 TEST_F(BrowseDirectoryTest, BrowseUnixRootParentEqualsSelf) {
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
 
   const auto response = client->request("GET", browse_url("/"), "", headers);
   ASSERT_EQ(response->status_code, "200 OK");
@@ -2198,7 +2279,7 @@ TEST(ConfigHttpLicenseStatusTest, ClearsSensitiveRequestString) {
 
 TEST_F(ConfigHttpTest, VirtualInputStatusReturnsBothBackends) {
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
 
   const auto response = client->request("GET", "/virtual-input-status-test", "", headers);
   ASSERT_EQ(response->status_code, "200 OK");
@@ -2246,7 +2327,7 @@ TEST_F(ConfigHttpTest, PermissionsEndpointRequiresAuthenticationAndCsrf) {
   EXPECT_EQ(client->request("GET", "/permissions-test", "", headers)->status_code, "401 Unauthorized");
   EXPECT_EQ(client->request("POST", "/permissions-test", R"({"id":"screen_recording"})", headers)->status_code, "401 Unauthorized");
 
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
   headers.emplace("Origin", "https://example.invalid");
   const auto response = client->request("POST", "/permissions-test", R"({"id":"screen_recording"})", headers);
   EXPECT_EQ(response->status_code, "400 Bad Request");
@@ -2255,7 +2336,7 @@ TEST_F(ConfigHttpTest, PermissionsEndpointRequiresAuthenticationAndCsrf) {
 
 TEST_F(ConfigHttpTest, PermissionsEndpointReturnsRequiredAndOptionalStatuses) {
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
 
   const auto response = client->request("GET", "/permissions-test", "", headers);
   ASSERT_EQ(response->status_code, "200 OK");
@@ -2269,7 +2350,7 @@ TEST_F(ConfigHttpTest, PermissionsEndpointReturnsRequiredAndOptionalStatuses) {
 TEST_F(ConfigHttpTest, PermissionsEndpointRejectsMalformedAndUnknownRequests) {
   SimpleWeb::CaseInsensitiveMultimap headers;
   headers.emplace("Content-Type", "application/json");
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
   headers.emplace("Origin", std::format("https://localhost:{}", port));
 
   EXPECT_EQ(client->request("POST", "/permissions-test", "not-json", headers)->status_code, "400 Bad Request");
@@ -2279,7 +2360,7 @@ TEST_F(ConfigHttpTest, PermissionsEndpointRejectsMalformedAndUnknownRequests) {
 
 TEST_F(ConfigHttpTest, VirtualInputLicenseReturnsCurrentStatus) {
   SimpleWeb::CaseInsensitiveMultimap headers;
-  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Cookie", session_cookie());
 
   const auto response = client->request("GET", "/virtual-input-license-test", "", headers);
   ASSERT_EQ(response->status_code, "200 OK");

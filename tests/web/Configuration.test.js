@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import Config from '../../src_assets/common/assets/web/Config.vue'
+import { loginRequired } from '../../src_assets/common/assets/web/fetch_utils'
 import configTabs from '../../src_assets/common/assets/web/configs/config_tabs.json'
 import DisplayDeviceOptions from '../../src_assets/common/assets/web/configs/tabs/audiovideo/DisplayDeviceOptions.vue'
 import Advanced from '../../src_assets/common/assets/web/configs/tabs/Advanced.vue'
@@ -31,6 +32,41 @@ const globalOptions = {
     Undo: true,
   },
 }
+
+describe('loading configuration', () => {
+  afterEach(() => {
+    loginRequired.value = false
+    vi.unstubAllGlobals()
+  })
+
+  it('leaves an expired session to the login page without parsing or retrying', async () => {
+    const json = vi.fn()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ status: 401, json }))
+    const wrapper = mount(Config, { global: globalOptions })
+    await flushPromises()
+    expect(loginRequired.value).toBe(true)
+    expect(fetch).toHaveBeenCalledExactlyOnceWith('./api/config')
+    expect(json).not.toHaveBeenCalled()
+    expect(wrapper.find('[role=alert]').exists()).toBe(false)
+    expect(wrapper.find('.form').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it.each([
+    ['a network failure', async () => { throw new Error('offline') }],
+    ['a server error', async () => ({ status: 500, json: async () => ({ error: 'unavailable' }) })],
+    ['invalid JSON', async () => ({ status: 200, json: async () => JSON.parse('{') })],
+    ['invalid nested settings', async () => ({ status: 200, json: async () => ({ global_prep_cmd: '[' }) })],
+  ])('keeps the form unavailable after %s', async (_, request) => {
+    vi.stubGlobal('fetch', vi.fn(request))
+    const wrapper = mount(Config, { global: globalOptions })
+    await flushPromises()
+    expect(wrapper.get('[role=alert]').text()).toBe('config.load_failure')
+    expect(wrapper.find('.form').exists()).toBe(false)
+    expect(loginRequired.value).toBe(false)
+    wrapper.unmount()
+  })
+})
 
 describe('package update defaults', () => {
   afterEach(() => vi.unstubAllGlobals())
