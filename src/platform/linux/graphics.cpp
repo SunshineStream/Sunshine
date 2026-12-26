@@ -1429,6 +1429,78 @@ namespace egl {
     gl::ctx.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, img.width, img.height, GL_BGRA, GL_UNSIGNED_BYTE, img.data);
   }
 
+  void finish_reads(const img_descriptor_t &img, const read_sync_ops_t &ops) {
+    const auto read_sync = img.read_sync.lock();
+    if (!read_sync) {
+      return;
+    }
+
+    // Preferred: hand over a fence, so that the producer waits for our GPU work on its side
+    if (const int fence_fd = ops.export_fence(); fence_fd >= 0 && read_sync->add_read_fence(fence_fd)) {
+      return;
+    }
+
+    // Nothing can wait for the reads later, so they are finished before the image is released
+    ops.finish();
+  }
+
+  /**
+   * @brief Check whether fences of the current context can be exported as sync_file descriptors.
+   *
+   * @param display EGL display of the current context.
+   * @return True when EGL_ANDROID_native_fence_sync is available on `display`.
+   */
+  static bool has_native_fence_sync(EGLDisplay display) {
+    thread_local EGLDisplay cached_display = EGL_NO_DISPLAY;
+    thread_local bool cached_result = false;
+
+    if (display != cached_display) {
+      const char *extensions = eglQueryString(display, EGL_EXTENSIONS);
+      cached_result = eglDupNativeFenceFDANDROID && extensions && std::string_view {extensions}.contains("EGL_ANDROID_native_fence_sync");
+      cached_display = display;
+    }
+    return cached_result;
+  }
+
+  /**
+   * @brief Export a fence for the GL commands issued so far on the current context.
+   *
+   * @param display EGL display of the current context.
+   * @return sync_file descriptor owned by the caller, or -1 when no fence could be exported.
+   */
+  static int export_native_fence(EGLDisplay display) {
+    if (!has_native_fence_sync(display)) {
+      return -1;
+    }
+
+    EGLSync fence = eglCreateSync(display, EGL_SYNC_NATIVE_FENCE_ANDROID, nullptr);
+    if (fence == EGL_NO_SYNC) {
+      return -1;
+    }
+
+    // The native fence only exists once the commands have been flushed
+    gl::ctx.Flush();
+    const int fence_fd = eglDupNativeFenceFDANDROID(display, fence);
+    eglDestroySync(display, fence);
+    return fence_fd;
+  }
+
+  void finish_reads(EGLDisplay display, const img_descriptor_t &img) {
+    if (img.read_sync.expired()) {
+      return;
+    }
+
+    const read_sync_ops_t ops {
+      .export_fence = [display] {
+        return export_native_fence(display);
+      },
+      .finish = [] {
+        gl::ctx.Finish();
+      },
+    };
+    finish_reads(img, ops);
+  }
+
   void sws_t::load_vram(img_descriptor_t &img, int offset_x, int offset_y, int texture, bool is_yuv444) {
     // When only a sub-part of the image must be encoded...
     const bool copy = offset_x || offset_y || img.sd.width != in_width || img.sd.height != in_height;

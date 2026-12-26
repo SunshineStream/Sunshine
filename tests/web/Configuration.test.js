@@ -1,11 +1,17 @@
-import { mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import Config from '../../src_assets/common/assets/web/Config.vue'
+import configTabs from '../../src_assets/common/assets/web/configs/config_tabs.json'
 import DisplayDeviceOptions from '../../src_assets/common/assets/web/configs/tabs/audiovideo/DisplayDeviceOptions.vue'
 import Advanced from '../../src_assets/common/assets/web/configs/tabs/Advanced.vue'
 import General from '../../src_assets/common/assets/web/configs/tabs/General.vue'
 import Inputs from '../../src_assets/common/assets/web/configs/tabs/Inputs.vue'
 import Network from '../../src_assets/common/assets/web/configs/tabs/Network.vue'
+
+vi.mock('../../src_assets/common/assets/web/Navbar.vue', () => ({
+  default: { template: '<div />' },
+}))
 
 const globalOptions = {
   mocks: {
@@ -26,7 +32,182 @@ const globalOptions = {
   },
 }
 
+describe('package update defaults', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  async function mountConfig(settings = {}) {
+    const fetch = vi.fn(async () => ({
+      status: 200,
+      json: async () => ({
+        platform: 'linux',
+        update_defaults: { source: 'custom', check_command: 'probe --latest', command: 'upgrade sunshine' },
+        ...settings,
+      }),
+    }))
+    vi.stubGlobal('fetch', fetch)
+    const wrapper = mount(Config, {
+      global: {
+        mocks: globalOptions.mocks,
+        stubs: { ContainerEncoders: true },
+      },
+    })
+    await flushPromises()
+    const save = async () => {
+      await wrapper.vm.save()
+      return JSON.parse(fetch.mock.lastCall[1].body)
+    }
+    return { wrapper, save }
+  }
+
+  it('shows the package defaults without saving or enabling them', async () => {
+    const { wrapper, save } = await mountConfig()
+    const enabled = wrapper.get('#update_command_enabled')
+    expect(wrapper.get('#update_source').element.value).toBe('custom')
+    expect(wrapper.get('#update_check_command').element.value).toBe('probe --latest')
+    expect(wrapper.get('#update_command_desc code').text()).toBe('upgrade sunshine')
+    expect(enabled.element.checked).toBe(false)
+    expect(await save()).toEqual({})
+    await enabled.setValue(true)
+    expect(await save()).toEqual({ update_command_enabled: 'enabled' })
+    await wrapper.get('#update_source').setValue('github')
+    expect(enabled.element.checked).toBe(false)
+    expect(wrapper.find('#update_command_desc code').exists()).toBe(false)
+    expect(await save()).toEqual({ update_source: 'github' })
+    wrapper.unmount()
+  })
+
+  it.each([
+    ['windows', ['winget']],
+    ['macos', ['homebrew']],
+    ['linux', ['homebrew', 'pacman', 'aur', 'flathub', 'copr']],
+    ['freebsd', []],
+    ['unknown', []],
+  ])('offers update sources for the %s host', async (platform, sources) => {
+    const { wrapper } = await mountConfig({ platform })
+    expect(wrapper.findAll('#update_source option').map(option => option.element.value))
+      .toEqual(['github', ...sources, 'custom'])
+    wrapper.unmount()
+  })
+
+  it('keeps the native Cloudsmith preset available after selecting a different source', async () => {
+    const { wrapper, save } = await mountConfig({
+      update_defaults: { source: 'cloudsmith', check_command: '', command: 'apk upgrade --update-cache sunshine' },
+    })
+    const source = wrapper.get('#update_source')
+    const enabled = wrapper.get('#update_command_enabled')
+    expect(source.element.value).toBe('cloudsmith')
+    expect(wrapper.get('#update_command_desc code').text()).toBe('apk upgrade --update-cache sunshine')
+    await enabled.setValue(true)
+    await source.setValue('copr')
+    expect(enabled.element.checked).toBe(false)
+    expect(wrapper.find('#update_command_desc code').exists()).toBe(false)
+    expect(await save()).toEqual({ update_source: 'copr' })
+    await source.setValue('cloudsmith')
+    expect(await save()).toEqual({})
+    wrapper.unmount()
+  })
+
+  it('warns Windows Lite users before running the GitHub installer', async () => {
+    const { wrapper, save } = await mountConfig({
+      platform: 'windows',
+      update_defaults: { source: 'github', check_command: '', command: 'scripts/sunshine-update.ps1 {tag}' },
+    })
+    expect(wrapper.get('#update_source').element.value).toBe('github')
+    expect(wrapper.get('[role="note"]').text()).toBe('config.update_command_portable_warning')
+    expect(wrapper.get('#update_command_desc code').text()).toBe('scripts/sunshine-update.ps1 {tag}')
+    expect(wrapper.get('#update_command_enabled').element.checked).toBe(false)
+    expect(await save()).toEqual({})
+    await wrapper.get('#update_command').setValue('notify')
+    expect(wrapper.find('[role="note"]').exists()).toBe(false)
+    await wrapper.get('#update_command').setValue('')
+    await wrapper.get('#update_source').setValue('winget')
+    expect(wrapper.find('[role="note"]').exists()).toBe(false)
+    expect(await save()).toEqual({ update_source: 'winget' })
+    wrapper.unmount()
+  })
+
+  it.each([
+    ['TRUE', 'true', { update_command_enabled: 'false' }],
+    ['Enabled', 'enabled', {}],
+    [' ON ', 'on', { update_command_enabled: 'off' }],
+  ])('shows the active update command for %s', async (value, normalized, disabled) => {
+    const { wrapper, save } = await mountConfig({ update_command_enabled: value })
+    const enabled = wrapper.get('#update_command_enabled')
+    expect(enabled.element.checked).toBe(true)
+    expect(await save()).toEqual({ update_command_enabled: normalized })
+    await enabled.setValue(false)
+    expect(enabled.element.checked).toBe(false)
+    expect(await save()).toEqual(disabled)
+    wrapper.unmount()
+  })
+
+  it.each([
+    ['TRUE', 'true', 'false'],
+    ['Enabled', 'enabled', 'disabled'],
+    ['ON', 'on', 'off'],
+  ])('shows the active pre-release channel when enabling automatic updates with %s', async (value, enabled, disabled) => {
+    const { wrapper, save } = await mountConfig({ notify_pre_releases: value })
+    const preview = wrapper.get('#notify_pre_releases')
+    expect(preview.element.checked).toBe(true)
+    await wrapper.get('#update_command_enabled').setValue(true)
+    expect((await save()).notify_pre_releases).toBe(enabled)
+    await preview.setValue(false)
+    expect((await save()).notify_pre_releases ?? 'disabled').toBe(disabled)
+    wrapper.unmount()
+  })
+
+  it('preserves explicit source and command overrides across unrelated saves', async () => {
+    const settings = {
+      update_source: 'github',
+      update_check_command: 'another-probe',
+      update_command: 'notify',
+      update_command_enabled: 'true',
+    }
+    const { wrapper, save } = await mountConfig(settings)
+    expect(wrapper.get('#update_source').element.value).toBe('github')
+    expect(wrapper.get('#update_command').element.value).toBe('notify')
+    expect(wrapper.get('#update_command_enabled').element.checked).toBe(true)
+    expect(await save()).toEqual(settings)
+    await wrapper.get('#update_source').setValue('custom')
+    expect(wrapper.get('#update_check_command').element.value).toBe('another-probe')
+    expect(wrapper.get('#update_command_enabled').element.checked).toBe(false)
+    wrapper.unmount()
+  })
+})
+
 describe('configuration accessibility', () => {
+  it('keeps background checks opt-in and binds the interval and notification command', async () => {
+    const config = { ...configTabs.find(tab => tab.id === 'general').options }
+    const wrapper = mount(General, { props: { platform: 'windows', config }, global: globalOptions })
+    const interval = wrapper.get('#update_check_interval')
+    const command = wrapper.get('#update_command')
+    expect(interval.element.value).toBe('0')
+    expect(command.element.value).toBe('')
+    await interval.setValue('12')
+    await command.setValue('notify.cmd')
+    expect(config.update_check_interval).toBe(12)
+    expect(config.update_command).toBe('notify.cmd')
+  })
+
+  it('keeps package checks separate from commands that act on an available update', async () => {
+    const config = { ...configTabs.find(tab => tab.id === 'general').options }
+    const wrapper = mount(General, { props: { platform: 'windows', config }, global: globalOptions })
+    const source = wrapper.get('#update_source')
+    expect(source.element.value).toBe('github')
+    expect(source.findAll('option').map(option => option.element.value)).toEqual([
+      'github', 'winget', 'custom',
+    ])
+    expect(wrapper.find('#update_check_command').exists()).toBe(false)
+    await source.setValue('custom')
+    await wrapper.get('#update_check_command').setValue('check-version.cmd')
+    expect(config.update_check_command).toBe('check-version.cmd')
+    expect(config.update_command).toBe('')
+    await source.setValue('winget')
+    expect(config.update_source).toBe('winget')
+    expect(wrapper.find('#update_check_command').exists()).toBe(false)
+    expect(config.notify_pre_releases).toBe('disabled')
+  })
+
   it('gives every global prep command input an accessible label', () => {
     const wrapper = mount(General, {
       props: {
@@ -34,6 +215,7 @@ describe('configuration accessibility', () => {
         config: {
           global_prep_cmd: [{ do: 'start', elevated: false, undo: 'stop' }],
           notify_pre_releases: false,
+          update_command_enabled: false,
           system_tray: true,
         },
       },
@@ -130,6 +312,26 @@ describe('network configuration', () => {
 
     await input.setValue(true)
     expect(config.dscp_tagging).toBe('enabled')
+  })
+})
+
+describe('legacy codec configuration', () => {
+  it.each(['mpeg2_mode', 'h263p_mode'])('loads the default and updates %s for each advertised mode', async key => {
+    const config = structuredClone(configTabs.find(tab => tab.id === 'advanced').options)
+    const wrapper = mount(Advanced, {
+      props: { platform: 'linux', config },
+      global: globalOptions,
+    })
+    const select = wrapper.get(`#${key}`)
+
+    expect(config[key]).toBe(0)
+    expect(select.element.value).toBe('0')
+    expect(select.findAll('option').map(option => option.attributes('value'))).toEqual(['0', '1', '2'])
+
+    for (const value of ['2', '1', '0']) {
+      await select.setValue(value)
+      expect(config[key]).toBe(value)
+    }
   })
 })
 

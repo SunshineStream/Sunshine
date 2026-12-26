@@ -27,11 +27,14 @@ namespace input {
    */
   void print(void *input);
   /**
-   * @brief Reset stream input state after a client disconnect or shutdown.
+   * @brief End a connection, preserving input from a newer connection for the same client.
+   *
+   * The shared keyboard and mouse stay available until all clients disconnect.
    *
    * @param input Shared stream input state to reset.
+   * @param source Mailbox identifying the ending transport. Without one, reset on the last disconnect.
    */
-  void reset(std::shared_ptr<input_t> &input);
+  void reset(const std::shared_ptr<input_t> &input, const safe::mail_t &source = {});
 
   /**
    * @brief Destroy every retained virtual gamepad session.
@@ -51,7 +54,7 @@ namespace input {
   /**
    * @brief Queue a raw input message for platform passthrough.
    */
-  void passthrough(std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&input_data);
+  void passthrough(const std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&input_data, const safe::mail_t &source = {});
 
   /**
    * @brief Initialize global input resources and platform backends.
@@ -68,7 +71,7 @@ namespace input {
   bool probe_gamepads();
 
   /**
-   * @brief Recreate shared libvirtualhid keyboard and mouse devices after a license-state change.
+   * @brief Refresh enabled keyboard and mouse devices for active streams after a license-state change.
    *
    * The work is serialized with streamed input so both backends can switch
    * safely between the Windows HID and SendInput paths.
@@ -76,7 +79,9 @@ namespace input {
   void refresh_virtual_input();
 
   /**
-   * @brief Allocate and initialize platform input state for a stream.
+   * @brief Initialize stream input and create enabled keyboard and mouse devices for the first stream.
+   *
+   * Pair every allocation, including a resumed stream, with reset() on disconnect.
    *
    * @param mail Mailbox used to exchange messages with worker threads.
    * @param session_id Stable paired-client identity shared by launch and resume connections.
@@ -127,7 +132,7 @@ namespace input {
     void set_input_packet_hook(std::function<void(std::uint32_t)> hook);
 
     /**
-     * @brief Redirect input task scheduling to a test callback.
+     * @brief Redirect input task scheduling to a test callback invoked under the input queue lock.
      *
      * @param sink Callback receiving the stream whose packet task was queued, or empty to restore the worker pool.
      */
@@ -182,6 +187,17 @@ namespace input {
     void send_relative_mouse_packet(std::shared_ptr<input_t> &input, std::int16_t delta_x, std::int16_t delta_y);
 
     /**
+     * @brief Process one client absolute-mouse packet on the calling thread.
+     *
+     * @param input Retained input state.
+     * @param x Horizontal position on the client surface.
+     * @param y Vertical position on the client surface.
+     * @param width Width of the client surface.
+     * @param height Height of the client surface.
+     */
+    void send_absolute_mouse_packet(std::shared_ptr<input_t> &input, std::int16_t x, std::int16_t y, std::int16_t width, std::int16_t height);
+
+    /**
      * @brief Forget every key Sunshine tracks as pressed and cancel any pending key repeat.
      */
     void reset_keyboard_state();
@@ -190,6 +206,20 @@ namespace input {
      * @brief Release every key Sunshine tracks as pressed, as a disconnect does.
      */
     void release_held_keys();
+
+    /**
+     * @brief Process one client mouse button packet on the calling thread.
+     *
+     * @param input Retained input state.
+     * @param button Moonlight mouse button identifier, from BUTTON_LEFT through BUTTON_X2.
+     * @param release Whether the packet releases the button.
+     */
+    void send_mouse_button_packet(std::shared_ptr<input_t> &input, std::uint8_t button, bool release);
+
+    /**
+     * @brief Release every mouse button Sunshine tracks as pressed, as a disconnect does.
+     */
+    void release_held_mouse_buttons();
 
     /**
      * @brief Validate raw protocol input bytes for a unit test.

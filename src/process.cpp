@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <filesystem>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
@@ -289,7 +290,7 @@ namespace proc {
                                               find_working_directory(command, _env) :
                                               boost::filesystem::path(_app.working_dir);
       BOOST_LOG(info) << "Executing Do Cmd: ["sv << command << ']';
-      auto child = platf::run_command(cmd.elevated, true, command, working_dir, _env, _pipe.get(), ec, nullptr);
+      auto child = platf::run_command(command, working_dir, _env, _pipe.get(), ec, {.elevated = cmd.elevated, .interactive = true});
 
       if (!wait_for_prep_command(child, command, ec, _app.cmd.empty())) {
         return -1;
@@ -302,7 +303,7 @@ namespace proc {
                                               find_working_directory(command, _env) :
                                               boost::filesystem::path(_app.working_dir);
       BOOST_LOG(info) << "Spawning ["sv << command << "] in ["sv << working_dir << ']';
-      auto child = platf::run_command(_app.elevated, true, command, working_dir, _env, _pipe.get(), ec, nullptr);
+      auto child = platf::run_command(command, working_dir, _env, _pipe.get(), ec, {.elevated = _app.elevated, .interactive = true});
       if (ec) {
         BOOST_LOG(warning) << "Couldn't spawn ["sv << command << "]: System: "sv << ec.message();
       } else {
@@ -319,7 +320,7 @@ namespace proc {
                                               find_working_directory(command, _env) :
                                               boost::filesystem::path(_app.working_dir);
       BOOST_LOG(info) << "Executing: ["sv << command << "] in ["sv << working_dir << ']';
-      _process = platf::run_command(_app.elevated, true, command, working_dir, _env, _pipe.get(), ec, &_process_group);
+      _process = platf::run_command(command, working_dir, _env, _pipe.get(), ec, {.elevated = _app.elevated, .interactive = true, .group = &_process_group});
       if (ec) {
         BOOST_LOG(warning) << "Couldn't run ["sv << command << "]: System: "sv << ec.message();
         return -1;
@@ -340,7 +341,11 @@ namespace proc {
     // calls to bp::wait() and platf::process_group_running() which both
     // invoke waitpid() under the hood.
     auto reaper = util::fail_guard([]() {
-      while (waitpid(-1, nullptr, WNOHANG) > 0);
+      // Defer cleanup to the next poll while a version probe owns its exit status.
+      const std::unique_lock lock(platf::child_reaper_mutex(), std::try_to_lock);
+      if (lock) {
+        while (waitpid(-1, nullptr, WNOHANG) > 0);
+      }
     });
 #endif
 
@@ -388,7 +393,7 @@ namespace proc {
                                               find_working_directory(command, _env) :
                                               boost::filesystem::path(_app.working_dir);
       BOOST_LOG(info) << "Executing Undo Cmd: ["sv << command << ']';
-      auto child = platf::run_command(cmd.elevated, true, command, working_dir, _env, _pipe.get(), ec, nullptr);
+      auto child = platf::run_command(command, working_dir, _env, _pipe.get(), ec, {.elevated = cmd.elevated, .interactive = true});
 
       if (ec) {
         BOOST_LOG(warning) << "System: "sv << ec.message();
@@ -593,6 +598,7 @@ namespace proc {
 
   /**
    * @brief Validate app image path.
+   * @details Use the default image when the configured path cannot be accessed or fails PNG validation.
    */
   std::string validate_app_image_path(std::string app_image_path) {
     if (app_image_path.empty()) {
@@ -609,7 +615,8 @@ namespace proc {
     }
 
     // check if image is in assets directory
-    if (auto full_image_path = std::filesystem::path(SUNSHINE_ASSETS_DIR) / app_image_path; std::filesystem::exists(full_image_path)) {
+    std::error_code code;
+    if (auto full_image_path = std::filesystem::path(SUNSHINE_ASSETS_DIR) / app_image_path; std::filesystem::exists(full_image_path, code)) {
       // Validate PNG signature
       if (!check_valid_png(full_image_path)) {
         BOOST_LOG(warning) << "Invalid PNG file at path ["sv << full_image_path << ']';
@@ -624,7 +631,7 @@ namespace proc {
     }
 
     // check if specified image exists
-    if (std::error_code code; !std::filesystem::exists(app_image_path, code)) {
+    if (!std::filesystem::exists(app_image_path, code)) {
       // return default box image if image does not exist
       BOOST_LOG(warning) << "Couldn't find app image at path ["sv << app_image_path << ']';
       return DEFAULT_APP_IMAGE_PATH;

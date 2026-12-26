@@ -264,6 +264,21 @@ namespace wl {
     return screencopy_version >= 2 && stream_fps > 0 && refresh_mhz / 1000.0 >= stream_fps * 1.5;
   }
 
+  bool capture_needs_reinit(int frame_width, int frame_height, int width, int height, int output_transform, int transform) {
+    return frame_width != width || frame_height != height || output_transform != transform;
+  }
+
+  void apply_monitor_geometry(platf::display_t &display, const monitor_t &monitor) {
+    display.offset_x = monitor.viewport.offset_x;
+    display.offset_y = monitor.viewport.offset_y;
+    display.width = monitor.viewport.width;
+    display.height = monitor.viewport.height;
+    display.output_name = monitor.name;
+    display.logical_width = monitor.viewport.logical_width;
+    display.logical_height = monitor.viewport.logical_height;
+    display.transform = monitor.viewport.transform;
+  }
+
   std::chrono::steady_clock::time_point next_damage_request(
     std::chrono::steady_clock::time_point next_request,
     std::chrono::steady_clock::time_point frame_time,
@@ -416,14 +431,8 @@ namespace wl {
       event_driven = use_damage_capture(interface.screencopy_version, stream_fps, monitor->refresh_mhz);
       BOOST_LOG(info) << "[wlgrab] Frame capture: "sv << (event_driven ? "event-driven"sv : "paced"sv) << " (output "sv << output_fps << " Hz, stream "sv << stream_fps << " fps)"sv;
 
-      offset_x = monitor->viewport.offset_x;
-      offset_y = monitor->viewport.offset_y;
-      width = monitor->viewport.width;
-      height = monitor->viewport.height;
-
-      this->output_name = monitor->name;
-      this->logical_width = monitor->viewport.logical_width;
-      this->logical_height = monitor->viewport.logical_height;
+      apply_monitor_geometry(*this, *monitor);
+      this->monitor = monitor;
 
       platf::desktop_geometry_t desktop;
       for (const auto &monitor_entry : interface.monitors) {
@@ -468,7 +477,7 @@ namespace wl {
       // A request that outlived the last timeout is still the one to wait
       // for, unless the cursor setting it was made with is out of date.
       const bool pending = dmabuf.status == dmabuf_t::WAITING;
-      auto request = next_screencopy_request(pending, requested_cursor, cursor, event_driven, have_frame);
+      auto request = dmabuf.next_request(requested_cursor, cursor, event_driven);
       if (request != screencopy_request_e::keep && pending && !dmabuf.cancel()) {
         // Its buffer is still being set up. It is replaced on the next call.
         request = screencopy_request_e::keep;
@@ -479,25 +488,34 @@ namespace wl {
         dmabuf.listen(interface.screencopy_manager, interface.dmabuf_interface, &interface.supported_modifiers, interface.shm_interface, output, cursor, encoder_modifiers, prefer_linear_capture);
       }
       do {
-        auto remaining_time_ms = std::chrono::duration_cast<std::chrono::milliseconds>(to - std::chrono::steady_clock::now());
-        if (remaining_time_ms.count() < 0 || !display.dispatch(remaining_time_ms)) {
+        const auto remaining = to - std::chrono::steady_clock::now();
+        if (remaining <= 0ns || !display.dispatch(std::chrono::duration_cast<std::chrono::milliseconds>(remaining))) {
           return platf::capture_e::timeout;
         }
       } while (dmabuf.status == dmabuf_t::WAITING);
 
-      auto current_frame = dmabuf.current_frame;
-
-      auto frame_time = damage_frame_time(current_frame->frame_timestamp, std::chrono::steady_clock::now(), delay);
-      next_request = next_damage_request(next_request, frame_time, delay);
-      have_frame = true;
-
+      // Geometry and frame time belong to the screencopy answer, not to the
+      // copy. A new size or rotation is seen even if the copy then times out,
+      // and the time is taken before the wait, so a slow copy cannot make a
+      // fresh compositor timestamp look stale. Only a frame that is used is
+      // charged to the damage budget.
+      const auto *current_frame = dmabuf.current_frame;
       if (
         dmabuf.status == dmabuf_t::REINIT ||
-        current_frame->sd.width != width ||
-        current_frame->sd.height != height
+        capture_needs_reinit(current_frame->sd.width, current_frame->sd.height, width, height, monitor->viewport.transform, transform)
       ) {
         return platf::capture_e::reinit;
       }
+
+      const auto frame_time = damage_frame_time(current_frame->frame_timestamp, std::chrono::steady_clock::now(), delay);
+
+#if defined(__linux__)
+      if (!dmabuf.finish_acquire(to)) {
+        return platf::capture_e::timeout;
+      }
+#endif
+
+      next_request = next_damage_request(next_request, frame_time, delay);
 
       return platf::capture_e::ok;
     }
@@ -540,7 +558,7 @@ namespace wl {
      * @param cursor Whether the cursor is to be part of the picture, read anew for every frame.
      * @return Capture status reported to the streaming pipeline.
      */
-    platf::capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
+    platf::capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, const std::atomic<bool> *cursor) override {
       using enum platf::capture_e;
 
       auto next_frame = std::chrono::steady_clock::now();
@@ -589,7 +607,6 @@ namespace wl {
     std::chrono::nanoseconds delay;  ///< Delay before the timer task becomes eligible to run.
     std::chrono::steady_clock::time_point next_request {};  ///< Earliest time the next frame may be asked for when event-driven.
     bool event_driven {false};  ///< Whether frames are requested with copy_with_damage.
-    bool have_frame {false};  ///< Whether this capture has delivered a frame yet.
     bool requested_cursor {false};  ///< Cursor setting the last screencopy request was made with.
 
     wl::display_t display;  ///< Wayland display connection used for capture.
@@ -597,6 +614,7 @@ namespace wl {
     dmabuf_t dmabuf;  ///< DMA-BUF feedback and format state advertised by the compositor.
 
     wl_output *output;  ///< Wayland output selected for capture.
+    wl::monitor_t *monitor {};  ///< Monitor selected for capture.
   };
 
   /**
@@ -885,12 +903,13 @@ namespace platf {
    * @brief Create a Wayland capture backend for the requested memory type.
    */
   std::shared_ptr<display_t> wl_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config) {
-    if (hwdevice_type != platf::mem_type_e::system && hwdevice_type != platf::mem_type_e::vaapi && hwdevice_type != platf::mem_type_e::cuda && hwdevice_type != platf::mem_type_e::vulkan) {
+    using enum platf::mem_type_e;
+    if (hwdevice_type != system && hwdevice_type != vaapi && hwdevice_type != cuda && hwdevice_type != vulkan) {
       BOOST_LOG(error) << "[wlgrab] Could not initialize display with the given hw device type."sv;
       return nullptr;
     }
 
-    if ((hwdevice_type == platf::mem_type_e::vulkan || !wl::force_ram_capture) && wl::use_vram_capture(hwdevice_type)) {
+    if ((hwdevice_type == vulkan || !wl::force_ram_capture) && wl::use_vram_capture(hwdevice_type)) {
       auto wlr = std::make_shared<wl::wlr_vram_t>();
       if (wlr->init(hwdevice_type, display_name, config)) {
         return nullptr;
@@ -903,7 +922,7 @@ namespace platf {
     }
 
 #ifndef SUNSHINE_BUILD_CUDA
-    if (hwdevice_type == platf::mem_type_e::cuda) {
+    if (hwdevice_type == cuda) {
       BOOST_LOG(warning) << "This build does not include CUDA support. Falling back to GPU -> RAM -> GPU for NVENC."sv;
     }
 #endif

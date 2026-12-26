@@ -7,12 +7,13 @@
 #include "../tests_common.h"
 #if defined(SUNSHINE_TRAY) && SUNSHINE_TRAY >= 1
   #if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
-    #include "third-party/tray/tests/notification_utils.h"
-    #include "third-party/tray/tests/screenshot_utils.h"
+    #include "notification_utils.h"
+    #include "screenshot_utils.h"
   #endif
 #endif
 
 // standard includes
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -40,6 +41,7 @@
   #include <src/config.h>
   #include <src/system_tray.h>
   #include <src/thread_safe.h>
+  #include <src/updates.h>
 
 namespace {
   using namespace std::chrono_literals;
@@ -160,17 +162,21 @@ namespace {
     #ifdef _WIN32
     EXPECT_STREQ(tray_data.menu[6].text, "Reset Display Device Config");
     EXPECT_NE(tray_data.menu[6].cb, nullptr);
+    EXPECT_STREQ(tray_data.menu[7].text, "Check for Updates");
+    EXPECT_NE(tray_data.menu[7].cb, nullptr);
+    EXPECT_STREQ(tray_data.menu[8].text, "Restart");
+    EXPECT_NE(tray_data.menu[8].cb, nullptr);
+    EXPECT_STREQ(tray_data.menu[9].text, "Quit");
+    EXPECT_NE(tray_data.menu[9].cb, nullptr);
+    EXPECT_EQ(tray_data.menu[10].text, nullptr);
+    #else
+    EXPECT_STREQ(tray_data.menu[6].text, "Check for Updates");
+    EXPECT_NE(tray_data.menu[6].cb, nullptr);
     EXPECT_STREQ(tray_data.menu[7].text, "Restart");
     EXPECT_NE(tray_data.menu[7].cb, nullptr);
     EXPECT_STREQ(tray_data.menu[8].text, "Quit");
     EXPECT_NE(tray_data.menu[8].cb, nullptr);
     EXPECT_EQ(tray_data.menu[9].text, nullptr);
-    #else
-    EXPECT_STREQ(tray_data.menu[6].text, "Restart");
-    EXPECT_NE(tray_data.menu[6].cb, nullptr);
-    EXPECT_STREQ(tray_data.menu[7].text, "Quit");
-    EXPECT_NE(tray_data.menu[7].cb, nullptr);
-    EXPECT_EQ(tray_data.menu[8].text, nullptr);
     #endif
   #else
     EXPECT_STREQ(tray_data.menu[2].text, "Donate");
@@ -180,11 +186,13 @@ namespace {
     EXPECT_STREQ(tray_data.menu[2].submenu[2].text, "PayPal");
     EXPECT_EQ(tray_data.menu[2].submenu[3].text, nullptr);
     EXPECT_STREQ(tray_data.menu[3].text, "-");
-    EXPECT_STREQ(tray_data.menu[4].text, "Restart");
+    EXPECT_STREQ(tray_data.menu[4].text, "Check for Updates");
     EXPECT_NE(tray_data.menu[4].cb, nullptr);
-    EXPECT_STREQ(tray_data.menu[5].text, "Quit");
+    EXPECT_STREQ(tray_data.menu[5].text, "Restart");
     EXPECT_NE(tray_data.menu[5].cb, nullptr);
-    EXPECT_EQ(tray_data.menu[6].text, nullptr);
+    EXPECT_STREQ(tray_data.menu[6].text, "Quit");
+    EXPECT_NE(tray_data.menu[6].cb, nullptr);
+    EXPECT_EQ(tray_data.menu[7].text, nullptr);
   #endif
   }
 
@@ -213,8 +221,24 @@ namespace {
     EXPECT_STREQ(tray_data.tooltip, tooltip);
     EXPECT_STREQ(tray_data.notification_title, notification_title);
     EXPECT_STREQ(tray_data.notification_text, notification_text);
+  #ifdef __APPLE__
+    EXPECT_EQ(tray_icon_is_template(), 1);
+  #endif
     if (notification_icon_index.has_value()) {
+  #ifdef __APPLE__
+      constexpr std::array colored_icon_names {
+        "logo-sunshine.svg",
+        "sunshine-locked.svg",
+        "sunshine-playing.svg",
+        "sunshine-pausing.svg",
+      };
+      ASSERT_NE(tray_data.notification_icon, nullptr);
+      const std::filesystem::path notification_icon {tray_data.notification_icon};
+      EXPECT_EQ(notification_icon.filename(), colored_icon_names[*notification_icon_index]);
+      EXPECT_TRUE(std::filesystem::is_regular_file(notification_icon));
+  #else
       EXPECT_STREQ(tray_data.notification_icon, tray_data.allIconPaths[*notification_icon_index]);
+  #endif
     } else {
       EXPECT_EQ(tray_data.notification_icon, nullptr);
     }
@@ -235,11 +259,34 @@ namespace {
     system_tray::update_tray_playing("Moonlight");
     verify_state(2, "Streaming started for Moonlight", "Stream Started", "Streaming started for Moonlight", 2, false);
 
+    system_tray::show_update_result({updates::status_e::available, "v2026.101.10"});
+    verify_state(2, "Streaming started for Moonlight", "Sunshine Updates", "Sunshine v2026.101.10 is available. Click to view release notes.", 0, true);
+    system_tray::show_update_result({updates::status_e::current, {}, "v2026.101.11"});
+    verify_state(2, "Streaming started for Moonlight", "Sunshine Updates", "Sunshine v2026.101.11 is on GitHub. Not yet available from your package source.", 0, true);
+    system_tray::show_update_result({updates::status_e::failed, {}, "v2026.101.11"});
+    verify_state(2, "Streaming started for Moonlight", "Sunshine Updates", "Sunshine v2026.101.11 is on GitHub. Could not verify your package source.", 0, true);
+    system_tray::show_update_result({updates::status_e::available, "v2026.101.10", "v2026.101.11"});
+    verify_state(2, "Streaming started for Moonlight", "Sunshine Updates", "Sunshine v2026.101.11 is on GitHub. Your package source has v2026.101.10 so far.", 0, true);
+    system_tray::show_update_result({updates::status_e::current, {}});
+    verify_state(2, "Streaming started for Moonlight", "Sunshine Updates", "Sunshine is up to date.", 0, false);
+    system_tray::show_update_result({updates::status_e::failed, {}});
+    verify_state(2, "Streaming started for Moonlight", "Sunshine Updates", "Could not check for updates. Try again later.", 0, false);
+
     system_tray::update_tray_pausing("Moonlight");
     verify_state(3, "Streaming paused for Moonlight", "Stream Paused", "Streaming paused for Moonlight", 3, false);
 
     system_tray::update_tray_stopped("Moonlight");
     verify_state(0, PROJECT_NAME, "Application Stopped", "Application Moonlight successfully stopped", 0, false);
+
+    // A later stream names its own app.
+    system_tray::update_tray_playing("Steam");
+    verify_state(2, "Streaming started for Steam", "Stream Started", "Streaming started for Steam", 2, false);
+
+    system_tray::update_tray_pausing("Steam");
+    verify_state(3, "Streaming paused for Steam", "Stream Paused", "Streaming paused for Steam", 3, false);
+
+    system_tray::update_tray_stopped("Steam");
+    verify_state(0, PROJECT_NAME, "Application Stopped", "Application Steam successfully stopped", 0, false);
 
     system_tray::update_tray_require_pin();
     verify_state(0, PROJECT_NAME, "Incoming Pairing Request", "Click here to complete the pairing process", 1, true);
@@ -256,14 +303,15 @@ protected:
    * @brief Reset any tray state left by an earlier test.
    */
   void SetUp() override {
-  #ifdef _WIN32
-    original_gamepad_driver_ = config::input.gamepad_driver;
-    config::input.gamepad_driver = config::GAMEPAD_DRIVER_ALL;
-  #elif defined(__APPLE__)
+  #if defined(_WIN32) || defined(__APPLE__)
     original_controller_ = config::input.controller;
     original_gamepad_driver_ = config::input.gamepad_driver;
     config::input.controller = true;
+    #ifdef _WIN32
+    config::input.gamepad_driver = config::GAMEPAD_DRIVER_ALL;
+    #else
     config::input.gamepad_driver = config::GAMEPAD_DRIVER_VIRTUALHID;
+    #endif
   #endif
     EXPECT_EQ(system_tray::end_tray(), 0);
   #ifndef _WIN32
@@ -289,39 +337,92 @@ protected:
     std::ignore = tray_restore_mouse_position();
   #endif
     system_tray::reset_tray_data_for_testing();
-  #ifdef _WIN32
-    config::input.gamepad_driver = std::move(original_gamepad_driver_);
-  #elif defined(__APPLE__)
+  #if defined(_WIN32) || defined(__APPLE__)
     config::input.controller = original_controller_;
     config::input.gamepad_driver = std::move(original_gamepad_driver_);
   #endif
   }
 
   /**
-   * @brief Initialize the tray and process its initial events.
+   * @brief Initialize the tray on the platform's production execution path.
    *
-   * @return The result returned by system_tray::init_tray().
+   * @return Zero when initialization succeeds, or a nonzero error code.
    */
   int initialize_tray() const {
+  #ifdef _WIN32
+    if (const int result = system_tray::init_tray_threaded(); result != 0) {
+      return result;
+    }
+    return wait_for_tray_initialization(10s) ? 0 : 1;
+  #else
     const int result = system_tray::init_tray();
-  #ifndef _WIN32
     if (result == 0) {
       pump_tray_events();
     }
-  #endif
     return result;
+  #endif
   }
 
 private:
-  #ifdef _WIN32
-  std::string original_gamepad_driver_;  ///< Original gamepad driver preference restored after each test.
-  #elif defined(__APPLE__)
+  #if defined(_WIN32) || defined(__APPLE__)
   bool original_controller_ = false;  ///< Original gamepad input setting restored after each test.
   std::string original_gamepad_driver_;  ///< Original gamepad backend setting restored after each test.
   #endif
 };
 
-TEST_F(SystemTrayTest, UpdatesAreIgnoredBeforeInitialization) {
+/**
+ * @brief Deliver the latest early release once even though the next check suppresses duplicates.
+ */
+TEST_F(SystemTrayTest, DeliversPendingReleaseAfterInitialization) {
+  updates::monitor_t monitor;
+  constexpr auto release = R"({"tag_name":"v2026.101.10"})";
+  const auto first = monitor.evaluate("2026.101.9", release);
+  ASSERT_EQ(first.status, updates::status_e::available);
+  EXPECT_EQ(monitor.take_action(first, "upgrade", false), "upgrade");
+  system_tray::show_update_result({updates::status_e::failed, {}});
+  system_tray::show_update_result(first);
+  EXPECT_EQ(system_tray::tray_data_for_testing().notification_text, nullptr);
+
+  const auto check_notice = [this]() {
+    const int result = initialize_tray();
+    if (result == 0) {
+      verify_state(0, PROJECT_NAME, "Sunshine Updates", "Sunshine v2026.101.10 is available. Click to view release notes.", 0, true);
+    }
+    return result;
+  };
+  #ifdef _WIN32
+  // Qt retains the application on its original thread. Give the later screenshot test a fresh process state.
+  bool unavailable = false;
+  ASSERT_EXIT(
+    {
+      const int result = check_notice();
+      EXPECT_EQ(system_tray::end_tray(), 0);
+      if (HasFailure()) {
+        std::_Exit(1);
+      }
+      std::_Exit(result == 0 ? 0 : 77);
+    },
+    [&unavailable](int code) {
+      unavailable = code == 77;
+      return code == 0 || unavailable;
+    },
+    ""
+  );
+  if (unavailable) {
+    GTEST_SKIP() << "System tray is unavailable in this environment";
+  }
+  #else
+  if (const int result = check_notice(); result != 0) {
+    GTEST_SKIP() << "System tray is unavailable in this environment (code " << result << ")";
+  }
+  #endif
+
+  const auto repeat = monitor.evaluate("2026.101.9", release);
+  EXPECT_EQ(repeat.status, updates::status_e::reported);
+  EXPECT_TRUE(monitor.take_action(repeat, "upgrade", false).empty());
+}
+
+TEST_F(SystemTrayTest, StreamUpdatesAreIgnoredBeforeInitialization) {
   EXPECT_FALSE(system_tray::tray_initialized_for_testing());
   EXPECT_EQ(system_tray::process_tray_events(), 1);
 
@@ -350,6 +451,39 @@ TEST_F(SystemTrayTest, LeftClickUsesNativeMacOSMenu) {
 
   EXPECT_STREQ(tray_data.menu[0].text, "Open Sunshine");
   EXPECT_FALSE(system_tray::tray_initialized_for_testing());
+}
+
+/**
+ * @brief Verify macOS menu bar paths and the independently packaged monochrome lock.
+ */
+TEST_F(SystemTrayTest, UsesMonochromeMacOSMenuBarArtwork) {
+  const auto &tray_data = system_tray::tray_data_for_testing();
+  ASSERT_EQ(tray_data.iconPathCount, 5);
+  EXPECT_EQ(std::filesystem::path {tray_data.allIconPaths[0]}.filename(), "macos-tray-sunshine.svg");
+  EXPECT_EQ(std::filesystem::path {tray_data.allIconPaths[1]}.filename(), "sunshine-locked.svg");
+  EXPECT_EQ(std::filesystem::path {tray_data.allIconPaths[2]}.filename(), "macos-tray-playing.svg");
+  EXPECT_EQ(std::filesystem::path {tray_data.allIconPaths[3]}.filename(), "macos-tray-pausing.svg");
+  const auto lock_asset = std::filesystem::path {SUNSHINE_ASSETS_DIR} / "web" / "images" / "macos-tray-locked.svg";
+  EXPECT_TRUE(std::filesystem::is_regular_file(lock_asset)) << lock_asset;
+}
+  #endif
+
+  #if defined(_WIN32) || defined(__APPLE__)
+TEST_F(SystemTrayTest, DisabledControllerSuppressesVirtualHidNotifications) {
+  config::input.controller = false;
+  lvh::LicenseStatus license;
+  license.service_available = true;
+  license.state = lvh::LicenseState::unlicensed;
+  system_tray::update_tray_virtualhid_license(license, true);
+
+  const auto &tray_data = system_tray::tray_data_for_testing();
+  EXPECT_STREQ(tray_data.menu[2].submenu[0].text, "Status: Not Activated");
+  EXPECT_EQ(tray_data.notification_title, nullptr);
+
+  system_tray::update_tray_virtualhid_driver(true, "1.0", false, ">= 2.0");
+  EXPECT_EQ(tray_data.notification_title, nullptr);
+  EXPECT_EQ(tray_data.notification_text, nullptr);
+  EXPECT_EQ(tray_data.notification_cb, nullptr);
 }
   #endif
 
@@ -787,22 +921,6 @@ protected:
     EXPECT_TRUE(screenshot::capture(name));
     waitForNativeNotificationTimeout();
   }
-
-  /**
-   * @brief Initialize the tray on the platform's production execution path.
-   *
-   * @return Zero when initialization succeeds; otherwise, a non-zero error code.
-   */
-  int initialize_visual_tray() const {
-    #ifdef _WIN32
-    if (const int result = system_tray::init_tray_threaded(); result != 0) {
-      return result;
-    }
-    return wait_for_tray_initialization(10s) ? 0 : 1;
-    #else
-    return initialize_tray();
-    #endif
-  }
 };
 
 TEST_F(SystemTrayVisualTest, CapturesIconTooltipNotificationsAndMenu) {
@@ -823,7 +941,7 @@ TEST_F(SystemTrayVisualTest, CapturesIconTooltipNotificationsAndMenu) {
       << "Missing system tray test icon: " << tray_data.allIconPaths[icon_index];
   }
 
-  if (const int result = initialize_visual_tray(); result != 0) {
+  if (const int result = initialize_tray(); result != 0) {
     GTEST_SKIP() << "System tray is unavailable in this environment (code " << result << ")";
   }
 

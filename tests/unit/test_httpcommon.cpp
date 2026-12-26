@@ -4,12 +4,20 @@
  */
 // test includes
 #include "../tests_common.h"
+#include "../tests_log_checker.h"
+
+// standard includes
+#include <format>
+#include <memory>
+#include <thread>
 
 // lib includes
 #include <curl/curl.h>
+#include <Simple-Web-Server/server_http.hpp>
 
 // local includes
 #include <src/httpcommon.h>
+#include <src/utility.h>
 
 struct UrlEscapeTest: BaseTest, testing::WithParamInterface<std::tuple<std::string, std::string>> {};
 
@@ -41,6 +49,9 @@ INSTANTIATE_TEST_SUITE_P(
   testing::Values(
     std::make_tuple("https://images.igdb.com/example.txt", "images.igdb.com"),
     std::make_tuple("http://localhost:8080", "localhost"),
+    std::make_tuple("https://user@images.igdb.com/a.png", "images.igdb.com"),
+    std::make_tuple("images.igdb.com/a.png", ""),
+    std::make_tuple("images.igdb.com/abcd.png", ""),
     std::make_tuple("nonsense!!}{::", "")
   )
 );
@@ -56,8 +67,8 @@ TEST_P(DownloadFileTest, Run) {
 
 #ifdef SUNSHINE_BUILD_FLATPAK
 // requires running `npm run serve` prior to running the tests
-constexpr const char *URL_1 = "http://0.0.0.0:3000/hello.txt";
-constexpr const char *URL_2 = "http://0.0.0.0:3000/hello-redirect.txt";
+constexpr const char *URL_1 = "http://0.0.0.0:3000/hello.txt";  // NOSONAR(cpp:S5332): The Flatpak test fetches a local fixture served by npm run serve.
+constexpr const char *URL_2 = "http://0.0.0.0:3000/hello-redirect.txt";  // NOSONAR(cpp:S5332): The Flatpak test fetches a local fixture served by npm run serve.
 #else
 constexpr const char *URL_1 = "https://httpbin.org/base64/aGVsbG8h";
 constexpr const char *URL_2 = "https://httpbin.org/redirect-to?url=/base64/aGVsbG8h";
@@ -71,3 +82,32 @@ INSTANTIATE_TEST_SUITE_P(
     std::make_tuple(URL_2, "hello-redirect.txt")
   )
 );
+
+TEST(DownloadFileErrorTest, FailsOnHttpErrorStatus) {
+  SimpleWeb::Server<SimpleWeb::HTTP> server;
+  server.io_service = std::make_shared<SimpleWeb::io_context>();
+  server.config.address = "127.0.0.1";
+  server.config.port = 0;
+  server.resource["^/missing$"]["GET"] = [](const auto &response, const auto &) {
+    response->write(SimpleWeb::StatusCode::client_error_not_found, "Could not find image");
+  };
+
+  unsigned short port = 0;
+  server.start([&port](unsigned short assigned_port) {
+    port = assigned_port;
+  });
+  server.io_service->poll();
+  ASSERT_NE(port, 0);
+  std::jthread server_thread([&server] {
+    server.io_service->run();
+  });
+  auto stop_server = util::fail_guard([&server] {
+    server.io_service->stop();
+  });
+
+  const auto url = std::format("http://127.0.0.1:{}/missing", port);  // NOSONAR(cpp:S5332): Loopback HTTP/1.1 fixture.
+  const auto path = platf::appdata().string() + "/tests/missing.txt";
+  EXPECT_FALSE(http::download_file(url, path, CURL_SSLVERSION_TLSv1_0));
+  const auto expected = std::format("Couldn't download [{}, code:{}]", url, static_cast<int>(CURLE_HTTP_RETURNED_ERROR));
+  EXPECT_TRUE(log_checker::line_contains("test_sunshine.log", expected));
+}

@@ -210,10 +210,10 @@ namespace cuda {
 
     dstUV[0] = nv12_chroma_sample(uv_lt.x, uv_rt.x, uv_lb.x, uv_rb.x);
     dstUV[1] = nv12_chroma_sample(uv_lt.y, uv_rt.y, uv_lb.y, uv_rb.y);
-    dstY0[0] = calcY(rgb_lt, color_matrix) * 245.0f;  // 245.0f is a magic number to ensure slight changes in luminosity are more visible
-    dstY0[1] = calcY(rgb_rt, color_matrix) * 245.0f;  // 245.0f is a magic number to ensure slight changes in luminosity are more visible
-    dstY1[0] = calcY(rgb_lb, color_matrix) * 245.0f;  // 245.0f is a magic number to ensure slight changes in luminosity are more visible
-    dstY1[1] = calcY(rgb_rb, color_matrix) * 245.0f;  // 245.0f is a magic number to ensure slight changes in luminosity are more visible
+    dstY0[0] = nv12_luma_sample(calcY(rgb_lt, color_matrix));
+    dstY0[1] = nv12_luma_sample(calcY(rgb_rt, color_matrix));
+    dstY1[0] = nv12_luma_sample(calcY(rgb_lb, color_matrix));
+    dstY1[1] = nv12_luma_sample(calcY(rgb_rb, color_matrix));
   }
 
   __global__ void RGBA_to_YUV444(
@@ -262,8 +262,12 @@ namespace cuda {
   std::optional<tex_t> tex_t::make(int height, int pitch) {
     tex_t tex;
 
+    if (height <= 0 || pitch <= 0 || pitch % sizeof(uchar4) != 0) {
+      return std::nullopt;
+    }
     auto format = cudaCreateChannelDesc<uchar4>();
-    CU_CHECK_OPT(cudaMallocArray(&tex.array, &format, pitch, height, cudaArrayDefault), "Couldn't allocate cuda array");
+    // cudaMallocArray takes element count, whereas pitch is in bytes.
+    CU_CHECK_OPT(cudaMallocArray(&tex.array, &format, pitch / sizeof(uchar4), height, cudaArrayDefault), "Couldn't allocate cuda array");
 
     cudaResourceDesc res {};
     res.resType = cudaResourceTypeArray;
@@ -401,6 +405,17 @@ namespace cuda {
     bool has_device() {
       int count = 0;
       return cudaGetDeviceCount(&count) == cudaSuccess && count > 0;
+    }
+
+    std::optional<std::array<std::size_t, 2>> texture_extent(int height, int pitch) {
+      auto tex = tex_t::make(height, pitch);
+      if (!tex) {
+        return std::nullopt;
+      }
+
+      cudaExtent extent {};
+      CU_CHECK_OPT(cudaArrayGetInfo(nullptr, &extent, nullptr, tex->array), "Couldn't query CUDA array extent");
+      return std::array {extent.width, extent.height};
     }
 
     std::optional<nv12_planes_t> convert_to_nv12(const std::vector<std::uint8_t> &bgra, int width, int height, const video::sunshine_colorspace_t &colorspace) {

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
+    <Bundle Name="@CPACK_PACKAGE_NAME@"
+            Manufacturer="@CPACK_PACKAGE_VENDOR@"
+            Version="@PROJECT_VERSION_MAJOR@.@PROJECT_VERSION_MINOR@.@RC_VERSION_BUILD@.@RC_VERSION_REVISION@"
+            UpgradeCode="863ACB3E-6886-44FD-81B7-CBEEDB93B3C1"
+            IconSourceFile="sunshine.ico"
+            Compressed="yes">
+        <BootstrapperApplication>
+            <bal:WixStandardBootstrapperApplication Theme="hyperlinkLicense" LicenseUrl=""
+                    LogoFile="src_assets\common\assets\web\public\images\logo-sunshine-45.png"
+                    SuppressOptionsUI="yes" />
+            <Payload SourceFile="SunshineSetup.dll" bal:BAFunctions="yes" />
+        </BootstrapperApplication>
+
+        <!-- NativeMachine identifies the host even when this x86 bundle runs under emulation. -->
+        <bal:Condition Condition="NativeMachine = 34404 OR NativeMachine = 43620"
+                       Message="Sunshine requires AMD64 or ARM64 Windows." />
+        <!-- WixBundleAction 6 is install. Keep MSI dialogs out of Burn maintenance and removal. -->
+        <Chain>
+            <MsiPackage Id="SunshineAMD64" InstallCondition="NativeMachine = 34404"
+                        bal:DisplayInternalUICondition="WixBundleAction = 6"
+                        SourceFile="packages\Sunshine-Windows-AMD64-installer.msi" />
+            <MsiPackage Id="SunshineARM64" InstallCondition="NativeMachine = 43620"
+                        bal:DisplayInternalUICondition="WixBundleAction = 6"
+                        SourceFile="packages\Sunshine-Windows-ARM64-installer.msi" />
+        </Chain>
+    </Bundle>
+</Wix>

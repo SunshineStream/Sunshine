@@ -9,20 +9,32 @@
    * @def TRAY_ICON
    * @brief Path to the default system tray icon.
    */
-  #define TRAY_ICON WEB_DIR "images/logo-sunshine.svg"
+  #ifdef __APPLE__
+    #define TRAY_ICON WEB_DIR "images/macos-tray-sunshine.svg"
+  #else
+    #define TRAY_ICON WEB_DIR "images/logo-sunshine.svg"
+  #endif
   /**
    * @def TRAY_ICON_PLAYING
    * @brief Path to the system tray icon used while streaming.
    */
-  #define TRAY_ICON_PLAYING WEB_DIR "images/sunshine-playing.svg"
+  #ifdef __APPLE__
+    #define TRAY_ICON_PLAYING WEB_DIR "images/macos-tray-playing.svg"
+  #else
+    #define TRAY_ICON_PLAYING WEB_DIR "images/sunshine-playing.svg"
+  #endif
   /**
    * @def TRAY_ICON_PAUSING
    * @brief Path to the system tray icon used while streaming is paused.
    */
-  #define TRAY_ICON_PAUSING WEB_DIR "images/sunshine-pausing.svg"
+  #ifdef __APPLE__
+    #define TRAY_ICON_PAUSING WEB_DIR "images/macos-tray-pausing.svg"
+  #else
+    #define TRAY_ICON_PAUSING WEB_DIR "images/sunshine-pausing.svg"
+  #endif
   /**
    * @def TRAY_ICON_LOCKED
-   * @brief Path to the system tray icon used for pairing requests.
+   * @brief Path to the notification icon used for pairing requests.
    */
   #define TRAY_ICON_LOCKED WEB_DIR "images/sunshine-locked.svg"
   /**
@@ -80,6 +92,7 @@
   #include "string_hash.h"
   #include "system_tray.h"
   #include "thread_safe.h"
+  #include "updates.h"
   #ifdef _WIN32
     #include "platform/windows/utf_utils.h"
   #endif
@@ -107,6 +120,15 @@ namespace system_tray {
     std::mutex &tray_state_mutex() {
       static std::mutex mutex;
       return mutex;
+    }
+
+    /**
+     * @brief Store the latest notice until the desktop is ready.
+     * @return Pending notification protected by tray_state_mutex().
+     */
+    std::optional<updates::result_t> &pending_update() {
+      static std::optional<updates::result_t> result;
+      return result;
     }
 
     /**
@@ -317,6 +339,9 @@ namespace system_tray {
   #ifdef _WIN32
         {.text = "Reset Display Device Config", .cb = tray_reset_display_device_config_cb},
   #endif
+        {.text = "Check for Updates", .cb = [](struct tray_menu *) {
+           updates::request_check();
+         }},
         {.text = "Restart", .cb = tray_restart_cb},
         {.text = "Quit", .cb = tray_quit_cb},
         {.text = nullptr}
@@ -553,7 +578,7 @@ namespace system_tray {
     const bool version_compatible,
     const std::string_view supported_versions
   ) {
-    if (config::input.gamepad_driver == config::GAMEPAD_DRIVER_NONE || !installed || version_compatible) {
+    if (!config::input.controller || config::input.gamepad_driver == config::GAMEPAD_DRIVER_NONE || !installed || version_compatible) {
       return;
     }
     #ifdef _WIN32
@@ -676,6 +701,25 @@ namespace system_tray {
   }
 
   /**
+   * @brief Get the colored artwork for a tray state notification.
+   * @param icon_index Index of the state in the tray icon paths.
+   * @return Path to the notification artwork.
+   */
+  static const char *notification_icon_path(const std::size_t icon_index) {
+  #ifdef __APPLE__
+    constexpr std::array notification_icons {
+      WEB_DIR "images/logo-sunshine.svg",
+      TRAY_ICON_LOCKED,
+      WEB_DIR "images/sunshine-playing.svg",
+      WEB_DIR "images/sunshine-pausing.svg",
+    };
+    return GetResourcePath(notification_icons[icon_index]);
+  #else
+    return tray.allIconPaths[icon_index];
+  #endif
+  }
+
+  /**
    * @brief Resolve tray icons against the current executable or application bundle.
    */
   void resolve_tray_icon_paths() {
@@ -709,6 +753,12 @@ namespace system_tray {
     resolve_tray_icon_paths();
   }
   #endif
+
+  /**
+   * @brief Deliver one update notification while holding the tray state mutex.
+   * @param result Update check to display without changing the streaming state.
+   */
+  static void display_update_notification(const updates::result_t &result);
 
   /**
    * @brief Initialize the tray, optionally observing an owning thread's stop request.
@@ -793,11 +843,21 @@ namespace system_tray {
       if (stop_token.stop_requested()) {
         return 1;
       }
-      if (tray_init(&tray) < 0) {
+  #ifdef __APPLE__
+      const int result = tray_init_with_options(&tray, TRAY_OPTION_TEMPLATE_ICON);
+  #else
+      const int result = tray_init(&tray);
+  #endif
+      if (result < 0) {
         BOOST_LOG(warning) << "Failed to create system tray"sv;
         return 1;
       }
 
+      // Publish readiness only after the pending notice so a newer result cannot overtake it.
+      if (auto &notice = pending_update(); notice) {
+        display_update_notification(*notice);
+        notice.reset();
+      }
       tray_initialized_state().store(true);
     }
 
@@ -836,6 +896,7 @@ namespace system_tray {
 
     {
       const std::scoped_lock lock(tray_state_mutex());
+      pending_update().reset();
       if (tray_initialized_state().exchange(false)) {
         tray_exit();
       }
@@ -845,6 +906,51 @@ namespace system_tray {
       worker.join();
     }
     return 0;
+  }
+
+  void show_update_result(const updates::result_t &result) {
+    // A repeated manual check opens the release notes without another update notification.
+    using enum updates::status_e;
+    if (result.status == reported && result.upstream.empty()) {
+      launch_ui();
+      return;
+    }
+
+    const std::scoped_lock lock(tray_state_mutex());
+    if (!tray_initialized_state().load()) {
+      pending_update() = result;
+      return;
+    }
+    display_update_notification(result);
+  }
+
+  static void display_update_notification(const updates::result_t &result) {
+    using enum updates::status_e;
+    static std::string message;
+    tray.notification_title = "Sunshine Updates";
+    tray.notification_cb = nullptr;
+    if (!result.upstream.empty()) {
+      message = std::format("Sunshine {} is on GitHub. ", result.upstream);
+      if (result.status == failed) {
+        message += "Could not verify your package source.";
+      } else if (result.status == available) {
+        message += std::format("Your package source has {} so far.", result.tag);
+      } else {
+        message += "Not yet available from your package source.";
+      }
+    } else if (result.status == available) {
+      message = std::format("Sunshine {} is available. Click to view release notes.", result.tag);
+    } else {
+      message = result.status == current ? "Sunshine is up to date." : "Could not check for updates. Try again later.";
+    }
+    if (result.status == available || !result.upstream.empty()) {
+      tray.notification_cb = []() {
+        launch_ui();
+      };
+    }
+    tray.notification_text = message.c_str();
+    tray.notification_icon = notification_icon_path(0);
+    tray_update(&tray);
   }
 
   void update_tray_playing(std::string app_name) {
@@ -862,10 +968,12 @@ namespace system_tray {
     tray.icon = tray.allIconPaths[2];
     tray.notification_title = "Stream Started";
 
-    static std::string msg = std::format("Streaming started for {}", app_name);
+    // The tray keeps a pointer to the text, so it lives in static storage; set it on every call.
+    static std::string msg;
+    msg = std::format("Streaming started for {}", app_name);
     tray.notification_text = msg.c_str();
     tray.tooltip = msg.c_str();
-    tray.notification_icon = tray.allIconPaths[2];
+    tray.notification_icon = notification_icon_path(2);
     tray_update(&tray);
   }
 
@@ -882,12 +990,14 @@ namespace system_tray {
     tray.icon = tray.allIconPaths[3];
     tray_update(&tray);
 
-    static std::string msg = std::format("Streaming paused for {}", app_name);
+    // The tray keeps a pointer to the text, so it lives in static storage; set it on every call.
+    static std::string msg;
+    msg = std::format("Streaming paused for {}", app_name);
     tray.icon = tray.allIconPaths[3];
     tray.notification_title = "Stream Paused";
     tray.notification_text = msg.c_str();
     tray.tooltip = msg.c_str();
-    tray.notification_icon = tray.allIconPaths[3];
+    tray.notification_icon = notification_icon_path(3);
     tray_update(&tray);
   }
 
@@ -904,9 +1014,11 @@ namespace system_tray {
     tray.icon = tray.allIconPaths[0];
     tray_update(&tray);
 
-    static std::string msg = std::format("Application {} successfully stopped", app_name);
+    // The tray keeps a pointer to the text, so it lives in static storage; set it on every call.
+    static std::string msg;
+    msg = std::format("Application {} successfully stopped", app_name);
     tray.icon = tray.allIconPaths[0];
-    tray.notification_icon = tray.allIconPaths[0];
+    tray.notification_icon = notification_icon_path(0);
     tray.notification_title = "Application Stopped";
     tray.notification_text = msg.c_str();
     tray.tooltip = PROJECT_NAME;
@@ -928,7 +1040,7 @@ namespace system_tray {
     tray.icon = tray.allIconPaths[0];
     tray.notification_title = "Incoming Pairing Request";
     tray.notification_text = "Click here to complete the pairing process";
-    tray.notification_icon = tray.allIconPaths[1];
+    tray.notification_icon = notification_icon_path(1);
     tray.tooltip = PROJECT_NAME;
     tray.notification_cb = []() {
       launch_ui("/pin");

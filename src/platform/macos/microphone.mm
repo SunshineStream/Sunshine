@@ -3,6 +3,7 @@
  * @brief Definitions for microphone capture on macOS.
  */
 // local includes
+#include "src/audio.h"
 #include "src/config.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
@@ -16,6 +17,9 @@ namespace platf {
    */
   struct av_mic_t: public mic_t {
     AVAudio *av_audio_capture {};  ///< AV audio capture.
+    double bytes_per_ms = 0;  ///< Ring buffer bytes per millisecond of audio, for reporting lost audio.
+    std::chrono::steady_clock::time_point last_drop_report {};  ///< When lost audio was last reported.
+    double pending_dropped_ms = 0;  ///< Audio lost since the last report, in milliseconds.
 
     ~av_mic_t() override {
       [av_audio_capture release];
@@ -59,6 +63,11 @@ namespace platf {
         remaining -= toCopy;
       }
 
+      const auto dropped_bytes = [av_audio_capture takeDroppedBytes];
+      const double dropped_ms = bytes_per_ms > 0 ? dropped_bytes / bytes_per_ms : 0;
+      if (auto report = audio::lost_audio_report(dropped_ms, "capture fell behind and the ring buffer filled"sv, std::chrono::steady_clock::now(), last_drop_report, pending_dropped_ms)) {
+        BOOST_LOG(warning) << *report;
+      }
       return capture_e::ok;
     }
   };
@@ -95,6 +104,7 @@ namespace platf {
     std::unique_ptr<mic_t> microphone(const std::uint8_t *mapping, int channels, std::uint32_t sample_rate, std::uint32_t frame_size, bool continuous_audio, bool host_audio_enabled) override {
       auto mic = std::make_unique<av_mic_t>();
       mic->av_audio_capture = [[AVAudio alloc] init];
+      mic->bytes_per_ms = sample_rate * channels * sizeof(float) / 1000.0;
 
       // Set the host audio enabled flag from the stream configuration
       mic->av_audio_capture.hostAudioEnabled = host_audio_enabled ? YES : NO;
@@ -154,6 +164,18 @@ namespace platf {
       return sink;
     }
   };
+
+  std::optional<audio_sink_map_t> audio_sinks() {
+    audio_sink_map_t sinks;
+    @autoreleasepool {
+      for (NSString *name in [AVAudio microphoneNames]) {
+        if (const auto *value = [name UTF8String]; value && *value) {
+          sinks.emplace(value, value);
+        }
+      }
+    }
+    return sinks;
+  }
 
   std::unique_ptr<audio_control_t> audio_control() {
     return std::make_unique<macos_audio_control_t>();

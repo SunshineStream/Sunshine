@@ -17,6 +17,9 @@
 #include <vector>
 
 #ifdef SUNSHINE_BUILD_WAYLAND
+  #if defined(__linux__)
+    #include <poll.h>
+  #endif
   #include <linux-dmabuf-unstable-v1.h>
   #include <wlr-screencopy-unstable-v1.h>
   #include <xdg-output-unstable-v1.h>
@@ -189,6 +192,23 @@ namespace wl {
   bool use_damage_capture(std::uint32_t screencopy_version, double stream_fps, std::int32_t refresh_mhz);
 
   /**
+   * @brief Decide whether a received frame means capture has to be reinitialized.
+   *
+   * The display's size and transform feed the touch port, so a change in either has to rebuild it.
+   * Turning an output between 90 and 270 degrees changes neither its native nor its logical size,
+   * so the transform is compared on its own.
+   *
+   * @param frame_width Width of the received frame.
+   * @param frame_height Height of the received frame.
+   * @param width Width the capture was initialized with.
+   * @param height Height the capture was initialized with.
+   * @param output_transform Current transform of the captured output.
+   * @param transform Transform the capture was initialized with.
+   * @return `true` when capture has to be reinitialized.
+   */
+  bool capture_needs_reinit(int frame_width, int frame_height, int width, int height, int output_transform, int transform);
+
+  /**
    * @brief Move the earliest time of the next damage-driven request on by one captured frame.
    *
    * Every captured frame costs one frame interval of budget, which holds an output that changes
@@ -255,7 +275,7 @@ namespace wl {
    * @param requested_cursor Cursor setting the last request was made with, pending or answered.
    * @param cursor Cursor setting wanted now.
    * @param event_driven Whether frames are requested with `copy_with_damage`.
-   * @param have_frame Whether this capture has delivered a frame yet.
+   * @param have_frame Whether the last completed request supplied a usable frame.
    * @return The request to wait on.
    */
   screencopy_request_e next_screencopy_request(bool pending, bool requested_cursor, bool cursor, bool event_driven, bool have_frame);
@@ -430,6 +450,26 @@ namespace wl {
    */
   std::optional<std::uint32_t> export_gbm_bo_planes(gbm_bo *bo, frame_t &frame, const gbm_bo_accessors_t &accessors);
 
+  #if defined(__linux__)
+  /**
+   * @brief Result of waiting for a compositor write fence.
+   */
+  enum class fence_wait_e {
+    signalled,  ///< The descriptor is readable before the deadline.
+    timeout,  ///< The acquire deadline expired.
+    error,  ///< The descriptor or polling failed.
+  };
+
+  /**
+   * @brief Wait for the DMA-BUF write fence by polling for POLLIN.
+   * @param fd DMA-BUF plane descriptor.
+   * @param deadline Absolute deadline for the entire frame acquisition.
+   * @param poll_plane Poll function, replaceable in unit tests.
+   * @return The fence wait result.
+   */
+  fence_wait_e wait_acquire(int fd, std::chrono::steady_clock::time_point deadline, decltype(&::ppoll) poll_plane = ::ppoll);
+  #endif
+
   /**
    * @brief Listener state for Wayland screencopy frames backed by DMA-BUFs.
    */
@@ -557,6 +597,25 @@ namespace wl {
       return current_frame == &frames[0] ? &frames[1] : &frames[0];
     }
 
+    /**
+     * @brief Decide whether to keep the pending request or issue a new one.
+     * @param requested_cursor Cursor setting on the last request.
+     * @param cursor Cursor setting wanted now.
+     * @param event_driven Whether damage-driven requests are enabled.
+     * @return The request to wait on.
+     */
+    screencopy_request_e next_request(bool requested_cursor, bool cursor, bool event_driven) const;
+
+  #if defined(__linux__)
+    /**
+     * @brief Validate a ready frame before exposing it to the capture consumer.
+     * @param deadline Absolute deadline for the entire frame acquisition.
+     * @param poll_plane Poll function, replaceable in unit tests.
+     * @return True for usable frames. A failed DMA-BUF is discarded.
+     */
+    bool finish_acquire(std::chrono::steady_clock::time_point deadline, decltype(&::ppoll) poll_plane = ::ppoll);
+  #endif
+
     status_e status {READY};  ///< Current state of the active screencopy request, initially ready.
     bool allow_dmabuf {true};  ///< Whether the capture consumer can import DMA-BUF frames.
     bool with_damage {false};  ///< Ask the compositor for the next frame that differs, rather than for a frame now.
@@ -565,6 +624,11 @@ namespace wl {
     zwlr_screencopy_frame_v1_listener listener;  ///< Callback table registered on screencopy frames.
 
   private:
+  #if defined(__linux__)
+    std::uint64_t fence_drops {0};  ///< Number of discarded frames due to fence timeouts or errors.
+    std::chrono::steady_clock::time_point last_fence_log {};  ///< Time of the last fence drop warning.
+  #endif
+
     bool init_gbm();
     void cleanup_gbm();
     bool create_and_copy_dmabuf(zwlr_screencopy_frame_v1 *frame);
@@ -675,11 +739,13 @@ namespace wl {
     }
 
     /**
-     * @brief Ignore physical wl-output geometry; monitor placement comes from xdg-output metadata.
-     * @details Retain the wl-output listener signature while ignoring all event arguments.
+     * @brief Record the wl-output transform; monitor placement comes from xdg-output metadata.
+     * @details Physical geometry is ignored. A rotated output is captured in its native orientation, so absolute
+     * input needs the transform to map points onto it.
+     * @param transform Wayland output transform value.
      */
-    void wl_geometry(wl_output *, std::int32_t, std::int32_t, std::int32_t, std::int32_t, std::int32_t, const char *, const char *, std::int32_t) {
-      // Logical placement comes from xdg-output, so physical geometry has nothing to update.
+    void wl_geometry(wl_output *, std::int32_t, std::int32_t, std::int32_t, std::int32_t, std::int32_t, const char *, const char *, std::int32_t transform) {  // NOSONAR(cpp:S107): libwayland's wl_output geometry callback signature.
+      viewport.transform = transform;
     }
 
     /**
@@ -717,6 +783,17 @@ namespace wl {
     wl_output_listener wl_listener;  ///< Callback table for wl-output events.
     zxdg_output_v1_listener xdg_listener;  ///< Callback table for xdg-output events.
   };
+
+  /**
+   * @brief Copy a monitor's geometry onto the display that captures it.
+   *
+   * Capture initialization uses this, so a reinitialization picks up the monitor's current transform for absolute
+   * input.
+   *
+   * @param display Capture display to update.
+   * @param monitor Monitor selected for capture.
+   */
+  void apply_monitor_geometry(platf::display_t &display, const monitor_t &monitor);
 
   /**
    * @brief Wayland registry state for screencopy, DMA-BUF, and output globals.

@@ -30,6 +30,8 @@ namespace platf {
   bool fill_canonical_channel_map(int channels, pa_channel_map &pa_map);
 
   namespace pa {
+    void add_sink(audio_sink_map_t &sinks, const pa_sink_info &sink);
+
     /**
      * @brief Forward a PulseAudio integer result to the caller's alarm.
      * @param value Result supplied by PulseAudio.
@@ -77,6 +79,23 @@ namespace platf {
     std::optional<sink_t::null_t> ensure_null_sinks(const null_found_t &found, null_modules_t &modules, const null_loader_t &load);
   }  // namespace pa
 }  // namespace platf
+
+TEST(PulseAudioTest, SinkSuggestionsUseMonitorLookupNamesAndIgnoreUnnamedSinks) {
+  platf::audio_sink_map_t sinks;
+  pa_sink_info info {};
+  platf::pa::add_sink(sinks, info);
+  info.name = "";
+  platf::pa::add_sink(sinks, info);
+  EXPECT_TRUE(sinks.empty());
+  info.name = "alsa_output.usb-1";
+  info.description = "USB Speakers";
+  platf::pa::add_sink(sinks, info);
+  info.name = "custom_sink";
+  info.description = nullptr;
+  platf::pa::add_sink(sinks, info);
+  EXPECT_EQ(sinks.at("alsa_output.usb-1"), "USB Speakers");
+  EXPECT_EQ(sinks.at("custom_sink"), "custom_sink");
+}
 
 namespace {
   /**
