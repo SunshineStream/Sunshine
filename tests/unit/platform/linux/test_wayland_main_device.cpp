@@ -87,7 +87,15 @@ namespace {
     int format_table {-1};  ///< Sent as the format table.
     std::promise<void> released;  ///< Set when the client destroyed the protocol object, which it does last.
 
+    /**
+     * @brief Create the DMA-BUF factory of the compositor and report when the client destroys it.
+     * @param client Client that binds the factory.
+     * @param data Test fixture.
+     * @param version Bound version of the DMA-BUF protocol.
+     * @param id Object identifier of the factory.
+     */
     static void bind(wl_client *client, void *data, std::uint32_t version, std::uint32_t id) {  // NOSONAR(cpp:S5008): Required by the Wayland C callback signature.
+
       static const struct {
         void (*destroy)(wl_client *, wl_resource *);
         void (*create_params)(wl_client *, wl_resource *, std::uint32_t);
@@ -101,6 +109,12 @@ namespace {
       wl_resource_set_implementation(wl_resource_create(client, &zwp_linux_dmabuf_v1_interface, static_cast<int>(version), id), &requests, data, on_destroy);
     }
 
+    /**
+     * @brief Send the format table and, if there is one, the main device.
+     * @param client Client that asks for the feedback.
+     * @param factory DMA-BUF factory that received the request.
+     * @param id Object identifier of the feedback.
+     */
     static void get_feedback(wl_client *client, wl_resource *factory, std::uint32_t id) {
       static const struct {
         void (*destroy)(wl_client *, wl_resource *);
@@ -123,6 +137,10 @@ namespace {
       wl_resource_post_event(feedback, done_event);
     }
 
+    /**
+     * @brief Destroy a protocol object at the request of the client.
+     * @param resource Protocol object to destroy.
+     */
     static void destroy(wl_client *, wl_resource *resource) {
       wl_resource_destroy(resource);
     }
