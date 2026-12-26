@@ -1175,24 +1175,16 @@ namespace egl {
     sws.serial = std::numeric_limits<std::uint64_t>::max();
 
     // Ensure aspect ratio is maintained, of the picture as shown: turned a quarter, its sides swap
-    const int shown_width = rotation % 2 ? in_height : in_width;
-    const int shown_height = rotation % 2 ? in_width : in_height;
-    auto scalar = std::fminf(out_width / (float) shown_width, out_height / (float) shown_height);
-    auto out_width_f = shown_width * scalar;
-    auto out_height_f = shown_height * scalar;
+    const auto placement = place_picture(in_width, in_height, out_width, out_height, rotation);
 
-    // result is always positive
-    auto offsetX_f = (out_width - out_width_f) / 2;
-    auto offsetY_f = (out_height - out_height_f) / 2;
-
-    sws.out_width = out_width_f;
-    sws.out_height = out_height_f;
+    sws.out_width = placement.width;
+    sws.out_height = placement.height;
 
     sws.in_width = in_width;
     sws.in_height = in_height;
 
-    sws.offsetX = offsetX_f;
-    sws.offsetY = offsetY_f;
+    sws.offsetX = placement.offsetX;
+    sws.offsetY = placement.offsetY;
 
     auto width_i = 1.0f / sws.out_width;
 
@@ -1283,24 +1275,16 @@ namespace egl {
     sws.serial = std::numeric_limits<std::uint64_t>::max();
 
     // Ensure aspect ratio is maintained, of the picture as shown: turned a quarter, its sides swap
-    const int shown_width = rotation % 2 ? in_height : in_width;
-    const int shown_height = rotation % 2 ? in_width : in_height;
-    auto scalar = std::fminf(out_width / (float) shown_width, out_height / (float) shown_height);
-    auto out_width_f = shown_width * scalar;
-    auto out_height_f = shown_height * scalar;
+    const auto placement = place_picture(in_width, in_height, out_width, out_height, rotation);
 
-    // result is always positive
-    auto offsetX_f = out_width - out_width_f;
-    auto offsetY_f = out_height - out_height_f;
-
-    sws.out_width = out_width_f;
-    sws.out_height = out_height_f;
+    sws.out_width = placement.width;
+    sws.out_height = placement.height;
 
     sws.in_width = in_width;
     sws.in_height = in_height;
 
-    sws.offsetX = offsetX_f;
-    sws.offsetY = offsetY_f;
+    sws.offsetX = placement.offsetX;
+    sws.offsetY = placement.offsetY;
 
     {
       constexpr std::array<const char *, 5> sources {{

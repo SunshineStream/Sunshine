@@ -1739,6 +1739,12 @@ namespace platf {
           }
         }
 
+        // Before any framebuffer is exported: the frame of an output turned meanwhile is not used.
+        if (output_transform_changed(output_watch.transform(), output_transform)) {
+          BOOST_LOG(info) << "Reinitializing capture: the compositor turned the output"sv;
+          return capture_e::reinit;
+        }
+
         plane_t plane {drmModeGetPlane(card.fd.el, plane_id)};
         frame_timestamp = std::chrono::steady_clock::now();
         if (const auto vblank = std::exchange(vblank_capture.timestamp, std::nullopt)) {
@@ -1795,11 +1801,6 @@ namespace platf {
         sd->height = fb->height;
         sd->modifier = fb->modifier;
         sd->fourcc = fb->pixel_format;
-
-        if (output_transform_changed(output_watch.transform(), output_transform)) {
-          BOOST_LOG(info) << "Reinitializing capture: the compositor turned the output"sv;
-          return capture_e::reinit;
-        }
 
         if (
           fb->width != img_width ||
@@ -2218,6 +2219,8 @@ namespace platf {
         img->reset();
 
         if (const auto status = refresh(fb_fd.data(), &img->sd, img->frame_timestamp); status != capture_e::ok) {
+          // fb_fd still owns the descriptors refresh() may have written to the image, and closes them here.
+          img->forget_fds();
           return status;
         }
 

@@ -8,9 +8,15 @@
 // standard includes
 #include <cstdint>
 #include <optional>
+#include <tuple>
+
+// platform includes
+#include <fcntl.h>
+#include <unistd.h>
 
 #ifdef SUNSHINE_BUILD_DRM
   // local includes
+  #include "src/platform/linux/graphics.h"
   #include "src/platform/linux/kms_rotation.h"
   #include "src/platform/linux/wayland.h"
 
@@ -83,6 +89,65 @@ namespace {
   TEST(KmsGrabRotation, OutputThatIsNotFollowedNeverReinitializes) {
     EXPECT_FALSE(output_transform_changed(std::nullopt, 0));
     EXPECT_FALSE(output_transform_changed(std::nullopt, 2));
+  }
+
+  // A capture that fails after writing descriptors to the image (the output turned, the framebuffer changed size)
+  // leaves them to its caller, which closes them. The image must not close those numbers again: by then they
+  // can belong to a file or socket opened elsewhere.
+  TEST(KmsGrabRotation, FailedCaptureLeavesItsDescriptorsToTheCaller) {
+    int fds[2];
+    ASSERT_EQ(pipe(fds), 0);
+    const int borrowed = fds[0];
+    {
+      egl::img_descriptor_t img;
+      img.sd.fds.fill(-1);
+      img.sd.fds[0] = borrowed;
+      img.forget_fds();
+
+      // The caller closes it, and its number is taken by something else before the image is destroyed.
+      ASSERT_EQ(close(borrowed), 0);
+      ASSERT_EQ(dup2(fds[1], borrowed), borrowed);
+    }
+    EXPECT_NE(fcntl(borrowed, F_GETFD), -1);
+    close(borrowed);
+    close(fds[1]);
+  }
+
+  // An image that does own its descriptors still closes them.
+  TEST(KmsGrabRotation, ImageClosesTheDescriptorsItOwns) {
+    int fds[2];
+    ASSERT_EQ(pipe(fds), 0);
+    {
+      egl::img_descriptor_t img;
+      img.sd.fds.fill(-1);
+      img.sd.fds[0] = fds[0];
+    }
+    EXPECT_EQ(fcntl(fds[0], F_GETFD), -1);
+    close(fds[1]);
+  }
+
+  // A 2560x1440 framebuffer turned a quarter in a 2560x1440 frame is an 810x1440 picture in the middle, at
+  // x = 875, where video::make_port() puts it for absolute input. 4:4:4 used to put it at x = 1750.
+  TEST(KmsGrabRotation, QuarterTurnedPictureIsCentered) {
+    const auto placement = egl::place_picture(2560, 1440, 2560, 1440, 1);
+    EXPECT_EQ(placement.width, 810);
+    EXPECT_EQ(placement.height, 1440);
+    EXPECT_EQ(placement.offsetX, 875);
+    EXPECT_EQ(placement.offsetY, 0);
+  }
+
+  TEST(KmsGrabRotation, PictureIsCenteredForEveryTurnAndTarget) {
+    for (const auto &[out_width, out_height] : {std::tuple {2560, 1440}, std::tuple {1080, 1920}, std::tuple {1920, 1200}}) {
+      for (int rotation = 0; rotation < 4; ++rotation) {
+        const auto placement = egl::place_picture(2560, 1440, out_width, out_height, rotation);
+        // One side fills the frame, the other is centered (to the pixel lost in rounding).
+        EXPECT_TRUE(placement.width == out_width || placement.height == out_height) << out_width << "x" << out_height << " " << rotation;
+        EXPECT_NEAR(placement.offsetX * 2 + placement.width, out_width, 2) << out_width << "x" << out_height << " " << rotation;
+        EXPECT_NEAR(placement.offsetY * 2 + placement.height, out_height, 2) << out_width << "x" << out_height << " " << rotation;
+        // Turned a quarter, the picture is taller than wide.
+        EXPECT_EQ(placement.height > placement.width, rotation % 2 == 1) << out_width << "x" << out_height << " " << rotation;
+      }
+    }
   }
 
   #ifdef SUNSHINE_BUILD_WAYLAND
