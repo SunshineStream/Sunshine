@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 
 // local includes
@@ -108,6 +109,26 @@ namespace rtsp_stream {
     std::string rtsp_url_scheme;  ///< URL scheme selected by the RTSP SETUP flow.
     uint32_t rtsp_iv_counter;  ///< Counter value mixed into encrypted RTSP IVs.
     std::string client_cert;  ///< PEM certificate for the paired Moonlight client.
+
+    std::shared_ptr<std::atomic_bool> desktop_expired;  ///< Set only for a newly launched Desktop without a backing process.
+
+    /**
+     * @brief Let the next process poll release a Desktop whose initial handshake timed out.
+     * @details The RTSP thread handles both the deadline and ANNOUNCE. Only the expiration
+     * flag crosses threads, so cleanup and undo commands stay off the RTSP thread.
+     */
+    void expire_pending_desktop() const {
+      if (desktop_expired) {
+        desktop_expired->store(true);
+      }
+    }
+
+    /**
+     * @brief Stop tracking the initial handshake once streaming starts, even if control connects later.
+     */
+    void stream_started() {
+      desktop_expired.reset();
+    }
   };
 
   /**

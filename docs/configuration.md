@@ -2201,6 +2201,9 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
         <td>Description</td>
         <td colspan="2">
             How long to wait, in milliseconds, for data from Moonlight before shutting down the stream.
+            This also limits the initial RTSP handshake. If the client never starts the stream,
+            Sunshine releases a Desktop entry with no launch or detached commands on the next
+            status check or launch. A failed resume leaves the paused session available.
         </td>
     </tr>
     <tr>

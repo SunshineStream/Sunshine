@@ -12,7 +12,9 @@
 
 // standard includes
 #include <array>
+#include <atomic>
 #include <format>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -201,6 +203,33 @@ TEST(RtspDescribeTest, SurroundParamsCompensateClientRotationForEveryStreamConfi
   for (std::size_t x = 0; x < expected.size(); ++x) {
     EXPECT_EQ(advertised[x], expected[x].second) << "stream config " << expected[x].first;
   }
+}
+
+/**
+ * @brief An accepted socket cannot start a Desktop after its handshake expired.
+ */
+TEST(RtspAnnounceTest, RejectsLateDesktopAnnounceBeforeStartingAStream) {
+  using boost::asio::ip::tcp;
+  boost::asio::io_context io;
+  tcp::acceptor acceptor {io, {boost::asio::ip::address_v4::loopback(), 0}};
+  tcp::socket client {io};
+  client.connect(acceptor.local_endpoint());
+  auto server_socket = acceptor.accept();
+
+  rtsp_stream::launch_session_t session {};
+  session.desktop_expired = std::make_shared<std::atomic_bool>(false);
+  session.expire_pending_desktop();
+  rtsp_stream::msg_t request {new RTSP_MESSAGE {}};
+  request->sequenceNumber = 42;
+  rtsp_stream::cmd_announce(nullptr, server_socket, session, std::move(request));
+  server_socket.shutdown(tcp::socket::shutdown_send);
+
+  std::string response;
+  boost::system::error_code read_error;
+  boost::asio::read(client, boost::asio::dynamic_buffer(response), read_error);
+  ASSERT_EQ(read_error, boost::asio::error::eof);
+  EXPECT_TRUE(response.starts_with("RTSP/1.0 454 Session Not Found\r\n")) << response;
+  EXPECT_NE(response.find("CSeq: 42\r\n"), std::string::npos);
 }
 
 /**

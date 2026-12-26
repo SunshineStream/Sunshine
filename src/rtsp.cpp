@@ -568,16 +568,14 @@ namespace rtsp_stream {
       }
 
       // Raise the new launch session to prepare for the RTSP handshake
-      launch_event.raise(std::move(launch_session));
+      launch_event.raise(launch_session);
 
-      // Arm the timer to expire this launch session if the client times out
+      // A queued timeout must never consume a newer launch, even for the same app.
       raised_timer.expires_after(config::stream.ping_timeout);
-      raised_timer.async_wait([this](const boost::system::error_code &ec) {
-        if (!ec) {
-          auto discarded = launch_event.pop(0s);
-          if (discarded) {
-            BOOST_LOG(debug) << "Event timeout: "sv << discarded->unique_id;
-          }
+      raised_timer.async_wait([this, launch = std::move(launch_session)](const boost::system::error_code &ec) {
+        if (!ec && launch_event.clear_if(launch)) {
+          launch->expire_pending_desktop();
+          BOOST_LOG(debug) << "Event timeout: "sv << launch->unique_id;
         }
       });
     }
@@ -1042,6 +1040,12 @@ namespace rtsp_stream {
     auto seqn_str = std::to_string(req->sequenceNumber);
     option.content = const_cast<char *>(seqn_str.c_str());
 
+    // A socket accepted before the deadline can finish reading ANNOUNCE after it.
+    if (session.desktop_expired && session.desktop_expired->load()) {
+      respond(sock, session, &option, 454, "Session Not Found", req->sequenceNumber, {});
+      return;
+    }
+
     std::string_view payload {req->payload, (size_t) req->payloadLength};
 
     std::vector<std::string_view> lines;
@@ -1296,6 +1300,7 @@ namespace rtsp_stream {
       return;
     }
 
+    session.stream_started();
     respond(sock, session, &option, 200, "OK", req->sequenceNumber, {});
   }
 
