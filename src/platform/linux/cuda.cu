@@ -7,6 +7,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
 
 // platform includes
@@ -396,8 +397,26 @@ namespace cuda {
     CU_CHECK_IGNORE(cudaMemcpy(color_matrix.get(), color_p, sizeof(video::color_t), cudaMemcpyHostToDevice), "Couldn't copy color matrix to cuda");
   }
 
-  int sws_t::load_ram(platf::img_t &img, cudaArray_t array) {
-    return CU_CHECK_IGNORE(cudaMemcpy2DToArray(array, 0, 0, img.data, img.row_pitch, img.width * img.pixel_pitch, img.height, cudaMemcpyHostToDevice), "Couldn't copy to cuda array");
+  ram_upload_e sws_t::load_ram(platf::img_t &img, cudaArray_t array) {
+    const auto result = cudaMemcpy2DToArray(array, 0, 0, img.data, img.row_pitch, img.width * img.pixel_pitch, img.height, cudaMemcpyHostToDevice);
+    if (result == cudaSuccess) {
+      return ram_upload_e::ok;
+    }
+
+    if (result != cudaErrorInvalidPitchValue) {
+      CU_CHECK_IGNORE(result, "Couldn't copy to cuda array");
+      return ram_upload_e::failed;
+    }
+
+    // A successful copy does not clear the host thread's last error. Consume this
+    // failure here so the next kernel launch cannot report the old pitch error.
+    const auto pending = cudaGetLastError();
+    check(result, "Couldn't copy to cuda array (pitch " + std::to_string(img.row_pitch) + ", width " + std::to_string(img.width) + ", bytes per pixel " + std::to_string(img.pixel_pitch) + "): ");
+    if (pending != cudaSuccess && pending != result) {
+      CU_CHECK_IGNORE(pending, "Additional CUDA error during frame upload");
+      return ram_upload_e::failed;
+    }
+    return ram_upload_e::invalid_pitch;
   }
 
 #ifdef SUNSHINE_TESTS

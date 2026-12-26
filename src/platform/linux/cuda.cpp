@@ -308,7 +308,7 @@ namespace cuda {
 
       img.data = image_data.data();
 
-      if (sws.load_ram(img, tex->array)) {
+      if (sws.load_ram(img, tex->array) != ram_upload_e::ok) {
         return;
       }
 
@@ -355,10 +355,8 @@ namespace cuda {
      * @return Conversion status.
      */
     int convert(platf::img_t &img) override {
-      if (is_yuv444) {
-        return sws.load_ram(img, tex.array) || sws.convert_yuv444(frame->data[0], frame->data[1], frame->data[2], frame->linesize[0], tex_obj(tex), stream.get());
-      }
-      return sws.load_ram(img, tex.array) || sws.convert_nv12(frame->data[0], frame->data[1], frame->linesize[0], frame->linesize[1], tex_obj(tex), stream.get());
+      const auto upload = sws.load_ram(img, tex.array);
+      return conversion.convert(upload, sws, *frame, is_yuv444, tex_obj(tex), stream.get());
     }
 
     /**
@@ -369,6 +367,7 @@ namespace cuda {
      * @return Status from updating frame.
      */
     int set_frame(AVFrame *new_frame, AVBufferRef *hw_frames_ctx) override {
+      conversion = {};
       if (cuda_t::set_frame(new_frame, hw_frames_ctx)) {
         return -1;
       }
@@ -383,6 +382,7 @@ namespace cuda {
       return 0;
     }
 
+    ram_conversion_t conversion;  ///< Recovery state tied to this encoder output.
     tex_t tex;  ///< CUDA texture object used as the conversion source.
   };
 

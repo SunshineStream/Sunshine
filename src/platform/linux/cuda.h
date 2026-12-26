@@ -35,6 +35,55 @@
 struct CudaFunctions;
 #endif
 
+namespace cuda {
+  /**
+   * @brief Result of copying a system-memory capture into a CUDA array.
+   */
+  enum class ram_upload_e {
+    ok,  ///< The new texture is ready for conversion.
+    invalid_pitch,  ///< CUDA rejected the source pitch before conversion.
+    failed  ///< An error that requires the encoder to stop.
+  };
+
+  /**
+   * @brief Keep the last converted output for one isolated invalid-pitch upload.
+   *
+   * The encoder already reuses its output on capture timeouts. A rejected upload also
+   * leaves that output untouched. Never sample the rejected texture or reuse a frame
+   * before a successful conversion, after a conversion failure or twice in succession.
+   */
+  class ram_conversion_t {
+  public:
+    /**
+     * @brief Convert an uploaded texture or repeat the preceding output once.
+     * @param upload Status of the copy into the input texture.
+     * @param sws Scaler that converts the uploaded texture into encoder planes.
+     * @param frame Current encoder output, including its per-plane strides.
+     * @param is_yuv444 Select planar YUV444 instead of interleaved NV12.
+     * @param texture Source texture with the selected sampling mode.
+     * @param stream CUDA stream for the conversion kernel.
+     * @return Zero if the output is usable, otherwise a conversion error.
+     */
+    template<class Scaler, class Frame, class Stream>
+    int convert(ram_upload_e upload, Scaler &sws, const Frame &frame, bool is_yuv444, unsigned long long texture, Stream stream) {
+      if (upload != ram_upload_e::ok) {
+        const bool repeat = upload == ram_upload_e::invalid_pitch && can_repeat_;
+        can_repeat_ = false;
+        return repeat ? 0 : -1;
+      }
+
+      const int status = is_yuv444 ?
+                           sws.convert_yuv444(frame.data[0], frame.data[1], frame.data[2], frame.linesize[0], texture, stream) :
+                           sws.convert_nv12(frame.data[0], frame.data[1], frame.linesize[0], frame.linesize[1], texture, stream);
+      can_repeat_ = status == 0;
+      return status;
+    }
+
+  private:
+    bool can_repeat_ = false;  ///< The previous upload and conversion both succeeded.
+  };
+}  // namespace cuda
+
 namespace cuda::nvfbc {
   /**
    * @brief Decide whether NvFBC should offer the whole virtual desktop as a display.
@@ -675,7 +724,13 @@ namespace cuda {
 
     void apply_colorspace(const video::sunshine_colorspace_t &colorspace);
 
-    int load_ram(platf::img_t &img, cudaArray_t array);
+    /**
+     * @brief Upload a captured image and consume an invalid-pitch error on the calling thread.
+     * @param img System-memory source image.
+     * @param array Destination CUDA array.
+     * @return Upload result, with a rejected pitch distinguished from other failures.
+     */
+    ram_upload_e load_ram(platf::img_t &img, cudaArray_t array);
 
     ptr_t color_matrix;
 
