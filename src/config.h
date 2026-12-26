@@ -152,6 +152,8 @@ namespace config {
     std::string encoder;  ///< Encoder backend name selected by configuration.
     std::string adapter_name;  ///< Display adapter name selected in configuration.
     std::string output_name;  ///< Display output name selected in configuration.
+    bool virtual_display;  ///< Stream a virtual display created at the client's mode instead of output_name (macOS and KDE Plasma).
+    bool virtual_display_pointer;  ///< Move the pointer to the center of the virtual display when a stream starts.
 
     /**
      * @brief Display-device integration settings.

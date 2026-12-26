@@ -6,11 +6,14 @@
 
 // standard includes
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 // lib includes
@@ -28,6 +31,10 @@ namespace config {
 
 namespace rtsp_stream {
   struct launch_session_t;
+}
+
+namespace virtual_display::driver {
+  class DisplayBackend;
 }
 
 namespace display_device {
@@ -86,6 +93,80 @@ namespace display_device {
    * @examples_end
    */
   void configure_display(const config::video_t &video_config, const rtsp_stream::launch_session_t &session);
+
+  /**
+   * @brief Create the virtual display for a stream, or keep the one already up, if the configuration asks for one.
+   *
+   * Call before configure_display() and before probing encoders: while the virtual display is up, it is the
+   * display Sunshine captures (map_output_name() returns it), and display device configuration is skipped.
+   * revert_configuration() removes it. When the configuration asks for a virtual display and the platform has no
+   * backend, or the backend isn't available, this fails rather than let the stream show a physical display.
+   *
+   * Waits for the display for at most 15 seconds. After that it fails, and a display that comes up later is
+   * released; until then, later calls fail with a message to try again.
+   *
+   * Sunshine holds one DisplayLease. A launch or resume at the mode already up keeps the display; at another mode,
+   * the lease's change_mode changes or replaces it. A failed mode change can leave the lease without a display; the next launch or resume creates it again.
+   *
+   * @param video_config User's video related configuration.
+   * @param session Session information; the display is created at its width, height and frame rate.
+   * @return An empty optional on success or when no virtual display is wanted, else a message for the client.
+   */
+  [[nodiscard]] std::optional<std::string> prepare_virtual_display(const config::video_t &video_config, const rtsp_stream::launch_session_t &session);
+
+  /**
+   * @brief What prepare_stream_display() did.
+   */
+  struct stream_display_t {
+    std::optional<std::string> error;  ///< Why the stream can't start, for the client; empty when the displays are ready.
+    bool changed_virtual_display;  ///< Whether the call created, changed, replaced or lost the virtual display.
+  };
+
+  /**
+   * @brief Get the displays ready for a launch or resume that no stream is using yet.
+   *
+   * Prepares the virtual display, configures the display and probes the encoders, in that order. If a step fails
+   * after the virtual display was created, changed, replaced or lost, the display configuration is reverted, which releases
+   * the virtual display; a display left as it was stays up for the next attempt.
+   *
+   * @param video_config User's video related configuration.
+   * @param session Session information.
+   * @param probe_encoders Probes the encoders on the prepared display; returns nonzero on failure.
+   * @return The error, if any, and whether the virtual display changed, so a caller can undo it if the attempt is
+   *         abandoned later.
+   */
+  [[nodiscard]] stream_display_t prepare_stream_display(const config::video_t &video_config, const rtsp_stream::launch_session_t &session, const std::function<int()> &probe_encoders);
+
+  /**
+   * @brief Get the virtual display's capture selector, if one is up.
+   * @return The selector, or an empty optional.
+   */
+  [[nodiscard]] std::optional<std::string> virtual_display_name();
+
+  /**
+   * @brief Check whether the stream's virtual display is gone while Sunshine still holds it, e.g. because macOS
+   *        or another app disabled it. Capture must stop instead of falling back to another display.
+   * @return True if a virtual display is held but no longer up.
+   */
+  [[nodiscard]] bool virtual_display_lost();
+
+  /**
+   * @brief Check whether a virtual display is waiting until it's safe to remove it (the session is locked or
+   *        the displays are asleep). Nothing may wake the displays meanwhile.
+   * @return True while its removal is pending.
+   */
+  [[nodiscard]] bool virtual_display_removal_pending();
+
+  /**
+   * @brief Environment for app commands describing the virtual display, if one is up.
+   *
+   * SUNSHINE_VIRTUAL_DISPLAY_ID is its display id on macOS, its output name on Linux. On macOS,
+   * SUNSHINE_VIRTUAL_DISPLAY_INDEX is its index with the main display first and the other displays in CoreGraphics'
+   * order, which is how Wine numbers monitors.
+   *
+   * @return Variable names and values; empty without a virtual display.
+   */
+  [[nodiscard]] std::vector<std::pair<std::string, std::string>> virtual_display_environment();
 
   /**
    * @brief Configure the display device using the provided configuration.
@@ -198,6 +279,23 @@ namespace display_device {
 #ifdef SUNSHINE_TESTS
   class SettingsManagerInterface;
   class SettingsPersistenceInterface;
+  /**
+   * @brief Replace the virtual display backend, dropping any display it holds.
+   * @param backend Used by later virtual display calls, e.g. a virtual_display::driver::FakeDisplayBackend;
+   *        nullptr acts as a platform without a backend.
+   */
+  void test_install_display_backend(std::shared_ptr<virtual_display::driver::DisplayBackend> backend);
+
+  /**
+   * @brief Change how long a launch or resume waits for the virtual display. test_install_display_backend() resets it.
+   * @param timeout The deadline.
+   */
+  void test_set_virtual_display_setup_timeout(std::chrono::milliseconds timeout);
+
+  /**
+   * @brief Wait until no acquire or change_mode is running for a launch or resume that gave up on it.
+   */
+  void test_wait_for_virtual_display_setup();
 
   /**
    * @brief Create in-memory persistence that records whether settings are still stored.

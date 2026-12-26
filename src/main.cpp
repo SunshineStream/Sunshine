@@ -10,10 +10,12 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <mutex>
 
 // platform includes
 #ifdef __APPLE__
   #include "platform/macos/misc.h"
+  #include "platform/macos/virtual_display.h"
 
   #include <mach-o/dyld.h>
 #endif
@@ -157,6 +159,17 @@ void mainThreadLoop(const std::shared_ptr<safe::event_t<bool>> &shutdown_event) 
   run_loop = tray_is_enabled && config::sunshine.system_tray;  // On Windows, tray runs in separate thread, so no main loop needed for tray
 #endif
 
+#ifdef __APPLE__
+  if (!run_loop) {
+    // The virtual display needs CoreGraphics to see display changes, which arrive on the main run loop.
+    BOOST_LOG(info) << "Running the main run loop for display change events"sv;
+    platf::virtual_display::run_main_event_loop([&shutdown_event]() {
+      return shutdown_event->peek();
+    });
+    return;
+  }
+#endif
+
   if (!run_loop) {
     BOOST_LOG(info) << "No main thread features enabled, skipping event loop"sv;
     // Wait for shutdown
@@ -291,11 +304,24 @@ int main(int argc, char *argv[]) {
 
   // Adding guard here first as it also performs recovery after crash,
   // otherwise people could theoretically end up without display output.
-  // It also should be destroyed before forced shutdown to expedite the cleanup.
   auto display_device_deinit_guard = display_device::init(platf::appdata() / "display_device.state", config::video);
   if (!display_device_deinit_guard) {
     BOOST_LOG(error) << "Display device session failed to initialize"sv;
   }
+
+  // Restores the display configuration and releases a virtual display, once: at the end of main, after capture has
+  // stopped, or from the forced shutdown if a hung session keeps main from getting there.
+  std::once_flag display_device_deinit_once;
+  const auto deinit_display_device = [&display_device_deinit_guard, &display_device_deinit_once]() {
+    std::call_once(display_device_deinit_once, [&display_device_deinit_guard]() {
+      display_device_deinit_guard = nullptr;
+    });
+  };
+  lifetime::set_forced_shutdown_cleanup(deinit_display_device);
+  // The cleanup refers to locals of main, so a forced shutdown must not reach it once main returns.
+  auto clear_forced_shutdown_cleanup = util::fail_guard([]() {
+    lifetime::set_forced_shutdown_cleanup({});
+  });
 
 #ifdef _WIN32
   // Modify relevant NVIDIA control panel settings if the system has corresponding gpu
@@ -389,13 +415,12 @@ int main(int argc, char *argv[]) {
 
   // Create signal handler after logging has been initialized
   auto shutdown_event = mail::man->event<bool>(mail::shutdown);
-  on_signal(SIGINT, [&force_shutdown, &display_device_deinit_guard, shutdown_event]() {
+  on_signal(SIGINT, [&force_shutdown, shutdown_event]() {
     BOOST_LOG(info) << "Interrupt handler called"sv;
 
     auto task = []() {
       BOOST_LOG(fatal) << "10 seconds passed, yet Sunshine's still running: Forcing shutdown"sv;
-      logging::log_flush();
-      lifetime::debug_trap();
+      lifetime::force_shutdown();
     };
     force_shutdown = task_pool.pushDelayed(task, 10s).task_id;
 
@@ -405,17 +430,14 @@ int main(int argc, char *argv[]) {
     if (tray_is_enabled && config::sunshine.system_tray) {
       system_tray::end_tray();
     }
-
-    display_device_deinit_guard = nullptr;
   });
 
-  on_signal(SIGTERM, [&force_shutdown, &display_device_deinit_guard, shutdown_event]() {
+  on_signal(SIGTERM, [&force_shutdown, shutdown_event]() {
     BOOST_LOG(info) << "Terminate handler called"sv;
 
     auto task = []() {
       BOOST_LOG(fatal) << "10 seconds passed, yet Sunshine's still running: Forcing shutdown"sv;
-      logging::log_flush();
-      lifetime::debug_trap();
+      lifetime::force_shutdown();
     };
     force_shutdown = task_pool.pushDelayed(task, 10s).task_id;
 
@@ -425,8 +447,6 @@ int main(int argc, char *argv[]) {
     if (tray_is_enabled && config::sunshine.system_tray) {
       system_tray::end_tray();
     }
-
-    display_device_deinit_guard = nullptr;
   });
 
 #ifdef _WIN32
@@ -566,6 +586,10 @@ int main(int argc, char *argv[]) {
   httpThread.join();
   configThread.join();
   rtspThread.join();
+
+  // The RTSP thread stops and joins every session before it exits, so capture is over: only now restore the
+  // display configuration and release a virtual display.
+  deinit_display_device();
 
   task_pool.stop();
   task_pool.join();

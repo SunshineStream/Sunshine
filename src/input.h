@@ -5,6 +5,7 @@
 #pragma once
 
 // standard includes
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -222,6 +223,13 @@ namespace input {
     void release_held_mouse_buttons();
 
     /**
+     * @brief Run the timer task of center_pointer() on the calling thread.
+     *
+     * @param now Time that the task reads from the clock.
+     */
+    void finish_center_pointer(std::chrono::steady_clock::time_point now);
+
+    /**
      * @brief Validate raw protocol input bytes for a unit test.
      *
      * @param packet Raw packet bytes.
@@ -263,6 +271,13 @@ namespace input {
       return width != 0 && height != 0 && env_width != 0 && env_height != 0;
     }
   };
+
+  /**
+   * @brief Move the pointer to the center of the streamed output.
+   * @param port Geometry of the output. Nothing happens without a known size.
+   * @param owner Mailbox of the connection that starts the stream. The end of this connection cancels a pending move.
+   */
+  void center_pointer(const touch_port_t &port, const safe::mail_t &owner);
 
   /**
    * @brief Scale the ellipse axes according to the provided size.

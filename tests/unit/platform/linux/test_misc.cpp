@@ -101,6 +101,7 @@ namespace {
      */
     void SetUp() override {
       saved_capture_ = config::video.capture;
+      saved_virtual_display_ = config::video.virtual_display;
       config::video.capture = "kms";
       platf::reset_capture_sources_for_testing();
     }
@@ -112,10 +113,12 @@ namespace {
       platf::set_kms_verifier_for_testing({});
       platf::reset_capture_sources_for_testing();
       config::video.capture = saved_capture_;
+      config::video.virtual_display = saved_virtual_display_;
     }
 
   private:
     std::string saved_capture_;  ///< Capture method configured before the test.
+    bool saved_virtual_display_ {};  ///< Virtual display setting before the test.
   };
   #endif
 }  // namespace
@@ -222,6 +225,30 @@ TEST_F(CaptureSources, OnlyKmsOrAutomaticIsCheckedAgain) {
   EXPECT_FALSE(platf::kms_capture_chosen_for_testing());
   EXPECT_EQ(checks, 0);
 }
+
+    #ifdef SUNSHINE_BUILD_KWIN
+// A host without a monitor has no KWin output until the virtual display is up. Only KWin can capture that display.
+TEST_F(CaptureSources, OnlyKwinIsCheckedForAVirtualDisplay) {
+  config::video.virtual_display = true;
+  int checks = 0;
+  platf::set_kms_verifier_for_testing([&checks] {
+    ++checks;
+    return true;
+  });
+  config::video.capture = "portal";
+  EXPECT_FALSE(platf::choose_kms_capture_if_none());
+  EXPECT_EQ(checks, 0);
+
+  for (const char *capture : {"", "kwin"}) {
+    platf::reset_capture_sources_for_testing();
+    config::video.capture = capture;
+    checks = 0;
+    EXPECT_TRUE(platf::choose_kms_capture_if_none()) << capture;
+    EXPECT_FALSE(platf::kms_capture_chosen_for_testing()) << capture;
+    EXPECT_EQ(checks, 1) << capture;
+  }
+}
+    #endif
 
 // The encoder probe at launch opens the display directly, without listing displays first: display() checks KMS too.
 TEST_F(CaptureSources, DisplayRetriesKmsInAutomaticMode) {

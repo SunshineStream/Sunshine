@@ -189,6 +189,39 @@ describe('audio sink menus', () => {
   })
 })
 
+describe('virtual display options', () => {
+  it.each([
+    ['enabled', 'disabled'],
+    ['true', 'false'],
+    ['yes', 'no'],
+    ['on', 'off'],
+    ['1', '0'],
+  ])('follow the checkbox when the saved value is %s', async (on, off) => {
+    const { wrapper, config } = mountAudioVideo('linux', { virtual_display: on })
+    const expectEnabled = enabled => {
+      expect(wrapper.get('#virtual_display').element.checked).toBe(enabled)
+      expect(wrapper.find('#virtual_display_pointer').exists()).toBe(enabled)
+      expect(wrapper.find('display-output-selector-stub').exists()).toBe(!enabled)
+    }
+    expectEnabled(true)
+    await wrapper.get('#virtual_display').setValue(false)
+    expect(config.virtual_display).toBe(off)
+    expectEnabled(false)
+    await wrapper.get('#virtual_display').setValue(true)
+    expect(config.virtual_display).toBe(on)
+    expectEnabled(true)
+    wrapper.unmount()
+  })
+
+  it('shows the output selector on Windows, which has no virtual display option', () => {
+    const { wrapper } = mountAudioVideo('windows', { virtual_display: 'on' })
+    expect(wrapper.find('#virtual_display').exists()).toBe(false)
+    expect(wrapper.find('#virtual_display_pointer').exists()).toBe(false)
+    expect(wrapper.find('display-output-selector-stub').exists()).toBe(true)
+    wrapper.unmount()
+  })
+})
+
 describe('externally managed audio configuration', () => {
   it('renders after the existing Windows audio controls and preserves its saved value', async () => {
     const { wrapper, config } = mountAudioVideo('windows')

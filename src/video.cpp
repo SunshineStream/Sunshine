@@ -1728,6 +1728,31 @@ namespace video {
     }
   }
 
+  void include_virtual_display(std::vector<std::string> &display_names, const std::optional<std::string> &virtual_display) {
+    if (virtual_display && std::ranges::find(display_names, *virtual_display) == display_names.end()) {
+      display_names.emplace_back(*virtual_display);
+    }
+  }
+
+  bool apply_display_switch(const safe::mail_raw_t::event_t<int> &event, const std::vector<std::string> &display_names, int &display_index, std::uint64_t &applied_generation) {
+    capture_display_switches().poll(event).apply(display_index, display_names.size(), applied_generation);
+#ifdef __linux__
+    // A stream of the virtual display stays on it, because another display is a screen that the client did not ask for.
+    const auto virtual_display = display_device::virtual_display_name();
+    if (!virtual_display) {
+      return !config::video.virtual_display;
+    }
+    const auto name = std::ranges::find(display_names, *virtual_display);
+    if (name == display_names.end()) {
+      return false;
+    }
+    display_index = static_cast<int>(name - display_names.begin());
+    return true;
+#else
+    return !display_device::virtual_display_lost();
+#endif
+  }
+
   /**
    * @brief Update the list of display names before or during a stream.
    * @details This will attempt to keep `current_display_index` pointing at the same display.
@@ -1757,6 +1782,7 @@ namespace video {
     } else if (display_names.empty()) {
       display_names.emplace_back(output_name);
     }
+    include_virtual_display(display_names, display_device::virtual_display_name());
 
     // We now have a new display name list, so reset the index back to 0
     current_display_index = 0;
@@ -1825,7 +1851,10 @@ namespace video {
     std::vector<std::string> display_names;
     int display_p = -1;
     refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
-    capture_display_switches().poll(switch_display_event).apply(display_p, display_names.size(), applied_display_generation);
+    if (!apply_display_switch(switch_display_event, display_names, display_p, applied_display_generation)) {
+      BOOST_LOG(error) << "The virtual display went away; not starting capture"sv;
+      return;
+    }
     auto disp = platf::display(encoder.platform_formats->dev_type, display_names[display_p], capture_ctxs.front().config);
     if (!disp) {
       return;
@@ -2017,7 +2046,10 @@ namespace video {
               refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
 
               // Process any pending display switch with the new list of displays
-              capture_display_switches().poll(switch_display_event).apply(display_p, display_names.size(), applied_display_generation);
+              if (!apply_display_switch(switch_display_event, display_names, display_p, applied_display_generation)) {
+                BOOST_LOG(error) << "The virtual display went away; ending the stream"sv;
+                return;
+              }
 
               // reset_display() will sleep between retries
               reset_display(disp, encoder.platform_formats->dev_type, display_names[display_p], capture_ctxs.front().config);
@@ -2957,6 +2989,13 @@ namespace video {
     return result;
   }
 
+  void publish_touch_port(const safe::mail_raw_t::event_t<input::touch_port_t> &event, input::touch_port_t port, bool stream_starts) {
+    if (stream_starts && config::video.virtual_display_pointer && port.output_name == display_device::virtual_display_name()) {
+      input::center_pointer(port, event->mail);
+    }
+    event->raise(std::move(port));
+  }
+
   /**
    * @brief Create synced session.
    *
@@ -2977,7 +3016,7 @@ namespace video {
     }
 
     // absolute mouse coordinates require that the dimensions of the screen are known
-    ctx.touch_port_events->raise(make_port(disp, ctx.config));
+    publish_touch_port(ctx.touch_port_events, make_port(disp, ctx.config), ctx.frame_nr == 1);
 
     // Update client with our current HDR display state
     auto hdr_info = std::make_unique<hdr_info_raw_t>(false);
@@ -3043,7 +3082,10 @@ namespace video {
       refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
 
       // Process any pending display switch with the new list of displays
-      capture_display_switches().poll(switch_display_event).apply(display_p, display_names.size(), applied_display_generation);
+      if (!apply_display_switch(switch_display_event, display_names, display_p, applied_display_generation)) {
+        BOOST_LOG(error) << "The virtual display went away; ending the stream"sv;
+        return encode_e::capture_error;
+      }
 
       // reset_display() will sleep between retries
       reset_display(disp, encoder.platform_formats->dev_type, display_names[display_p], synced_session_ctxs.front()->config);
@@ -3263,7 +3305,7 @@ namespace video {
       }
 
       // absolute mouse coordinates require that the dimensions of the screen are known
-      touch_port_event->raise(make_port(display.get(), config));
+      publish_touch_port(touch_port_event, make_port(display.get(), config), frame_nr == 1);
 
       // Update client with our current HDR display state
       auto hdr_info = std::make_unique<hdr_info_raw_t>(false);

@@ -146,20 +146,21 @@ namespace platf {
   bool log_missing_graphical_session_hint();
 
   /**
-   * @brief Choose KMS capture if no capture method is chosen and a display is lit now.
+   * @brief Choose KMS capture, or KWin capture for a virtual display, if no capture method is chosen.
    *
    * The capture method is chosen at startup, and KMS lists only lit displays: with every screen blanked then (power
    * saving), none is chosen. This is called before each probe (display_names(), display()) to choose KMS once a
-   * display is lit. Only KMS is checked again, and only when the configured capture method is KMS or automatic.
+   * display is lit. KMS is checked again only when the configured capture method is KMS or automatic. For a virtual
+   * display, KWin is checked again instead, because no other method can capture it.
    *
    * @return `true` when a capture method is chosen.
    */
   bool choose_kms_capture_if_none();
 
   /**
-   * @brief Replace the KMS display check used by choose_kms_capture_if_none(), for tests.
+   * @brief Replace the KMS or KWin display check used by choose_kms_capture_if_none(), for tests.
    *
-   * @param verifier Returns whether KMS has a display to capture; an empty function restores the real check.
+   * @param verifier Returns whether KMS or KWin has a display to capture; an empty function restores the real check.
    */
   void set_kms_verifier_for_testing(std::function<bool()> verifier);
 

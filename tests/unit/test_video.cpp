@@ -19,6 +19,7 @@
 // lib includes
 #include <display_device/types.h>
 #include <lizardbyte/common/env.h>
+#include <virtual_display/driver/fake_display_backend.h>
 
 // ffmpeg includes
 extern "C" {
@@ -28,7 +29,10 @@ extern "C" {
 
 // local includes
 #include <src/config.h>
+#include <src/display_device.h>
 #include <src/platform/common.h>
+#include <src/rtsp.h>
+#include <src/utility.h>
 #include <src/video.h>
 
 using namespace std::literals;
@@ -66,6 +70,63 @@ TEST(VideoEncoderProbingTest, AllowsProbingWithAnActiveDevice) {
   std::vector<display_device::EnumeratedDevice> devices(2);
   devices[1].m_info = display_device::EnumeratedDevice::Info {};
   EXPECT_TRUE(video::allow_encoder_probing(devices));
+}
+
+TEST(VideoDisplaySelectionTest, SwitchSelectsAPhysicalDisplay) {
+  const auto restore = util::fail_guard([original = config::video.virtual_display] {
+    config::video.virtual_display = original;
+  });
+  config::video.virtual_display = false;
+  const auto event = std::make_shared<safe::mail_raw_t>()->event<int>("switch");
+  int index {1};
+  std::uint64_t applied {0};
+  event->raise(0);
+  EXPECT_TRUE(video::apply_display_switch(event, {"DP-1", "HDMI-A-1"}, index, applied));
+  EXPECT_EQ(index, 0);
+}
+
+#ifdef __linux__
+TEST(VideoDisplaySelectionTest, SwitchDoesNotLeaveTheVirtualDisplay) {
+  namespace vdd = virtual_display::driver;
+  display_device::test_install_display_backend(vdd::FakeDisplayBackend::create());
+  const auto restore = util::fail_guard([original = config::video] {
+    config::video = original;
+    display_device::test_install_display_backend(nullptr);
+  });
+  config::video.virtual_display = true;
+  config::video.capture.clear();
+  rtsp_stream::launch_session_t session {};
+  session.width = 1920;
+  session.height = 1080;
+  session.fps = 60;
+  ASSERT_FALSE(display_device::prepare_virtual_display(config::video, session).has_value());
+
+  const std::vector<std::string> names {"DP-1", "HDMI-A-1", display_device::virtual_display_name().value()};
+  const auto event = std::make_shared<safe::mail_raw_t>()->event<int>("switch");
+  int index {2};
+  std::uint64_t applied {0};
+  for (const int requested : {0, 1, 12}) {
+    event->raise(requested);
+    EXPECT_TRUE(video::apply_display_switch(event, names, index, applied));
+    EXPECT_EQ(index, 2);
+  }
+  EXPECT_FALSE(video::apply_display_switch(event, {"DP-1"}, index, applied)) << "came back after the list was made";
+
+  display_device::revert_configuration();
+  EXPECT_FALSE(video::apply_display_switch(event, names, index, applied)) << "a physical display is no replacement";
+}
+#endif
+
+TEST(VideoDisplaySelectionTest, VirtualDisplayIsSelectableBeforeItIsListed) {
+  std::vector<std::string> names {"1", "2"};
+  video::include_virtual_display(names, std::string {"240"});
+  EXPECT_EQ(names, (std::vector<std::string> {"1", "2", "240"})) << "not left to fall back to display 1";
+
+  video::include_virtual_display(names, std::string {"240"});
+  EXPECT_EQ(names.size(), 3u) << "listed once";
+
+  video::include_virtual_display(names, std::nullopt);
+  EXPECT_EQ(names.size(), 3u);
 }
 
 TEST(VideoEncoderProbingTest, InactiveDevicesBlockProbingOnlyOnWindows) {

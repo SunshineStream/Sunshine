@@ -13,6 +13,7 @@
 // standard includes
 #include <array>
 #include <format>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -286,4 +287,136 @@ TEST(RtspAnnounceTest, ValidatesH263PlusDimensionsAfterApplyingResolutionCap) {
     ASSERT_EQ(read_error, boost::asio::error::eof);
     EXPECT_TRUE(response.starts_with(std::format("RTSP/1.0 {} ", test_case.status))) << response;
   }
+}
+
+namespace rtsp_stream {
+  extern rtsp_server_t server;  ///< The RTSP server launch and resume reserve the launch slot on.
+}  // namespace rtsp_stream
+
+namespace {
+  /**
+   * @brief Make a launch session with an ID.
+   * @param id The session's ID.
+   * @return The session.
+   */
+  std::shared_ptr<rtsp_stream::launch_session_t> launch_session(const uint32_t id) {
+    auto session {std::make_shared<rtsp_stream::launch_session_t>()};
+    session->id = id;
+    return session;
+  }
+
+  /**
+   * @brief Send a valid ANNOUNCE for a launch session to the RTSP server and read the status line's code.
+   * @param session The launch session the handshake belongs to.
+   * @return The response, starting with its status line.
+   */
+  std::string announce(rtsp_stream::launch_session_t &session) {
+    using boost::asio::ip::tcp;
+    const std::string sdp {
+      "a=x-nv-audio.surround.numChannels:2\r\n"
+      "a=x-nv-audio.surround.channelMask:3\r\n"
+      "a=x-nv-audio.surround.AudioQuality:0\r\n"
+      "a=x-nv-video[0].packetSize:1024\r\n"
+      "a=x-nv-video[0].clientViewportWd:1920\r\n"
+      "a=x-nv-video[0].clientViewportHt:1080\r\n"
+      "a=x-nv-video[0].maxFPS:60\r\n"
+      "a=x-nv-vqos[0].bw.maximumBitrateKbps:3000\r\n"
+      "a=x-nv-video[0].videoEncoderSlicesPerFrame:1\r\n"
+      "a=x-nv-video[0].maxNumReferenceFrames:1\r\n"
+      "a=x-nv-vqos[0].bitStreamFormat:0\r\n"
+    };
+    auto message = std::format("ANNOUNCE rtsp://localhost RTSP/1.0\r\nCSeq: 7\r\nContent-Length: {}\r\n\r\n{}", sdp.size(), sdp);
+    rtsp_stream::msg_t request {new RTSP_MESSAGE {}};
+    EXPECT_EQ(parseRtspMessage(request.get(), message.data(), message.size()), RTSP_ERROR_SUCCESS);
+
+    boost::asio::io_context io;
+    tcp::acceptor acceptor {io, {boost::asio::ip::address_v4::loopback(), 0}};
+    tcp::socket client {io};
+    client.connect(acceptor.local_endpoint());
+    auto server_socket = acceptor.accept();
+    rtsp_stream::cmd_announce(&rtsp_stream::server, server_socket, session, std::move(request));
+    server_socket.shutdown(tcp::socket::shutdown_send);
+
+    std::string response;
+    boost::system::error_code read_error;
+    boost::asio::read(client, boost::asio::dynamic_buffer(response), read_error);
+    return response;
+  }
+}  // namespace
+
+TEST(RtspLaunchSlotTest, OverlappingAttemptsCantReserveTheSlot) {
+  rtsp_stream::launch_slot_t slot;
+  ASSERT_TRUE(slot.reserve());
+  rtsp_stream::launch_reservation_t first {slot};
+  EXPECT_FALSE(slot.reserve()) << "a second resume while the first prepares the display";
+
+  first.raise(launch_session(1));
+  EXPECT_FALSE(first);
+  EXPECT_FALSE(slot.reserve()) << "a second resume while the first client connects";
+  ASSERT_NE(slot.pending(), nullptr);
+  EXPECT_EQ(slot.pending()->id, 1u);
+
+  // The control stream connected, so the stream started.
+  EXPECT_NE(slot.take(1), nullptr);
+  EXPECT_TRUE(slot.reserve());
+}
+
+TEST(RtspLaunchSlotTest, FailedAttemptFreesTheSlot) {
+  rtsp_stream::launch_slot_t slot;
+  ASSERT_TRUE(slot.reserve());
+  {
+    rtsp_stream::launch_reservation_t failed {slot};
+    EXPECT_TRUE(failed);
+  }
+  EXPECT_TRUE(slot.reserve());
+  EXPECT_EQ(slot.pending(), nullptr);
+}
+
+TEST(RtspLaunchSlotTest, ExpiredSessionIsNoLongerPending) {
+  rtsp_stream::launch_slot_t slot;
+  ASSERT_TRUE(slot.reserve());
+  rtsp_stream::launch_reservation_t reservation {slot};
+  reservation.raise(launch_session(5));
+
+  EXPECT_EQ(slot.take(6), nullptr) << "another session's expiry";
+  EXPECT_TRUE(slot.is_pending(5));
+  const auto expired {slot.take(5)};
+  ASSERT_NE(expired, nullptr);
+  EXPECT_FALSE(slot.is_pending(5)) << "its late handshake is refused";
+  EXPECT_EQ(slot.take(5), nullptr) << "a later clear finds nothing to undo";
+  EXPECT_TRUE(slot.reserve());
+}
+
+TEST(RtspLaunchSlotTest, MovedReservationReleasesOnce) {
+  rtsp_stream::launch_slot_t slot;
+  ASSERT_TRUE(slot.reserve());
+  rtsp_stream::launch_reservation_t reservation {slot};
+  rtsp_stream::launch_reservation_t moved {std::move(reservation)};
+  EXPECT_FALSE(reservation);  // NOSONAR(cpp:S5965): checking the moved-from state is the point
+  EXPECT_TRUE(moved);
+  EXPECT_FALSE(slot.reserve());
+  moved = rtsp_stream::launch_reservation_t {};
+  EXPECT_TRUE(slot.reserve());
+}
+
+TEST(RtspAnnounceTest, ExpiredLaunchSessionIsRefused) {
+  // Never raised, the same as one that expired before its handshake got here.
+  rtsp_stream::launch_session_t session {};
+  session.id = 0xE59;
+  const auto response {announce(session)};
+  EXPECT_TRUE(response.starts_with("RTSP/1.0 454 ")) << response;
+}
+
+TEST(RtspAnnounceTest, CancelDropsPendingLaunchSession) {
+  auto reservation {rtsp_stream::reserve_launch()};
+  ASSERT_TRUE(reservation);
+  EXPECT_FALSE(rtsp_stream::reserve_launch()) << "a second attempt";
+  auto session {launch_session(0xCA1)};
+  rtsp_stream::launch_session_raise(std::move(reservation), session);
+  EXPECT_FALSE(rtsp_stream::reserve_launch()) << "while the client connects";
+
+  rtsp_stream::terminate_sessions();
+  const auto response {announce(*session)};
+  EXPECT_TRUE(response.starts_with("RTSP/1.0 454 ")) << response;
+  EXPECT_TRUE(rtsp_stream::reserve_launch());
 }

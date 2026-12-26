@@ -30,6 +30,7 @@
 #include "cuda.h"
 #include "display_geometry.h"
 #include "graphics.h"
+#include "src/display_device.h"
 #include "src/main.h"
 #include "src/platform/common.h"
 #include "src/video.h"
@@ -741,7 +742,7 @@ namespace pipewire {
           return -1;
         }
 
-        struct pw_properties *props = pw_properties_new(PW_KEY_MEDIA_TYPE, "Video", PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_MEDIA_ROLE, "Screen", nullptr);
+        struct pw_properties *props = stream_properties(config::video.virtual_display);
 
         BOOST_LOG(debug) << "[pipewire] Create PW stream"sv;
         stream_data.stream = pw_stream_new(core, "Sunshine Video Capture", props);
@@ -790,8 +791,11 @@ namespace pipewire {
         } else {
           result = -1;  // Mark failed so we try to connect via node id
         }
-        // Connection via legacy (and deprecated) pipewire node id
-        if (result < 0) {
+        if (result < 0 && config::video.virtual_display) {
+          // PipeWire can give the node id of a display that is gone to another video source.
+          BOOST_LOG(error) << "[pipewire] The virtual display needs a connection by object serial"sv;
+        } else if (result < 0) {
+          // Connection via legacy (and deprecated) pipewire node id
           BOOST_LOG(debug) << "[pipewire] Connect PW stream on node: "sv << node;
           result = pw_stream_connect(stream_data.stream, PW_DIRECTION_INPUT, node, (enum pw_stream_flags)(PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS), params.data(), n_params);
         }
@@ -799,6 +803,22 @@ namespace pipewire {
 
       pw_thread_loop_unlock(loop);
       return result;
+    }
+
+    /**
+     * @brief Create the properties of the capture stream.
+     *
+     * @param virtual_display Whether the stream captures a virtual display.
+     * @return Properties, owned by the caller.
+     */
+    static struct pw_properties *stream_properties(bool virtual_display) {
+      struct pw_properties *props = pw_properties_new(PW_KEY_MEDIA_TYPE, "Video", PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_MEDIA_ROLE, "Screen", nullptr);
+      if (virtual_display) {
+        // If the virtual display goes away, the session manager must not link another video source, such as a webcam.
+        pw_properties_set(props, "node.dont-fallback", "true");
+        pw_properties_set(props, PW_KEY_NODE_DONT_RECONNECT, "true");
+      }
+      return props;
     }
 
     /**
@@ -1203,7 +1223,7 @@ namespace pipewire {
 
       sizes[0] = SPA_RECTANGLE(width, height);  // Preferred
       sizes[1] = SPA_RECTANGLE(1, 1);
-      sizes[2] = SPA_RECTANGLE(8192, 4096);
+      sizes[2] = SPA_RECTANGLE(8192, 8192);
 
       framerates[0] = SPA_FRACTION(uint32_t(target_framerate.num), uint32_t(target_framerate.den));  // default/preferred
       framerates[1] = SPA_FRACTION(0, 1);  // min
@@ -1846,6 +1866,11 @@ namespace pipewire {
             pipewire.frame_cv().notify_all();
             return status;
           case timeout:
+            if (config::video.virtual_display && !display_device::virtual_display_name()) {
+              // A stream that never started does not report that its source is gone.
+              pipewire.frame_cv().notify_all();
+              return reinit;
+            }
             if (!pull_free_image_cb(img_out)) {
               // Detect if shutdown is pending
               BOOST_LOG(debug) << "[pipewire] PipeWire: timeout -> shutdown pending -> interrupt nudge";

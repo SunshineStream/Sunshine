@@ -10,6 +10,7 @@
 #include <functional>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -101,6 +102,34 @@ namespace video {
    * @return True if there should be no issues with the probing, false if it must be prevented.
    */
   bool allow_encoder_probing(const std::vector<display_device::EnumeratedDevice> &devices);
+
+  /**
+   * @brief Make sure capture can select the virtual display, never another display in its place.
+   * @details The OS can list a new display late. Without it in the list, capture would start at the first display,
+   *          which shows the client a desktop it didn't ask for.
+   * @param display_names Display names from enumeration; the virtual display is added if missing.
+   * @param virtual_display The virtual display's name, or nothing when there is no virtual display.
+   */
+  void include_virtual_display(std::vector<std::string> &display_names, const std::optional<std::string> &virtual_display);
+
+  /**
+   * @brief Select the display for the last switch request of the client.
+   *
+   * @param event Shared monitor-switch event produced by input handling.
+   * @param display_names Refreshed display names, with the virtual display if there is one.
+   * @param display_index Selected display. On Linux, a stream of the virtual display always selects that display.
+   * @param applied_generation Last switch applied by the calling worker.
+   * @return False if the virtual display is gone, so that no display must be captured.
+   */
+  bool apply_display_switch(const safe::mail_raw_t::event_t<int> &event, const std::vector<std::string> &display_names, int &display_index, std::uint64_t &applied_generation);
+
+  /**
+   * @brief Give the input side the geometry of the streamed output, and move the pointer there if configured.
+   * @param event Event that carries the geometry to the input side, from the mailbox of the connection.
+   * @param port Geometry of the output.
+   * @param stream_starts Whether the stream has sent no frame yet. A restarted capture leaves the pointer where it is.
+   */
+  void publish_touch_port(const safe::mail_raw_t::event_t<input::touch_port_t> &event, input::touch_port_t port, bool stream_starts);
 
   /**
    * @brief Map an FFmpeg hardware device type to Sunshine's memory type.

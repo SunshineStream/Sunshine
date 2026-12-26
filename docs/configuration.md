@@ -1430,6 +1430,79 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
 </table>
 
+### virtual_display
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            When a stream starts, create a virtual display at the client's resolution and frame
+            rate and stream it instead of a physical display; remove it when the stream ends (or, with an app still
+            running, when the app quits). The display is added next to your others, so your desktop, Dock and menu
+            bar stay where they are. [output_name](#output_name) and the `dd_` options are ignored while it is up.
+            If the display goes away during a stream, the stream ends.
+
+            Apps open on the main display unless they let you pick a monitor, so you may need to move an app's
+            window onto the virtual display. For games with a monitor setting, app commands get
+            `SUNSHINE_VIRTUAL_DISPLAY_ID` (the CoreGraphics display id on macOS, the output name on Linux). On macOS
+            they also get `SUNSHINE_VIRTUAL_DISPLAY_INDEX` (its index with the main display first and the others in
+            CoreGraphics' order, which is how Wine numbers monitors).
+
+            **Linux:** this needs KDE Plasma 6.8 or newer on Wayland and a build with systemd that is not a Flatpak. [capture](#capture) must be
+            automatic or `kwin`. The display is SDR only. Reconnecting at another mode changes the mode of the same
+            display.
+
+            Sunshine does not change your monitors, but KWin saves an arrangement for each set of displays. If you
+            turn off or move a monitor during a stream, KWin does that again in the next stream. After the stream, the
+            earlier arrangement returns. KWin also turns on sleeping displays when it adds the virtual display.
+
+            **macOS:** a stream can't start while the Mac is locked or its displays are asleep: adding or removing a
+            display then can wedge WindowServer. If a stream ends while the Mac is locked, the display stays until a
+            few seconds after it is unlocked. Reconnecting at the same mode keeps the display; at another mode, it is
+            replaced.
+            @note{Applies to Linux and macOS only.}
+            @note{On macOS, this uses CoreGraphics' private CGVirtualDisplay API.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            virtual_display = enabled
+            @endcode</td>
+    </tr>
+</table>
+
+### virtual_display_pointer
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Move the pointer to the center of the [virtual display](#virtual_display) when a stream starts or resumes.
+            This needs [mouse](#mouse) input.
+            @note{Applies to Linux only.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            virtual_display_pointer = enabled
+            @endcode</td>
+    </tr>
+</table>
+
 ### dd_configuration_option
 
 <table>

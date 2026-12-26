@@ -739,6 +739,16 @@ TEST_F(PipeWireDisplayTest, PendingVulkanProbeKeepsPortalStartupRetryReachable) 
     #endif
   #endif
 
+TEST(PipeWireStreamPropertiesTest, OnlyAVirtualDisplayHasNoReplacement) {
+  for (const bool virtual_display : {false, true}) {
+    const std::unique_ptr<pw_properties, decltype(&pw_properties_free)> props {pipewire::pipewire_t::stream_properties(virtual_display), &pw_properties_free};
+    ASSERT_TRUE(props);
+    EXPECT_STREQ(pw_properties_get(props.get(), PW_KEY_MEDIA_ROLE), "Screen");
+    EXPECT_STREQ(pw_properties_get(props.get(), "node.dont-fallback"), virtual_display ? "true" : nullptr);
+    EXPECT_STREQ(pw_properties_get(props.get(), PW_KEY_NODE_DONT_RECONNECT), virtual_display ? "true" : nullptr);
+  }
+}
+
 TEST(PipeWireStreamStateTest, RecordsStartupUntilTheStreamIsReplaced) {
   pipewire::stream_data_t data {};
   data.shared = std::make_shared<pipewire::shared_state_t>();

@@ -271,6 +271,12 @@ namespace proc {
         break;
     }
     _env["SUNSHINE_CLIENT_AUDIO_SURROUND_PARAMS"] = launch_session->surround_params;
+    // The environment outlives the launch: drop a previous stream's virtual display first.
+    _env.erase("SUNSHINE_VIRTUAL_DISPLAY_ID");
+    _env.erase("SUNSHINE_VIRTUAL_DISPLAY_INDEX");
+    for (const auto &[name, value] : display_device::virtual_display_environment()) {
+      _env[name] = value;
+    }
 
     if (!_app.output.empty() && _app.output != "null"sv) {
 #ifdef _WIN32

@@ -4,9 +4,13 @@
  */
 // standard includes
 #include <csignal>
+#include <exception>
 #include <format>
+#include <future>
 #include <iostream>
+#include <mutex>
 #include <thread>
+#include <utility>
 
 // local includes
 #include "config.h"
@@ -95,6 +99,70 @@ namespace lifetime {
 #else
     std::raise(SIGTRAP);
 #endif
+  }
+
+  namespace {
+    /**
+     * @brief The cleanup that force_shutdown() runs, and the mutex that guards it.
+     */
+    struct forced_shutdown_cleanup_t {
+      std::mutex mutex;  ///< Guards cleanup.
+      std::function<void()> cleanup;  ///< Cleanup run by force_shutdown().
+    };
+
+    /**
+     * @brief Get the forced-shutdown cleanup state.
+     * @return The process-wide forced-shutdown cleanup state.
+     */
+    forced_shutdown_cleanup_t &forced_shutdown_cleanup() {
+      static forced_shutdown_cleanup_t state;
+      return state;
+    }
+  }  // namespace
+
+  void set_forced_shutdown_cleanup(std::function<void()> cleanup) {
+    auto &state = forced_shutdown_cleanup();
+    std::scoped_lock lock {state.mutex};
+    state.cleanup = std::move(cleanup);
+  }
+
+  // Catches everything: any failure here must still let the forced shutdown go ahead.
+  bool run_forced_shutdown_cleanup(std::chrono::milliseconds timeout) try {
+    std::function<void()> cleanup;
+    {
+      auto &state = forced_shutdown_cleanup();
+      std::scoped_lock lock {state.mutex};
+      cleanup = state.cleanup;
+    }
+    if (!cleanup) {
+      return true;
+    }
+
+    // The packaged task hands an exception from the cleanup back through the future.
+    std::packaged_task<void()> task {std::move(cleanup)};
+    auto done = task.get_future();
+    // Detached, not joined: joining would make the forced shutdown wait on a cleanup that hangs.
+    std::thread worker {std::move(task)};  // NOSONAR(cpp:S6168): see above
+    worker.detach();  // NOSONAR(cpp:S5962): see above
+
+    if (done.wait_for(timeout) != std::future_status::ready) {
+      BOOST_LOG(error) << "Forced-shutdown cleanup didn't finish in "sv << timeout.count() << " ms"sv;
+      return false;
+    }
+    done.get();
+    return true;
+  } catch (const std::exception &err) {  // NOSONAR(cpp:S1181): see above
+    BOOST_LOG(error) << "Forced-shutdown cleanup failed: "sv << err.what();
+    return false;
+  } catch (...) {  // NOSONAR(cpp:S2738): see above
+    BOOST_LOG(error) << "Forced-shutdown cleanup failed with an unknown error"sv;
+    return false;
+  }
+
+  void force_shutdown() {
+    run_forced_shutdown_cleanup();
+    logging::log_flush();
+    debug_trap();
   }
 
   char **get_argv() {

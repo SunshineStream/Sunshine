@@ -41,6 +41,19 @@ add_subdirectory("${CMAKE_SOURCE_DIR}/third-party/lizardbyte-common")
 # libdisplaydevice
 CPMGetPackage(libdisplaydevice)
 
+# libvirtualdisplay: the platform's virtual display backend (macOS and KDE Plasma), and a fake one for tests everywhere
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SUNSHINE_ENABLE_KWIN AND NOT SUNSHINE_BUILD_FLATPAK)
+    # The backend asks logind if the session is active, which needs a distribution with systemd.
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(SUNSHINE_LIBSYSTEMD QUIET libsystemd)
+    if(SUNSHINE_LIBSYSTEMD_FOUND)
+        option(BUILD_VIRTUALDISPLAY_KWIN_BACKEND "Build the KWin virtual display backend." ON)
+    endif()
+    CPMAddPackage(NAME plasma_wayland_protocols DOWNLOAD_ONLY YES)
+    set(PLASMA_WAYLAND_PROTOCOLS_DIR "${plasma_wayland_protocols_SOURCE_DIR}/src/protocols")
+endif()
+CPMGetPackage(libvirtualdisplay)
+
 if(SUNSHINE_ENABLE_TRAY)
     if(SUNSHINE_USE_STATIC_QT)
         set(_sunshine_find_library_suffixes "${CMAKE_FIND_LIBRARY_SUFFIXES}")

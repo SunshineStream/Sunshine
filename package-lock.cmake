@@ -67,6 +67,16 @@ CPMDeclarePackage(libdisplaydevice
         GIT_CONFIG "submodule.active=:(exclude)third-party"
 )
 
+# libvirtualdisplay
+set(LIBVIRTUALDISPLAY_COMMIT 8fa31b7607e0d52867b04881781ffd5eb833093d)
+CPMDeclarePackage(libvirtualdisplay
+        NAME libvirtualdisplay
+        GIT_REPOSITORY https://github.com/LizardByte/libvirtualdisplay.git
+        GIT_TAG ${LIBVIRTUALDISPLAY_COMMIT}
+        # lizardbyte-common is only needed for its tests.
+        GIT_CONFIG "submodule.active=:(exclude)third-party"
+)
+
 # libvirtualhid
 # renovate: datasource=git-refs depName=LizardByte/libvirtualhid
 # ref=master
