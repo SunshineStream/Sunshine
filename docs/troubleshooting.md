@@ -162,6 +162,14 @@ Warning: EGL: context priority set to HIGH but CAP_SYS_NICE capability is missin
 > | GNOME / other       | Yes               | Any                               | `portal` capture with `vulkan` encoding                  |
 > | GNOME / other       | No                | Non-Sandboxed                     | `portal` capture with `vaapi`/`nvenc` encoding           |
 
+### KWin reports no more input formats
+If direct KWin capture stops during PipeWire negotiation, Sunshine retries once with memory buffers
+when VA-API or NVENC initially offered DMA-BUFs. This can increase CPU usage.
+Look for `[kwingrab] PipeWire negotiation failed, retrying with memory buffers` in the log.
+
+Vulkan encoding requires DMA-BUFs. If you forced `encoder = vulkan`, try automatic encoder selection
+so Sunshine can probe another encoder. If negotiation still fails, try `capture = portal`.
+
 ### Hardware Encoding fails
 Due to legal concerns, Mesa has disabled hardware decoding and encoding by default.
 

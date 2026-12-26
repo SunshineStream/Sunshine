@@ -524,6 +524,18 @@ namespace pipewire {
   };
 
   /**
+   * @brief Check whether the encoder can import any of the display's DMA-BUF formats.
+   * @param type Encoder memory type.
+   * @param formats Number of formats offered by the display.
+   * @param nvidia Whether CUDA can import buffers from the display GPU.
+   * @return True when the initial PipeWire offer includes DMA-BUFs.
+   */
+  static bool offer_dmabuf(platf::mem_type_e type, int formats, bool nvidia) {
+    using enum platf::mem_type_e;
+    return formats > 0 && (type == vaapi || type == vulkan || (type == cuda && nvidia));
+  }
+
+  /**
    * @brief Pipewire image assembled for encoding.
    */
   struct img_descriptor_t: public egl::img_descriptor_t {
@@ -757,9 +769,7 @@ namespace pipewire {
         // Use DMA-BUF for VAAPI, or for CUDA when the display GPU is NVIDIA (pure NVIDIA system).
         // On hybrid GPU systems (Intel+NVIDIA), DMA-BUFs come from the Intel GPU and cannot
         // be imported into CUDA, so we fall back to memory buffers in that case.
-        bool use_dmabuf = n_dmabuf_infos > 0 && (mem_type == platf::mem_type_e::vaapi ||
-                                                 mem_type == platf::mem_type_e::vulkan ||
-                                                 (mem_type == platf::mem_type_e::cuda && display_is_nvidia));
+        const bool use_dmabuf = offer_dmabuf(mem_type, n_dmabuf_infos, display_is_nvidia);
         // Explicit sync needs a consumer that reports when its reads of the DMA-BUF complete, which the
         // GL to CUDA converter does through egl::finish_reads(), and a PipeWire library that knows it.
         stream_data.sync.requested = use_dmabuf && mem_type == platf::mem_type_e::cuda && supports_sync_timeline(pw_get_library_version());
@@ -1643,14 +1653,42 @@ namespace pipewire {
     }
 
     /**
+     * @brief Retry a failed KWin negotiation once with only memory buffers.
+     *
+     * A stream that died before its first frame can still pass the encoder's dummy image probe.
+     * Release it before opening another screencast. Vulkan requires DMA-BUFs, so a failed
+     * Vulkan probe must let encoder selection continue instead.
+     *
+     * @param open_display Opens a fresh display with DMA-BUF offers allowed or disabled.
+     * @return The display, or null if startup failed.
+     */
+    template<class OpenDisplay>
+    static auto open_with_memory_fallback(OpenDisplay open_display) -> decltype(open_display(true)) {
+      for (const bool allow_dmabuf : {true, false}) {
+        auto display = open_display(allow_dmabuf);
+        if (!display || !display->shared_state->stream_dead.load() || display->shared_state->has_streamed.load()) {
+          return display;
+        }
+
+        if (!allow_dmabuf || display->mem_type == platf::mem_type_e::vulkan || !offer_dmabuf(display->mem_type, display->n_dmabuf_infos, display->display_is_nvidia)) {
+          break;
+        }
+        BOOST_LOG(warning) << "[kwingrab] PipeWire negotiation failed, retrying with memory buffers"sv;
+      }
+      BOOST_LOG(error) << "[kwingrab] PipeWire stream stopped before capture started"sv;
+      return nullptr;
+    }
+
+    /**
      * @brief Initialize the PipeWire display backend for a selected stream.
      *
      * @param hwdevice_type Hardware device type requested for capture or encode.
      * @param display_name Display name.
      * @param config Configuration values to apply.
+     * @param allow_dmabuf Whether to query the display for DMA-BUF formats.
      * @return 0 on success; nonzero or negative platform status on failure.
      */
-    int init(platf::mem_type_e hwdevice_type, const std::string &display_name, const ::video::config_t &config) {
+    int init(platf::mem_type_e hwdevice_type, const std::string &display_name, const ::video::config_t &config, bool allow_dmabuf = true) {
       // calculate frame interval we should capture at
       delay = ::video::capture_frame_interval(config);
 
@@ -1670,7 +1708,7 @@ namespace pipewire {
       this->target_framerate = fps;
       mem_type = hwdevice_type;
 
-      if (get_dmabuf_modifiers() < 0) {
+      if (allow_dmabuf && get_dmabuf_modifiers() < 0) {
         return -1;
       }
 

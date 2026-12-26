@@ -722,12 +722,10 @@ namespace platf {
       return nullptr;
     }
 
-    auto display = std::make_shared<kwin::kwin_t>();
-    if (display->init(hwdevice_type, display_name, config)) {
-      return nullptr;
-    }
-
-    return display;
+    return pipewire::pipewire_display_t::open_with_memory_fallback([hwdevice_type, &display_name, &config](bool allow_dmabuf) {
+      auto display = std::make_shared<kwin::kwin_t>();
+      return display->init(hwdevice_type, display_name, config, allow_dmabuf) ? nullptr : display;
+    });
   }
 
   /**
