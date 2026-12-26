@@ -45,6 +45,7 @@
 
 // local includes
 #include "config.h"
+#include "config_options.h"
 #include "confighttp.h"
 #include "crypto.h"
 #include "display_device.h"
@@ -1666,6 +1667,10 @@ namespace confighttp {
 
   /**
    * @brief Get the configuration settings.
+   *
+   * Pass `include=options` to receive the usual response under `settings` and
+   * the editor definitions under `options`. Only settings are saved.
+   *
    * @param response The HTTP response object.
    * @param request The HTTP request object.
    *
@@ -1695,7 +1700,9 @@ namespace confighttp {
       {"check_command", config::update_defaults::check_command},
       {"command", config::update_defaults::command}
     };
-    send_response(response, output_tree);
+    const auto query = request->parse_query_string();
+    const auto include = query.find("include");
+    send_response(response, config_response(std::move(output_tree), include == query.end() ? ""sv : std::string_view {include->second}));
   }
 
   /**

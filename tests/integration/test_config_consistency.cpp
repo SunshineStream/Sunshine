@@ -23,6 +23,7 @@
 #include <nlohmann/json.hpp>
 
 // local includes
+#include "src/config_options.h"
 #include "src/file_handler.h"
 
 class ConfigConsistencyTest: public BaseTest {
@@ -97,7 +98,17 @@ protected:
       return nlohmann::ordered_json::array();
     }
 
-    return nlohmann::ordered_json::parse(content);
+    auto tabs = nlohmann::ordered_json::parse(content);
+    const auto options = confighttp::encoder_options();
+    for (auto &tab : tabs) {
+      if (tab.contains("editorId")) {
+        const auto id = tab.at("id").get<std::string>();
+        for (const auto &field : options.at(id)) {
+          tab.at("options")[field.at("key").get<std::string>()] = field.at("default");
+        }
+      }
+    }
+    return tabs;
   }
 
   /**
@@ -360,6 +371,51 @@ protected:
     return result;
   }
 };
+
+TEST_F(ConfigConsistencyTest, EditorOptionsAreOptInAndSeparateFromFileValues) {
+  const nlohmann::json settings = {{"options", "custom"}, {"sw_preset", "fast"}, {"settings", "user value"}};
+  EXPECT_EQ(confighttp::config_response(settings, ""), settings);
+  EXPECT_EQ(confighttp::config_response(settings, "other"), settings);
+
+  const auto editor = confighttp::config_response(settings, "options");
+  EXPECT_EQ(editor.at("settings"), settings);
+  EXPECT_EQ(editor.at("options").at("sw").at(0).at("default"), "superfast");
+}
+
+TEST_F(ConfigConsistencyTest, EncoderOptionsHaveUniqueKeysAndLocalizedChoices) {
+  const auto locale = nlohmann::json::parse(readFixture("src_assets/common/assets/web/public/assets/locale/en.json"));
+  const auto options = confighttp::encoder_options();
+  std::set<std::string, std::less<>> keys;
+  for (const auto &fields : options) {
+    ASSERT_TRUE(fields.is_array());
+    ASSERT_FALSE(fields.empty());
+    for (const auto &field : fields) {
+      const auto key = field.at("key").get<std::string>();
+      SCOPED_TRACE(key);
+      EXPECT_TRUE(keys.insert(key).second);
+      EXPECT_TRUE(locale.at("config").contains(key));
+      if (field.value("description", false)) {
+        EXPECT_TRUE(locale.at("config").contains(key + "_desc"));
+      }
+      const auto &default_value = field.at("default");
+      if (field.value("type", "select") == "checkbox") {
+        EXPECT_TRUE(default_value == "enabled" || default_value == "disabled");
+        continue;
+      }
+
+      const auto &values = field.at("values");
+      EXPECT_NE(std::ranges::find(values, default_value), values.end());
+      const auto &labels = field.at("labels");
+      for (const auto &value : values) {
+        const auto suffix = value.is_string() ? value.get<std::string>() : value.dump();
+        const auto label = labels.value(suffix, "config." + key + "_" + suffix);
+        const auto dot = label.find('.');
+        ASSERT_NE(dot, std::string::npos);
+        EXPECT_TRUE(locale.at(label.substr(0, dot)).contains(label.substr(dot + 1))) << label;
+      }
+    }
+  }
+}
 
 TEST_F(ConfigConsistencyTest, AllConfigOptionsExistInAllFiles) {
   const auto cppOptions = extractConfigCppOptions();
