@@ -482,7 +482,7 @@ jobs:
       - name: Build x86 setup extension
         shell: pwsh
         run: |
-          cmake -G "Visual Studio 17 2022" -A Win32 -S tools/windows-installer -B cmake-build-setup
+          cmake -G "Visual Studio 18 2026" -A Win32 -S tools/windows-installer -B cmake-build-setup
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build cmake-build-setup --config Release
 
