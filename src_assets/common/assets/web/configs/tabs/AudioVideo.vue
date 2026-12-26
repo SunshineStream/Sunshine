@@ -109,17 +109,15 @@ onMounted(async () => {
               default="true"
     ></Checkbox>
 
-    <PlatformLayout :platform="platform">
-      <template #windows>
-        <!-- Externally Managed Audio -->
-        <Checkbox class="mb-3"
-                  id="external_audio"
-                  locale-prefix="config"
-                  v-model="config.external_audio"
-                  default="false"
-        ></Checkbox>
-      </template>
-    </PlatformLayout>
+    <!-- Externally Managed Audio -->
+    <Checkbox v-if="platform === 'windows' || platform === 'linux'"
+              class="mb-3"
+              id="external_audio"
+              locale-prefix="config"
+              :desc="platform === 'linux' ? 'config.external_audio_desc_linux' : null"
+              v-model="config.external_audio"
+              default="false"
+    ></Checkbox>
 
     <AdapterNameSelector
         :platform="platform"
