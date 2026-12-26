@@ -7,6 +7,7 @@
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <stdexcept>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -164,6 +165,31 @@ namespace config {
     }
 
     /**
+     * @brief Convert the legacy command reader's text and integer flags before validating the list.
+     * @param value Raw global preparation commands from the configuration file.
+     * @return Commands with recognized elevation flags stored as JSON booleans.
+     * @throws std::invalid_argument If the value is not a JSON array.
+     */
+    nlohmann::json import_commands(std::string_view value) {
+      auto commands = nlohmann::json::parse(value, nullptr, false);
+      if (!commands.is_array()) {
+        throw std::invalid_argument("Expected a list of preparation commands");
+      }
+      for (auto &command : commands) {
+        if (!command.contains("elevated")) {
+          continue;
+        }
+        auto &flag = command.at("elevated");
+        if (flag == "true" || flag == "1" || (flag.is_number_integer() && flag == 1)) {
+          flag = true;
+        } else if (flag == "false" || flag == "0" || (flag.is_number_integer() && flag == 0)) {
+          flag = false;
+        }
+      }
+      return commands;
+    }
+
+    /**
      * @brief Normalize imported values and report skipped keys without exposing their contents.
      * @param result Preferences accepted so far.
      * @param key Legacy option name.
@@ -175,6 +201,10 @@ namespace config {
         return;
       }
       try {
+        if (key == "global_prep_cmd") {
+          result.try_emplace(key, setting_value(key, import_commands(value)));
+          return;
+        }
         if (key == "keybindings") {
           value = import_keybindings(value);
         }

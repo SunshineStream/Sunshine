@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -304,6 +305,45 @@ TEST_F(ConfigPersistenceTest, ImportsMultilineDisplayRemappingOnce) {
   EXPECT_EQ(mapping.at("mixed").at(0).at("final_refresh_rate"), "119.95");
   std::ofstream(file) << "port = 48002";
   EXPECT_EQ(config::load_profile(config_file(), file, paths), settings);
+}
+
+/** @brief Keep every command when a legacy list mixes quoted, numeric and boolean elevation flags. */
+TEST_F(ConfigPersistenceTest, ImportsLegacyCommandElevationOnce) {
+  const auto root = config_file().parent_path();
+  const auto file = root / "old.conf";
+  const config::config_map_t paths {{"file_apps", (root / "apps.json").string()}, {"file_state", (root / "state.json").string()}};
+  std::ofstream(file) << R"(global_prep_cmd = [
+    {"do":"prepare","undo":"restore","elevated":"false"},
+    {"do":"start","elevated":"true"},
+    {"elevated":"0"},{"elevated":"1"},{"elevated":0},{"elevated":1},
+    {"elevated":false},{"elevated":true},{"undo":"finish"}
+  ])";
+
+  const auto settings = config::load_profile(config_file(), file, paths);
+  ASSERT_TRUE(settings.contains("global_prep_cmd"));
+  const auto expected = nlohmann::json::parse(R"([
+    {"do":"prepare","undo":"restore","elevated":false},
+    {"do":"start","elevated":true},
+    {"elevated":false},{"elevated":true},{"elevated":false},{"elevated":true},
+    {"elevated":false},{"elevated":true},{"undo":"finish"}
+  ])");
+  EXPECT_EQ(nlohmann::json::parse(settings.at("global_prep_cmd")), expected);
+  std::ofstream(file) << "global_prep_cmd = []";
+  EXPECT_EQ(config::load_profile(config_file(), file, paths), settings);
+}
+
+/** @brief Reject unknown elevation flags and keep compatibility conversions out of new settings. */
+TEST(ConfigParsingTest, RejectsInvalidCommandElevation) {
+  auto &warnings = config::sunshine.import_warnings;
+  const auto before = warnings.size();
+  for (const auto value : {R"([{"elevated":"yes"}])", R"([{"elevated":2}])", "null", "[invalid]"}) {
+    const auto entries = config::parse_legacy_config(std::format("global_prep_cmd = {}\nport = 48001", value));
+    EXPECT_EQ(warnings.size(), before + 1);
+    warnings.resize(before);
+    EXPECT_FALSE(entries.contains("global_prep_cmd"));
+    EXPECT_EQ(entries.at("port"), "48001");
+  }
+  EXPECT_THROW(config::setting_value("global_prep_cmd", R"([{"elevated":"true"}])"), std::invalid_argument);
 }
 
 /** @brief The old list reader accepted bare key pairs and a final comma. */
