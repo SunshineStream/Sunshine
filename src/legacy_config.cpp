@@ -298,7 +298,7 @@ namespace config {
     return result;
   }
 
-  fs::path database_for_config(const fs::path &file, const fs::path &directory) {
+  std::filesystem::path database_for_config(const std::filesystem::path &file, const std::filesystem::path &directory) {
     if (file.filename() == "sunshine.conf") {
       // Compare directories because the legacy file may be absent after migration.
       const auto parent = file.has_parent_path() ? file.parent_path() : fs::path {"."};
