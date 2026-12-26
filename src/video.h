@@ -781,9 +781,20 @@ namespace video {
   using hdr_info_t = std::unique_ptr<hdr_info_raw_t>;
 
   /**
-   * @brief Callback used to probe one encoder for one requested legacy codec.
+   * @brief Callback used to probe one encoder for one requested codec.
    */
   using codec_probe_t = std::function<bool(encoder_t &, int)>;
+
+  /**
+   * @brief Keep the baseline encoder unless a separate backend can supply missing AV1.
+   * @param primary Encoder selected for H.264 and HEVC.
+   * @param candidate Optional AV1 backend to probe after falling back to software.
+   * @param requested_encoder Configured encoder name, empty for automatic selection.
+   * @param av1_mode Configured AV1 advertisement mode.
+   * @param probe Independent AV1 probe that populates the candidate's capabilities.
+   * @return The validated AV1 backend, or nullptr when AV1 is unavailable or disabled.
+   */
+  encoder_t *select_av1_encoder(encoder_t &primary, encoder_t &candidate, std::string_view requested_encoder, int av1_mode, const codec_probe_t &probe);
 
   /**
    * @brief Probe MPEG-2 or H.263+ independently of H.264 support.
@@ -846,8 +857,9 @@ namespace video {
    * @details A codec that did not pass its probe publishes no capabilities.
    *
    * @param encoder Encoder whose probed codec capabilities should be published.
+   * @param av1_encoder Separate AV1 backend, or nullptr to use the primary encoder's capabilities.
    */
-  void record_encoder_probe_results(const encoder_t &encoder);
+  void record_encoder_probe_results(const encoder_t &encoder, const encoder_t *av1_encoder = nullptr);
 
   /**
    * @brief Capture and encode video for a streaming session.

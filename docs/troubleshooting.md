@@ -162,6 +162,18 @@ Warning: EGL: context priority set to HIGH but CAP_SYS_NICE capability is missin
 > | GNOME / other       | Yes               | Any                               | `portal` capture with `vulkan` encoding                  |
 > | GNOME / other       | No                | Non-Sandboxed                     | `portal` capture with `vaapi`/`nvenc` encoding           |
 
+### Vulkan reports no H.264 support on an AV1-capable GPU
+
+If the log says `Device does not support encoding h264!`, check the final
+`Found H.264 encoder` and `Found AV1 encoder` lines. On Linux, some Vulkan drivers expose AV1 encoding
+without H.264. Sunshine can use `libx264` for H.264 clients and `av1_vulkan` for AV1 clients on the same host.
+
+Leave **Force a Specific Encoder** and **AV1 Support** at their recommended defaults and restart Sunshine.
+If the AV1 line is missing, run `vulkaninfo` on the host. Under the selected GPU's device extensions, look for
+`VK_KHR_video_encode_queue` and `VK_KHR_video_encode_av1`. Sunshine also tests an actual AV1 frame
+before advertising support. Select AV1 in Moonlight on a client that can decode it and check the codec
+in the performance overlay.
+
 ### Hardware Encoding fails
 Due to legal concerns, Mesa has disabled hardware decoding and encoding by default.
 

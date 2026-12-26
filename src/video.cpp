@@ -39,6 +39,10 @@ extern "C" {
 #include "video.h"
 #include "video_capture_groups.h"
 
+#ifdef SUNSHINE_BUILD_VULKAN
+  #include "platform/linux/vulkan_encode.h"
+#endif
+
 #ifdef _WIN32
 extern "C" {
   #include <libavutil/hwcontext_d3d11va.h>
@@ -3405,11 +3409,14 @@ namespace video {
     return flag;
   }
 
-  bool validate_legacy_codec(encoder_t &encoder, int video_format) {
-    if (!is_legacy_video_format(video_format)) {
-      return false;
-    }
-    auto &codec = video_format == format_mpeg2 ? encoder.mpeg2 : encoder.h263p;
+  /**
+   * @brief Probe a codec on its own display without assuming H.264 succeeded on this backend.
+   * @param encoder Backend to test.
+   * @param video_format Wire format for the independent probe.
+   * @param codec Capability flags for the requested format.
+   * @return Whether the encoder produced an SDR key frame.
+   */
+  static bool validate_independent_codec(encoder_t &encoder, int video_format, encoder_t::codec_t &codec) {
     codec.capabilities.reset();
     if (codec.name.empty() || !encoder.platform_formats) {
       return false;
@@ -3430,7 +3437,41 @@ namespace video {
     codec.capabilities.reset();
     codec[encoder_t::REF_FRAMES_RESTRICT] = max_ref_frames >= 0;
     codec[encoder_t::PASSED] = autoselect >= 0;
+    if (video_format == format_av1 && codec[encoder_t::PASSED]) {
+      // Vulkan uses 4:2:0. Only advertise Main10 after a separate 10-bit encode succeeds.
+      config.dynamicRange = 1;
+      config.encoderCscMode = 3;
+      codec[encoder_t::DYNAMIC_RANGE] = true;
+      reset_display(display, encoder.platform_formats->dev_type, display_device::map_output_name(config::video.output_name), config);
+      codec[encoder_t::DYNAMIC_RANGE] = display && display->is_codec_supported(codec.name, config) && validate_config(display, encoder, config) >= 0;
+    }
     return codec[encoder_t::PASSED];
+  }
+
+  bool validate_legacy_codec(encoder_t &encoder, int video_format) {
+    if (!is_legacy_video_format(video_format)) {
+      return false;
+    }
+    return validate_independent_codec(encoder, video_format, video_format == format_mpeg2 ? encoder.mpeg2 : encoder.h263p);
+  }
+
+  encoder_t *select_av1_encoder(encoder_t &primary, encoder_t &candidate, std::string_view requested_encoder, int av1_mode, const codec_probe_t &probe) {
+    if (av1_mode == 1) {
+      return nullptr;
+    }
+    if (primary.av1[encoder_t::PASSED]) {
+      return &primary;
+    }
+    if (primary.name != "software"sv || (!requested_encoder.empty() && requested_encoder != candidate.name)) {
+      return nullptr;
+    }
+
+    // A failed H.264 probe may have left provisional capability bits on the candidate.
+    candidate.av1.capabilities.reset();
+    if (!probe(candidate, format_av1) || !candidate.av1[encoder_t::PASSED]) {
+      return nullptr;
+    }
+    return &candidate;
   }
 
   encoder_t *select_legacy_encoder(std::span<encoder_t *const> candidates, int video_format, const codec_probe_t &probe) {
@@ -3654,27 +3695,28 @@ namespace video {
     last_encoder_probe_supported_dynamic_range_yuv444_for_codec = {};
   }
 
-  void record_encoder_probe_results(const encoder_t &encoder) {
+  void record_encoder_probe_results(const encoder_t &encoder, const encoder_t *av1_encoder) {
+    const auto &av1 = av1_encoder ? av1_encoder->av1 : encoder.av1;
     probed_codec_modes().h264 = encoder.h264[encoder_t::PASSED];
     last_encoder_probe_supported_ref_frames_invalidation = (encoder.flags & REF_FRAMES_INVALIDATION);
     last_encoder_probe_supported_yuv444_for_codec[0] = encoder.h264[encoder_t::PASSED] &&
                                                        encoder.h264[encoder_t::YUV444];
     last_encoder_probe_supported_yuv444_for_codec[1] = encoder.hevc[encoder_t::PASSED] &&
                                                        encoder.hevc[encoder_t::YUV444];
-    last_encoder_probe_supported_yuv444_for_codec[2] = encoder.av1[encoder_t::PASSED] &&
-                                                       encoder.av1[encoder_t::YUV444];
+    last_encoder_probe_supported_yuv444_for_codec[2] = av1[encoder_t::PASSED] &&
+                                                       av1[encoder_t::YUV444];
     last_encoder_probe_supported_dynamic_range_for_codec[0] = encoder.h264[encoder_t::PASSED] &&
                                                               encoder.h264[encoder_t::DYNAMIC_RANGE];
     last_encoder_probe_supported_dynamic_range_for_codec[1] = encoder.hevc[encoder_t::PASSED] &&
                                                               encoder.hevc[encoder_t::DYNAMIC_RANGE];
-    last_encoder_probe_supported_dynamic_range_for_codec[2] = encoder.av1[encoder_t::PASSED] &&
-                                                              encoder.av1[encoder_t::DYNAMIC_RANGE];
+    last_encoder_probe_supported_dynamic_range_for_codec[2] = av1[encoder_t::PASSED] &&
+                                                              av1[encoder_t::DYNAMIC_RANGE];
     last_encoder_probe_supported_dynamic_range_yuv444_for_codec[0] = encoder.h264[encoder_t::PASSED] &&
                                                                      encoder.h264[encoder_t::DYNAMIC_RANGE_YUV444];
     last_encoder_probe_supported_dynamic_range_yuv444_for_codec[1] = encoder.hevc[encoder_t::PASSED] &&
                                                                      encoder.hevc[encoder_t::DYNAMIC_RANGE_YUV444];
-    last_encoder_probe_supported_dynamic_range_yuv444_for_codec[2] = encoder.av1[encoder_t::PASSED] &&
-                                                                     encoder.av1[encoder_t::DYNAMIC_RANGE_YUV444];
+    last_encoder_probe_supported_dynamic_range_yuv444_for_codec[2] = av1[encoder_t::PASSED] &&
+                                                                     av1[encoder_t::DYNAMIC_RANGE_YUV444];
   }
 
   /**
@@ -3735,9 +3777,14 @@ namespace video {
       }
     };
 
-    auto adjust_encoder_constraints_av1 = [&](encoder_t *encoder) {
-      // If we can't satisfy both the encoder and codec requirement, prefer the encoder over codec support
-      if (active_av1_mode == 5 && !encoder->av1[encoder_t::DYNAMIC_RANGE] && !encoder->av1[encoder_t::DYNAMIC_RANGE_YUV444]) {
+    auto adjust_encoder_constraints_av1 = [](const encoder_t *encoder) {
+      // A failed probe may leave provisional profile flags. Require a working AV1 encoder first.
+      if (!encoder) {
+        if (active_av1_mode >= 2) {
+          BOOST_LOG(warning) << "No encoder supports AV1 on this system"sv;
+        }
+        active_av1_mode = 1;
+      } else if (active_av1_mode == 5 && !encoder->av1[encoder_t::DYNAMIC_RANGE] && !encoder->av1[encoder_t::DYNAMIC_RANGE_YUV444]) {
         BOOST_LOG(warning) << "Encoder ["sv << encoder->name << "] does not support AV1 Main10 Rext10_444 on this system"sv;
         active_av1_mode = 0;
       } else if (active_av1_mode == 4 && !encoder->av1[encoder_t::DYNAMIC_RANGE_YUV444]) {
@@ -3745,9 +3792,6 @@ namespace video {
         active_av1_mode = 0;
       } else if (active_av1_mode == 3 && !encoder->av1[encoder_t::DYNAMIC_RANGE]) {
         BOOST_LOG(warning) << "Encoder ["sv << encoder->name << "] does not support AV1 Main10 on this system"sv;
-        active_av1_mode = 0;
-      } else if (active_av1_mode == 2 && !encoder->av1[encoder_t::PASSED]) {
-        BOOST_LOG(warning) << "Encoder ["sv << encoder->name << "] does not support AV1 on this system"sv;
         active_av1_mode = 0;
       }
     };
@@ -3766,7 +3810,6 @@ namespace video {
 
           // We will return an encoder here even if it fails one of the codec requirements specified by the user
           adjust_encoder_constraints_hevc(encoder);
-          adjust_encoder_constraints_av1(encoder);
 
           chosen_encoder = encoder;
           break;
@@ -3776,7 +3819,7 @@ namespace video {
       });
 
       if (chosen_encoder == nullptr) {
-        BOOST_LOG(error) << "Couldn't find any working encoder matching ["sv << config::video.encoder << ']';
+        BOOST_LOG(error) << "No working H.264 encoder matching ["sv << config::video.encoder << ']';
       }
     }
 
@@ -3822,7 +3865,7 @@ namespace video {
       });
 
       if (chosen_encoder == nullptr) {
-        BOOST_LOG(error) << "Couldn't find any working encoder that meets codec requirements"sv;
+        BOOST_LOG(error) << "No single encoder meets all requested codec requirements"sv;
       }
     }
 
@@ -3842,7 +3885,6 @@ namespace video {
 
         // We will return an encoder here even if it fails one of the codec requirements specified by the user
         adjust_encoder_constraints_hevc(encoder);
-        adjust_encoder_constraints_av1(encoder);
 
         chosen_encoder = encoder;
         break;
@@ -3855,6 +3897,12 @@ namespace video {
           codec_encoders[format] = chosen_encoder;
         }
       }
+#ifdef SUNSHINE_BUILD_VULKAN
+      codec_encoders[format_av1] = select_av1_encoder(*chosen_encoder, vulkan, config::video.encoder, active_av1_mode, [](encoder_t &encoder, int format) {
+        return vk::needs_separate_av1_probe() && validate_independent_codec(encoder, format, encoder.av1);
+      });
+#endif
+      adjust_encoder_constraints_av1(codec_encoders[format_av1]);
     }
 
     // A failed modern probe must not remove a valid legacy encoder from consideration.
@@ -3900,7 +3948,8 @@ namespace video {
     if (chosen_encoder) {
       auto &encoder = *chosen_encoder;
 
-      record_encoder_probe_results(encoder);
+      const auto *av1_encoder = codec_encoders[format_av1];
+      record_encoder_probe_results(encoder, av1_encoder);
 
       BOOST_LOG(debug) << "------  h264 ------"sv;
       for (int x = 0; x < encoder_t::MAX_FLAGS; ++x) {
@@ -3921,15 +3970,15 @@ namespace video {
         BOOST_LOG(info) << "Found HEVC encoder: "sv << encoder.hevc.name << " ["sv << encoder.name << ']';
       }
 
-      if (encoder.av1[encoder_t::PASSED]) {
+      if (av1_encoder) {
         BOOST_LOG(debug) << "------  av1 ------"sv;
         for (int x = 0; x < encoder_t::MAX_FLAGS; ++x) {
           auto flag = static_cast<encoder_t::flag_e>(x);
-          BOOST_LOG(debug) << encoder_t::from_flag(flag) << (encoder.av1[flag] ? ": supported"sv : ": unsupported"sv);
+          BOOST_LOG(debug) << encoder_t::from_flag(flag) << (av1_encoder->av1[flag] ? ": supported"sv : ": unsupported"sv);
         }
         BOOST_LOG(debug) << "-------------------"sv;
 
-        BOOST_LOG(info) << "Found AV1 encoder: "sv << encoder.av1.name << " ["sv << encoder.name << ']';
+        BOOST_LOG(info) << "Found AV1 encoder: "sv << av1_encoder->av1.name << " ["sv << av1_encoder->name << ']';
       }
 
       if (active_hevc_mode == 0) {
@@ -3938,7 +3987,7 @@ namespace video {
       }
 
       if (active_av1_mode == 0) {
-        active_av1_mode = auto_codec_mode(encoder.av1);
+        active_av1_mode = av1_encoder ? auto_codec_mode(av1_encoder->av1) : 1;
         BOOST_LOG(debug) << "ENCODER STATUS ACTIVE_AV1_MODE: "sv << active_av1_mode;
       }
     } else {

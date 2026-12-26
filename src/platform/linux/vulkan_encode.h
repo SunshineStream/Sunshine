@@ -8,11 +8,25 @@
 
 #include <cstdint>
 #include <map>
+#include <span>
 #include <vector>
 
 extern "C" struct AVBufferRef;
 
 namespace vk {
+
+  /**
+   * @brief Check whether a device exposes AV1 encoding without H.264 encoding.
+   * @param extensions Device extensions enabled by FFmpeg.
+   * @return Whether to probe AV1 independently of the baseline encoder.
+   */
+  bool needs_separate_av1_probe(std::span<const char *const> extensions);
+
+  /**
+   * @brief Check the selected Vulkan device before attempting an independent AV1 probe.
+   * @return True if FFmpeg and the device can attempt AV1 without H.264.
+   */
+  bool needs_separate_av1_probe();
 
   /**
    * @brief Query DRM format modifiers supported by the Vulkan driver for common capture formats.
