@@ -28,6 +28,7 @@
 #include "graphics.h"
 #include "kms_display.h"
 #include "kms_plane.h"
+#include "kms_rotation.h"
 #include "kms_vblank.h"
 #include "kms_vblank_wait.h"
 #include "src/config.h"
@@ -1161,13 +1162,23 @@ namespace platf {
         img_offset_y = crtc->y;
         enumeration.desktop.apply(*this);
 
-        const auto &viewport = descriptor.crtc_to_monitor.at(plane->crtc_id).viewport;
+        const auto &monitor = descriptor.crtc_to_monitor.at(plane->crtc_id);
+        const auto &viewport = monitor.viewport;
         width = viewport.width;
         height = viewport.height;
         logical_width = viewport.logical_width;
         logical_height = viewport.logical_height;
 
-        switch (card.get_panel_orientation(plane->plane_id)) {
+        compositor_output.initial_transform = viewport.transform;
+        plane_rotation = card.get_panel_orientation(plane->plane_id);
+
+        // The compositor draws every orientation into a framebuffer of the same size, so only
+        // the compositor can say that it turned the output while streaming.
+        if (monitor.transform_known && compositor_output.watch.init(viewport.output_name)) {
+          BOOST_LOG(warning) << "Couldn't follow the compositor's output "sv << viewport.output_name << ": turning the screen while streaming won't be noticed"sv;
+        }
+
+        switch (plane_rotation) {
           case DRM_MODE_ROTATE_270:
             BOOST_LOG(debug) << "Detected panel orientation at 90, swapping width and height.";
             width = viewport.height;
@@ -1728,6 +1739,12 @@ namespace platf {
           }
         }
 
+        // Before any framebuffer is exported: the frame of an output turned meanwhile is not used.
+        if (output_transform_changed(compositor_output.watch.transform(), compositor_output.initial_transform)) {
+          BOOST_LOG(info) << "Reinitializing capture: the compositor turned the output"sv;
+          return capture_e::reinit;
+        }
+
         plane_t plane {drmModeGetPlane(card.fd.el, plane_id)};
         frame_timestamp = std::chrono::steady_clock::now();
         if (const auto vblank = std::exchange(vblank_capture.timestamp, std::nullopt)) {
@@ -1801,6 +1818,70 @@ namespace platf {
 
       std::chrono::nanoseconds delay;  ///< Delay before the timer task becomes eligible to run.
 
+      /**
+       * @brief Turn the stream upright when the compositor turns the screen's picture itself.
+       *
+       * A compositor that rotates a screen without the plane's hardware rotation (GNOME on amdgpu,
+       * for one) scans out a framebuffer with the picture already turned, and that is what KMS
+       * captures: a portrait desktop streamed on its side. Wayland's output transform says how it
+       * is turned; the conversion passes (egl::sws_t) turn it back, and the stream takes the
+       * picture's upright size. The display's own transform stays 0: the stream is upright, so
+       * absolute input maps onto the logical (xdg-output) size as it is.
+       *
+       * @param supported Whether the encode device can turn the picture (the EGL conversion).
+       */
+      void apply_output_transform(bool supported) {
+        const int turns = upright_quarter_turns(compositor_output.initial_transform, plane_rotation);
+        if (turns < 0) {
+          BOOST_LOG(warning) << "Output transform "sv << compositor_output.initial_transform << " (flipped) is unsupported: the stream shows the screen as scanned out"sv;
+          return;
+        }
+        if (turns == 0) {
+          return;
+        }
+
+        if (!supported) {
+          BOOST_LOG(warning) << "The screen is rotated (output transform "sv << compositor_output.initial_transform << "), but this encoder can't turn the captured picture: the stream shows it on its side"sv;
+          return;
+        }
+
+        rotation = turns;
+        if (turns % 2) {
+          std::swap(width, height);
+        }
+        BOOST_LOG(info) << "Screen rotated by the compositor (output transform "sv << compositor_output.initial_transform << "): turning the stream upright, "sv << width << 'x' << height;
+      }
+
+      /**
+       * @brief Width of the captured region, before turning it upright.
+       *
+       * @return Width in pixels.
+       */
+      int capture_width() const {
+        return rotation % 2 ? height : width;
+      }
+
+      /**
+       * @brief Height of the captured region, before turning it upright.
+       *
+       * @return Height in pixels.
+       */
+      int capture_height() const {
+        return rotation % 2 ? width : height;
+      }
+
+      /**
+       * @brief What the compositor does with the captured output.
+       */
+      struct compositor_output_t {
+        int initial_transform {0};  ///< Wayland output transform capture was initialized with.
+        [[no_unique_address]] wl::output_watch_t watch;  ///< Reports the output's transform while capturing.
+      };
+
+      compositor_output_t compositor_output;  ///< Transform of the captured output, then and now.
+      std::uint32_t plane_rotation {DRM_MODE_ROTATE_0};  ///< DRM rotation of the captured plane.
+      int rotation {0};  ///< Quarter turns, counter-clockwise, the conversion turns the capture by.
+
       int img_width;  ///< Img width.
       int img_height;  ///< Img height.
       int img_offset_x;  ///< Img offset x.
@@ -1870,6 +1951,9 @@ namespace platf {
         if (display_t::init(display_name, config, enumeration)) {
           return -1;
         }
+
+        // Copied to system memory as captured: not turned.
+        apply_output_transform(false);
 
         gbm.reset(gbm::create_device(card.fd.el));
         if (!gbm) {
@@ -2073,7 +2157,7 @@ namespace platf {
       std::unique_ptr<avcodec_encode_device_t> make_avcodec_encode_device(pix_fmt_e pix_fmt) override {
 #ifdef SUNSHINE_BUILD_VAAPI
         if (mem_type == mem_type_e::vaapi) {
-          return va::make_avcodec_encode_device(width, height, dup(card.render_fd.el), img_offset_x, img_offset_y, true);
+          return va::make_avcodec_encode_device(capture_width(), capture_height(), dup(card.render_fd.el), img_offset_x, img_offset_y, true, rotation);
         }
 #endif
 
@@ -2085,7 +2169,7 @@ namespace platf {
 
 #ifdef SUNSHINE_BUILD_CUDA
         if (mem_type == mem_type_e::cuda) {
-          return cuda::make_avcodec_gl_encode_device(width, height, img_offset_x, img_offset_y);
+          return cuda::make_avcodec_gl_encode_device(capture_width(), capture_height(), img_offset_x, img_offset_y, rotation);
         }
 #endif
 
@@ -2101,8 +2185,8 @@ namespace platf {
       std::shared_ptr<img_t> alloc_img() override {
         auto img = std::make_shared<egl::img_descriptor_t>();
 
-        img->width = width;
-        img->height = height;
+        img->width = capture_width();
+        img->height = capture_height();
         img->serial = std::numeric_limits<decltype(img->serial)>::max();
         img->data = nullptr;
         img->pixel_pitch = 4;
@@ -2142,6 +2226,8 @@ namespace platf {
         img->reset();
 
         if (const auto status = refresh(fb_fd.data(), &img->sd, img->frame_timestamp); status != capture_e::ok) {
+          // fb_fd still owns the descriptors refresh() may have written to the image, and closes them here.
+          img->forget_fds();
           return status;
         }
 
@@ -2200,6 +2286,9 @@ namespace platf {
         }
 #endif
 
+        // VAAPI and CUDA convert through egl::sws_t, which can turn the picture; Vulkan can't.
+        apply_output_transform(mem_type == mem_type_e::vaapi || mem_type == mem_type_e::cuda);
+
         return 0;
       }
 
@@ -2240,33 +2329,25 @@ namespace platf {
 
       auto type = kms::from_view(name.substr(0, index_begin));
 
-      for (auto &card_descriptor : cds) {
-        for (auto &[_, monitor_descriptor] : card_descriptor.crtc_to_monitor) {
-          if (monitor_descriptor.index == index && monitor_descriptor.type == type) {
-            monitor_descriptor.viewport.output_name = monitor->name;
-            monitor_descriptor.viewport.offset_x = monitor->viewport.offset_x;
-            monitor_descriptor.viewport.offset_y = monitor->viewport.offset_y;
-            monitor_descriptor.viewport.logical_width = monitor->viewport.logical_width;
-            monitor_descriptor.viewport.logical_height = monitor->viewport.logical_height;
-
-            // A sanity check, it's guesswork after all.
-            if (
-              monitor_descriptor.viewport.width != monitor->viewport.width ||
-              monitor_descriptor.viewport.height != monitor->viewport.height
-            ) {
-              BOOST_LOG(warning)
-                << "Mismatch on expected Resolution compared to actual resolution: "sv
-                << monitor_descriptor.viewport.width << 'x' << monitor_descriptor.viewport.height
-                << " vs "sv
-                << monitor->viewport.width << 'x' << monitor->viewport.height;
-            }
-
-            BOOST_LOG(info) << "Monitor " << monitor_descriptor.monitor_index << " is "sv << name << ": "sv << monitor->description;
-            goto break_for_loop;
-          }
+      auto output = monitor->viewport;
+      output.output_name = monitor->name;
+      if (const auto *monitor_descriptor = kms::apply_compositor_output(cds, type, index, output)) {
+        // A sanity check, it's guesswork after all.
+        if (
+          monitor_descriptor->viewport.width != monitor->viewport.width ||
+          monitor_descriptor->viewport.height != monitor->viewport.height
+        ) {
+          BOOST_LOG(warning)
+            << "Mismatch on expected Resolution compared to actual resolution: "sv
+            << monitor_descriptor->viewport.width << 'x' << monitor_descriptor->viewport.height
+            << " vs "sv
+            << monitor->viewport.width << 'x' << monitor->viewport.height;
+        } else if (!monitor_descriptor->transform_known && monitor->viewport.transform != 0) {
+          BOOST_LOG(warning) << "More than one KMS monitor could be "sv << name << ": its rotation is not applied"sv;
         }
+
+        BOOST_LOG(info) << "Monitor " << monitor_descriptor->monitor_index << " is "sv << name << ": "sv << monitor->description;
       }
-    break_for_loop:
 
       BOOST_LOG(verbose) << "Reduced to name: "sv << name << ": "sv << index;
     }

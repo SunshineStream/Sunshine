@@ -141,6 +141,83 @@ TEST(KmsDisplayEnumerationTest, BuildsTheDesktopFromKmsOutputsWithoutACompositor
   EXPECT_EQ(bounds.logical_height, 720);
 }
 
+/**
+ * @brief A compositor output takes its geometry, and its rotation, to the one KMS monitor of that name.
+ */
+TEST(KmsDisplayEnumerationTest, GivesTheCompositorOutputToItsMonitor) {
+  std::array<platf::kms::card_descriptor_t, 1> cards {{
+    {"/dev/dri/card0", {{51U, {.type = 10U, .index = 1U, .viewport = {.width = 3840, .height = 2160}}}, {52U, {.type = 11U, .index = 1U, .viewport = {.width = 3840, .height = 2160}}}}},
+  }};
+
+  const auto *monitor = platf::kms::apply_compositor_output(cards, 10U, 1U, {.offset_x = 100, .offset_y = 200, .width = 3840, .height = 2160, .logical_width = 2160, .logical_height = 3840, .output_name = "DP-1", .transform = 3});
+
+  ASSERT_EQ(monitor, &cards[0].crtc_to_monitor.at(51U));
+  EXPECT_EQ(monitor->viewport.output_name, "DP-1");
+  EXPECT_EQ(monitor->viewport.offset_x, 100);
+  EXPECT_EQ(monitor->viewport.offset_y, 200);
+  EXPECT_EQ(monitor->viewport.width, 3840);
+  EXPECT_EQ(monitor->viewport.logical_width, 2160);
+  EXPECT_EQ(monitor->viewport.logical_height, 3840);
+  EXPECT_EQ(monitor->viewport.transform, 3);
+  EXPECT_TRUE(monitor->transform_known);
+  EXPECT_FALSE(cards[0].crtc_to_monitor.at(52U).transform_known);
+  EXPECT_EQ(platf::kms::apply_compositor_output(cards, 10U, 2U, {.width = 3840, .height = 2160}), nullptr);
+}
+
+/**
+ * @brief With the same connector name on two cards, the rotation goes to the monitor whose mode is the output's, whichever card comes first.
+ */
+TEST(KmsDisplayEnumerationTest, GivesTheRotationToTheMonitorWithTheOutputsMode) {
+  for (const bool rotated_first : {false, true}) {
+    const platf::kms::card_descriptor_t other {"/dev/dri/card0", {{51U, {.type = 10U, .index = 1U, .viewport = {.width = 1920, .height = 1080}}}}};
+    const platf::kms::card_descriptor_t rotated {"/dev/dri/card1", {{61U, {.type = 10U, .index = 1U, .viewport = {.width = 3840, .height = 2160}}}}};
+    std::array<platf::kms::card_descriptor_t, 2> cards {{rotated_first ? rotated : other, rotated_first ? other : rotated}};
+    const auto &other_monitor = cards[rotated_first ? 1 : 0].crtc_to_monitor.at(51U);
+    auto &rotated_monitor = cards[rotated_first ? 0 : 1].crtc_to_monitor.at(61U);
+
+    const auto *monitor = platf::kms::apply_compositor_output(cards, 10U, 1U, {.width = 3840, .height = 2160, .logical_width = 2160, .logical_height = 3840, .output_name = "DP-1", .transform = 3});
+
+    EXPECT_EQ(monitor, &rotated_monitor) << rotated_first;
+    EXPECT_EQ(rotated_monitor.viewport.transform, 3) << rotated_first;
+    EXPECT_TRUE(rotated_monitor.transform_known) << rotated_first;
+    EXPECT_EQ(other_monitor.viewport.transform, 0) << rotated_first;
+    EXPECT_FALSE(other_monitor.transform_known) << rotated_first;
+    EXPECT_EQ(other_monitor.viewport.logical_width, 0) << rotated_first;
+  }
+}
+
+/**
+ * @brief A monitor that can't be told apart from another one is not turned.
+ */
+TEST(KmsDisplayEnumerationTest, LeavesTheRotationUnsetWhenTheMonitorIsAmbiguous) {
+  // Two cards with the same connector name and the same mode: the first one is a guess.
+  std::array<platf::kms::card_descriptor_t, 2> same_mode {{
+    {"/dev/dri/card0", {{51U, {.type = 10U, .index = 1U, .viewport = {.width = 3840, .height = 2160}}}}},
+    {"/dev/dri/card1", {{61U, {.type = 10U, .index = 1U, .viewport = {.width = 3840, .height = 2160}}}}},
+  }};
+  const platf::touch_port_t output {.width = 3840, .height = 2160, .logical_width = 2160, .logical_height = 3840, .output_name = "DP-1", .transform = 3};
+
+  auto *monitor = platf::kms::apply_compositor_output(same_mode, 10U, 1U, output);
+
+  ASSERT_EQ(monitor, &same_mode[0].crtc_to_monitor.at(51U));
+  EXPECT_EQ(monitor->viewport.logical_width, 2160);
+  EXPECT_EQ(monitor->viewport.transform, 0);
+  EXPECT_FALSE(monitor->transform_known);
+  EXPECT_FALSE(same_mode[1].crtc_to_monitor.at(61U).transform_known);
+
+  // One monitor of that name, in another mode than the output: the name is all that agrees.
+  std::array<platf::kms::card_descriptor_t, 1> other_mode {{
+    {"/dev/dri/card0", {{51U, {.type = 10U, .index = 1U, .viewport = {.width = 1920, .height = 1080}}}}},
+  }};
+
+  monitor = platf::kms::apply_compositor_output(other_mode, 10U, 1U, output);
+
+  ASSERT_EQ(monitor, &other_mode[0].crtc_to_monitor.at(51U));
+  EXPECT_EQ(monitor->viewport.output_name, "DP-1");
+  EXPECT_EQ(monitor->viewport.transform, 0);
+  EXPECT_FALSE(monitor->transform_known);
+}
+
 TEST(LinuxDisplayGeometryTest, EmptyAndInvalidMonitorsDoNotCreateAnInputDesktop) {
   platf::desktop_geometry_t desktop;
   EXPECT_EQ(desktop.bounds().width, 0);

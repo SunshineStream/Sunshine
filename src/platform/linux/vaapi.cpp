@@ -468,7 +468,7 @@ namespace va {
         return -1;
       }
 
-      auto sws_opt = egl::sws_t::make(width, height, new_frame->width, new_frame->height, hw_frames_ctx->sw_format, false);
+      auto sws_opt = egl::sws_t::make(width, height, new_frame->width, new_frame->height, hw_frames_ctx->sw_format, false, rotation);
       if (!sws_opt) {
         return -1;
       }
@@ -500,6 +500,7 @@ namespace va {
     egl::sws_t sws;  ///< EGL/OpenGL conversion pipeline for VA-API frames.
     egl::nv12_t nv12;  ///< EGL/OpenGL resources used for NV12 output frames.
 
+    int rotation {0};  ///< Quarter turns, counter-clockwise, that turn the capture upright.
     int width;  ///< Frame or display width in pixels.
     int height;  ///< Frame or display height in pixels.
   };
@@ -757,12 +758,13 @@ namespace va {
   /**
    * @brief Create AVCodec encode device.
    */
-  std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_encode_device(int width, int height, file_t &&card, int offset_x, int offset_y, bool vram) {
+  std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_encode_device(int width, int height, file_t &&card, int offset_x, int offset_y, bool vram, int rotation) {
     if (vram) {
       auto egl = std::make_unique<va::va_vram_t>();
       if (egl->init(width, height, std::move(card), offset_x, offset_y)) {
         return nullptr;
       }
+      egl->rotation = rotation;
 
       return egl;
     }
@@ -791,7 +793,7 @@ namespace va {
       return nullptr;
     }
 
-    return make_avcodec_encode_device(width, height, std::move(file), offset_x, offset_y, vram);
+    return make_avcodec_encode_device(width, height, std::move(file), offset_x, offset_y, vram, 0);
   }
 
   std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_encode_device(int width, int height, bool vram) {
