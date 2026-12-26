@@ -66,12 +66,13 @@ namespace platf::kms {
         if (!first) {
           first = &monitor;
         }
-        if (monitor.viewport.width == output.width && monitor.viewport.height == output.height) {
-          if (!same_mode) {
-            same_mode = &monitor;
-          }
-          ++same_mode_count;
+        if (monitor.viewport.width != output.width || monitor.viewport.height != output.height) {
+          continue;
         }
+        if (!same_mode) {
+          same_mode = &monitor;
+        }
+        ++same_mode_count;
       }
     }
 

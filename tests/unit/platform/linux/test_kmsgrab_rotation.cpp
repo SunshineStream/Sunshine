@@ -6,6 +6,7 @@
 #include "../../../tests_common.h"
 
 // standard includes
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <tuple>
@@ -95,8 +96,8 @@ namespace {
   // leaves them to its caller, which closes them. The image must not close those numbers again: by then they
   // can belong to a file or socket opened elsewhere.
   TEST(KmsGrabRotation, FailedCaptureLeavesItsDescriptorsToTheCaller) {
-    int fds[2];
-    ASSERT_EQ(pipe(fds), 0);
+    std::array<int, 2> fds {};
+    ASSERT_EQ(pipe(fds.data()), 0);
     const int borrowed = fds[0];
     {
       egl::img_descriptor_t img;
@@ -115,8 +116,8 @@ namespace {
 
   // An image that does own its descriptors still closes them.
   TEST(KmsGrabRotation, ImageClosesTheDescriptorsItOwns) {
-    int fds[2];
-    ASSERT_EQ(pipe(fds), 0);
+    std::array<int, 2> fds {};
+    ASSERT_EQ(pipe(fds.data()), 0);
     {
       egl::img_descriptor_t img;
       img.sd.fds.fill(-1);
