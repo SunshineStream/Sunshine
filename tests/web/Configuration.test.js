@@ -32,7 +32,7 @@ const globalOptions = {
   },
 }
 
-describe('package update defaults', () => {
+describe('configuration defaults', () => {
   afterEach(() => vi.unstubAllGlobals())
 
   async function mountConfig(settings = {}) {
@@ -58,6 +58,18 @@ describe('package update defaults', () => {
     }
     return { wrapper, save }
   }
+
+  it('saves the compact port profile and drops the default on reset', async () => {
+    const { wrapper, save } = await mountConfig()
+    await wrapper.setData({ currentTab: 'network' })
+    const profile = wrapper.get('#port_profile')
+    expect(profile.element.value).toBe('standard')
+    await profile.setValue('compact')
+    expect(await save()).toEqual({ port_profile: 'compact' })
+    await profile.setValue('standard')
+    expect(await save()).toEqual({})
+    wrapper.unmount()
+  })
 
   it('shows the package defaults without saving or enabling them', async () => {
     const { wrapper, save } = await mountConfig()
@@ -295,6 +307,29 @@ describe('network configuration', () => {
     expect(tableText).toContain('47989')
     expect(tableText).toContain('48010')
     expect(tableText).not.toContain('NaN')
+  })
+
+  it('previews the selected forwarding block and validates the highest port', async () => {
+    const wrapper = mount(Network, {
+      props: { platform: 'linux', config: { port: 50005, port_profile: 'compact' } },
+      global: globalOptions,
+    })
+    const ports = () => wrapper.findAll('tbody tr').map(row => row.findAll('td')[1].text())
+    expect(ports()).toEqual(['50000', '50005', '50006', '50007', '50013 - 50015'])
+    expect(wrapper.get('table').text()).toContain('config.port_web_ui')
+    const port = wrapper.get('#port')
+    expect(port.attributes('max')).toBe('65525')
+    await port.setValue(65525)
+    expect(wrapper.find('.alert-danger').exists()).toBe(false)
+    await port.setValue(65526)
+    expect(wrapper.get('.alert-danger').text()).toContain('config.port_alert_2')
+    await port.setValue(65515)
+    await wrapper.get('#port_profile').setValue('standard')
+    expect(port.attributes('max')).toBe('65514')
+    expect(wrapper.get('.alert-danger').text()).toContain('config.port_alert_2')
+    await port.setValue(1028)
+    expect(wrapper.get('.alert-danger').text()).toContain('config.port_alert_1')
+    wrapper.unmount()
   })
 
   it('toggles DSCP tagging between enabled and disabled', async () => {
