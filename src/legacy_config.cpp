@@ -7,6 +7,7 @@
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <stdexcept>
 #include <system_error>
 #include <utility>
@@ -20,6 +21,7 @@
 #include "process.h"
 #include "settings.h"
 #include "state_store.h"
+#include "utility.h"
 
 namespace config {
   namespace fs = std::filesystem;
@@ -190,7 +192,22 @@ namespace config {
     }
 
     /**
-     * @brief Accept the legacy list syntax shared by configuration files and command-line overrides.
+     * @brief Preserve the signed low 32 bits read by the legacy integer parser.
+     * @param value A startup setting, optionally surrounded by double quotes.
+     * @return The decoded integer for a complete hexadecimal literal, otherwise no value.
+     */
+    std::optional<int> legacy_hex_integer(std::string_view value) {
+      if (value.size() >= 2 && value.front() == '"' && value.back() == '"') {
+        value = value.substr(1, value.size() - 2);
+      }
+      if (!value.starts_with("0x") || value.size() == 2 || value.find_first_not_of("0123456789abcdefABCDEF", 2) != std::string_view::npos) {
+        return std::nullopt;
+      }
+      return util::from_hex<int>(value.substr(2));
+    }
+
+    /**
+     * @brief Accept legacy syntax shared by configuration files and command-line overrides.
      * @param key Setting name.
      * @param value Text supplied at startup.
      * @return Validated setting in the same format as a Web UI save.
@@ -201,6 +218,12 @@ namespace config {
       }
       if (key == "keybindings") {
         return setting_value(key, import_keybindings(trim(value)));
+      }
+      const auto &definitions = setting_definitions();
+      if (const auto rule = definitions.find(key); rule != definitions.end() && rule->at("type") == "integer") {
+        if (const auto number = legacy_hex_integer(value)) {
+          return setting_value(key, *number);
+        }
       }
       return setting_value(key, value);
     }
@@ -217,10 +240,6 @@ namespace config {
         return;
       }
       try {
-        // Preserve the old reader's low 32 bits for oversized hexadecimal integer preferences.
-        if (value.starts_with("0x") && value.size() > 10 && value.find_first_not_of("0123456789abcdefABCDEF", 2) == std::string::npos && setting_definitions().contains(key) && setting_definitions().at(key).at("type") == "integer") {
-          value.erase(2, value.size() - 10);
-        }
         result.try_emplace(key, startup_value(key, value));
       } catch (const std::invalid_argument &) {
         sunshine.import_warnings.emplace_back(std::format("Cannot migrate setting '{}'. Original file retained.", key));

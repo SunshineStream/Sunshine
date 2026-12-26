@@ -325,6 +325,24 @@ TEST_F(ConfigPersistenceTest, PreservesVerySlowQuickSyncPreset) {
   EXPECT_THROW(config::setting_value("qsv_preset", "unknown"), std::invalid_argument);
 }
 
+/** @brief Legacy hexadecimal integers use the same signed low word on import and at launch. */
+TEST_F(ConfigPersistenceTest, PreservesLegacyHexIntegersAtStartup) {
+  const auto root = config_file().parent_path();
+  const auto file = root / "old.conf";
+  const config::config_map_t paths {{"file_apps", (root / "apps.json").string()}, {"file_state", (root / "state.json").string()}};
+  std::ofstream(file) << "min_threads = \"0x100000004\"\nback_button_timeout = 0xffffffff\noutput_name = 0x100000004\n";
+  const config::config_map_t saved {{"min_threads", "4"}, {"back_button_timeout", "-1"}, {"output_name", "0x100000004"}};
+  EXPECT_EQ(config::load_profile(config_file(), file, paths), saved);
+
+  const auto overrides = config::load_profile(config_file(), file, {{"min_threads", "0x100000008"}, {"back_button_timeout", "\"0xfffffffe\""}});
+  EXPECT_EQ(overrides.at("min_threads"), "8");
+  EXPECT_EQ(overrides.at("back_button_timeout"), "-2");
+  EXPECT_THROW(config::load_profile(config_file(), file, {{"fec_percentage", "0x100000065"}}), std::invalid_argument);
+  EXPECT_THROW(config::load_profile(config_file(), file, {{"min_threads", "0xZ00000004"}}), std::invalid_argument);
+  EXPECT_THROW(config::validated_settings({{"min_threads", "0x100000004"}}), std::invalid_argument);
+  EXPECT_EQ(config::load_profile(config_file(), file, {}), saved);
+}
+
 /** @brief Command-line lists retain their original syntax without changing saved settings or the API. */
 TEST_F(ConfigPersistenceTest, KeepsLegacyListOverridesTransient) {
   const auto root = config_file().parent_path();
