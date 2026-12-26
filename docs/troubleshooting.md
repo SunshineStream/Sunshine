@@ -183,6 +183,38 @@ If you see the above error in the Sunshine logs, compiling *Mesa* manually may b
 > Other build options are listed in the
 > [meson options](https://gitlab.freedesktop.org/mesa/mesa/-/blob/main/meson_options.txt) file.
 
+### Sunshine crashes on startup while testing HEVC (H.265)
+
+If Sunshine exits before the Web UI opens, check the last `Creating encoder` line in the log.
+If it names an HEVC encoder, try starting Sunshine without HEVC. The encoder name depends on your system.
+For example, you might see `Creating encoder [hevc_vaapi]` with VA-API or `Creating encoder [libx265]`
+with software encoding.
+
+Stop any running Sunshine service. In a terminal on the host desktop, start Sunshine with HEVC disabled for one launch.
+
+```bash
+sunshine hevc_mode=1
+```
+
+For AppImage or Flatpak, use the [command for your package](getting_started.md#arguments) with
+`hevc_mode=1` in place of `--help`.
+
+This skips the HEVC test without editing your settings. Look for `Found H.264 encoder` in the log to see
+which encoder Sunshine selected. For example, `h264_vaapi` means hardware H.264 encoding is available.
+Choose H.264 in Moonlight if you previously forced HEVC.
+
+If Sunshine starts, stop the test instance and set [hevc_mode](configuration.md#hevc_mode) in the
+`sunshine.conf` used by your service. The usual path is `~/.config/sunshine/sunshine.conf` for native packages
+and AppImage, or `~/.var/app/dev.lizardbyte.app.Sunshine/config/sunshine/sunshine.conf` for Flatpak.
+Replace any existing `hevc_mode` line to avoid duplicate settings.
+
+```ini
+hevc_mode = 1
+```
+
+Start Sunshine normally. To try HEVC again after a driver update, restore the previous setting or remove the
+line you added, then restart Sunshine.
+
 ### XDG Portal Capture Permissions
 
 Portal capture requires you to approve Remote Desktop permissions using an on-screen prompt on the host. Sunshine saves the
