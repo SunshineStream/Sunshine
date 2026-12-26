@@ -471,10 +471,12 @@ protected:
   /**
    * @brief Insert a test pairing request into the production pending-session registry.
    *
+   * @param certificate PEM client certificate supplied with the request.
    * @return Unguessable approval identifier assigned to the request.
    */
-  static std::string insert_pending_pairing() {
+  static std::string insert_pending_pairing(const std::string &certificate = {}) {
     nvhttp::pair_session_t session;
+    session.client.cert = certificate;
     session.client.uniqueID = "rest-api-client";
     session.async_insert_pin.salt = "ff5dc6eda99339a8a0793e216c4257c4";
     session.async_insert_pin.device_name = "REST client";
@@ -724,7 +726,7 @@ TEST_F(ConfigHttpTest, RedactsCsrfQueryParameterInRequestLog) {
 }
 
 TEST_F(ConfigHttpTest, PairingRestApiListsAuthenticatedPendingRequests) {
-  const std::string pairing_id = insert_pending_pairing();
+  const std::string pairing_id = insert_pending_pairing(TEST_PUBLIC_CERT);
   SimpleWeb::CaseInsensitiveMultimap headers;
   headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
 
@@ -735,6 +737,7 @@ TEST_F(ConfigHttpTest, PairingRestApiListsAuthenticatedPendingRequests) {
   EXPECT_EQ(body.at("pairings").front().at("id"), pairing_id);
   EXPECT_EQ(body.at("pairings").front().at("name"), "REST client");
   EXPECT_EQ(body.at("pairings").front().at("address"), "192.0.2.30");
+  EXPECT_EQ(body.at("pairings").front().at("fingerprint"), "124548A2282F95A1F16FC98B713309F91806FFDC0100A8F760633171ADC0161F");
 }
 
 TEST_F(ConfigHttpTest, PairingRestApiRejectsMalformedFieldsWithoutConsumingRequest) {
