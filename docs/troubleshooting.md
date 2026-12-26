@@ -285,7 +285,8 @@ gdctl show
 * From the line above `libvirtualhid Touchscreen`, read `Vendor` and `Product`. Enter them as `vendor:product`
   in lowercase, keeping the leading zeros. If the touchscreen is missing, check `native_pen_touch` before continuing.
 * In `gdctl show`, find the **streamed monitor** by its connector and resolution. Copy its **Vendor**,
-  **Product** and **Serial** in that order. Two monitors of the same model can have different serial numbers.
+  **Product** and **Serial** in that order. If two monitors share all three values, add the streamed monitor's
+  connector as a fourth value, for example `['ABC', 'Display', '0000', 'DP-2']`.
 
 Replace the example values below with yours. Keep this terminal open so you can restore the previous mapping.
 
@@ -297,9 +298,13 @@ gsettings set "$touchscreen" output "['MetaVendor', 'MetaVirtualMonitor', '0x01'
 ```
 
 Tap near each corner in Moonlight to check the alignment. GNOME remembers the mapping across streams.
-If you switch displays, update the monitor values. To undo the change in the same terminal, run
-`gsettings set "$touchscreen" output "$previous"`. To return to automatic mapping, run
-`gsettings reset "$touchscreen" output`.
+To switch displays, rerun only the last command with the new monitor's values.
+
+To undo the change, run `echo "$previous"` in the same terminal.
+
+* If you see `['', '', '']`, run `gsettings reset "$touchscreen" output` to restore automatic mapping.
+  Setting the empty values explicitly prevents GNOME from choosing a monitor automatically.
+* If you see a monitor, run `gsettings set "$touchscreen" output "$previous"` to restore that mapping.
 
 ### KMS Streaming fails
 KMS screencasting requires elevated privileges which are not allowed for Flatpak or AppImage packages.
