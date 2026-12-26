@@ -23,10 +23,13 @@
 #include <xf86drmMode.h>
 
 // local includes
+#include "capture_loop.h"
 #include "cuda.h"
-#include "display_geometry.h"
 #include "graphics.h"
+#include "kms_display.h"
 #include "kms_plane.h"
+#include "kms_vblank.h"
+#include "kms_vblank_wait.h"
 #include "src/config.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
@@ -344,8 +347,6 @@ namespace platf {
      */
     using conn_type_count_t = std::map<std::uint32_t, std::uint32_t>;
 
-    static platf::touch_port_t env_bounds {};  ///< Full desktop origin and extents for absolute input.
-
     /**
      * @brief Convert a DRM plane type value to a diagnostic string.
      *
@@ -383,31 +384,6 @@ namespace platf {
 
       bool connected;  ///< Whether the DRM connector is connected.
     };
-
-    /**
-     * @brief KMS monitor capture state and DRM resources.
-     */
-    struct monitor_t {
-      // Connector attributes
-      std::uint32_t type;  ///< Type.
-      std::uint32_t index;  ///< Index.
-
-      // Monitor index in the global list
-      std::uint32_t monitor_index;  ///< Monitor index.
-
-      platf::touch_port_t viewport;  ///< Viewport.
-    };
-
-    /**
-     * @brief DRM card, device path, and render-node metadata.
-     */
-    struct card_descriptor_t {
-      std::string path;  ///< Path.
-
-      std::map<std::uint32_t, monitor_t> crtc_to_monitor;  ///< Crtc to monitor.
-    };
-
-    static std::vector<card_descriptor_t> card_descriptors;
 
     static std::uint32_t from_view(const std::string_view &string) {
 #ifndef DOXYGEN
@@ -1103,30 +1079,6 @@ namespace platf {
     }
 
     /**
-     * @brief Map display name to monitor index
-     *
-     * @param display_name Name of the display to determine monitor index for (or monitor index string value)
-     * @return monitor's display index
-     */
-    static int64_t map_display_name_to_monitor_index(const std::string_view &display_name) {
-      // Handle (legacy) monitor index strings by converting them to integer
-      if (display_name.empty() || std::ranges::all_of(display_name, ::isdigit)) {
-        return util::from_view(display_name);
-      }
-      // display_name is a connector name (not empty and containing non-digits)
-      for (auto &card_descriptor : kms::card_descriptors) {
-        for (const auto &monitor_descriptor : card_descriptor.crtc_to_monitor | std::views::values) {
-          if (display_name == std::format("{}-{}", drmModeGetConnectorTypeName(monitor_descriptor.type), monitor_descriptor.index)) {
-            BOOST_LOG(info) << "Mapped '"sv << display_name << "' to kmsgrab monitor index " << monitor_descriptor.monitor_index;
-            return monitor_descriptor.monitor_index;
-          }
-        }
-      }
-      BOOST_LOG(warning) << "Couldn't map '"sv << display_name << "' to a monitor index. Falling back to first monitor in list (index=0).";
-      return 0;  // Fallback to first index if nothing can be matched
-    }
-
-    /**
      * @brief Base KMS display capture backend shared by RAM and VRAM paths.
      */
     class display_t: public platf::display_t {
@@ -1146,209 +1098,132 @@ namespace platf {
        *
        * @param display_name Display name.
        * @param config Configuration values to apply.
+       * @param enumeration Displays and geometry for this capture backend.
        * @return 0 on success; nonzero or negative platform status on failure.
        */
-      int init(const std::string &display_name, const ::video::config_t &config) {
+      int init(const std::string &display_name, const ::video::config_t &config, const display_enumeration_t &enumeration) {
         delay = ::video::capture_frame_interval(config);
 
-        int monitor_index = map_display_name_to_monitor_index(display_name);
-        int monitor = 0;
+        const auto index = enumeration.display_index(display_name);
+        if (!index.has_value()) {
+          BOOST_LOG(warning) << "Couldn't map '"sv << display_name << "' to a kmsgrab monitor. Falling back to the first output."sv;
+        }
+        const auto monitor_index = index.value_or(0);
+        if (monitor_index >= enumeration.outputs.size()) {
+          BOOST_LOG(error) << "Couldn't find monitor ["sv << monitor_index << ']';
+          return -1;
+        }
 
-        fs::path card_dir {"/dev/dri"sv};
-        for (auto &entry : fs::directory_iterator {card_dir}) {
-          auto file = entry.path().filename();
+        const auto &output = enumeration.outputs[monitor_index];
+        const auto &descriptor = enumeration.cards[output.card_index];
+        if (card.init(descriptor.path.c_str())) {
+          return -1;
+        }
 
-          auto filestring = file.generic_string();
-          if (filestring.size() < 4 || std::string_view {filestring}.substr(0, 4) != "card"sv) {
-            continue;
-          }
+        plane_t plane {drmModeGetPlane(card.fd.el, output.plane_id)};
+        if (!plane || !plane->fb_id || plane->crtc_id != output.crtc_id) {
+          BOOST_LOG(warning) << "KMS output changed during capture initialization: "sv << output.name;
+          return -1;
+        }
 
-          kms::card_t card;
-          if (card.init(entry.path().c_str())) {
-            continue;
-          }
+        auto fb = card.fb(plane.get());
+        if (!fb) {
+          BOOST_LOG(error) << "Couldn't get drm fb for plane ["sv << plane->fb_id << "]: "sv << strerror(errno);
+          return -1;
+        }
 
-          // Skip non-Nvidia cards if we're looking for CUDA devices
-          // unless NVENC is selected manually by the user
-          if (mem_type == mem_type_e::cuda && !card.is_nvidia()) {
-            BOOST_LOG(debug) << file << " is not a CUDA device"sv;
-            if (config::video.encoder != "nvenc") {
-              continue;
-            }
-          }
+        if (!fb->handles[0]) {
+          BOOST_LOG(error) << "Couldn't get handle for DRM Framebuffer ["sv << plane->fb_id << "]: Probably not permitted"sv;
+          return -1;
+        }
 
-          // Skip Nvidia cards if we're looking for VAAPI devices
-          // This is important for hybrid GPU laptops where the display
-          // may be connected through NVIDIA but rendering happens on Intel
-          if (mem_type == mem_type_e::vaapi && card.is_nvidia()) {
-            BOOST_LOG(debug) << file << " is an NVIDIA card, skipping for VAAPI"sv;
-            continue;
-          }
-
-          auto end = std::end(card);
-          for (auto plane = std::begin(card); plane != end; ++plane) {
-            // Skip unused planes
-            if (!plane->fb_id) {
-              continue;
-            }
-
-            if (card.is_cursor(plane->plane_id)) {
-              continue;
-            }
-
-            if (monitor != monitor_index) {
-              ++monitor;
-              continue;
-            }
-
-            auto fb = card.fb(plane.get());
-            if (!fb) {
-              BOOST_LOG(error) << "Couldn't get drm fb for plane ["sv << plane->fb_id << "]: "sv << strerror(errno);
-              return -1;
-            }
-
-            if (!fb->handles[0]) {
-              BOOST_LOG(error) << "Couldn't get handle for DRM Framebuffer ["sv << plane->fb_id << "]: Probably not permitted"sv;
-              return -1;
-            }
-
-            for (int i = 0; i < 4; ++i) {
-              if (!fb->handles[i]) {
-                break;
-              }
-
-              auto fb_fd = card.handleFD(fb->handles[i]);
-              if (fb_fd.el < 0) {
-                BOOST_LOG(error) << "Couldn't get primary file descriptor for Framebuffer ["sv << fb->fb_id << "]: "sv << strerror(errno);
-                continue;
-              }
-            }
-
-            auto crtc = card.crtc(plane->crtc_id);
-            if (!crtc) {
-              BOOST_LOG(error) << "Couldn't get CRTC info: "sv << strerror(errno);
-              continue;
-            }
-
-            BOOST_LOG(info) << "Found monitor for DRM screencasting"sv;
-
-            // We need to find the correct /dev/dri/card{nr} to correlate the crtc_id with the monitor descriptor
-            auto pos = std::find_if(std::begin(card_descriptors), std::end(card_descriptors), [&](card_descriptor_t &cd) {
-              return cd.path == filestring;
-            });
-
-            if (pos == std::end(card_descriptors)) {
-              // This code path shouldn't happen, but it's there just in case.
-              // card_descriptors is part of the guesswork after all.
-              BOOST_LOG(error) << "Couldn't find ["sv << entry.path() << "]: This shouldn't have happened :/"sv;
-              return -1;
-            }
-
-            // TODO: surf_sd = fb->to_sd();
-
-            kms::print(plane.get(), fb.get(), crtc.get());
-
-            img_width = fb->width;
-            img_height = fb->height;
-            img_offset_x = crtc->x;
-            img_offset_y = crtc->y;
-
-            this->env_offset_x = ::platf::kms::env_bounds.offset_x;
-            this->env_offset_y = ::platf::kms::env_bounds.offset_y;
-            this->env_width = ::platf::kms::env_bounds.width;
-            this->env_height = ::platf::kms::env_bounds.height;
-
-            this->env_logical_width = ::platf::kms::env_bounds.logical_width;
-            this->env_logical_height = ::platf::kms::env_bounds.logical_height;
-
-            auto monitor_pos = pos->crtc_to_monitor.find(plane->crtc_id);
-            if (monitor_pos != std::end(pos->crtc_to_monitor)) {
-              auto &viewport = monitor_pos->second.viewport;
-
-              width = viewport.width;
-              height = viewport.height;
-
-              logical_width = viewport.logical_width;
-              logical_height = viewport.logical_height;
-
-              switch (card.get_panel_orientation(plane->plane_id)) {
-                case DRM_MODE_ROTATE_270:
-                  BOOST_LOG(debug) << "Detected panel orientation at 90, swapping width and height.";
-                  width = viewport.height;
-                  height = viewport.width;
-                  break;
-                case DRM_MODE_ROTATE_90:
-                case DRM_MODE_ROTATE_180:
-                  BOOST_LOG(warning) << "Panel orientation is unsupported, screen capture may not work correctly.";
-                  break;
-              }
-
-              offset_x = viewport.offset_x;
-              offset_y = viewport.offset_y;
-              output_name = viewport.output_name;
-            }
-
-            // This code path shouldn't happen, but it's there just in case.
-            // crtc_to_monitor is part of the guesswork after all.
-            else {
-              BOOST_LOG(warning) << "Couldn't find crtc_id, this shouldn't have happened :\\"sv;
-              width = crtc->width;
-              height = crtc->height;
-              offset_x = crtc->x;
-              offset_y = crtc->y;
-            }
-
-            plane_id = plane->plane_id;
-            crtc_id = plane->crtc_id;
-            crtc_index = card.get_crtc_index_by_id(plane->crtc_id);
-
-            // Find the connector for this CRTC
-            kms::conn_type_count_t conn_type_count;
-            for (auto &connector : card.monitors(conn_type_count)) {
-              if (connector.crtc_id == crtc_id) {
-                BOOST_LOG(info) << "Found connector ID ["sv << connector.connector_id << ']';
-
-                connector_id = connector.connector_id;
-
-                auto connector_props = card.connector_props(*connector_id);
-                hdr_metadata_blob_id = card.prop_value_by_name(connector_props, "HDR_OUTPUT_METADATA"sv);
-              }
-            }
-
-            this->card = std::move(card);
-            goto break_loop;
+        for (int i = 0; i < 4 && fb->handles[i]; ++i) {
+          auto fb_fd = card.handleFD(fb->handles[i]);
+          if (fb_fd.el < 0) {
+            BOOST_LOG(error) << "Couldn't get primary file descriptor for Framebuffer ["sv << fb->fb_id << "]: "sv << strerror(errno);
           }
         }
 
-        BOOST_LOG(error) << "Couldn't find monitor ["sv << monitor_index << ']';
-        return -1;
+        auto crtc = card.crtc(plane->crtc_id);
+        if (!crtc) {
+          BOOST_LOG(error) << "Couldn't get CRTC info: "sv << strerror(errno);
+          return -1;
+        }
 
-      // Neatly break from nested for loop
-      break_loop:
+        BOOST_LOG(info) << "Found monitor for DRM screencasting: "sv << output.name;
+        kms::print(plane.get(), fb.get(), crtc.get());
+
+        init_vblank_pacing(*crtc);
+
+        img_width = fb->width;
+        img_height = fb->height;
+        img_offset_x = crtc->x;
+        img_offset_y = crtc->y;
+        enumeration.desktop.apply(*this);
+
+        const auto &viewport = descriptor.crtc_to_monitor.at(plane->crtc_id).viewport;
+        width = viewport.width;
+        height = viewport.height;
+        logical_width = viewport.logical_width;
+        logical_height = viewport.logical_height;
+
+        switch (card.get_panel_orientation(plane->plane_id)) {
+          case DRM_MODE_ROTATE_270:
+            BOOST_LOG(debug) << "Detected panel orientation at 90, swapping width and height.";
+            width = viewport.height;
+            height = viewport.width;
+            break;
+          case DRM_MODE_ROTATE_90:
+          case DRM_MODE_ROTATE_180:
+            BOOST_LOG(warning) << "Panel orientation is unsupported, screen capture may not work correctly.";
+            break;
+        }
+
+        offset_x = viewport.offset_x;
+        offset_y = viewport.offset_y;
+        output_name = viewport.output_name;
+
+        plane_id = plane->plane_id;
+        crtc_id = plane->crtc_id;
+        crtc_index = card.get_crtc_index_by_id(plane->crtc_id);
+
+        // Find the connector for this CRTC
+        kms::conn_type_count_t conn_type_count;
+        for (auto &connector : card.monitors(conn_type_count)) {
+          if (connector.crtc_id == crtc_id) {
+            BOOST_LOG(info) << "Found connector ID ["sv << connector.connector_id << ']';
+
+            connector_id = connector.connector_id;
+
+            auto connector_props = card.connector_props(*connector_id);
+            hdr_metadata_blob_id = card.prop_value_by_name(connector_props, "HDR_OUTPUT_METADATA"sv);
+          }
+        }
 
         // Look for the cursor plane for this CRTC
         cursor_plane_id = -1;
         auto end = std::end(card);
-        for (auto plane = std::begin(card); plane != end; ++plane) {
-          if (!card.is_cursor(plane->plane_id)) {
+        for (auto cursor_plane = std::begin(card); cursor_plane != end; ++cursor_plane) {
+          if (!card.is_cursor(cursor_plane->plane_id)) {
             continue;
           }
 
           // NB: We do not skip unused planes here because cursor planes
           // will look unused if the cursor is currently hidden.
 
-          if (!(plane->possible_crtcs & (1 << crtc_index))) {
+          if (!(cursor_plane->possible_crtcs & (1 << crtc_index))) {
             // Skip cursor planes for other CRTCs
             continue;
-          } else if (plane->possible_crtcs != (1 << crtc_index)) {
+          } else if (cursor_plane->possible_crtcs != (1 << crtc_index)) {
             // We assume a 1:1 mapping between cursor planes and CRTCs, which seems to
             // match the behavior of drivers in the real world. If it's violated, we'll
             // proceed anyway but print a warning in the log.
             BOOST_LOG(warning) << "Cursor plane spans multiple CRTCs!"sv;
           }
 
-          BOOST_LOG(info) << "Found cursor plane ["sv << plane->plane_id << ']';
-          cursor_plane_id = plane->plane_id;
+          BOOST_LOG(info) << "Found cursor plane ["sv << cursor_plane->plane_id << ']';
+          cursor_plane_id = cursor_plane->plane_id;
+          find_cursor_prop_ids();
           break;
         }
 
@@ -1359,6 +1234,198 @@ namespace platf {
         return 0;
       }
 
+      /**
+       * @brief Enable vblank pacing when it is configured and the display refreshes fast enough.
+       *
+       * @param crtc The CRTC scanning out the captured plane.
+       */
+      void init_vblank_pacing(const drmModeCrtc &crtc) {
+        vblank_capture.mode.reset();
+        vblank_capture.waiter.reset();
+        if (!config::video.kms_vblank_capture) {
+          return;
+        }
+
+        vblank_capture.mode.emplace(delay);
+        vblank_capture.waiter.emplace(card.fd.el, crtc.crtc_id, card.get_crtc_index_by_id(crtc.crtc_id));
+        update_vblank_mode(crtc);
+      }
+
+      /**
+       * @brief Switch between vblank and timer pacing when the refresh rate of the CRTC mode changed.
+       *
+       * @param crtc The CRTC scanning out the captured plane.
+       */
+      void update_vblank_mode(const drmModeCrtc &crtc) {
+        const auto refresh_interval = crtc.mode_valid ? kms::mode_refresh_interval(crtc.mode.clock, crtc.mode.htotal, crtc.mode.vtotal) : std::chrono::nanoseconds::zero();
+        if (!vblank_capture.mode->update(refresh_interval)) {
+          return;
+        }
+
+        vblank_capture.sequence.reset();
+        vblank_capture.warm = false;
+        if (vblank_capture.mode->pacer()) {
+          BOOST_LOG(info) << "Pacing KMS capture on vblank ("sv
+                          << std::chrono::duration<double, std::milli>(refresh_interval).count() << "ms refresh)"sv;
+        } else {
+          BOOST_LOG(info) << "Display refreshes slower than the stream, pacing KMS capture on a timer"sv;
+        }
+      }
+
+      /**
+       * @brief Wait for the next vblank of the captured CRTC, for at most the vblank timeout.
+       *
+       * The first wait after pacing starts allows 100ms, because enabling the vblank interrupt while a stream starts
+       * can take longer than a refresh. The kernel interface is logged once, at the first vblank received.
+       *
+       * @return The vblank, or nothing when no event could be queued or the wait timed out.
+       */
+      std::optional<kms::vblank_t> wait_for_vblank() {
+        const auto timeout = vblank_capture.warm ? vblank_capture.mode->timeout() : std::chrono::nanoseconds {100ms};
+        auto vblank = vblank_capture.waiter->wait(timeout);
+        if (vblank && vblank_capture.waiter->take_decided()) {
+          if (vblank_capture.waiter->events() == kms::vblank_event_e::sequence) {
+            BOOST_LOG(info) << "Waiting for vblanks on CRTC ["sv << crtc_id << "] with CRTC sequence events"sv;
+          } else {
+            BOOST_LOG(info) << "CRTC sequence events unavailable ("sv << strerror(vblank_capture.waiter->sequence_error())
+                            << "), waiting for vblanks on CRTC ["sv << crtc_id << "] with drmWaitVBlank events"sv;
+          }
+        }
+        return vblank;
+      }
+
+      /**
+       * @brief Look up the IDs of the cursor plane properties read at each vblank.
+       */
+      void find_cursor_prop_ids() {
+        cursor_prop_ids = {};
+        for (const auto &[prop, value] : card.plane_props(cursor_plane_id)) {
+          if (prop->name == "FB_ID"sv) {
+            cursor_prop_ids.fb_id = prop->prop_id;
+          } else if (prop->name == "CRTC_X"sv) {
+            cursor_prop_ids.crtc_x = prop->prop_id;
+          } else if (prop->name == "CRTC_Y"sv) {
+            cursor_prop_ids.crtc_y = prop->prop_id;
+          }
+        }
+      }
+
+      /**
+       * @brief Read the framebuffers and cursor position currently committed to the captured planes.
+       *
+       * @return The state of the captured and cursor planes.
+       */
+      kms::plane_state_t plane_state() const {
+        kms::plane_state_t state {};
+        if (plane_t plane {drmModeGetPlane(card.fd.el, plane_id)}) {
+          state.fb_id = plane->fb_id;
+        }
+        if (cursor_plane_id >= 0) {
+          if (obj_prop_t cursor {drmModeObjectGetProperties(card.fd.el, cursor_plane_id, DRM_MODE_OBJECT_PLANE)}) {
+            kms::read_cursor_state(cursor_prop_ids, {cursor->props, cursor->count_props}, {cursor->prop_values, cursor->count_props}, state);
+          }
+        }
+        return state;
+      }
+
+      /**
+       * @brief Record the signed delay from the timestamp of the vblank that triggered a capture to the capture, for the debug log.
+       *
+       * @param vblank Time of the vblank that triggered the capture.
+       * @param grabbed When the framebuffer was read.
+       */
+      void log_vblank_capture(std::chrono::steady_clock::time_point vblank, std::chrono::steady_clock::time_point grabbed) {
+        vblank_capture.delay_logger.collect_and_log(kms::capture_delay_ms(vblank, grabbed));
+
+        if (vblank_capture.stats.due(grabbed, 20s)) {
+          BOOST_LOG(debug) << "KMS vblank capture: "sv << vblank_capture.stats.new_frames << " new, "sv << vblank_capture.stats.repeats << " repeated, "sv
+                           << vblank_capture.stats.timer << " timer-paced, "sv << vblank_capture.stats.timeouts << " wait failures, "sv
+                           << vblank_capture.stats.missed << " missed vblanks"sv;
+          vblank_capture.stats.reset(grabbed);
+        }
+      }
+
+      /**
+       * @brief Wait until the next frame should be captured.
+       *
+       * With vblank pacing, this returns right after the vblank chosen for the next capture and records that vblank
+       * as the frame timestamp. Without it, or when waiting for a vblank fails, it sleeps until the next timer slot.
+       *
+       * @param next_frame Next capture time for timer pacing, updated for the following frame.
+       */
+      void pace_capture(std::chrono::steady_clock::time_point &next_frame) {
+        auto *const vblank_pacer = vblank_capture.mode ? vblank_capture.mode->pacer() : nullptr;
+        while (vblank_pacer && vblank_capture.fallback.use_vblank(std::chrono::steady_clock::now())) {
+          const auto vblank = wait_for_vblank();
+          if (!vblank) {
+            const auto wait_error = errno;
+            const auto now = std::chrono::steady_clock::now();
+            ++vblank_capture.stats.timeouts;
+            vblank_capture.sequence.reset();
+            if (const auto fallbacks = vblank_capture.fallback.fail(now)) {
+              BOOST_LOG(warning) << "Couldn't wait for vblank on CRTC ["sv << crtc_id << "]: "sv << strerror(wait_error)
+                                 << " ("sv << fallbacks << " time(s)), using timer pacing for 1s"sv;
+            }
+            if (!vblank_capture.fallback.use_vblank(now)) {
+              vblank_capture.warm = false;
+            }
+            break;
+          }
+
+          vblank_capture.fallback.succeed();
+          vblank_capture.warm = true;
+          vblank_capture.stats.missed += vblank_capture.sequence.next(vblank->sequence);
+
+          const auto action = vblank_pacer->on_vblank(plane_state(), vblank->time);
+          if (action != kms::vblank_capture_e::none) {
+            ++(action == kms::vblank_capture_e::new_frame ? vblank_capture.stats.new_frames : vblank_capture.stats.repeats);
+            vblank_capture.timestamp = vblank->time;
+            next_frame = vblank->time + delay;
+            return;
+          }
+        }
+
+        if (vblank_pacer) {
+          ++vblank_capture.stats.timer;
+        }
+        platf::handle_pacing(next_frame, delay, sleep_overshoot_logger);
+      }
+
+      /**
+       * @brief Capture KMS frames until capture stops or the display needs reinitialization.
+       *
+       * @param push_captured_image_cb Callback receiving a captured image or a capture timeout.
+       * @param pull_free_image_cb Callback providing an available image buffer.
+       * @param cursor Whether the cursor should be included in the captured image.
+       * @return Final capture status reported to the streaming pipeline.
+       */
+      capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, const std::atomic<bool> *cursor) override {
+        sleep_overshoot_logger.reset();
+        return run_paced_capture_loop(
+          push_captured_image_cb,
+          *cursor,
+          [this](std::chrono::steady_clock::time_point &next_frame) {
+            pace_capture(next_frame);
+          },
+          [this, &pull_free_image_cb](std::shared_ptr<img_t> &image, bool cursor_visible) {
+            return snapshot(pull_free_image_cb, image, 1000ms, cursor_visible);
+          }
+        );
+      }
+
+    protected:
+      /**
+       * @brief Capture one frame using the backend's memory path.
+       *
+       * @param pull_free_image_cb Callback providing an available image buffer.
+       * @param img_out Captured image returned to the streaming pipeline.
+       * @param timeout Maximum time to wait for capture.
+       * @param cursor Whether to include the cursor in the image.
+       * @return Status of the snapshot.
+       */
+      virtual capture_e snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor) = 0;
+
+    public:
       /**
        * @brief Report whether the active display mode is HDR.
        *
@@ -1646,6 +1713,12 @@ namespace platf {
        * @return Capture status after refreshing framebuffer and cursor state.
        */
       inline capture_e refresh(file_t *file, egl::surface_descriptor_t *sd, std::optional<std::chrono::steady_clock::time_point> &frame_timestamp) {
+        if (vblank_capture.mode) {
+          if (const auto crtc = card.crtc(crtc_id)) {
+            update_vblank_mode(*crtc);
+          }
+        }
+
         // Check for a change in HDR metadata
         if (connector_id.has_value()) {
           auto connector_props = card.connector_props(*connector_id);
@@ -1657,6 +1730,13 @@ namespace platf {
 
         plane_t plane {drmModeGetPlane(card.fd.el, plane_id)};
         frame_timestamp = std::chrono::steady_clock::now();
+        if (const auto vblank = std::exchange(vblank_capture.timestamp, std::nullopt)) {
+          log_vblank_capture(*vblank, *frame_timestamp);
+          if (!vblank_capture.last_frame_timestamp || *vblank >= *vblank_capture.last_frame_timestamp) {
+            frame_timestamp = vblank;
+          }
+        }
+        vblank_capture.last_frame_timestamp = frame_timestamp;
 
         // A plane that stays without a framebuffer will not get the picture back by itself:
         // the compositor has moved it to another plane, or restarted. Pick a plane again.
@@ -1728,6 +1808,23 @@ namespace platf {
 
       kms::empty_plane_timer_t empty_plane_timer {250ms};  ///< Reinitializes capture once the captured plane stays empty.
 
+      /**
+       * @brief State of capture paced on the vblanks of the captured CRTC.
+       */
+      struct vblank_capture_t {
+        std::optional<kms::vblank_mode_t> mode;  ///< Refresh rate of the captured CRTC and its vblank pacer, while vblank pacing is enabled.
+        std::optional<kms::vblank_waiter_t> waiter;  ///< Waits for vblanks of the captured CRTC while vblank pacing is enabled.
+        kms::vblank_fallback_t fallback {1s, 60s};  ///< Timer fallback after failed vblank waits.
+        kms::vblank_sequence_t sequence;  ///< Counts vblanks missed between two waits.
+        bool warm = false;  ///< Whether a vblank wait succeeded since pacing started or resumed.
+        std::optional<std::chrono::steady_clock::time_point> timestamp;  ///< Vblank that showed the frame about to be captured.
+        std::optional<std::chrono::steady_clock::time_point> last_frame_timestamp;  ///< Timestamp of the previous captured frame.
+        kms::vblank_stats_t stats;  ///< Capture counts for the periodic debug line.
+        logging::min_max_avg_periodic_logger<double> delay_logger {debug, "KMS capture time minus vblank timestamp", "ms"};  ///< Signed delay between a frame's vblank timestamp and its capture.
+      };
+
+      vblank_capture_t vblank_capture;  ///< Vblank pacing state.
+
       int plane_id;  ///< Plane ID.
       int crtc_id;  ///< Crtc ID.
       int crtc_index;  ///< Crtc index.
@@ -1736,6 +1833,7 @@ namespace platf {
       std::optional<uint64_t> hdr_metadata_blob_id;  ///< HDR metadata blob ID.
 
       int cursor_plane_id;  ///< Cursor plane ID.
+      kms::cursor_prop_ids_t cursor_prop_ids {};  ///< IDs of the cursor plane properties that show a cursor change.
       cursor_t captured_cursor {};  ///< Captured cursor.
 
       card_t card;  ///< Card.
@@ -1760,15 +1858,16 @@ namespace platf {
        *
        * @param display_name Display name.
        * @param config Configuration values to apply.
+       * @param enumeration Displays and geometry for this capture backend.
        * @return 0 on success; nonzero or negative platform status on failure.
        */
-      int init(const std::string &display_name, const ::video::config_t &config) {
+      int init(const std::string &display_name, const ::video::config_t &config, const display_enumeration_t &enumeration) {
         if (!gbm::create_device) {
           BOOST_LOG(warning) << "libgbm not initialized"sv;
           return -1;
         }
 
-        if (display_t::init(display_name, config)) {
+        if (display_t::init(display_name, config, enumeration)) {
           return -1;
         }
 
@@ -1791,50 +1890,6 @@ namespace platf {
         ctx = std::move(*ctx_opt);
 
         return 0;
-      }
-
-      /**
-       * @brief Capture KMS frames until capture stops or the display needs reinitialization.
-       *
-       * @param push_captured_image_cb Callback receiving a captured image or a capture timeout.
-       * @param pull_free_image_cb Callback providing an available image buffer.
-       * @param cursor Whether the cursor should be included in the captured image.
-       * @return Final capture status reported to the streaming pipeline.
-       */
-      capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
-        using enum platf::capture_e;
-
-        auto next_frame = std::chrono::steady_clock::now();
-
-        sleep_overshoot_logger.reset();
-
-        while (true) {
-          platf::handle_pacing(next_frame, delay, sleep_overshoot_logger);
-
-          std::shared_ptr<platf::img_t> img_out;
-          auto status = snapshot(pull_free_image_cb, img_out, 1000ms, *cursor);
-          switch (status) {
-            case reinit:
-            case capture_error:
-            case interrupted:
-              return status;
-            case timeout:
-              if (!push_captured_image_cb(std::move(img_out), false)) {
-                return ok;
-              }
-              break;
-            case ok:
-              if (!push_captured_image_cb(std::move(img_out), true)) {
-                return ok;
-              }
-              break;
-            default:
-              BOOST_LOG(error) << "Unrecognized capture status ["sv << std::to_underlying(status) << ']';
-              return status;
-          }
-        }
-
-        return ok;
       }
 
       /**
@@ -1921,7 +1976,7 @@ namespace platf {
        * @param cursor Cursor image or visibility state to composite.
        * @return Capture status reported to the streaming pipeline.
        */
-      capture_e snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor) {
+      capture_e snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor) override {
         std::array<file_t, 4> fb_fd;
 
         egl::surface_descriptor_t sd;
@@ -2070,60 +2125,14 @@ namespace platf {
       }
 
       /**
-       * @brief Capture KMS frames until capture stops or the display needs reinitialization.
-       *
-       * @param push_captured_image_cb Callback receiving a captured image or a capture timeout.
-       * @param pull_free_image_cb Callback providing an available image buffer.
-       * @param cursor Whether the cursor should be included in the captured image.
-       * @return Final capture status reported to the streaming pipeline.
-       */
-      capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
-        using enum platf::capture_e;
-
-        auto next_frame = std::chrono::steady_clock::now();
-
-        sleep_overshoot_logger.reset();
-
-        while (true) {
-          platf::handle_pacing(next_frame, delay, sleep_overshoot_logger);
-
-          std::shared_ptr<platf::img_t> img_out;
-          auto status = snapshot(pull_free_image_cb, img_out, 1000ms, *cursor);
-          switch (status) {
-            case reinit:
-            case capture_error:
-            case interrupted:
-              return status;
-            case timeout:
-              if (!push_captured_image_cb(std::move(img_out), false)) {
-                return ok;
-              }
-              break;
-            case ok:
-              if (!push_captured_image_cb(std::move(img_out), true)) {
-                return ok;
-              }
-              break;
-            default:
-              BOOST_LOG(error) << "Unrecognized capture status ["sv << std::to_underlying(status) << ']';
-              return status;
-          }
-        }
-
-        return ok;
-      }
-
-      /**
        * @brief Capture a display frame into the provided image object.
        *
-       * @tparam PullFreeImage Callback type used to retrieve a free capture image.
        * @param pull_free_image_cb Callback retrieving a free capture image.
        * @param img_out Captured KMS image descriptor returned to the streaming pipeline.
        * @param cursor Cursor image or visibility state to composite.
        * @return Capture status reported to the streaming pipeline.
        */
-      template<typename PullFreeImage>
-      capture_e snapshot(const PullFreeImage &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds /* timeout */, bool cursor) {
+      capture_e snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds /* timeout */, bool cursor) override {
         std::array<file_t, 4> fb_fd;
 
         if (!pull_free_image_cb(img_out)) {
@@ -2169,10 +2178,11 @@ namespace platf {
        *
        * @param display_name Display name.
        * @param config Configuration values to apply.
+       * @param enumeration Displays and geometry for this capture backend.
        * @return 0 on success; nonzero or negative platform status on failure.
        */
-      int init(const std::string &display_name, const ::video::config_t &config) {
-        if (display_t::init(display_name, config)) {
+      int init(const std::string &display_name, const ::video::config_t &config, const display_enumeration_t &enumeration) {
+        if (display_t::init(display_name, config, enumeration)) {
           return -1;
         }
 
@@ -2199,34 +2209,6 @@ namespace platf {
   }  // namespace kms
 
   /**
-   * @brief Create a KMS display capture backend.
-   *
-   * @param hwdevice_type Hardware device type requested for capture or encode.
-   * @param display_name Display name.
-   * @param config Configuration values to apply.
-   * @return KMS display backend, or nullptr when initialization fails.
-   */
-  std::shared_ptr<display_t> kms_display(mem_type_e hwdevice_type, const std::string &display_name, const ::video::config_t &config) {
-    if (hwdevice_type == mem_type_e::vaapi || hwdevice_type == mem_type_e::cuda || hwdevice_type == mem_type_e::vulkan) {
-      auto disp = std::make_shared<kms::display_vram_t>(hwdevice_type);
-
-      if (!disp->init(display_name, config)) {
-        return disp;
-      }
-
-      // In the case of failure, attempt the old method for VAAPI
-    }
-
-    auto disp = std::make_shared<kms::display_ram_t>(hwdevice_type);
-
-    if (disp->init(display_name, config)) {
-      return nullptr;
-    }
-
-    return disp;
-  }
-
-  /**
    * On Wayland, it's not possible to determine the position of the monitor on the desktop with KMS.
    * Wayland does allow applications to query attached monitors on the desktop,
    * however, the naming scheme is not standardized across implementations.
@@ -2236,10 +2218,9 @@ namespace platf {
    *
    * This is an ugly hack :(
    * @param cds Capture display state used by the KMS backend.
+   * @param monitors Outputs reported by the Wayland compositor.
    */
-  void correlate_to_wayland(std::vector<kms::card_descriptor_t> &cds) {
-    auto monitors = wl::monitors();
-
+  void correlate_to_wayland(std::vector<kms::card_descriptor_t> &cds, const std::vector<std::unique_ptr<wl::monitor_t>> &monitors) {
     BOOST_LOG(info) << "-------- Start of KMS monitor list --------"sv;
 
     for (auto &monitor : monitors) {
@@ -2293,16 +2274,13 @@ namespace platf {
     BOOST_LOG(info) << "--------- End of KMS monitor list ---------"sv;
   }
 
-  // A list of names of displays accepted as display_name
   /**
-   * @brief Enumerate display names accepted by the KMS backend.
+   * @brief Enumerate the displays, planes, and geometry available to one KMS backend.
    *
    * @param hwdevice_type Hardware device type requested for capture or encode.
-   * @return KMS display names, or an empty list when KMS capture is unavailable.
+   * @return An independent snapshot of the available KMS displays.
    */
-  std::vector<std::string> kms_display_names(mem_type_e hwdevice_type) {
-    int count = 0;
-
+  static kms::display_enumeration_t enumerate_kms_displays(mem_type_e hwdevice_type) {
     if (!fs::exists("/dev/dri")) {
       BOOST_LOG(warning) << "Couldn't find /dev/dri, kmsgrab won't be enabled"sv;
       return {};
@@ -2315,8 +2293,7 @@ namespace platf {
 
     kms::conn_type_count_t conn_type_count;
 
-    std::vector<kms::card_descriptor_t> cds;
-    std::vector<std::string> display_names;
+    kms::display_enumeration_t enumeration;
 
     fs::path card_dir {"/dev/dri"sv};
     for (auto &entry : fs::directory_iterator {card_dir}) {
@@ -2387,45 +2364,77 @@ namespace platf {
         }
 
         auto it = crtc_to_monitor.find(plane->crtc_id);
-        if (it != std::end(crtc_to_monitor)) {
-          it->second.viewport = platf::touch_port_t {
-            .offset_x = (int) crtc->x,
-            .offset_y = (int) crtc->y,
-            .width = (int) crtc->width,
-            .height = (int) crtc->height,
-          };
-          it->second.monitor_index = count;
+        if (it == crtc_to_monitor.end()) {
+          continue;
         }
+        const auto output_name = std::format("{}-{}", drmModeGetConnectorTypeName(it->second.type), it->second.index);
+        it->second.viewport = platf::touch_port_t {
+          .offset_x = (int) crtc->x,
+          .offset_y = (int) crtc->y,
+          .width = (int) crtc->width,
+          .height = (int) crtc->height,
+          .output_name = output_name,
+        };
+        it->second.monitor_index = enumeration.outputs.size();
 
         kms::print(plane.get(), fb.get(), crtc.get());
-        it->second.viewport.output_name = std::format("{}-{}", drmModeGetConnectorTypeName(it->second.type), it->second.index);
-        display_names.emplace_back(it->second.viewport.output_name);
-        count++;
+        enumeration.outputs.emplace_back(output_name, enumeration.cards.size(), plane->plane_id, plane->crtc_id);
       }
 
-      cds.emplace_back(kms::card_descriptor_t {
-        std::move(file),
-        std::move(crtc_to_monitor),
-      });
+      enumeration.cards.emplace_back(entry.path().string(), std::move(crtc_to_monitor));
     }
 
+    std::vector<touch_port_t> compositor_viewports;
     if (!wl::init()) {
-      correlate_to_wayland(cds);
+      const auto monitors = wl::monitors();
+      correlate_to_wayland(enumeration.cards, monitors);
+      compositor_viewports = monitors | std::views::transform([](const auto &monitor) {
+                               return monitor->viewport;
+                             }) |
+                             std::ranges::to<std::vector>();
     }
+    enumeration.build_desktop(compositor_viewports);
+    const auto &bounds = enumeration.desktop.bounds();
+    BOOST_LOG(debug) << "Desktop resolution: "sv << bounds.width << 'x' << bounds.height;
 
-    platf::desktop_geometry_t desktop;
-    for (const auto &card_descriptor : cds) {
-      for (const auto &[_, monitor_descriptor] : card_descriptor.crtc_to_monitor) {
-        desktop.add(monitor_descriptor.viewport);
-      }
-    }
-    kms::env_bounds = desktop.bounds();
-    BOOST_LOG(debug) << "Desktop resolution: "sv << kms::env_bounds.width << 'x' << kms::env_bounds.height;
+    return enumeration;
+  }
 
-    kms::card_descriptors = std::move(cds);
-
+  /**
+   * @brief Enumerate display names accepted by the KMS backend.
+   *
+   * @param hwdevice_type Hardware device type requested for capture or encode.
+   * @return KMS display names, or an empty list when KMS capture is unavailable.
+   */
+  std::vector<std::string> kms_display_names(mem_type_e hwdevice_type) {
+    auto enumeration = enumerate_kms_displays(hwdevice_type);
+    auto display_names = enumeration.outputs | std::views::transform(&kms::output_t::name) | std::ranges::to<std::vector>();
     BOOST_LOG(debug) << "Final KMS display_names return list: " << (display_names | std::views::join_with(' ') | std::ranges::to<std::string>());
     return display_names;
+  }
+
+  /**
+   * @brief Create a KMS capture display from its own enumeration of the available outputs.
+   *
+   * @param hwdevice_type Hardware device type requested for capture or encode.
+   * @param display_name Display name.
+   * @param config Configuration values to apply.
+   * @return KMS display backend, or nullptr when initialization fails.
+   */
+  std::shared_ptr<display_t> kms_display(mem_type_e hwdevice_type, const std::string &display_name, const ::video::config_t &config) {
+    const auto enumeration = enumerate_kms_displays(hwdevice_type);
+    if (hwdevice_type == mem_type_e::vaapi || hwdevice_type == mem_type_e::cuda || hwdevice_type == mem_type_e::vulkan) {
+      auto disp = std::make_shared<kms::display_vram_t>(hwdevice_type);
+      if (!disp->init(display_name, config, enumeration)) {
+        return disp;
+      }
+    }
+
+    auto disp = std::make_shared<kms::display_ram_t>(hwdevice_type);
+    if (disp->init(display_name, config, enumeration)) {
+      return nullptr;
+    }
+    return disp;
   }
 
 }  // namespace platf

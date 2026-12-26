@@ -15,7 +15,7 @@
   #include <gtest/gtest.h>
 #endif
 
-// plaform includes
+// platform includes
 #include <sys/ipc.h>
 #include <sys/shm.h>
 #include <X11/extensions/Xfixes.h>
@@ -27,6 +27,7 @@
 #include <xcb/xfixes.h>
 
 // local includes
+#include "capture_loop.h"
 #include "cuda.h"
 #include "graphics.h"
 #include "misc.h"
@@ -612,40 +613,10 @@ namespace platf {
      * @param cursor Whether the cursor should be included in the captured image.
      * @return Final capture status reported to the streaming pipeline.
      */
-    capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
-      using enum platf::capture_e;
-
-      auto next_frame = std::chrono::steady_clock::now();
-
-      sleep_overshoot_logger.reset();
-
-      while (true) {
-        platf::handle_pacing(next_frame, delay, sleep_overshoot_logger);
-
-        std::shared_ptr<platf::img_t> img_out;
-        auto status = snapshot(pull_free_image_cb, img_out, 1000ms, *cursor);
-        switch (status) {
-          case reinit:
-          case capture_error:
-          case interrupted:
-            return status;
-          case timeout:
-            if (!push_captured_image_cb(std::move(img_out), false)) {
-              return ok;
-            }
-            break;
-          case ok:
-            if (!push_captured_image_cb(std::move(img_out), true)) {
-              return ok;
-            }
-            break;
-          default:
-            BOOST_LOG(error) << "Unrecognized capture status ["sv << std::to_underlying(status) << ']';
-            return status;
-        }
-      }
-
-      return ok;
+    capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, const std::atomic<bool> *cursor) override {
+      return run_paced_capture_loop(push_captured_image_cb, *cursor, delay, sleep_overshoot_logger, [this, &pull_free_image_cb](std::shared_ptr<img_t> &image, bool cursor_visible) {
+        return snapshot(pull_free_image_cb, image, 1000ms, cursor_visible);
+      });
     }
 
     /**
@@ -786,40 +757,10 @@ namespace platf {
      * @param cursor Whether the cursor should be included in the captured image.
      * @return Final capture status reported to the streaming pipeline.
      */
-    capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
-      using enum platf::capture_e;
-
-      auto next_frame = std::chrono::steady_clock::now();
-
-      sleep_overshoot_logger.reset();
-
-      while (true) {
-        platf::handle_pacing(next_frame, delay, sleep_overshoot_logger);
-
-        std::shared_ptr<platf::img_t> img_out;
-        auto status = snapshot(pull_free_image_cb, img_out, 1000ms, *cursor);
-        switch (status) {
-          case reinit:
-          case capture_error:
-          case interrupted:
-            return status;
-          case timeout:
-            if (!push_captured_image_cb(std::move(img_out), false)) {
-              return ok;
-            }
-            break;
-          case ok:
-            if (!push_captured_image_cb(std::move(img_out), true)) {
-              return ok;
-            }
-            break;
-          default:
-            BOOST_LOG(error) << "Unrecognized capture status ["sv << std::to_underlying(status) << ']';
-            return status;
-        }
-      }
-
-      return ok;
+    capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, const std::atomic<bool> *cursor) override {
+      return run_paced_capture_loop(push_captured_image_cb, *cursor, delay, sleep_overshoot_logger, [this, &pull_free_image_cb](std::shared_ptr<img_t> &image, bool cursor_visible) {
+        return snapshot(pull_free_image_cb, image, 1000ms, cursor_visible);
+      });
     }
 
     /**
@@ -992,7 +933,7 @@ namespace platf {
    *
    * @return X11 display names, or an empty list when X11 probing fails.
    */
-  std::vector<std::string> x11_display_names() {
+  x11::output_names_t x11::query_outputs() {
     if (load_x11() || load_xcb()) {
       BOOST_LOG(error) << "Couldn't init x11 libraries"sv;
 
@@ -1022,13 +963,13 @@ namespace platf {
     }
     int output = screenr->noutput;
 
-    std::vector<std::string> names;
+    output_names_t names;
     int monitor = 0;
     for (int x = 0; x < output; ++x) {
       output_info_t out_info {x11::rr::GetOutputInfo(xdisplay.get(), screenr.get(), screenr->outputs[x])};
       if (out_info) {
         BOOST_LOG(info) << "Detected display: "sv << out_info->name << " (id: "sv << monitor++ << ")"sv << out_info->name << " connected: "sv << (out_info->connection == RR_Connected);
-        names.emplace_back(out_info->name);
+        names.add(out_info->name, out_info->crtc != 0);
       }
     }
 

@@ -16,27 +16,32 @@ set(PATCH_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/patches")
 # Boost
 # renovate: datasource=github-release-attachments depName=boostorg/boost
 # versioning=regex:^boost-(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)(?<prerelease>\.[A-Za-z0-9.-]+)?$
-set(BOOST_TAG boost-1.92.0)
-set(BOOST_SHA256 9bed76128d4e46755dbe818487788c6fceb6f72b378f4daa49b7e1e600d9088d)
+set(BOOST_TAG boost-1.93.0)
+set(BOOST_SHA256 86e28244650fe9204838a7e74fd08e3a31ba4913cafe9cd9e4da30fa192646e5)
 string(REGEX REPLACE "^boost-" "" BOOST_VERSION "${BOOST_TAG}")
+
+set(BOOST_PATCH_ARGS "")
+if(BOOST_TAG STREQUAL "boost-1.93.0")
+    # Fix Boost.Serialization when NULL expands to nullptr, as it does on Alpine.
+    set(BOOST_PATCH_ARGS PATCHES "${PATCH_DIRECTORY}/boost-1.93.0-serialization-null.patch")
+endif()
 CPMDeclarePackage(Boost
         NAME Boost
         VERSION ${BOOST_VERSION}
         URL https://github.com/boostorg/boost/releases/download/${BOOST_TAG}/${BOOST_TAG}-cmake.tar.xz
         URL_HASH SHA256=${BOOST_SHA256}
+        ${BOOST_PATCH_ARGS}
         DOWNLOAD_ONLY YES
 )
 
 # Build-deps supplies the FFmpeg binaries and the NV codec and Vulkan header pins.
 # renovate: datasource=github-releases depName=LizardByte/build-deps
-set(BUILD_DEPS_TAG v2026.1017.131201)
+set(BUILD_DEPS_TAG v2026.1207.15500)
 CPMDeclarePackage(build_deps
         NAME build_deps
         GIT_REPOSITORY https://github.com/LizardByte/build-deps.git
         GIT_TAG ${BUILD_DEPS_TAG}
         GIT_SHALLOW TRUE
-        # The pinned release still carries Vulkan Headers as a submodule.
-        GIT_CONFIG "submodule.active=third-party/FFmpeg/Vulkan-Headers"
         DOWNLOAD_ONLY YES
 )
 
@@ -65,7 +70,7 @@ CPMDeclarePackage(libdisplaydevice
 # libvirtualhid
 # renovate: datasource=git-refs depName=LizardByte/libvirtualhid
 # ref=master
-set(LIBVIRTUALHID_COMMIT dd8153df338c6fb399ea4a048fa97b4c536f12a0)
+set(LIBVIRTUALHID_COMMIT 499147a1a9ae5bdc5264a088e3dd7fa3f1c0d6c2)
 CPMDeclarePackage(libvirtualhid
         NAME libvirtualhid
         GIT_REPOSITORY https://github.com/LizardByte/libvirtualhid.git
@@ -78,7 +83,7 @@ CPMDeclarePackage(libvirtualhid
 # moonlight-common-c
 # renovate: datasource=git-refs depName=moonlight-stream/moonlight-common-c
 # ref=master
-set(MOONLIGHT_COMMON_C_COMMIT 94c65fd364d17b223f00a8763c9a5d94a66cb8dd)
+set(MOONLIGHT_COMMON_C_COMMIT b4ee1cea3d19e13c0b37c26585e6b1ee174effcb)
 CPMDeclarePackage(moonlight-common-c
         NAME moonlight-common-c
         GIT_REPOSITORY https://github.com/moonlight-stream/moonlight-common-c.git

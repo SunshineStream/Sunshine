@@ -30,7 +30,7 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
 elseif(CMAKE_CXX_COMPILER_ID MATCHES "^(Apple)?Clang$")
     # Clang specific compile options
 
-    # Clang doesn't actually complain about this this, so disabling for now
+    # Clang doesn't actually complain about this, so disabling for now
     # list(APPEND SUNSHINE_COMPILE_OPTIONS -Wno-uninitialized)
 
     # Warn for missing positional field initializers but not designated initializers
@@ -106,7 +106,9 @@ if(WIN32)
     # add_nvenc_sdk_implementation: args = `target_name`, `sdk_version`, `sdk_include_dir`
     function(add_nvenc_sdk_implementation target_name sdk_version sdk_include_dir)
         add_library(${target_name} OBJECT ${NVENC_IMPLEMENTATION_SOURCES})
-        target_include_directories(${target_name} BEFORE PRIVATE "${sdk_include_dir}")
+        target_include_directories(${target_name} BEFORE PRIVATE
+                "${CMAKE_SOURCE_DIR}"
+                "${sdk_include_dir}")
         target_compile_definitions(${target_name} PRIVATE
                 NVENC_FACTORY_SUFFIX=${sdk_version}
                 NVENC_NAMESPACE=nvenc_${sdk_version}
@@ -188,6 +190,9 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/move_by_copy.h"
         "${CMAKE_SOURCE_DIR}/src/system_tray.cpp"
         "${CMAKE_SOURCE_DIR}/src/system_tray.h"
+        "${CMAKE_SOURCE_DIR}/src/update_sources.cpp"
+        "${CMAKE_SOURCE_DIR}/src/updates.cpp"
+        "${CMAKE_SOURCE_DIR}/src/updates.h"
         "${CMAKE_SOURCE_DIR}/src/task_pool.h"
         "${CMAKE_SOURCE_DIR}/src/thread_pool.h"
         "${CMAKE_SOURCE_DIR}/src/thread_safe.h"
@@ -207,8 +212,7 @@ list(APPEND SUNSHINE_DEFINITIONS SUNSHINE_PUBLISHER_NAME="${SUNSHINE_PUBLISHER_N
 list(APPEND SUNSHINE_DEFINITIONS SUNSHINE_PUBLISHER_WEBSITE="${SUNSHINE_PUBLISHER_WEBSITE}")
 list(APPEND SUNSHINE_DEFINITIONS SUNSHINE_PUBLISHER_ISSUE_URL="${SUNSHINE_PUBLISHER_ISSUE_URL}")
 
-include_directories(BEFORE "${CMAKE_SOURCE_DIR}")
-
+include_directories("${CMAKE_CURRENT_BINARY_DIR}/generated")
 include_directories(
         BEFORE
         SYSTEM

@@ -48,7 +48,7 @@ jobs:
           echo "PROCESSOR_COUNT: $PROCESSOR_COUNT"
 
       - name: Setup FreeBSD
-        uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b  # v1.6.0
+        uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915  # v1.6.1
         with:
           arch: ${{ matrix.arch }}
           cpu: ${{ steps.processor_count.outputs.PROCESSOR_COUNT }}
@@ -86,6 +86,7 @@ jobs:
               ports-mgmt/pkg \
               security/openssl \
               shells/bash \
+              textproc/jq \
               www/npm-node22 \
               x11/libX11 \
               x11/libxcb \
@@ -151,6 +152,7 @@ jobs:
             -DPython_EXECUTABLE="${GITHUB_WORKSPACE}/.venv/bin/python" \
             -DSUNSHINE_ASSETS_DIR=share/assets \
             -DSUNSHINE_EXECUTABLE_PATH=/usr/local/bin/sunshine \
+            "-DSUNSHINE_DEFAULT_UPDATE_COMMAND=/usr/local/share/assets/scripts/sunshine-update.sh {tag}" \
             -DSUNSHINE_ENABLE_CUDA=OFF \
             -DSUNSHINE_ENABLE_DRM=OFF \
             -DSUNSHINE_ENABLE_KWIN=ON \
@@ -166,7 +168,7 @@ jobs:
         run: |
           set -e
           cd "${GITHUB_WORKSPACE}"
-          ninja -C build
+          cmake --build build
 
       - name: Package
         shell: freebsd {0}
@@ -214,7 +216,7 @@ jobs:
         shell: freebsd {0}
         run: |
           set -e
-          cd "${GITHUB_WORKSPACE}/build/tests"
+          cd "${GITHUB_WORKSPACE}/build"
 
           export DISPLAY=:1
           # Do not reset the server when enumeration closes the last X11 connection.
@@ -222,7 +224,7 @@ jobs:
           XVFB_PID=$!
           trap 'kill "${XVFB_PID}" 2>/dev/null || true; wait "${XVFB_PID}" 2>/dev/null || true' EXIT
 
-          ./test_sunshine --gtest_color=yes --gtest_output=xml:test_results.xml
+          ctest --output-on-failure --no-tests=error
 
       - name: Generate gcov report
         id: test_report

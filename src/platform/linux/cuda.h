@@ -22,6 +22,9 @@
 
   // lib includes
   #include <ffnvcodec/dynlink_cuda.h>
+  #if defined(SUNSHINE_TESTS) && !defined(__CUDACC__)
+    #include <NvFBC.h>
+  #endif
   #ifdef SUNSHINE_BUILD_VULKAN
     #include <vulkan/vulkan.h>
   #endif
@@ -53,6 +56,7 @@ namespace cuda::nvfbc {
 #if defined(SUNSHINE_BUILD_CUDA)
 namespace platf {
   struct avcodec_encode_device_t;
+  enum class capture_e : int;
   struct img_t;
 }  // namespace platf
 
@@ -620,6 +624,12 @@ namespace cuda {
 
   class tex_t {
   public:
+    /**
+     * @brief Allocate a uchar4 CUDA array and its sampling textures.
+     * @param height Number of pixel rows; must be positive.
+     * @param pitch Row size in bytes; must be positive and divisible by sizeof(uchar4).
+     * @return The owning texture, or std::nullopt for invalid dimensions or a CUDA allocation failure.
+     */
     static std::optional<tex_t> make(int height, int pitch);
 
     tex_t();
@@ -693,6 +703,14 @@ namespace cuda {
     bool has_device();
 
     /**
+     * @brief Allocate a production texture and query its actual CUDA array extent.
+     * @param height Number of pixel rows.
+     * @param pitch Row size in bytes.
+     * @return Width in elements and height in rows, or std::nullopt on failure.
+     */
+    std::optional<std::array<std::size_t, 2>> texture_extent(int height, int pitch);
+
+    /**
      * @brief Convert a BGRA frame to NV12 with the production NV12 kernel.
      * @param bgra Frame pixels, 4 bytes per pixel in B, G, R, A order, rows packed.
      * @param width Frame width in pixels. Must be even.
@@ -701,6 +719,16 @@ namespace cuda {
      * @return The converted planes, or `std::nullopt` when the input is invalid or a CUDA call fails.
      */
     std::optional<nv12_planes_t> convert_to_nv12(const std::vector<std::uint8_t> &bgra, int width, int height, const video::sunshine_colorspace_t &colorspace);
+    #if !defined(__CUDACC__)
+    /**
+     * @brief Run NvFBC display session reinitialization against an injected function table.
+     *
+     * @param funcs NvFBC API function table to use for the call.
+     * @param cursor Whether to composite the mouse cursor into captured frames.
+     * @return Capture status returned by `display_t::reinit()`.
+     */
+    platf::capture_e reinit_nvfbc_display(const NVFBC_API_FUNCTION_LIST &funcs, bool cursor);
+    #endif
   }  // namespace test
   #endif
 }  // namespace cuda

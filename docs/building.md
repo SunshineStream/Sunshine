@@ -31,6 +31,34 @@ the system libva headers so its compatibility shims match the installed API. Bun
 are excluded from the build. The system provides libdrm, the GPU's VA-API driver, and libva's driver configuration.
 AppImages use the same system libraries at runtime; they do not bundle libva.
 
+#### Update defaults for packages
+
+Publishers can pass the following CMake cache settings. These defaults apply when the user has no override.
+The same Web UI assets work with every package.
+
+| CMake setting                                      | Purpose                                                                           |
+|:---------------------------------------------------|:----------------------------------------------------------------------------------|
+| <code>SUNSHINE_DEFAULT_UPDATE_SOURCE</code>        | Select a preset from the configuration guide. Defaults to <code>github</code>.    |
+| <code>SUNSHINE_CLOUDSMITH_TARGET</code>            | Cloudsmith build target, for example <code>ubuntu/noble/amd64</code>.             |
+| <code>SUNSHINE_DEFAULT_UPDATE_CHECK_COMMAND</code> | Supply the local version probe required by the <code>custom</code> source.        |
+| <code>SUNSHINE_DEFAULT_UPDATE_COMMAND</code>       | Supply a command to upgrade this package. It applies only to the matching source. |
+
+The `cloudsmith` source requires the distribution, release and architecture slugs used in the repository.
+For example, use `alpine/v3.24/aarch64` for Alpine 3.24 on ARM64.
+
+A package with a custom local helper can use these options.
+
+```sh
+cmake -S . -B build \
+  -DSUNSHINE_DEFAULT_UPDATE_SOURCE=custom \
+  "-DSUNSHINE_DEFAULT_UPDATE_CHECK_COMMAND=/usr/bin/package-helper latest sunshine" \
+  "-DSUNSHINE_DEFAULT_UPDATE_COMMAND=/usr/bin/package-helper upgrade sunshine"
+```
+
+The probe must print one version and exit successfully within ten seconds. Use single-line commands
+without credentials. The binary and authenticated configuration API expose both defaults.
+Background checks and the upgrade action are independently disabled until the user enables them.
+
 #### Prebuilt Web UI
 
 Sunshine releases publish the platform-independent Web UI as the `@lizardbyte/sunshine` package to npm and GitHub
@@ -86,6 +114,10 @@ Dependencies vary depending on the distribution. You can reference our
 dependencies we use in Debian-based, Fedora-based and Arch-based distributions. Please submit a PR if you would like to extend the
 script to support other distributions.
 
+Linux builds with GCC 15 or newer use shared `libstdc++` and `libgcc_s`. If you supply custom linker flags, avoid
+`-static-libgcc` with shared `libstdc++`. Mixing the two exception unwinders can cause Sunshine to abort before
+it can report a startup error such as a port already in use.
+
 ##### KMS Capture
 If you are using KMS, patching the Sunshine binary with `setcap` is required. Some post-install scripts handle this. If building
 from source and using the binary directly, this will also work:
@@ -129,7 +161,6 @@ dependencies=(
   "cmake"
   "doxygen"  # Optional, for docs
   "graphviz"  # Optional, for docs
-  "icu4c"  # Optional, if boost is not installed
   "miniupnpc"
   "ninja"
   "node"
@@ -217,7 +248,6 @@ dependencies=(
 if [[ "${MSYSTEM}" == "UCRT64" ]]; then
   dependencies+=(
     "mingw-w64-${TOOLCHAIN}-MinHook"
-    "mingw-w64-${TOOLCHAIN}-nsis"
   )
 fi
 pacman -S "${dependencies[@]}"
@@ -237,19 +267,33 @@ To build the frontend, install native [Node.js](https://nodejs.org/en/download) 
 MSYS2 Node.js package is not supported because its shared runtime cannot load the native binding required by Rolldown.
 
 ### Clone
-Ensure [git](https://git-scm.com) is installed on your system, then clone the repository using the following command:
+Install [Git](https://git-scm.com) and clone the default branch with its submodules.
 
 ```bash
-git clone https://github.com/SunshineStream/Sunshine.git --recurse-submodules
+git clone --single-branch --recurse-submodules https://github.com/SunshineStream/Sunshine.git sunshine
 cd sunshine
 mkdir build
 ```
+
+`--single-branch` keeps the full history of `master` for `git bisect` and skips unrelated branches, including
+the large `screenshots` branch used for CI comparisons. Future fetches track only `master` by default.
+Omit `--single-branch` if you need to track all branches.
+
+If your existing clone tracks all branches, run this command once inside it to skip only `screenshots`
+on future fetches from `origin`.
+
+```bash
+git config --local --add remote.origin.fetch "^refs/heads/screenshots"
+```
+
+This leaves previously downloaded objects and the existing `origin/screenshots` reference in place.
+To omit that branch from the history view, use `git log --exclude=refs/remotes/origin/screenshots --all`.
 
 ### Build
 
 ```bash
 cmake -B build -G Ninja -S .
-ninja -C build
+cmake --build build
 ```
 
 > [!TIP]
@@ -278,10 +322,7 @@ ninja -C build
       ```}
   }}
   @tab{Windows |:| @tabs{
-    @tab{NSIS Installer |:| ```bash
-      cpack -G NSIS --config ./build/CPackConfig.cmake
-      ```}
-    @tab{WiX Installer |:| ```bash
+    @tab{WiX MSI |:| ```bash
       cpack -G WIX --config ./build/CPackConfig.cmake
       ```}
     @tab{Portable |:| ```bash
@@ -289,6 +330,28 @@ ninja -C build
       ```}
   }}
 }
+
+#### Unified Windows installer
+
+Build the WiX MSI separately on AMD64 and ARM64 from the same revision and version. The
+[Windows workflow](https://github.com/SunshineStream/Sunshine/blob/master/.github/workflows/ci-windows.yml)
+combines both packages into one offline executable with WiX Burn. For a local unsigned build, place the two MSIs
+in `packages/` at the repository root as `Sunshine-Windows-AMD64-installer.msi` and
+`Sunshine-Windows-ARM64-installer.msi`. Install the Visual Studio 2022 C++ build tools with x86 support.
+From the AMD64 checkout, run the following in PowerShell.
+
+```powershell
+cmake -G "Visual Studio 17 2022" -A Win32 -S tools/windows-installer -B cmake-build-setup
+cmake --build cmake-build-setup --config Release
+dotnet tool install --tool-path build/burn wix --version 4.0.6
+./build/burn/wix.exe extension add WixToolset.Bal.wixext/4.0.6
+./build/burn/wix.exe build -arch x86 -ext WixToolset.Bal.wixext `
+  -b cmake-build-setup/Release build/wix_packaging/sunshine-bundle.wxs -o build/Sunshine-Windows-installer.exe
+```
+
+The x86 WiX standard bootstrapper selects the native MSI and displays its setup screens during interactive
+installation. Its SunshineSetup extension allows switching between release and PR builds. A second independent
+setup exits with Windows Installer error 1618 while the first is running.
 
 ### Remote Build
 It may be beneficial to build remotely in some cases. This will enable easier building on different operating systems.

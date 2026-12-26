@@ -1,0 +1,12 @@
+/**
+ * @file update_defaults.h
+ * @brief Package defaults shared by the update worker and the Web UI.
+ */
+#pragma once
+
+namespace config::update_defaults {
+  inline constexpr char source[] = "@SUNSHINE_DEFAULT_UPDATE_SOURCE@";  ///< Package feed.
+  inline constexpr char cloudsmith_target[] = "@SUNSHINE_CLOUDSMITH_TARGET@";  ///< Distro, release and architecture.
+  inline constexpr char check_command[] = "@SUNSHINE_DEFAULT_UPDATE_CHECK_COMMAND_ESCAPED@";  ///< Local version probe.
+  inline constexpr char command[] = "@SUNSHINE_DEFAULT_UPDATE_COMMAND_ESCAPED@";  ///< Opt-in upgrade action.
+}  // namespace config::update_defaults

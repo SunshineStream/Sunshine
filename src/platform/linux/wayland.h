@@ -17,6 +17,9 @@
 #include <vector>
 
 #ifdef SUNSHINE_BUILD_WAYLAND
+  #if defined(__linux__)
+    #include <poll.h>
+  #endif
   #include <linux-dmabuf-unstable-v1.h>
   #include <wlr-screencopy-unstable-v1.h>
   #include <xdg-output-unstable-v1.h>
@@ -272,7 +275,7 @@ namespace wl {
    * @param requested_cursor Cursor setting the last request was made with, pending or answered.
    * @param cursor Cursor setting wanted now.
    * @param event_driven Whether frames are requested with `copy_with_damage`.
-   * @param have_frame Whether this capture has delivered a frame yet.
+   * @param have_frame Whether the last completed request supplied a usable frame.
    * @return The request to wait on.
    */
   screencopy_request_e next_screencopy_request(bool pending, bool requested_cursor, bool cursor, bool event_driven, bool have_frame);
@@ -447,6 +450,26 @@ namespace wl {
    */
   std::optional<std::uint32_t> export_gbm_bo_planes(gbm_bo *bo, frame_t &frame, const gbm_bo_accessors_t &accessors);
 
+  #if defined(__linux__)
+  /**
+   * @brief Result of waiting for a compositor write fence.
+   */
+  enum class fence_wait_e {
+    signalled,  ///< The descriptor is readable before the deadline.
+    timeout,  ///< The acquire deadline expired.
+    error,  ///< The descriptor or polling failed.
+  };
+
+  /**
+   * @brief Wait for the DMA-BUF write fence by polling for POLLIN.
+   * @param fd DMA-BUF plane descriptor.
+   * @param deadline Absolute deadline for the entire frame acquisition.
+   * @param poll_plane Poll function, replaceable in unit tests.
+   * @return The fence wait result.
+   */
+  fence_wait_e wait_acquire(int fd, std::chrono::steady_clock::time_point deadline, decltype(&::ppoll) poll_plane = ::ppoll);
+  #endif
+
   /**
    * @brief Listener state for Wayland screencopy frames backed by DMA-BUFs.
    */
@@ -574,6 +597,25 @@ namespace wl {
       return current_frame == &frames[0] ? &frames[1] : &frames[0];
     }
 
+    /**
+     * @brief Decide whether to keep the pending request or issue a new one.
+     * @param requested_cursor Cursor setting on the last request.
+     * @param cursor Cursor setting wanted now.
+     * @param event_driven Whether damage-driven requests are enabled.
+     * @return The request to wait on.
+     */
+    screencopy_request_e next_request(bool requested_cursor, bool cursor, bool event_driven) const;
+
+  #if defined(__linux__)
+    /**
+     * @brief Validate a ready frame before exposing it to the capture consumer.
+     * @param deadline Absolute deadline for the entire frame acquisition.
+     * @param poll_plane Poll function, replaceable in unit tests.
+     * @return True for usable frames. A failed DMA-BUF is discarded.
+     */
+    bool finish_acquire(std::chrono::steady_clock::time_point deadline, decltype(&::ppoll) poll_plane = ::ppoll);
+  #endif
+
     status_e status {READY};  ///< Current state of the active screencopy request, initially ready.
     bool allow_dmabuf {true};  ///< Whether the capture consumer can import DMA-BUF frames.
     bool with_damage {false};  ///< Ask the compositor for the next frame that differs, rather than for a frame now.
@@ -582,6 +624,11 @@ namespace wl {
     zwlr_screencopy_frame_v1_listener listener;  ///< Callback table registered on screencopy frames.
 
   private:
+  #if defined(__linux__)
+    std::uint64_t fence_drops {0};  ///< Number of discarded frames due to fence timeouts or errors.
+    std::chrono::steady_clock::time_point last_fence_log {};  ///< Time of the last fence drop warning.
+  #endif
+
     bool init_gbm();
     void cleanup_gbm();
     bool create_and_copy_dmabuf(zwlr_screencopy_frame_v1 *frame);

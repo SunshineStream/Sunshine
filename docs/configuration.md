@@ -143,7 +143,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
     <tr>
         <td>uk</td>
-        <td>Ukranian</td>
+        <td>Ukrainian</td>
     </tr>
     <tr>
         <td>zh</td>
@@ -260,7 +260,10 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>Description</td>
         <td colspan="2">
-            Whether to be notified of new pre-release versions of Sunshine.
+            Leave disabled to check stable releases. Enable to include newer GitHub pre-releases
+            and select the beta feed for Cloudsmith, Homebrew, pacman and Copr.
+            Match this setting to your installed package and repository. Sunshine does not switch them for you.
+            WinGet, AUR and Flathub continue to report their stable packages.
         </td>
     </tr>
     <tr>
@@ -274,6 +277,277 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
         <td colspan="2">@code{}
             notify_pre_releases = disabled
             @endcode</td>
+    </tr>
+</table>
+
+### update_source
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Where to check for an installable version from the tray or on a schedule.
+            The Web UI lists sources for the host operating system. Choose the source you used to install Sunshine.
+            If GitHub publishes a newer release first,
+            Sunshine reports the delay separately. The update command runs only for a newer version
+            listed by the selected source. A failed lookup does not trigger an upgrade.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">
+            Official DEB, APK and RPM packages use <code>cloudsmith</code>, except for Ubuntu 26.10.
+            Ubuntu 26.10 DEBs use <code>github</code> for notifications and have no default upgrade command.
+            Homebrew uses <code>homebrew</code>, Arch uses <code>pacman</code> and Flatpak uses <code>flathub</code>.
+            Windows, the macOS DMG, FreeBSD and other builds use <code>github</code> unless the publisher
+            supplies a different default.
+        </td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            update_source = homebrew
+            @endcode</td>
+    </tr>
+    <tr>
+        <td rowspan="9">Choices</td>
+        <td>github</td>
+        <td>Sunshine releases on GitHub</td>
+    </tr>
+    <tr>
+        <td>winget</td>
+        <td>Windows only. Microsoft WinGet manifests for LizardByte.Sunshine</td>
+    </tr>
+    <tr>
+        <td>homebrew</td>
+        <td>macOS and Linux. LizardByte/homebrew tap, sunshine or sunshine-beta</td>
+    </tr>
+    <tr>
+        <td>cloudsmith</td>
+        <td>Linux packages built for LizardByte's stable and beta repositories.
+            Checks published packages for the build's distribution, release and architecture.</td>
+    </tr>
+    <tr>
+        <td>pacman</td>
+        <td>LizardByte/pacman-repo archives for the host architecture, sunshine or sunshine-git</td>
+    </tr>
+    <tr>
+        <td>aur</td>
+        <td>Arch User Repository, sunshine</td>
+    </tr>
+    <tr>
+        <td>flathub</td>
+        <td>Flathub, dev.lizardbyte.app.Sunshine</td>
+    </tr>
+    <tr>
+        <td>copr</td>
+        <td>Successful Sunshine builds in lizardbyte/stable or lizardbyte/beta</td>
+    </tr>
+    <tr>
+        <td>custom</td>
+        <td>Local program configured below</td>
+    </tr>
+    <tr>
+        <td>Availability</td>
+        <td colspan="2">
+            Presets read published metadata. Local mirrors, package pins and OS compatibility can still
+            affect installation. Use a custom check to verify your exact repository or system.
+        </td>
+    </tr>
+</table>
+
+### update_check_command
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Only used with <code>update_source = custom</code>. Run a trusted local program that prints
+            just the newest available version, for example <code>v2026.101.10</code>, and exits with
+            code 0 within 10 seconds. The leading v is optional. Keep standard error empty.
+            The program receives <code>SUNSHINE_CURRENT_VERSION</code> and
+            <code>SUNSHINE_UPDATE_CHANNEL</code> (stable or beta). It should only check availability.
+            A publisher can supply a default probe. Enabling <code>update_command_enabled</code>
+            is only necessary for the separate action after the version comparison.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            (empty)
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            update_source = custom
+            update_check_command = /usr/local/bin/check-sunshine-version
+            @endcode</td>
+    </tr>
+</table>
+
+### update_check_interval
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            How often Sunshine checks the selected source and GitHub, in whole hours (1 to 8760).
+            Set to 0 to disable background checks. When enabled, the first check runs one minute after startup.
+            Background checks require the system tray or an enabled, nonempty update command.
+            Select <b>Check for Updates</b> in the system tray to check immediately, even with the interval set to 0.
+            Checks respect <code>notify_pre_releases</code>. Each version can trigger one notice while awaiting
+            publication and one when available per Sunshine session. Click the notification to see release notes in the Web UI.
+            Checking manually again opens those notes without repeating the notification.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            0
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            update_check_interval = 24
+            @endcode</td>
+    </tr>
+</table>
+
+### update_command_enabled
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Allow a manual or scheduled check to run the update command once for each new package version
+            per Sunshine session. Leave disabled to receive notifications without installing updates.
+            If a stream is active, Sunshine still notifies you. It waits for another tray or scheduled
+            check with no active streams before starting the command. With background checks off,
+            select <b>Check for Updates</b> again after streaming.
+            Setting a command or interval alone does not enable the action.
+            Changing the source in the Web UI turns this option off.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            update_command_enabled = enabled
+            @endcode</td>
+    </tr>
+</table>
+
+### update_command
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Override the package's upgrade command with a trusted local command.
+            Enable <code>update_command_enabled</code> to run it when the selected source offers a newer version.
+            This also works without the tray when background checks are enabled.
+            The command runs without requesting elevation. Its environment includes <code>SUNSHINE_UPDATE_VERSION</code>
+            (the available package tag) and <code>SUNSHINE_UPDATE_URL</code> (the corresponding GitHub release URL).
+            The first <code>{tag}</code> in the command is replaced with the validated release tag,
+            for example <code>v2026.101.10</code>. Keep credentials out of the command.
+            Opening the Web UI still checks independently and does not run this command.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">
+            Windows, the macOS DMG, FreeBSD, Homebrew, Arch, Flatpak and Cloudsmith packages supply an update command.
+            The Web UI shows the package command when its source is selected.
+            Other sources have no command unless you supply one.
+        </td>
+    </tr>
+    <tr>
+        <td>Example (notification)</td>
+        <td colspan="2">@code{}
+            update_command_enabled = enabled
+            update_command = /usr/local/bin/notify-sunshine-update
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example (Windows, WinGet)</td>
+        <td colspan="2">@code{}
+            update_source = winget
+            notify_pre_releases = disabled
+            update_check_interval = 24
+            update_command_enabled = enabled
+            update_command = winget.exe install --id LizardByte.Sunshine --exact --source winget --silent --disable-interactivity
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example (macOS, Homebrew)</td>
+        <td colspan="2">@code{}
+            update_source = homebrew
+            notify_pre_releases = disabled
+            update_check_interval = 24
+            update_command_enabled = enabled
+            update_command = /opt/homebrew/bin/brew upgrade lizardbyte/homebrew/sunshine
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Windows installer</td>
+        <td colspan="2">
+            The default command <code>scripts/sunshine-update.ps1 {tag}</code> runs the bundled script
+            in a Windows PowerShell session with <code>RemoteSigned</code>. Group Policy still applies.
+            The script downloads <code>Sunshine-Windows-installer.exe</code> for the detected GitHub release
+            and verifies the release asset's SHA-256 digest and Windows signature before starting setup.
+            Install manually if the installer or either check is unavailable.
+            Setup may prompt for administrator permission. It leaves the portable (Lite) copy unchanged.
+            After installation, close the portable copy and use the installed version.
+        </td>
+    </tr>
+    <tr>
+        <td>Cloudsmith</td>
+        <td colspan="2">
+            Configure the <a href="getting_started.md#linux">stable or beta repository</a> for your distribution first.
+            Debian and Ubuntu refresh APT and upgrade Sunshine only when the candidate matches the announced version.
+            Alpine uses <code>apk</code>, Fedora uses <code>dnf</code> and openSUSE uses <code>zypper</code>.
+            These tools use the repositories configured on the host. Selecting the separate <code>copr</code>
+            feed requires an explicit command if you want automatic upgrades.
+        </td>
+    </tr>
+    <tr>
+        <td>macOS DMG and FreeBSD</td>
+        <td colspan="2">
+            The bundled helper downloads the matching asset for the selected GitHub tag with curl and verifies
+            its SHA-256 digest. On macOS, install Sunshine in a writable Applications folder first.
+            The helper checks the app's signing team, bundle identifier, Gatekeeper assessment and version
+            before quitting Sunshine, replacing the app and relaunching it.
+            FreeBSD requires a package matching the host release and architecture and permission to run
+            <code>pkg install</code>. Restart Sunshine after the package upgrade.
+        </td>
+    </tr>
+    <tr>
+        <td>Scheduling</td>
+        <td colspan="2">
+            Sunshine checks for active streams before starting the command. An upgrade already in progress
+            can still interrupt a stream that starts later. Test the command as the account that runs Sunshine.
+            Use a local wrapper for additional idle checks or restarts. Package managers that require
+            confirmation or additional permissions may fail in the background.
+        </td>
+    </tr>
+    <tr>
+        <td>Package managers</td>
+        <td colspan="2">
+            System package managers normally require administrator privileges. Keep the Arch package database
+            current through normal system upgrades. For Flatpak, follow the additional installation
+            steps after updating. The optional
+            <a href="https://learn.microsoft.com/en-us/windows/package-manager/winget/install">WinGet</a>
+            and <a href="https://docs.brew.sh/Manpage.html">Homebrew</a> examples target stable packages.
+            Adjust the Homebrew path to match <code>command -v brew</code>. For an existing beta installation,
+            enable pre-release notifications and use <code>lizardbyte/homebrew/sunshine-beta</code> instead.
+        </td>
     </tr>
 </table>
 
@@ -376,9 +650,11 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>Description</td>
         <td colspan="2">
-            The type of gamepad to emulate on the host. Automatic selection uses the controller type
-            reported by the client. If the type is unknown, Sunshine can select a PlayStation-style
-            controller from reported motion or touchpad support; otherwise it uses an Xbox-style controller.
+            The type of gamepad to emulate on the host. Automatic selection prefers a matching
+            model profile when the client reports one. Compatible controllers can share a profile
+            across brands and connection types. When a model cannot be matched, Sunshine uses the
+            reported controller family. For an unknown family, Sunshine can select a PlayStation-style
+            controller from motion or touchpad support. The default is an Xbox-style controller.
             @note{When gamepad_driver is `vigembus` on Windows, only auto, x360, and ds4 are available.}
         </td>
     </tr>
@@ -561,6 +837,8 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
         <td>Description</td>
         <td colspan="2">
             Whether to allow keyboard input from the client.
+            When enabled, Sunshine creates the virtual keyboard when the first stream starts
+            and releases it when the last stream disconnects.
         </td>
     </tr>
     <tr>
@@ -686,6 +964,9 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
         <td>Description</td>
         <td colspan="2">
             Whether to allow mouse input from the client.
+            When enabled, Sunshine creates the virtual mouse when the first stream starts
+            and releases it when the last stream disconnects.
+            Disable mouse input if a game or emulator mistakes the virtual mouse for a lightgun.
         </td>
     </tr>
     <tr>
@@ -796,7 +1077,12 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>Description</td>
         <td colspan="2">
-            The name of the audio sink used for audio loopback.
+            Choose **Automatic** in the Audio Sink menu to use the default, or select a detected device.
+            Sunshine lists PulseAudio or PipeWire sink names on Linux and FreeBSD, input names on macOS,
+            and active playback endpoints on Windows. Selecting a Windows endpoint saves its device ID.
+            Choose **Enter manually** to specify a name or ID for a device that is disconnected or
+            created only when a stream starts. Sunshine preserves saved values even if discovery fails.
+            Reopen the Audio/Video tab to refresh the list.
             @tip{To find the name of the audio sink follow these instructions.
             <br>
             <br>
@@ -819,8 +1105,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
             <br>
             **macOS:**
             <br>
-            Sunshine can only access microphones on macOS due to system limitations.
-            To stream system audio use
+            Choose **Automatic** for built-in system audio capture. To capture from a virtual input, use
             [Soundflower](https://github.com/mattingalls/Soundflower) or
             [BlackHole](https://github.com/ExistentialAudio/BlackHole).
             <br>
@@ -833,8 +1118,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
             @endcode
             If you have multiple audio devices with identical names, use the Device ID instead.
             }
-            @attention{If you want to mute the host speakers, use
-            [virtual_sink](#virtual_sink) instead.}
+            @attention{On Windows, see [virtual_sink](#virtual_sink) to mute the host speakers while streaming.}
         </td>
     </tr>
     <tr>
@@ -867,21 +1151,18 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>Description</td>
         <td colspan="2">
-            The audio device that's virtual, like Steam Streaming Speakers. This allows Sunshine to stream audio,
-            while muting the speakers.
-            @tip{See [audio_sink](#audio_sink)!}
-            @tip{These are some options for virtual sound devices.
-            * Stream Streaming Speakers (Linux, macOS, Windows)
-              * Steam must be installed.
-              * Enable [install_steam_audio_drivers](#install_steam_audio_drivers)
-                or use Steam Remote Play at least once to install the drivers.
-            * [Virtual Audio Cable](https://vb-audio.com/Cable) (macOS, Windows)
-            }
+            On Windows, Sunshine uses this device when the client requests that the host speakers be muted.
+            The Virtual Sink menu lists the same playback devices as [audio_sink](#audio_sink).
+            Each menu saves its own selection. Choose **Enter manually** to specify a name or device ID.
+            @attention{If you select physical speakers here, audio may still play on the host.}
+            @tip{With Steam installed, enable [install_steam_audio_drivers](#install_steam_audio_drivers)
+            or use Steam Remote Play at least once to install the drivers. You can also select another virtual
+            device such as [Virtual Audio Cable](https://vb-audio.com/Cable).}
         </td>
     </tr>
     <tr>
         <td>Default</td>
-        <td colspan="2">n/a</td>
+        <td colspan="2">Automatic uses Steam Streaming Speakers when available.</td>
     </tr>
     <tr>
         <td>Example</td>
@@ -1033,7 +1314,12 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
         <td>Description</td>
         <td colspan="2">
             Select the display you want to stream.
-            @tip{To find the appropriate values follow these instructions.
+            In the Web UI, open the Display Id menu. Choose **Automatic** for the default display,
+            select a detected display, or choose **Enter manually…** to enter an ID or output name.
+            Windows and macOS save the device ID even when the menu shows a friendly name.
+            Linux and FreeBSD list outputs from the last capture probe. X11 lists only active outputs.
+            A saved value that is missing from the menu stays in the manual field.
+            @tip{If a display is missing from the menu, check the Sunshine log.
             <br>
             <br>
             **FreeBSD/Linux:**
@@ -1062,7 +1348,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
             Info: Detected display: Monitor-0 (id: 3) connected: true
             Info: Detected display: Monitor-1 (id: 2) connected: true
             @endcode
-            You need to use the id value inside the parenthesis, e.g. `3`.
+            You can also enter a numeric display ID manually, e.g. `3`.
             <br>
             <br>
             **Windows:**
@@ -1764,6 +2050,55 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
 </table>
 
+### web_ui_base_path
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Path prefix under which a reverse proxy serves the Web UI, for example `/sunshine/`.
+            <br><br>
+            Requests whose path starts with this prefix are served as the Web UI under that prefix: the prefix is
+            removed before routing, pages, assets and API calls stay under it, and redirects keep it. Any other
+            request is direct access and works as if no prefix were configured, so local links such as the
+            system tray's `https://localhost:47990/pin` keep working.
+            <br><br>
+            The proxy must forward the prefix unchanged instead of stripping it. With nginx, give `proxy_pass` no
+            URI part:
+            @code{}
+            location /sunshine/ {
+                proxy_pass https://127.0.0.1:47990;
+            }
+            @endcode
+            The prefix can be an existing page name, such as `/apps/` or `/welcome/`. Every request under the
+            prefix is then routed only by its path after the prefix: `/apps/` opens the home page and the
+            Applications page is at `/apps/apps`, also when accessed directly. With `/welcome/`, the welcome page
+            is at `/welcome/welcome`. A prefix such as `/pin/` also moves the system tray's `/pin` link under the
+            prefix, where it opens the home page.
+            <br><br>
+            The value must be an absolute path. Each segment may contain only ASCII letters, digits, `-`, `.`,
+            `_` and `~`; `.` and `..` segments are not allowed, and the first segment cannot be `api`, `assets`
+            or `images`. The value cannot be exactly `/logout` (or `/logout/`), because the Web UI's Logout action
+            navigates to that path; a longer prefix such as `/logout/proxy` is allowed. An invalid value is
+            ignored with a warning in the log and the Web UI is served from the root.
+            <br><br>
+            @note{If the proxy serves the Web UI from another origin, add that origin to
+            [csrf_allowed_origins](#csrf_allowed_origins). [origin_web_ui_allowed](#origin_web_ui_allowed) applies
+            to the address of the proxy.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">Empty, the Web UI is served from the root</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            web_ui_base_path = /sunshine/
+            @endcode</td>
+    </tr>
+</table>
+
 ### external_ip
 
 <table>
@@ -2281,6 +2616,88 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
 </table>
 
+### mpeg2_mode
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Allows any client implementing the Sunshine codec extension to request MPEG-2/H.262 video streams.
+            Support is unadvertised by default and must be enabled here. Sunshine probes MPEG-2 independently of
+            H.264, preferring the selected backend before trying other available backends. Enabling H.263+ does not
+            displace a working hardware MPEG-2 encoder. Streams using different encoder backends use separate
+            capture workers.
+            @warning{MPEG-2 may be more CPU-intensive to encode than modern hardware-accelerated codecs when hardware
+            encoding is unavailable.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            0
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            mpeg2_mode = 2
+            @endcode</td>
+    </tr>
+    <tr>
+        <td rowspan="3">Choices</td>
+        <td>0</td>
+        <td>preserve modern codec automatic selection and keep MPEG-2 unadvertised</td>
+    </tr>
+    <tr>
+        <td>1</td>
+        <td>do not advertise support for MPEG-2</td>
+    </tr>
+    <tr>
+        <td>2</td>
+        <td>advertise support for MPEG-2/H.262 video after a successful encoder probe</td>
+    </tr>
+</table>
+
+### h263p_mode
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Allows any client implementing the Sunshine codec extension to request H.263+ video streams.
+            Support is unadvertised by default and must be enabled here. Sunshine selects and probes its H.263+
+            backend independently of MPEG-2 and modern codecs; H.264 support is not a prerequisite.
+            The stream width and height must both be multiples of four after applying any resolution cap.
+            @warning{H.263+ uses software encoding in Sunshine and may reduce host performance.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            0
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            h263p_mode = 2
+            @endcode</td>
+    </tr>
+    <tr>
+        <td rowspan="3">Choices</td>
+        <td>0</td>
+        <td>preserve modern codec automatic selection and keep H.263+ unadvertised</td>
+    </tr>
+    <tr>
+        <td>1</td>
+        <td>do not advertise support for H.263+</td>
+    </tr>
+    <tr>
+        <td>2</td>
+        <td>advertise support for H.263+ video after a successful encoder probe</td>
+    </tr>
+</table>
+
 ### capture
 
 <table>
@@ -2375,6 +2792,35 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
         <td>Example</td>
         <td colspan="2">@code{}
             fp16_sdr_gamma_encoded = enabled
+            @endcode</td>
+    </tr>
+</table>
+
+### kms_vblank_capture
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Capture each frame right after the vertical blank that shows it, instead of on a timer that runs
+            independently of the display. This removes the wait between a new frame appearing and its capture,
+            up to one refresh interval, and avoids repeated or skipped frames when the timer and the display drift
+            against each other. Captures never exceed the framerate requested by the client. When the display
+            refreshes slower than the stream, or waiting for a vertical blank fails, capture falls back to the timer.
+            This is opt-in while the new pacing path gets tested on more GPUs and compositors.
+            @note{Applies to Linux only, with KMS capture.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            kms_vblank_capture = enabled
             @endcode</td>
     </tr>
 </table>

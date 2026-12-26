@@ -44,7 +44,7 @@ jobs:
 
       - name: Release Setup
         id: release-setup
-        uses: LizardByte/actions/actions/release_setup@5cffab388578559f85fa83c6f7bfff244e06600d  # v2026.1108.210022
+        uses: LizardByte/actions/actions/release_setup@7132daf65066fbdeac666008a3b3ae87c8311d86  # v2026.1213.30823
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -242,8 +242,6 @@ jobs:
             coverage: true
           - name: macOS-arm64
             coverage: true
-          - name: macOS-x86_64
-            coverage: true
           - name: Homebrew-macos-15
             coverage: true
             coverage_file: coverage.lcov
@@ -274,7 +272,7 @@ jobs:
 
       - name: Upload test coverage
         if: matrix.coverage != false
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5  # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32  # v7.2.0
         with:
           disable_search: true
           fail_ci_if_error: true
@@ -285,7 +283,7 @@ jobs:
           verbose: true
 
       - name: Upload test results
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5  # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32  # v7.2.0
         with:
           disable_search: true
           fail_ci_if_error: true
@@ -327,7 +325,7 @@ jobs:
         run: ls -l artifacts
 
       - name: Create/Update GitHub Release
-        uses: LizardByte/actions/actions/release_create@5cffab388578559f85fa83c6f7bfff244e06600d  # v2026.1108.210022
+        uses: LizardByte/actions/actions/release_create@7132daf65066fbdeac666008a3b3ae87c8311d86  # v2026.1213.30823
         with:
           allowUpdates: false
           body: ${{ needs.release-setup.outputs.release_body }}

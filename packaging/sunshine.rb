@@ -14,6 +14,7 @@ class Sunshine < Formula
   GCC_FORMULA = "gcc@#{GCC_VERSION}".freeze
   LLVM_PROFILE_FILE_ENV = "LLVM_PROFILE_FILE".freeze
   TEST_BINARY = "test_sunshine".freeze
+  TEST_FFMPEG_FILE = "ffmpeg".freeze
   TEST_RESULTS_XML = "tests/test_results.xml".freeze
   IS_UPSTREAM_REPO = ENV.fetch("GITHUB_REPOSITORY", "") == "SunshineStream/Sunshine"
 
@@ -52,11 +53,11 @@ class Sunshine < Formula
   depends_on "cmake" => :build
   depends_on "doxygen" => :build if build.with? "docs"
   depends_on "graphviz" => :build if build.with? "docs"
+  depends_on "ninja" => :build
   depends_on "node" => :build
   depends_on "pkgconf" => :build
   depends_on "boost"
   depends_on "curl"
-  depends_on "icu4c@79"
   depends_on "miniupnpc"
   depends_on "openssl@4"
   depends_on "opus"
@@ -252,6 +253,10 @@ class Sunshine < Formula
     ensure_artifact_exists coverage_report
   end
 
+  ## @brief Normalize one source record from a Makefiles or Ninja build.
+  ## @param record LCOV record without its end marker.
+  ## @param source_prefixes Absolute source directories to map to src/.
+  ## @return A repository-relative record, or nil for files outside src/.
   def relative_lcov_record(record, source_prefixes)
     lines = record.lines
     source_index = lines.index { |line| line.start_with?("SF:") }
@@ -259,9 +264,11 @@ class Sunshine < Formula
 
     source_path = Pathname.new(lines[source_index].delete_prefix("SF:").strip).cleanpath.to_s
     # Homebrew remaps the formula build path to ".". LLVM may then resolve that
-    # relative path from CMake's compilation directory at "build/tests".
+    # relative path from the generator's compilation directory under "build".
     relative_source_path = if source_path.start_with?("build/tests/src/")
       source_path.delete_prefix("build/tests/")
+    elsif source_path.start_with?("build/src/")
+      source_path.delete_prefix("build/")
     elsif source_path.start_with?("src/")
       source_path
     else
@@ -295,6 +302,12 @@ class Sunshine < Formula
     coverage_buildpath = OS.mac? ? buildpath.realpath : HOMEBREW_TEMP/"coverage"
     mkdir_p artifact_dir
     (artifact_dir/COVERAGE_BUILDPATH_FILE).write coverage_buildpath.to_s
+
+    # The round-trip tests decode with ffmpeg from the build-deps tools archive. Stage it with the
+    # test artifacts before the build tree is removed, so it stays out of the bottle.
+    ffmpeg_tools = buildpath.glob("build/_deps/ffmpeg-*/*-ffmpeg-tools/ffmpeg/bin/ffmpeg")
+    odie "Expected one FFmpeg tools executable, found #{ffmpeg_tools.length}" if ffmpeg_tools.length != 1
+    cp ffmpeg_tools.first, artifact_dir/TEST_FFMPEG_FILE, preserve: true
   end
 
   ## @brief Configure the bundled tests and platform coverage tooling.
@@ -383,10 +396,12 @@ class Sunshine < Formula
       -DOPENSSL_ROOT_DIR=#{formula_opt_prefix("openssl@4")}
       -DSUNSHINE_ASSETS_DIR=sunshine/assets
       -DSUNSHINE_BUILD_HOMEBREW=ON
+      -DSUNSHINE_DEFAULT_UPDATE_SOURCE=homebrew
       -DSUNSHINE_PUBLISHER_NAME='LizardByte'
       -DSUNSHINE_PUBLISHER_WEBSITE='https://app.lizardbyte.dev'
       -DSUNSHINE_PUBLISHER_ISSUE_URL='https://app.lizardbyte.dev/support'
     ]
+    args << "-DSUNSHINE_DEFAULT_UPDATE_COMMAND=#{HOMEBREW_PREFIX}/bin/brew upgrade lizardbyte/homebrew/#{name}"
     if OS.linux?
       # GCC treats Homebrew's lib directory as implicit, so CMake omits its automatic rpath.
       # Keep curl's indirect dependencies ahead of incompatible system libraries when linking and running.
@@ -413,28 +428,16 @@ class Sunshine < Formula
     else
       args << "-DBOOST_USE_STATIC=ON"
       ohai "Enabled statically linking Boost libraries"
-
-      unless formula_any_version_installed?("icu4c")
-        odie <<~EOS
-          icu4c must be installed to link against static Boost libraries,
-          either install icu4c or use brew install sunshine --with-static-boost instead
-        EOS
-      end
-      ENV.append "CXXFLAGS", "-I#{formula_opt_include("icu4c")}"
-      icu4c_lib_path = formula_opt_lib("icu4c").to_s
-      ENV.append "LDFLAGS", "-L#{icu4c_lib_path}"
-      ENV["LIBRARY_PATH"] = icu4c_lib_path
-      ohai "Linking against ICU libraries at: #{icu4c_lib_path}"
     end
 
     add_cuda_args(args)
 
-    system "cmake", "-S", ".", "-B", "build", "-G", "Unix Makefiles",
+    system "cmake", "-S", ".", "-B", "build", "-G", "Ninja",
             *standard_args,
             *args
 
-    system "make", "-C", "build"
-    system "make", "-C", "build", "install"
+    system "cmake", "--build", "build"
+    system "cmake", "--install", "build"
 
     install_test_fixtures
 
@@ -539,6 +542,9 @@ class Sunshine < Formula
         SF:build/tests/src/remapped_from_compile_dir.cpp
         DA:1,1
         end_of_record
+        SF:build/src/remapped_from_ninja_compile_dir.cpp
+        DA:1,1
+        end_of_record
         SF:src/relative.cpp
         DA:1,1
         end_of_record
@@ -557,6 +563,9 @@ class Sunshine < Formula
         DA:1,1
         end_of_record
         SF:src/remapped_from_compile_dir.cpp
+        DA:1,1
+        end_of_record
+        SF:src/remapped_from_ninja_compile_dir.cpp
         DA:1,1
         end_of_record
         SF:src/relative.cpp

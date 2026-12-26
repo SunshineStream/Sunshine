@@ -19,12 +19,31 @@ namespace platf::sckit {
     return _stream_start_failed;
   }
 
-  bool backend_policy_t::prefer_sckit(bool sckit_available) const {
-    return sckit_available && !_stream_start_failed;
+  bool backend_policy_t::take_stream_start_failure() {
+    return _stream_start_failed.exchange(false);
+  }
+
+  void backend_policy_t::note_hdr_capture_failure() {
+    _hdr_capture_failed = true;
+  }
+
+  bool backend_policy_t::hdr_capture_failed() const {
+    return _hdr_capture_failed;
+  }
+
+  bool backend_policy_t::take_hdr_capture_failure() {
+    return _hdr_capture_failed.exchange(false);
+  }
+
+  bool backend_policy_t::take_hdr_capture_failure_for(mem_type_e hwdevice_type, int dynamic_range) {
+    if (hwdevice_type != mem_type_e::videotoolbox || dynamic_range <= 0) {
+      return false;
+    }
+    return take_hdr_capture_failure();
   }
 
   backend_policy_t &backend_policy() {
-    static backend_policy_t policy;
+    thread_local backend_policy_t policy;
     return policy;
   }
 
@@ -34,12 +53,18 @@ namespace platf::sckit {
     const display_t::push_captured_image_cb_t &push_captured_image_cb,
     const display_t::pull_free_image_cb_t &pull_free_image_cb,
     const process_frame_fn_t &process_frame,
-    std::chrono::nanoseconds poll_interval
+    std::chrono::nanoseconds poll_interval,
+    const std::atomic<bool> &cursor
   ) {
-    if (!source.start()) {
-      // The display was built for ScreenCaptureKit but the stream never came up: ask the
-      // capture thread to rebuild the display, which the policy now steers to AVFoundation.
-      policy.note_stream_start_failure();
+    if (!source.start(cursor.load())) {
+      if (source.hdr_start_failed()) {
+        // The HDR stream could not start: keep ScreenCaptureKit, but steer the next rebuild to SDR.
+        policy.note_hdr_capture_failure();
+      } else {
+        // The display was built for ScreenCaptureKit but the stream never came up: ask the
+        // capture thread to rebuild the display, which the policy steers to AVFoundation once.
+        policy.note_stream_start_failure();
+      }
       return capture_e::reinit;
     }
 
@@ -53,10 +78,13 @@ namespace platf::sckit {
       source.wait_frame(poll_interval);
 
       if (source.stopped()) {
-        // The stream died underneath us (display change, permission revoked, ...);
-        // only a display rebuild gets capture going again.
+        // Rebuild after an unexpected stop or rejected configuration update.
         return capture_e::reinit;
       }
+
+      // The loop already wakes on every poll interval, so the toggle is applied here instead of
+      // needing a separate notification path from the input thread.
+      source.update_cursor_visibility(cursor.load());
 
       CMSampleBufferRef sample_buffer = source.copy_latest_sample_buffer();
 

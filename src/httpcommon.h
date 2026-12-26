@@ -58,10 +58,10 @@ namespace http {
    */
   std::string url_escape(const std::string &url);
   /**
-   * @brief Extract the host component from a URL.
+   * @brief Extract the host component using libcurl's default URL parser.
    *
-   * @param url URL used for the HTTP request.
-   * @return Host name parsed from the URL, or an empty string when none is present.
+   * @param url URL with an explicit scheme supported by libcurl.
+   * @return The parsed host, or an empty string if parsing fails or the URL has no host.
    */
   std::string url_get_host(const std::string &url);
 

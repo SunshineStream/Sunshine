@@ -12,21 +12,6 @@
 
 "files": [
   {
-    "source": "/locale/*.po",
-    "dest": "/%original_file_name%",
-    "translation": "/locale/%two_letters_code%/LC_MESSAGES/%original_file_name%",
-    "languages_mapping": {
-      "two_letters_code": {
-        # map non-two letter codes here, left side is crowdin designation, right side is babel designation
-        "en-GB": "en_GB",
-        "en-US": "en_US",
-        "pt-BR": "pt_BR",
-        "zh-TW": "zh_TW"
-      }
-    },
-    "update_option": "update_as_unapproved"
-  },
-  {
     "source": "/src_assets/common/assets/web/public/assets/locale/en.json",
     "dest": "/sunshine.json",
     "translation": "/src_assets/common/assets/web/public/assets/locale/%two_letters_code%.%file_extension%",

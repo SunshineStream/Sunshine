@@ -8,6 +8,7 @@
 // standard includes
 #include <algorithm>
 #include <array>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <string>
@@ -17,6 +18,7 @@
 
 // lib includes
 #include <display_device/types.h>
+#include <lizardbyte/common/env.h>
 
 // ffmpeg includes
 extern "C" {
@@ -26,6 +28,7 @@ extern "C" {
 
 // local includes
 #include <src/config.h>
+#include <src/platform/common.h>
 #include <src/video.h>
 
 using namespace std::literals;
@@ -116,10 +119,40 @@ TEST(VideoFormatMappingTest, MapsSupportedPixelFormatsAndRejectsUnsupportedOnes)
   }
 }
 
+/**
+ * @brief Each supported video format selects its matching encoder codec descriptor.
+ */
+TEST(VideoCodecSelectionTest, SelectsModernAndLegacyCodecDescriptors) {
+  video::encoder_t encoder {};
+  const std::array cases {
+    std::pair {video::format_h264, &video::encoder_t::h264},
+    std::pair {video::format_hevc, &video::encoder_t::hevc},
+    std::pair {video::format_av1, &video::encoder_t::av1},
+    std::pair {video::format_mpeg2, &video::encoder_t::mpeg2},
+    std::pair {video::format_h263p, &video::encoder_t::h263p},
+  };
+
+  for (const auto &[format, codec] : cases) {
+    video::config_t config {};
+    config.videoFormat = format;
+    EXPECT_EQ(&encoder.codec_from_config(config), &(encoder.*codec)) << format;
+  }
+}
+
 struct EncoderTest: PlatformTestSuite, testing::WithParamInterface<video::encoder_t *> {
   void SetUp() override {
     BaseTest::SetUp();
     auto &encoder = *GetParam();
+#ifdef __linux__
+    // Platform initialization no longer requires a lit display on Linux (KMS is checked again before each probe), so
+    // on a headless runner no encoder can be validated: skip instead of failing. With a display provisioned in the
+    // environment, as in CI, go on to the probe so that a display that can't be captured still fails the test.
+    std::string session;
+    const bool display_provisioned = lizardbyte::common::get_env("DISPLAY", session) || lizardbyte::common::get_env("WAYLAND_DISPLAY", session);
+    if (!display_provisioned && platf::display_names(encoder.platform_formats->dev_type).empty()) {
+      GTEST_SKIP() << "No display to capture";
+    }
+#endif
     if (!video::validate_encoder(encoder, false)) {
       // Encoder failed validation,
       // if it's software - fail, otherwise skip
@@ -186,6 +219,46 @@ TEST(NvencAvcodecOptionsTest, UsesVersionStablePresetAndSpatialAqNames) {
     );
   }
 }
+
+TEST(NvencAvcodecOptionsTest, MapsClientSlicesToAv1Tiles) {
+  using tile_callback_t = std::function<const std::string(const video::config_t &)>;
+  const auto &options = video::nvenc.av1.common_options;
+
+  const auto tile_rows = std::ranges::find(options, "tile-rows"sv, &video::encoder_t::option_t::name);
+  const auto tile_columns = std::ranges::find(options, "tile-columns"sv, &video::encoder_t::option_t::name);
+  ASSERT_NE(options.end(), tile_rows);
+  ASSERT_NE(options.end(), tile_columns);
+  ASSERT_TRUE(std::holds_alternative<tile_callback_t>(tile_rows->value));
+  ASSERT_TRUE(std::holds_alternative<tile_callback_t>(tile_columns->value));
+
+  // slices per frame -> {tile rows, tile columns}; "-1" keeps the encoder's automatic layout
+  const std::array<std::tuple<int, std::string, std::string>, 7> cases {{
+    {0, "-1", "-1"},
+    {1, "-1", "-1"},
+    {2, "2", "1"},
+    {3, "2", "1"},
+    {4, "2", "2"},
+    {5, "4", "2"},
+    {8, "4", "2"},
+  }};
+  for (const auto &[slices, rows, columns] : cases) {
+    video::config_t config {};
+    config.slicesPerFrame = slices;
+    EXPECT_EQ(rows, std::get<tile_callback_t>(tile_rows->value)(config)) << "slices: " << slices;
+    EXPECT_EQ(columns, std::get<tile_callback_t>(tile_columns->value)(config)) << "slices: " << slices;
+  }
+}
+
+TEST(NvencAvcodecOptionsTest, Av1FallbackRestoresAutomaticTiles) {
+  const auto &fallback = video::nvenc.av1.fallback_options;
+
+  for (const auto name : {"tile-rows"sv, "tile-columns"sv}) {
+    const auto option = std::ranges::find(fallback, name, &video::encoder_t::option_t::name);
+    ASSERT_NE(fallback.end(), option) << name;
+    ASSERT_TRUE(std::holds_alternative<int>(option->value)) << name;
+    EXPECT_EQ(-1, std::get<int>(option->value)) << name;
+  }
+}
 #endif
 
 TEST_P(EncoderTest, ValidateEncoder) {
@@ -227,6 +300,8 @@ TEST_P(DynamicRangeTest, Resolve) {
 
   video::encoder_t encoder {
     "test"sv,
+    {},
+    {},
     {},
     {},
     {},
@@ -292,7 +367,7 @@ struct EncoderProbeResultsTest: testing::Test {
 };
 
 TEST_F(EncoderProbeResultsTest, FailedCodecProbeDoesNotPublishCapabilities) {
-  video::encoder_t encoder {"test"sv, {}, {}, {}, {}, 0};
+  video::encoder_t encoder {"test"sv, {}, {}, {}, {}, {}, {}, 0};
   for (auto *codec : {&encoder.h264, &encoder.hevc, &encoder.av1}) {
     (*codec)[video::encoder_t::PASSED] = false;
     (*codec)[video::encoder_t::YUV444] = true;
@@ -311,7 +386,7 @@ TEST_F(EncoderProbeResultsTest, FailedCodecProbeDoesNotPublishCapabilities) {
 
 TEST_F(EncoderProbeResultsTest, SubsequentProbeReplacesPriorResults) {
   constexpr uint32_t ref_frames_invalidation = 1 << 8;  // Mirrors REF_FRAMES_INVALIDATION in video.cpp.
-  video::encoder_t first {"first"sv, {}, {}, {}, {}, ref_frames_invalidation};
+  video::encoder_t first {"first"sv, {}, {}, {}, {}, {}, {}, ref_frames_invalidation};
   for (auto *codec : {&first.h264, &first.hevc, &first.av1}) {
     (*codec)[video::encoder_t::PASSED] = true;
     (*codec)[video::encoder_t::YUV444] = true;
@@ -320,7 +395,7 @@ TEST_F(EncoderProbeResultsTest, SubsequentProbeReplacesPriorResults) {
   }
 
   // The second encoder only supports plain 8-bit 4:2:0 H.264.
-  video::encoder_t second {"second"sv, {}, {}, {}, {}, 0};
+  video::encoder_t second {"second"sv, {}, {}, {}, {}, {}, {}, 0};
   second.h264[video::encoder_t::PASSED] = true;
 
   video::record_encoder_probe_results(first);
@@ -429,6 +504,34 @@ INSTANTIATE_TEST_SUITE_P(
     AmfMaxAuSizeConfigParam {"amd_max_au_size = 2147483647\n"sv, std::numeric_limits<int>::max()}
   )
 );
+
+/**
+ * @brief The software backend probes MPEG-2 even when its H.264 encoder is unavailable.
+ */
+TEST_F(PlatformTestSuite, SoftwareEncoderSupportsForcedMpeg2) {
+  const auto h264_name = video::software.h264.name;
+  auto restore = util::fail_guard([&] {
+    video::software.h264.name = h264_name;
+  });
+  video::software.h264.name = "unavailable_h264_encoder";
+
+  ASSERT_TRUE(video::validate_legacy_codec(video::software, video::format_mpeg2));
+  EXPECT_TRUE(video::software.mpeg2[video::encoder_t::PASSED]);
+}
+
+/**
+ * @brief The software backend probes H.263+ even when its H.264 encoder is unavailable.
+ */
+TEST_F(PlatformTestSuite, SoftwareEncoderSupportsForcedH263Plus) {
+  const auto h264_name = video::software.h264.name;
+  auto restore = util::fail_guard([&] {
+    video::software.h264.name = h264_name;
+  });
+  video::software.h264.name = "unavailable_h264_encoder";
+
+  ASSERT_TRUE(video::validate_legacy_codec(video::software, video::format_h263p));
+  EXPECT_TRUE(video::software.h263p[video::encoder_t::PASSED]);
+}
 
 struct FramerateX100Test: BaseTest, testing::WithParamInterface<std::tuple<std::int32_t, AVRational>> {};
 
