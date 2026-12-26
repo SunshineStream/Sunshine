@@ -9,11 +9,13 @@
 #include <bitset>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <sys/types.h>
 #include <vector>
 
 #ifdef SUNSHINE_BUILD_WAYLAND
@@ -923,6 +925,36 @@ namespace wl {
   private:
     display_internal_t display_internal;
   };
+
+  /**
+   * @brief Ask the compositor for the GPU that it renders on.
+   * @param display Connection to the compositor. Must not be in use on another thread.
+   * @return Device number, or nullopt if the compositor does not report it or the build uses protocol headers without DMA-BUF feedback.
+   */
+  std::optional<dev_t> main_device(wl_display *display);
+
+  /**
+   * @brief Find the PCI address of a GPU.
+   * @param device Device number of its primary or render node.
+   * @param sysfs Directory with the character devices, replaceable in tests.
+   * @return PCI address, or nullopt if it is not known or the device is not on a PCI bus.
+   */
+  std::optional<pci_bus_id> device_pci_id(dev_t device, const std::filesystem::path &sysfs = "/sys/dev/char");
+
+  /**
+   * @brief Check whether CUDA can import the DMA-BUFs of the compositor.
+   *
+   * The GPU that the compositor reports decides. Without a report, a system with an Intel GPU counts as a
+   * hybrid system, where the compositor typically renders on the Intel GPU.
+   *
+   * @param compositor_reported Whether the compositor reports the GPU that it renders on.
+   * @param compositor PCI address of that GPU, or nullopt if it is not on a PCI bus.
+   * @param cuda GPU that CUDA encodes on, if known.
+   * @param egl_vendor Vendor of the EGL display that lists the buffer modifiers. Only NVIDIA's modifiers fit CUDA.
+   * @param intel_gpu Whether the system has an Intel GPU, or nullopt if no GPU vendor is known.
+   * @return True if the modifiers come from NVIDIA's driver and the buffers are expected on the CUDA GPU.
+   */
+  bool cuda_can_import(bool compositor_reported, const std::optional<pci_bus_id> &compositor, const std::optional<pci_bus_id> &cuda, std::string_view egl_vendor, std::optional<bool> intel_gpu);
 
   /**
    * @brief Refresh the monitor list reported by the display server.

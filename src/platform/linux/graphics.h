@@ -616,8 +616,8 @@ namespace egl {
   /**
    * @brief Receiver of completion fences for GPU reads of a captured DMA-BUF.
    *
-   * Implemented by capture backends that return buffers to their producer with explicit sync:
-   * the producer may only reuse a buffer once every read reported here has completed.
+   * Implemented by capture backends that keep a buffer from its producer while it is read:
+   * the producer may only reuse the buffer once every read reported here has completed.
    */
   class read_sync_t {
   public:
@@ -671,7 +671,7 @@ namespace egl {
     std::optional<bool> pw_damage;  ///< Whether PipeWire damage tracking should be used.
     std::optional<uint32_t> pw_flags;  ///< PipeWire frame flags reported with the buffer.
 
-    // Explicit sync: the buffer behind `sd` goes back to its producer once the image is released
+    // The buffer behind `sd` goes back to its producer once the image is released
     std::weak_ptr<read_sync_t> read_sync;  ///< Set when consumers have to report their GPU reads of `sd`, see finish_reads().
   };
 
@@ -697,11 +697,12 @@ namespace egl {
   /**
    * @brief Report the GL reads of a captured DMA-BUF image to its capture backend, if the image requires it.
    *
-   * Capture backends using explicit sync return the buffer to its producer when the image is
-   * released, so the producer has to know when the GPU work sampling it completes. Call this
-   * after the last draw call reading the image, with the GL context that issued it current.
+   * The backend returns the buffer to its producer when the image is released, so it has to
+   * know when the GPU work sampling the buffer completes. Call this after the last draw call
+   * reading the image, with the GL context that issued it current.
    *
-   * With EGL_ANDROID_native_fence_sync the call does not wait for the GPU.
+   * The call waits for the GPU when no fence can be exported or the backend cannot take it,
+   * for example for a buffer without explicit sync.
    *
    * @param display EGL display of the current context.
    * @param img Image whose DMA-BUF was sampled.

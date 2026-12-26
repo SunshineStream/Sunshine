@@ -5,8 +5,12 @@
 // standard includes
 #include <cerrno>
 #include <cstring>
+#include <filesystem>
+#include <format>
 #include <limits>
 #include <mutex>
+#include <string_view>
+#include <system_error>
 
 // platform includes
 #include <drm_fourcc.h>
@@ -14,6 +18,11 @@
 #include <gbm.h>
 #include <poll.h>
 #include <sys/mman.h>
+#if defined(__FreeBSD__)
+  #include <sys/types.h>
+#else
+  #include <sys/sysmacros.h>
+#endif
 #include <unistd.h>
 #include <wayland-client.h>
 #include <wayland-util.h>
@@ -176,6 +185,79 @@ namespace wl {
 
   wl_registry *display_t::registry() {
     return wl_display_get_registry(display_internal.get());
+  }
+
+  std::optional<dev_t> main_device([[maybe_unused]] wl_display *display) {
+#ifdef ZWP_LINUX_DMABUF_V1_GET_DEFAULT_FEEDBACK_SINCE_VERSION  // wayland-protocols 1.24 or later
+    struct feedback_t {
+      util::safe_ptr<zwp_linux_dmabuf_v1, zwp_linux_dmabuf_v1_destroy> dmabuf;
+      std::optional<dev_t> device;
+    };
+
+    static constexpr auto ignore {[](auto...) {
+      // Only the main device is of interest.
+    }};
+    static constexpr zwp_linux_dmabuf_feedback_v1_listener feedback_listener {
+      .done = ignore,
+      .format_table = [](void *, zwp_linux_dmabuf_feedback_v1 *, std::int32_t fd, std::uint32_t) {  // NOSONAR(cpp:S5008): Required by the Wayland C listener signature.
+        close(fd);
+      },
+      .main_device = [](void *data, zwp_linux_dmabuf_feedback_v1 *, wl_array *device) {  // NOSONAR(cpp:S5008): Required by the Wayland C listener signature.
+        if (dev_t id; device->size == sizeof(id)) {
+          std::memcpy(&id, device->data, sizeof(id));
+          static_cast<feedback_t *>(data)->device = id;
+        }
+      },
+      .tranche_done = ignore,
+      .tranche_target_device = ignore,
+      .tranche_formats = ignore,
+      .tranche_flags = ignore,
+    };
+    static constexpr wl_registry_listener registry_listener {
+      .global = [](void *data, wl_registry *registry, std::uint32_t id, const char *interface, std::uint32_t version) {  // NOSONAR(cpp:S5008): Required by the Wayland C listener signature.
+        if (constexpr std::uint32_t feedback_version {4}; version >= feedback_version && std::string_view {interface} == zwp_linux_dmabuf_v1_interface.name) {
+          static_cast<feedback_t *>(data)->dmabuf.reset(static_cast<zwp_linux_dmabuf_v1 *>(wl_registry_bind(registry, id, &zwp_linux_dmabuf_v1_interface, feedback_version)));
+        }
+      },
+      .global_remove = ignore,
+    };
+
+    // The caller keeps the connection but does not read it, so the compositor must hear that these objects are gone.
+    const auto flush = util::fail_guard([display] {
+      wl_display_flush(display);
+    });
+    feedback_t state;
+    util::safe_ptr<wl_registry, &wl_registry_destroy> registry {wl_display_get_registry(display)};
+    wl_registry_add_listener(registry.get(), &registry_listener, &state);
+    if (wl_display_roundtrip(display) < 0 || !state.dmabuf) {
+      return std::nullopt;
+    }
+
+    util::safe_ptr<zwp_linux_dmabuf_feedback_v1, zwp_linux_dmabuf_feedback_v1_destroy> feedback {zwp_linux_dmabuf_v1_get_default_feedback(state.dmabuf.get())};
+    zwp_linux_dmabuf_feedback_v1_add_listener(feedback.get(), &feedback_listener, &state);
+    if (wl_display_roundtrip(display) < 0) {
+      return std::nullopt;
+    }
+    return state.device;
+#else
+    return std::nullopt;
+#endif
+  }
+
+  std::optional<pci_bus_id> device_pci_id(dev_t device, const std::filesystem::path &sysfs) {
+    std::error_code ec;
+    const auto link = std::filesystem::read_symlink(sysfs / std::format("{}:{}", major(device), minor(device)) / "device", ec);
+    return parse_pci_bus_id(link.filename().string());
+  }
+
+  bool cuda_can_import(bool compositor_reported, const std::optional<pci_bus_id> &compositor, const std::optional<pci_bus_id> &cuda, std::string_view egl_vendor, std::optional<bool> intel_gpu) {
+    if (!egl_vendor.contains("NVIDIA")) {
+      return false;
+    }
+    if (compositor_reported) {
+      return compositor && cuda == compositor;
+    }
+    return intel_gpu.has_value() && !*intel_gpu;
   }
 
   monitor_t::monitor_t(wl_output *output):

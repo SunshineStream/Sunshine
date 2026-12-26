@@ -109,12 +109,12 @@ namespace {
      * @brief Set up a display with local import capabilities but no negotiated format.
      * @param type Encoder memory type.
      * @param dma_formats Number of DMA-BUF formats available locally.
-     * @param nvidia Whether the display GPU is NVIDIA.
+     * @param nvidia Whether CUDA can import DMA-BUFs from the display GPU.
      */
     negotiation_display_t(platf::mem_type_e type, int dma_formats, bool nvidia = false) {
       mem_type = type;
       n_dmabuf_infos = dma_formats;
-      display_is_nvidia = nvidia;
+      cuda_can_import_dmabuf = nvidia;
       width = 640;
       height = 480;
       shared_state = std::make_shared<pipewire::shared_state_t>();
@@ -1443,6 +1443,51 @@ TEST_F(PipeWireExplicitSyncTest, SnapshotKeepsTheBufferUntilTheImageIsDropped) {
     pipewire::pipewire_t::close_img_fds(static_cast<egl::img_descriptor_t *>(display->pooled.get()));
   }
   close(plane_fd);
+}
+
+TEST_F(PipeWireExplicitSyncTest, PlainBufferIsKeptUntilTheImageIsDropped) {
+  const int plane_fd = open_fence();
+  ASSERT_GE(plane_fd, 0);
+  {
+    auto display = std::make_shared<sync_display_t>();
+    display->stream.data.sync.reads_reported = true;
+    frame_buffer_t frame {plane_fd, 0, false};
+    frame_buffer_t next {plane_fd, 0, false};
+    std::shared_ptr<platf::img_t> img;
+    ASSERT_EQ(display->snapshot_frame(frame, img), platf::capture_e::ok);
+
+    // A consumer has to finish its read itself, because the buffer has no release point.
+    const auto read_sync = static_cast<egl::img_descriptor_t *>(img.get())->read_sync.lock();
+    ASSERT_TRUE(read_sync);
+    EXPECT_FALSE(read_sync->add_read_fence(open_fence()));
+
+    // The next frame does not give the buffer back while an encoder still has the image.
+    pipewire::pipewire_t::set_current_dmabuf(display->stream.data, &next.pw);
+    EXPECT_TRUE(display->stream.queued.empty());
+  }
+  close(plane_fd);
+}
+
+TEST_F(PipeWireExplicitSyncTest, PlainBufferIsReturnedAfterItsLastReader) {
+  sync_stream_t stream;
+  stream.data.sync.reads_reported = true;
+  frame_buffer_t frame {-1, 0, false};
+  frame_buffer_t next {-1, 0, false};
+
+  pipewire::pipewire_t::set_current_dmabuf(stream.data, &frame.pw);
+  auto reader = stream.data.current_hold;
+  ASSERT_TRUE(reader);
+  EXPECT_TRUE(reader->wait_acquire(std::chrono::nanoseconds {0}));
+  pipewire::pipewire_t::set_current_dmabuf(stream.data, &next.pw);
+  EXPECT_TRUE(stream.queued.empty()) << "still read";
+  reader.reset();
+  EXPECT_EQ(stream.queued, (std::vector {&frame.pw}));
+  EXPECT_TRUE(stream.signalled.empty());
+
+  // Removed buffers no longer exist.
+  pipewire::pipewire_t::invalidate_buffers(stream.data);
+  EXPECT_EQ(stream.data.current_buffer, nullptr);
+  EXPECT_EQ(stream.queued.size(), 1U);
 }
 
 TEST_F(PipeWireExplicitSyncTest, SnapshotDropsAFrameWhoseAcquirePointDoesNotSignal) {
