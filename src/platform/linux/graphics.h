@@ -6,6 +6,7 @@
 
 // standard includes
 #include <array>
+#include <cmath>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -644,6 +645,16 @@ namespace egl {
     }
 
     /**
+     * @brief Forget the DMA-BUF descriptors without closing them.
+     *
+     * For a capture that failed after it wrote descriptors here that its caller still owns and closes:
+     * closing them again later would close whatever has reused their numbers by then.
+     */
+    void forget_fds() {
+      sd.fds.fill(-1);
+    }
+
+    /**
      * @brief Reset the object to its initial empty state.
      */
     void reset() {
@@ -707,6 +718,48 @@ namespace egl {
    * @param img Image whose DMA-BUF was sampled.
    */
   void finish_reads(EGLDisplay display, const img_descriptor_t &img);
+
+  /**
+   * @brief Where the converted picture goes in the output frame.
+   */
+  struct sws_placement_t {
+    int width;  ///< Width of the picture in the output frame.
+    int height;  ///< Height of the picture in the output frame.
+    int offsetX;  ///< Left edge of the picture in the output frame.
+    int offsetY;  ///< Top edge of the picture in the output frame.
+  };
+
+  /**
+   * @brief Fit the picture into the output frame, keeping its aspect ratio, centered.
+   *
+   * The same placement as video::make_port(), which maps absolute input: a picture placed elsewhere
+   * gets its clicks in the wrong place.
+   *
+   * @param in_width Source frame width in pixels.
+   * @param in_height Source frame height in pixels.
+   * @param out_width Destination frame width in pixels.
+   * @param out_height Destination frame height in pixels.
+   * @param rotation Quarter turns the picture is shown with; an odd number swaps its sides.
+   * @return Size and position of the picture in the output frame.
+   */
+  inline sws_placement_t place_picture(int in_width, int in_height, int out_width, int out_height, int rotation) {
+    const int shown_width = rotation % 2 ? in_height : in_width;
+    const int shown_height = rotation % 2 ? in_width : in_height;
+    const auto scalar = std::fminf(out_width / (float) shown_width, out_height / (float) shown_height);
+    const auto out_width_f = shown_width * scalar;
+    const auto out_height_f = shown_height * scalar;
+
+    // result is always positive
+    const auto offsetX_f = (out_width - out_width_f) / 2;
+    const auto offsetY_f = (out_height - out_height_f) / 2;
+
+    return {
+      .width = (int) out_width_f,
+      .height = (int) out_height_f,
+      .offsetX = (int) offsetX_f,
+      .offsetY = (int) offsetY_f,
+    };
+  }
 
   /**
    * @brief EGL/OpenGL scaler and colorspace conversion pipeline.
