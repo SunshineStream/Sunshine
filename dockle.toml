@@ -52,10 +52,10 @@ predefined = [
 ]
 extra_stylesheets = [
   "docs/doc-styles.css",
-  "https://cdn.jsdelivr.net/npm/@lizardbyte/shared-web@2026.1107.31840/dist/crowdin-dockle-css.css",
+  "https://cdn.jsdelivr.net/npm/@lizardbyte/shared-web@2026.1225.182340/dist/crowdin-dockle-css.css",
 ]
 extra_javascript = [
-  "https://cdn.jsdelivr.net/npm/@lizardbyte/shared-web@2026.1107.31840/dist/crowdin.js",
+  "https://cdn.jsdelivr.net/npm/@lizardbyte/shared-web@2026.1225.182340/dist/crowdin.js",
   "docs/crowdin.js",
 ]
 extra_files = ["docs/api.js", "docs/configuration.js"]
