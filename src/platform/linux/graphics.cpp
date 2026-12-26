@@ -22,6 +22,7 @@
 #endif
 
 extern "C" {
+#include <libavutil/common.h>
 #include <libavutil/pixdesc.h>
 }
 
@@ -1031,9 +1032,10 @@ namespace egl {
       return std::nullopt;
     }
 
+    // Round the chroma size up like FFmpeg, so an odd-sized frame keeps its last chroma column and row.
     const std::array<std::tuple<GLint, int, int>, 2> planes {{
       {y_format, width, height},
-      {uv_format, width >> fmt_desc->log2_chroma_w, height >> fmt_desc->log2_chroma_h},
+      {uv_format, AV_CEIL_RSHIFT(width, fmt_desc->log2_chroma_w), AV_CEIL_RSHIFT(height, fmt_desc->log2_chroma_h)},
     }};
     if (!allocate_target_storage(nv12->tex, planes, storage)) {
       return std::nullopt;
@@ -1578,8 +1580,9 @@ namespace egl {
 
       int sizeCoef = is_yuv444 ? 1 : x + 1;
 
+      // Round up, so the chroma pass also covers the last column and row of an odd-sized frame.
       gl::ctx.UseProgram(program[x].handle());
-      gl::ctx.Viewport(offsetX / sizeCoef, offsetY / sizeCoef, out_width / sizeCoef, out_height / sizeCoef);
+      gl::ctx.Viewport(offsetX / sizeCoef, offsetY / sizeCoef, (out_width + sizeCoef - 1) / sizeCoef, (out_height + sizeCoef - 1) / sizeCoef);
       gl::ctx.DrawArrays(GL_TRIANGLES, 0, 3);
     }
     return 0;

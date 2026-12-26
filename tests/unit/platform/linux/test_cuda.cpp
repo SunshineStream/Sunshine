@@ -1590,6 +1590,8 @@ namespace {
     AVPixelFormat format;  ///< Frame format.
     bool is_yuv444;  ///< Whether the frame has three planes.
     std::vector<expected_plane_t> planes;  ///< Expected planes.
+    int width = 640;  ///< Frame width.
+    int height = 360;  ///< Frame height.
   };
 
   /**
@@ -1607,6 +1609,26 @@ namespace {
       {AV_PIX_FMT_P010LE, false, {r16, rg16}},
       {AV_PIX_FMT_YUV444P, true, {r8, r8, r8}},
       {AV_PIX_FMT_YUV444P16LE, true, {r16, r16, r16}},
+    };
+  }
+
+  /**
+   * @brief Every stream format, at an odd 641x361.
+   *
+   * Chroma planes round up, as FFmpeg sizes them, so the copies keep the last column and row.
+   *
+   * @return The formats.
+   */
+  std::vector<stream_format_t> odd_stream_formats() {
+    const expected_plane_t r8 {GL_R8, VK_FORMAT_R8_UNORM, CU_AD_FORMAT_UNSIGNED_INT8, 1, 641, 361};
+    const expected_plane_t rg8 {GL_RG8, VK_FORMAT_R8G8_UNORM, CU_AD_FORMAT_UNSIGNED_INT8, 2, 321, 181};
+    const expected_plane_t r16 {GL_R16, VK_FORMAT_R16_UNORM, CU_AD_FORMAT_UNSIGNED_INT16, 1, 641, 361};
+    const expected_plane_t rg16 {GL_RG16, VK_FORMAT_R16G16_UNORM, CU_AD_FORMAT_UNSIGNED_INT16, 2, 321, 181};
+    return {
+      {AV_PIX_FMT_NV12, false, {r8, rg8}, 641, 361},
+      {AV_PIX_FMT_P010LE, false, {r16, rg16}, 641, 361},
+      {AV_PIX_FMT_YUV444P, true, {r8, r8, r8}, 641, 361},
+      {AV_PIX_FMT_YUV444P16LE, true, {r16, r16, r16}, 641, 361},
     };
   }
 
@@ -1652,7 +1674,7 @@ namespace {
      * @return The result of creating them.
      */
     int create(const stream_format_t &format) {
-      return cuda::create_gl_cuda_textures(textures, *planes, 640, 360, format.format, format.is_yuv444, [this](std::size_t plane, std::uint32_t texture) {
+      return cuda::create_gl_cuda_textures(textures, *planes, format.width, format.height, format.format, format.is_yuv444, [this](std::size_t plane, std::uint32_t texture) {
         registered.emplace_back(plane, texture);
         return register_fails ? -1 : 0;
       });
@@ -1720,8 +1742,8 @@ namespace {
      */
     AVFrame make_frame(const stream_format_t &format) {
       AVFrame frame {};
-      frame.width = 640;
-      frame.height = 360;
+      frame.width = format.width;
+      frame.height = format.height;
       for (std::size_t plane = 0; plane < format.planes.size(); ++plane) {
         frame.data[plane] = &frame_memory[plane];
         frame.linesize[plane] = 4096 + static_cast<int>(plane);
@@ -1971,6 +1993,7 @@ TEST_P(CudaGlDriverFormatTest, MappedFramesMapOnlyForTheCopies) {
 }
 
 INSTANTIATE_TEST_SUITE_P(StreamFormats, CudaGlDriverFormatTest, testing::ValuesIn(stream_formats()));
+INSTANTIATE_TEST_SUITE_P(OddStreamFormats, CudaGlDriverFormatTest, testing::ValuesIn(odd_stream_formats()));
 
 TEST_P(CudaGlDriverFailureTest, FailureFallsBackWithNothingLeftBehind) {
   const auto &[call, nth] = GetParam();
