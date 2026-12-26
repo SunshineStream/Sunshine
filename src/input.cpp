@@ -1056,15 +1056,26 @@ namespace input {
   }
 
   /**
-   * @brief Apply configured keybinding remaps to a platform keycode.
+   * @brief Map a client key to the host, giving explicit keybindings priority.
    *
-   * @param keycode Platform keycode being translated or emitted.
-   * @return Remapped keycode when configured, otherwise the original keycode.
+   * @param keycode Client virtual-key code.
+   * @param flags Keyboard packet flags that distinguish physical keys sharing a code.
+   * @return Virtual-key code to send to the platform backend.
    */
-  short map_keycode(short keycode) {
+  short map_keycode(short keycode, [[maybe_unused]] std::uint8_t flags) {
     if (auto it = config::input.keybindings.find(keycode); it != std::end(config::input.keybindings)) {
       return it->second;
     }
+
+#ifdef __linux__
+    // Moonlight Qt sends VK_OEM_102 for both keys, but flags only the ABNT2
+    // slash key. libvirtualhid maps VK_ABNT_C1 to KEY_RO and VK_OEM_102 to KEY_102ND.
+    constexpr short vk_oem_102 = 0xE2;
+    constexpr short vk_abnt_c1 = 0xC1;
+    if (keycode == vk_oem_102 && (static_cast<std::byte>(flags) & static_cast<std::byte>(SS_KBE_FLAG_NON_NORMALIZED)) != std::byte {}) {
+      return vk_abnt_c1;
+    }
+#endif
 
     return keycode;
   }
@@ -1226,7 +1237,7 @@ namespace input {
       }
     }
 
-    emit_keyboard_update(map_keycode(key_code), release, flags, extended);
+    emit_keyboard_update(map_keycode(key_code, flags), release, flags, extended);
 
     if (!release) {
       // Raise any synthetic modifier keys we pressed
@@ -2382,7 +2393,8 @@ namespace input {
         // otherwise a remapped modifier stays latched after the client disconnects.
         // The full 16-bit code is preserved so the Undo/Cut/Copy/Paste keycodes
         // (0x0100-0x0103) are released with the same code they were pressed with.
-        emit_keyboard_update(map_keycode(vk_from_kpid(key)), true, flags_from_kpid(key), state.extended);
+        const auto flags = flags_from_kpid(key);
+        emit_keyboard_update(map_keycode(vk_from_kpid(key), flags), true, flags, state.extended);
         state.owner.reset();
       }
     }
