@@ -157,7 +157,7 @@ namespace platf {
   bool choose_kms_capture_if_none();
 
   /**
-   * @brief Replace the KMS display check used by choose_kms_capture_if_none(), for tests.
+   * @brief Replace the KMS display check of choose_kms_capture_if_none() and kms_waiting_for_display(), for tests.
    *
    * @param verifier Returns whether KMS has a display to capture; an empty function restores the real check.
    */
@@ -167,6 +167,13 @@ namespace platf {
    * @brief Forget the chosen capture method, for tests.
    */
   void reset_capture_sources_for_testing();
+
+  /**
+   * @brief Choose a capture method other than KMS, for tests.
+   *
+   * @return `true` when one is built in and now chosen.
+   */
+  bool choose_other_capture_for_testing();
 
   /**
    * @brief Report whether KMS is the chosen capture method, for tests.
