@@ -1430,16 +1430,18 @@ namespace platf {
   }
 
   bool choose_other_capture_for_testing() {
-    for (std::size_t index = 0; index < source::MAX_FLAGS; ++index) {
+    // The first capture method built in that is not KMS.
+    std::size_t index = 0;
 #ifdef SUNSHINE_BUILD_DRM
-      if (index == source::KMS) {
-        continue;
-      }
-#endif
-      sources[index] = true;
-      return true;
+    if (index == source::KMS) {
+      ++index;
     }
-    return false;
+#endif
+    if (index >= source::MAX_FLAGS) {
+      return false;
+    }
+    sources[index] = true;
+    return true;
   }
 
   bool kms_capture_chosen_for_testing() {
