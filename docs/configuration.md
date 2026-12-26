@@ -2864,6 +2864,9 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>vulkan</td>
         <td>Use Vulkan encoder (AMD, Intel, NVIDIA).
+            With KMS capture, Sunshine copies frames through system memory when the encoding GPU
+            reports that it cannot sample the display GPU's framebuffer layout. This keeps Vulkan
+            encoding enabled but can increase CPU usage and latency.
             @note{Applies to Linux only.}</td>
     </tr>
     <tr>
