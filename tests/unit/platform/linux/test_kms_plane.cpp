@@ -9,7 +9,18 @@
   #include "../../../tests_common.h"
 
   // standard includes
+  #include <array>
   #include <chrono>
+  #include <cstddef>
+  #include <cstdint>
+  #include <optional>
+  #include <span>
+  #include <utility>
+
+  #ifdef SUNSHINE_BUILD_DRM
+    // lib includes
+    #include <xf86drmMode.h>
+  #endif
 
   // local includes
   #include "src/platform/linux/kms_plane.h"
@@ -43,5 +54,96 @@ TEST(KmsEmptyPlaneTimerTest, FramebufferReturningResetsTheDelay) {
   EXPECT_FALSE(timer.update(false, start + 500ms));
   EXPECT_TRUE(timer.update(false, start + 550ms));
 }
+
+TEST(KmsPlaneCropTest, SelectsUltrawideNextToPortraitMonitor) {
+  platf::kms::plane_crop_t crop;
+  crop.record("SRC_W", 15, 3440ULL << 16);
+  crop.record("SRC_X", 11, 1200ULL << 16);
+  crop.record("SRC_H", 16, 1440ULL << 16);
+  crop.record("SRC_Y", 12, 159ULL << 16);
+  crop.record("CRTC_X", 13, 0);
+  crop.record("CRTC_Y", 14, 0);
+
+  const auto origin = crop.origin(4640, 1920, 3440, 1440);
+  ASSERT_TRUE(origin);
+  EXPECT_EQ(origin->first, 1200);
+  EXPECT_EQ(origin->second, 159);
+}
+
+TEST(KmsPlaneCropTest, AcceptsZeroOriginAndIgnoresPageFlips) {
+  const platf::kms::plane_crop_t crop {{1, 0}, {2, 0}, {3, 1200ULL << 16}, {4, 1920ULL << 16}};
+  const auto origin = crop.origin(4640, 1920, 1200, 1920);
+  ASSERT_TRUE(origin);
+  EXPECT_EQ(*origin, std::make_pair(0, 0));
+
+  const std::array<std::uint32_t, 5> ids {4, 3, 2, 1, 5};
+  std::array<std::uint64_t, 5> values {1920ULL << 16, 1200ULL << 16, 0, 0, 42};
+  EXPECT_TRUE(crop.matches(ids, values));
+  values.back() = 43;
+  EXPECT_TRUE(crop.matches(ids, values));
+}
+
+TEST(KmsPlaneCropTest, DetectsMovementOrResizeWithoutFramebufferChange) {
+  const platf::kms::plane_crop_t crop {{1, 0}, {2, 0}, {3, 1920ULL << 16}, {4, 1080ULL << 16}};
+  const std::array<std::uint32_t, 4> ids {1, 2, 3, 4};
+  const std::array<std::uint64_t, 4> values {0, 0, 1920ULL << 16, 1080ULL << 16};
+  for (std::size_t i = 0; i < values.size(); ++i) {
+    auto changed = values;
+    changed[i] += 1ULL << 16;
+    EXPECT_FALSE(crop.matches(ids, changed));
+  }
+  EXPECT_FALSE(crop.matches(std::span {ids}.first(3), values));
+  EXPECT_FALSE(crop.matches(ids, std::span {values}.first(3)));
+}
+
+TEST(KmsPlaneCropTest, KeepsCrtcFallbackWhenSourceCannotBeCopiedDirectly) {
+  platf::kms::plane_crop_t crop {{1, 0}, {2, 0}, {3, 1920ULL << 16}, {4, 1080ULL << 16}};
+  EXPECT_FALSE(crop.origin(3840, 1080, 1280, 1080));
+  EXPECT_FALSE(crop.origin(3840, 1080, 1920, 720));
+  EXPECT_FALSE(crop.origin(3840, 1080, 0, 1080));
+  EXPECT_FALSE(crop.origin(3840, 1080, 1920, 0));
+  crop.x.value = 1921ULL << 16;
+  EXPECT_FALSE(crop.origin(3840, 1080, 1920, 1080));
+  crop.x.value = 1;
+  EXPECT_FALSE(crop.origin(3840, 1080, 1920, 1080));
+  crop.x.value = 0;
+  crop.y.value = 1;
+  EXPECT_FALSE(crop.origin(3840, 1080, 1920, 1080));
+  crop.y.value = 1ULL << 16;
+  EXPECT_FALSE(crop.origin(3840, 1080, 1920, 1080));
+  crop.y.value = 0;
+  for (auto *property : {&crop.x, &crop.y, &crop.width, &crop.height}) {
+    const auto id = std::exchange(property->id, 0);
+    EXPECT_FALSE(crop.origin(3840, 1080, 1920, 1080));
+    property->id = id;
+  }
+}
+
+  #ifdef SUNSHINE_BUILD_DRM
+TEST(KmsPlaneCropTest, ChecksOnlyActiveCropsAndReinitializesOnMovement) {
+  const platf::kms::plane_crop_t crop {{1, 0}, {2, 0}, {3, 1920ULL << 16}, {4, 1080ULL << 16}};
+  std::array<std::uint32_t, 5> ids {5, 4, 3, 2, 1};
+  std::array<std::uint64_t, 5> values {42, 1080ULL << 16, 1920ULL << 16, 0, 0};
+  drmModeObjectProperties props {5, ids.data(), values.data()};
+  drmModeObjectProperties *current = nullptr;
+  unsigned int reads = 0;
+  const auto read = [&current, &reads] {
+    ++reads;
+    return current;
+  };
+
+  EXPECT_EQ(platf::kms::check_plane_crop(std::nullopt, true, read), platf::capture_e::ok);
+  EXPECT_EQ(platf::kms::check_plane_crop(crop, false, read), platf::capture_e::ok);
+  EXPECT_EQ(reads, 0U);
+
+  EXPECT_EQ(platf::kms::check_plane_crop(crop, true, read), platf::capture_e::timeout);
+  current = &props;
+  EXPECT_EQ(platf::kms::check_plane_crop(crop, true, read), platf::capture_e::ok);
+  values.front() = 43;  // Only the framebuffer ID changed.
+  EXPECT_EQ(platf::kms::check_plane_crop(crop, true, read), platf::capture_e::ok);
+  values.back() = 1920ULL << 16;  // The plane moved to the other monitor.
+  EXPECT_EQ(platf::kms::check_plane_crop(crop, true, read), platf::capture_e::reinit);
+}
+  #endif
 
 #endif
