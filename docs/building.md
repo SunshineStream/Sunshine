@@ -338,11 +338,15 @@ Build the WiX MSI separately on AMD64 and ARM64 from the same revision and versi
 [Windows workflow](https://github.com/SunshineStream/Sunshine/blob/master/.github/workflows/ci-windows.yml)
 combines both packages into one offline executable with WiX Burn. For a local unsigned build, place the two MSIs
 in `packages/` at the repository root as `Sunshine-Windows-AMD64-installer.msi` and
-`Sunshine-Windows-ARM64-installer.msi`. Install the Visual Studio 2022 C++ build tools with x86 support.
-From the AMD64 checkout, run the following in PowerShell.
+`Sunshine-Windows-ARM64-installer.msi`.
+
+Install the Visual Studio C++ build tools with x86 support. The commands below use Visual Studio 2026
+and require CMake 4.2 or later. For Visual Studio 2022, use `-G "Visual Studio 17 2022"` instead.
+Keep `-A Win32` because WiX Burn loads the x86 extension on both architectures.
+Run the following in PowerShell from the AMD64 checkout.
 
 ```powershell
-cmake -G "Visual Studio 17 2022" -A Win32 -S tools/windows-installer -B cmake-build-setup
+cmake -G "Visual Studio 18 2026" -A Win32 -S tools/windows-installer -B cmake-build-setup
 cmake --build cmake-build-setup --config Release
 dotnet tool install --tool-path build/burn wix --version 4.0.6
 ./build/burn/wix.exe extension add WixToolset.Bal.wixext/4.0.6

@@ -453,7 +453,7 @@ jobs:
     needs: build_windows
     permissions:
       contents: read
-    runs-on: windows-2022
+    runs-on: windows-2025
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -482,7 +482,7 @@ jobs:
       - name: Build x86 setup extension
         shell: pwsh
         run: |
-          cmake -G "Visual Studio 17 2022" -A Win32 -S tools/windows-installer -B cmake-build-setup
+          cmake -G "Visual Studio 18 2026" -A Win32 -S tools/windows-installer -B cmake-build-setup
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build cmake-build-setup --config Release
 
