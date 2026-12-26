@@ -5,9 +5,12 @@
 #define INITGUID
 
 // standard includes
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <format>
 #include <functional>
+#include <ratio>
 #include <type_traits>
 #include <utility>
 
@@ -20,6 +23,7 @@
 #include <synchapi.h>
 
 // local includes
+#include "silence_pacer.h"
 #include "src/config.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
@@ -561,6 +565,17 @@ namespace platf::audio {
   };
 
   /**
+   * @brief Convert a WASAPI device period to a wait timeout.
+   *
+   * @param period Device period in 100-nanosecond units.
+   * @return Device period in milliseconds.
+   */
+  REFERENCE_TIME device_period_to_ms(REFERENCE_TIME period) {
+    using reference_time_t = std::chrono::duration<REFERENCE_TIME, std::ratio<1, 10'000'000>>;
+    return std::chrono::ceil<std::chrono::milliseconds>(reference_time_t {period}).count();
+  }
+
+  /**
    * @brief WASAPI microphone capture stream and endpoint notification state.
    */
   class mic_wasapi_t: public mic_t {
@@ -576,13 +591,21 @@ namespace platf::audio {
 
       // Refill the sample buffer if needed
       while (sample_buf_pos - std::begin(sample_buf) < sample_size) {
-        auto capture_result = _fill_buffer();
-        if (capture_result == capture_e::timeout && continuous_audio) {
+        const auto previous_pos = sample_buf_pos;
+        if (const auto capture_result = _fill_buffer(); capture_result != capture_e::ok && (capture_result != capture_e::timeout || !continuous_audio)) {
+          return capture_result;
+        }
+        if (!continuous_audio) {
+          continue;
+        }
+
+        const auto now = silence_pacer_t::clock::now();
+        if (sample_buf_pos != previous_pos) {
+          silence_pacer.audio_captured(now);
+        } else if (silence_pacer.take_due_frame(now)) {
           // Write silence to sample_buf
           std::fill_n(sample_buf_pos, sample_size, 0.0f);
           sample_buf_pos += sample_size;
-        } else if (capture_result != capture_e::ok) {
-          return capture_result;
         }
       }
 
@@ -667,8 +690,9 @@ namespace platf::audio {
 
       REFERENCE_TIME default_latency;
       audio_client->GetDevicePeriod(&default_latency, nullptr);
-      default_latency_ms = default_latency / 1000;
+      default_latency_ms = device_period_to_ms(default_latency);
       continuous_audio = continuous;
+      start_silence_pacer(sample_rate, frame_size);
 
       std::uint32_t frames;
       status = audio_client->GetBufferSize(&frames);
@@ -712,6 +736,20 @@ namespace platf::audio {
       }
 
       return 0;
+    }
+
+    /**
+     * @brief Start pacing silence for the configured frame size and device period.
+     *
+     * @param sample_rate Audio sample rate in hertz.
+     * @param frame_size Number of samples per channel in each frame.
+     */
+    void start_silence_pacer(std::uint32_t sample_rate, std::uint32_t frame_size) {
+      silence_pacer.start(
+        std::chrono::nanoseconds {std::chrono::seconds {frame_size}} / sample_rate,
+        std::chrono::milliseconds {default_latency_ms * 3},
+        silence_pacer_t::clock::now()
+      );
     }
 
     /**
@@ -775,7 +813,11 @@ namespace platf::audio {
         }
       }
 
-      status = WaitForSingleObjectEx(audio_event.get(), default_latency_ms, FALSE);
+      auto wait_ms = default_latency_ms;
+      if (continuous_audio) {
+        wait_ms = std::min<REFERENCE_TIME>(wait_ms, silence_pacer.time_until_due(silence_pacer_t::clock::now()).count());
+      }
+      status = WaitForSingleObjectEx(audio_event.get(), wait_ms, FALSE);
       switch (status) {
         case WAIT_OBJECT_0:
           break;
@@ -860,6 +902,7 @@ namespace platf::audio {
     float *sample_buf_pos;  ///< Current write position in `sample_buf`.
     int channels;  ///< Number of channels in the capture format.
     bool continuous_audio;  ///< Whether audio packets continue during silence.
+    silence_pacer_t silence_pacer;  ///< Schedule for the silence sent while the endpoint is idle.
     bool follows_default_device;  ///< Whether capture follows the default render device rather than an explicit sink.
 
     HANDLE mmcss_task_handle = nullptr;  ///< MMCSS task handle for the audio capture thread.
@@ -1639,6 +1682,38 @@ namespace platf::audio {
 
       std::vector<float> sample(1);
       return mic.sample(sample);
+    }
+
+    /**
+     * @brief Capture continuous audio from an endpoint that never delivers a packet.
+     *
+     * @param device_period Device period reported by WASAPI, in 100-nanosecond units.
+     * @param frame_count Number of 5 ms stereo frames to request.
+     * @return Time taken to deliver the frames, or `std::nullopt` when a frame was not silent.
+     */
+    std::optional<std::chrono::steady_clock::duration> capture_idle_endpoint(std::int64_t device_period, int frame_count) {
+      constexpr std::uint32_t frame_size = SAMPLE_RATE / 200;
+      constexpr int channels = 2;
+
+      mic_wasapi_t mic;
+      mic.audio_event.reset(CreateEventA(nullptr, FALSE, FALSE, nullptr));
+      mic.default_latency_ms = device_period_to_ms(device_period);
+      mic.sample_buf = util::buffer_t<float> {frame_size * 2 * channels};
+      mic.sample_buf_pos = std::begin(mic.sample_buf);
+      mic.continuous_audio = true;
+      mic.start_silence_pacer(SAMPLE_RATE, frame_size);
+      mic.follows_default_device = false;
+
+      const auto start = std::chrono::steady_clock::now();
+      for (int i = 0; i < frame_count; ++i) {
+        std::vector<float> sample(frame_size * channels, 1.0F);
+        if (mic.sample(sample) != capture_e::ok || std::ranges::any_of(sample, [](float value) {
+              return value != 0.0F;
+            })) {
+          return std::nullopt;
+        }
+      }
+      return std::chrono::steady_clock::now() - start;
     }
   }  // namespace tests
 #endif
