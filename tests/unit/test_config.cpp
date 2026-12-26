@@ -430,11 +430,13 @@ TEST(ConfigParsingTest, ImportsLegacyKeybindingLists) {
   EXPECT_THROW(config::setting_value("keybindings", "65, 66"), std::invalid_argument);
 }
 
-/** @brief Runtime mappings must use the same key codes that passed validation before the save. */
+/** @brief Verify the saved key codes at runtime and restore the input settings on exit. */
 TEST_F(ConfigPersistenceTest, AppliesValidatedKeybindingsAfterReload) {
-  const auto restore = util::fail_guard([original = config::input, settings = config::modified_config_settings]() {
-    config::input = original;
-    config::modified_config_settings = settings;
+  auto original_input = config::input;
+  auto original_settings = config::modified_config_settings;
+  const auto restore = util::fail_guard([&original_input, &original_settings]() {
+    config::input = std::move(original_input);
+    config::modified_config_settings = std::move(original_settings);
   });
   config::input.keybindings = {{16, 160}};
   const auto saved = config::validated_settings({{"keybindings", "[65 , 66, 0X4A, \"0x4B\" , 65, 67, 16, 17, 68, 69\n]"}});
