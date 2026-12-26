@@ -72,6 +72,7 @@ namespace platf::virtualhid {
      */
     void update_mouse_viewport(const touch_port_t &touch_port);
 
+    bool portal_input = false;  ///< Keep pointer and keyboard input off the physical seat in Linux portal mode.
     std::unique_ptr<lvh::Runtime> runtime;  ///< libvirtualhid runtime.
     std::unique_ptr<lvh::Keyboard> keyboard;  ///< Shared virtual keyboard.
     std::unique_ptr<lvh::Mouse> mouse;  ///< Shared virtual mouse.

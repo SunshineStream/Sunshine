@@ -22,6 +22,9 @@
 #include <lizardbyte/common/env.h>
 
 // local includes
+#ifdef __linux__
+  #include "linux/portal_input.h"
+#endif
 #include "src/config.h"
 #include "src/logging.h"
 #include "virtualhid_input.h"
@@ -500,6 +503,14 @@ namespace platf::virtualhid {
 
   input_context_t::input_context_t(lvh::BackendKind backend):
       runtime {create_runtime(backend)} {
+#ifdef __linux__
+    portal_input = portal::input::enabled();
+  #ifndef SUNSHINE_BUILD_PORTAL
+    if (portal_input) {
+      BOOST_LOG(error) << "SUNSHINE_PORTAL_INPUT requires portal capture support. Keyboard and pointer input disabled."sv;
+    }
+  #endif
+#endif
     if (!runtime) {
       BOOST_LOG(warning) << "Unable to create libvirtualhid runtime"sv;
     }
@@ -527,7 +538,7 @@ namespace platf::virtualhid {
 
   void input_context_t::refresh_keyboard() {
     keyboard.reset();
-    if (active_streams == 0 || !config::input.keyboard || !runtime || !runtime->capabilities().supports_keyboard) {
+    if (active_streams == 0 || !config::input.keyboard || portal_input || !runtime || !runtime->capabilities().supports_keyboard) {
       return;
     }
 
@@ -551,7 +562,7 @@ namespace platf::virtualhid {
     mouse.reset();
     mouse_desktop = desktop;
     mouse_viewport = viewport;
-    if (active_streams == 0 || !config::input.mouse || !runtime || !runtime->capabilities().supports_mouse) {
+    if (active_streams == 0 || !config::input.mouse || portal_input || !runtime || !runtime->capabilities().supports_mouse) {
       return;
     }
 
@@ -580,7 +591,7 @@ namespace platf::virtualhid {
 
   client_context_t::client_context_t(input_context_t &input):
       global {&input} {
-    if (!global->runtime) {
+    if (global->portal_input || !global->runtime) {
       return;
     }
 
@@ -930,21 +941,31 @@ namespace platf::virtualhid {
   }
 
   void move_mouse(input_context_t &context, int delta_x, int delta_y) {
+#if defined(__linux__) && defined(SUNSHINE_BUILD_PORTAL)
+    if (context.portal_input) {
+      portal::input::move(delta_x, delta_y);
+      return;
+    }
+#endif
     if (context.mouse) {
       log_failure("submit libvirtualhid mouse movement"sv, context.mouse->move_relative(delta_x, delta_y));
     }
   }
 
   void move_mouse(input_context_t &context, const touch_port_t &touch_port, int delta_x, int delta_y) {
-    if (!context.mouse) {
-      return;
+    if (context.mouse) {
+      context.update_mouse_viewport(touch_port);
     }
-
-    context.update_mouse_viewport(touch_port);
     move_mouse(context, delta_x, delta_y);
   }
 
   void abs_mouse(input_context_t &context, const touch_port_t &touch_port, float x, float y) {
+#if defined(__linux__) && defined(SUNSHINE_BUILD_PORTAL)
+    if (context.portal_input) {
+      portal::input::absolute(static_cast<double>(x) - touch_port.offset_x, static_cast<double>(y) - touch_port.offset_y);
+      return;
+    }
+#endif
     if (!context.mouse) {
       return;
     }
@@ -966,6 +987,12 @@ namespace platf::virtualhid {
   }
 
   void button_mouse(input_context_t &context, int button, bool release) {
+#if defined(__linux__) && defined(SUNSHINE_BUILD_PORTAL)
+    if (context.portal_input) {
+      portal::input::button(button, release);
+      return;
+    }
+#endif
     if (context.mouse) {
       const auto converted = mouse_button(button);
       if (!converted) {
@@ -977,24 +1004,48 @@ namespace platf::virtualhid {
   }
 
   void scroll(input_context_t &context, int high_res_distance) {
+#if defined(__linux__) && defined(SUNSHINE_BUILD_PORTAL)
+    if (context.portal_input) {
+      portal::input::scroll(false, high_res_distance);
+      return;
+    }
+#endif
     if (context.mouse) {
       log_failure("submit libvirtualhid vertical scroll"sv, context.mouse->vertical_scroll(high_res_distance));
     }
   }
 
   void hscroll(input_context_t &context, int high_res_distance) {
+#if defined(__linux__) && defined(SUNSHINE_BUILD_PORTAL)
+    if (context.portal_input) {
+      portal::input::scroll(true, high_res_distance);
+      return;
+    }
+#endif
     if (context.mouse) {
       log_failure("submit libvirtualhid horizontal scroll"sv, context.mouse->horizontal_scroll(high_res_distance));
     }
   }
 
   void keyboard_update(input_context_t &context, std::uint16_t modcode, bool release, std::uint8_t flags, bool extended) {
+#if defined(__linux__) && defined(SUNSHINE_BUILD_PORTAL)
+    if (context.portal_input) {
+      portal::input::key(modcode, release, extended);
+      return;
+    }
+#endif
     if (context.keyboard) {
       log_failure("submit libvirtualhid keyboard input"sv, context.keyboard->submit(keyboard_event(modcode, release, flags, extended)));
     }
   }
 
   void unicode(input_context_t &context, const char *utf8, int size) {
+#if defined(__linux__) && defined(SUNSHINE_BUILD_PORTAL)
+    if (context.portal_input) {
+      portal::input::text(utf8, size);
+      return;
+    }
+#endif
     if (context.keyboard && utf8 && size > 0) {
       log_failure("submit libvirtualhid text input"sv, context.keyboard->type_text({.text = std::string {utf8, static_cast<std::size_t>(size)}}));
     }
