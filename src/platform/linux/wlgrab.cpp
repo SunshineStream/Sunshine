@@ -284,7 +284,10 @@ namespace wl {
     std::chrono::steady_clock::time_point frame_time,
     std::chrono::nanoseconds delay
   ) {
-    return std::max(next_request, frame_time - delay / 4) + delay;
+    // At 60 fps on a 90 Hz output, waiting even 3/4 of an interval after
+    // each answer misses the next refresh and limits capture to 45 fps.
+    // Charge the full interval to the previous request deadline instead.
+    return std::max(next_request + delay, frame_time);
   }
 
   std::chrono::steady_clock::time_point damage_frame_time(
@@ -532,10 +535,9 @@ namespace wl {
      * exists. What is left to do here is keep an output that changes faster
      * than the stream from being captured at its own rate, and that is a
      * budget rather than a clock: every captured frame moves the earliest
-     * time of the next request on by one frame interval. A frame that arrives
-     * late resets the budget to a quarter interval before its own time, so a
-     * source running at the stream's rate is asked for with room to spare,
-     * while a faster one is held to the stream's rate on average.
+     * time of the next request on by one frame interval. When the compositor
+     * has already taken that long to reply, ask again immediately. A pause
+     * cannot build up credit for a burst of requests when the picture changes.
      *
      * @param next_frame Next deadline of the paced clock, unused when event-driven.
      */
