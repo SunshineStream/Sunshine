@@ -28,6 +28,7 @@
   #include "src/platform/common.h"
 
 namespace platf::audio {
+  std::int64_t device_period_to_ms(std::int64_t period);
   std::optional<audio_sink_map_t> enumerate_sinks(IMMDeviceEnumerator &enumerator);
 }  // namespace platf::audio
 
@@ -623,6 +624,11 @@ TEST(WindowsAudioTest, DefaultChangeWithoutCallbackStillReinitializes) {
     platf::capture_e::reinit
   );
   EXPECT_EQ(callback_count, 0);
+}
+
+TEST(WindowsAudioTest, ConvertsDevicePeriodsToWholeMilliseconds) {
+  EXPECT_EQ(platf::audio::device_period_to_ms(100'000), 10);
+  EXPECT_EQ(platf::audio::device_period_to_ms(100'001), 11);
 }
 
 TEST(WindowsAudioTest, ContinuousAudioFillsAnIdleEndpointInRealTime) {
