@@ -230,6 +230,11 @@ automatically restart and switch back to Portal capture.
 > If a fallback session cannot be created because no other capture methods are available, you will need to directly
 > interact with the host or use an alternative Remote Desktop connection (e.g. VNC, RDP) to complete setup.
 
+Sunshine waits up to 10 seconds for each Portal `Start` response when opening a capture stream, including during
+encoder detection. If the log says `Start: no response received`, check the host for a permission prompt. The separate
+first-time permission dialog can stay open longer. On an unattended host with working KMS capture, set `capture = kms`
+in `sunshine.conf` and restart Sunshine to avoid the prompt.
+
 If the saved Portal token is valid but you want to change the monitor associated with Portal capture, open the Web UI,
 open **Troubleshooting**, and select **Reset XDG Portal Capture**. Sunshine deletes the saved token and restarts.
 Approve the Remote Desktop prompt again and select the display to capture when it appears.
