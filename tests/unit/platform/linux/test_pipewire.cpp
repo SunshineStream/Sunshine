@@ -573,6 +573,25 @@ namespace {
   };
 }  // namespace
 
+/**
+ * @brief The memory override affects only VA-API offers, even when the display advertises modifiers.
+ */
+TEST(PipeWireBufferTest, LimitsMemoryOverrideToVaapi) {
+  using enum platf::mem_type_e;
+  EXPECT_TRUE(pipewire::should_offer_dmabuf(vaapi, 1, false, false));
+  EXPECT_FALSE(pipewire::should_offer_dmabuf(vaapi, 1, false, true));
+  EXPECT_FALSE(pipewire::should_offer_dmabuf(vaapi, 1, true, true));
+  EXPECT_FALSE(pipewire::should_offer_dmabuf(vaapi, 0, true, false));
+
+  for (const bool force_memory : {false, true}) {
+    EXPECT_TRUE(pipewire::should_offer_dmabuf(vulkan, 1, false, force_memory));
+    EXPECT_FALSE(pipewire::should_offer_dmabuf(vulkan, 0, false, force_memory));
+    EXPECT_TRUE(pipewire::should_offer_dmabuf(cuda, 1, true, force_memory));
+    EXPECT_FALSE(pipewire::should_offer_dmabuf(cuda, 1, false, force_memory));
+    EXPECT_FALSE(pipewire::should_offer_dmabuf(system, 1, true, force_memory));
+  }
+}
+
 TEST(PipeWireBufferTest, NegotiationDistinguishesPendingMemoryAndDmabuf) {
   EXPECT_EQ(pipewire::pipewire_t::negotiated_buffer_type(nullptr, DRM_FORMAT_XRGB8888), SPA_ID_INVALID);
   pipewire::shared_state_t shared;

@@ -72,6 +72,13 @@ TEST(ConfigDefaultsTest, PacesKmsCaptureOnTimer) {
   EXPECT_FALSE(config::video.kms_vblank_capture);
 }
 
+/**
+ * @brief Keep zero-copy capture available unless the user explicitly selects memory buffers.
+ */
+TEST(ConfigDefaultsTest, AllowsPipeWireDmabufForVaapi) {
+  EXPECT_FALSE(config::video.vaapi.pipewire_memory);
+}
+
 TEST(ConfigDefaultsTest, PreservesAmdEncoderNumericDefaults) {
   EXPECT_EQ(config::video.amd.amd_usage_h264, 1);
   EXPECT_EQ(config::video.amd.amd_usage_hevc, 1);
@@ -242,6 +249,25 @@ TEST_F(ConfigPersistenceTest, ParsesKmsVblankCaptureOption) {
 
   config::apply_config_for_test("kms_vblank_capture = disabled\n");
   EXPECT_FALSE(config::video.kms_vblank_capture);
+}
+
+/**
+ * @brief Verify the VA-API memory override can be enabled and reverted.
+ */
+TEST_F(ConfigPersistenceTest, ParsesVaapiPipeWireMemory) {
+  const auto original_video = config::video;
+  const auto restore_video = util::fail_guard([original_video]() {
+    config::video = original_video;
+  });
+  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
+  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
+  config::stream.file_apps = apps_file.string();
+
+  config::apply_config_for_test("vaapi_pipewire_memory = enabled\n");
+  EXPECT_TRUE(config::video.vaapi.pipewire_memory);
+
+  config::apply_config_for_test("vaapi_pipewire_memory = disabled\n");
+  EXPECT_FALSE(config::video.vaapi.pipewire_memory);
 }
 
 /**

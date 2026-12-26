@@ -767,6 +767,7 @@ namespace config {
       std::to_underlying(vaapi::rc_e::_auto),  // rate control
       {},  // rate control string
       false,  // strict_rc_buffer
+      false,  // pipewire_memory
     },  // vaapi
 
     {
@@ -1816,6 +1817,7 @@ namespace config {
       video.vaapi.vaapi_rc = vaapi::rc_from_view<vaapi::rc_e>(video.vaapi.vaapi_rc_str, video.vaapi.vaapi_rc);
     }
     bool_f(vars, "vaapi_blbrc", (bool &) video.vaapi.blbrc);
+    bool_f(vars, "vaapi_pipewire_memory", video.vaapi.pipewire_memory);
     bool_f(vars, "vaapi_strict_rc_buffer", video.vaapi.strict_rc_buffer);
 
     int_f(vars, "vk_tune", video.vk.tune);

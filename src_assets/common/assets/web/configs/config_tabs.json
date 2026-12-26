@@ -168,6 +168,7 @@
     "nameKey": "config.category_vaapi_encoder",
     "options": {
       "vaapi_blbrc": "disabled",
+      "vaapi_pipewire_memory": "disabled",
       "vaapi_quality": "auto",
       "vaapi_rc": "auto",
       "vaapi_strict_rc_buffer": "disabled"

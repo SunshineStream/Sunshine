@@ -3668,6 +3668,36 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
 </table>
 
+### vaapi_pipewire_memory
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Request only system memory buffers from PipeWire when using [VA-API](#encoder) with
+            <code>kwin</code> or <code>portal</code> [capture](#capture) on Linux.
+            Try this if the client plays audio but shows a black screen and Sunshine repeatedly logs
+            <code>Couldn't import RGB Image: 0000300C</code>.
+            <br><br>
+            Save and apply the setting, reconnect, and check for <code>[pipewire] using memory buffers</code>
+            in the log. VA-API still encodes on the GPU. The extra frame copies can increase latency.
+            Disable this option to allow DMA-BUF negotiation again.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            vaapi_pipewire_memory = enabled
+            @endcode</td>
+    </tr>
+</table>
+
 ### vaapi_quality
 
 <table>

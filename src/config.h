@@ -138,6 +138,7 @@ namespace config {
       std::optional<int> vaapi_rc;  ///< VA-API rate-control mode; unset uses the encoder default.
       std::string vaapi_rc_str;  ///< Text representation of the selected VA-API rate-control mode.
       bool strict_rc_buffer;  ///< Whether VA-API must strictly enforce the rate-control buffer.
+      bool pipewire_memory;  ///< Request only system memory buffers for VA-API with PipeWire capture.
     } vaapi;  ///< VA-API encoder options.
 
     struct {

@@ -12,6 +12,14 @@ const config = ref(props.config)
 
 <template>
   <div id="vaapi-encoder" class="config-page">
+    <Checkbox v-if="platform === 'linux'"
+              class="mb-3"
+              id="vaapi_pipewire_memory"
+              locale-prefix="config"
+              v-model="config.vaapi_pipewire_memory"
+              default="disabled"
+    ></Checkbox>
+
     <!-- VAAPI Rate Control group options -->
     <div class="mb-3 accordion">
       <div class="accordion-item">
