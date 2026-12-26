@@ -215,7 +215,7 @@ namespace {
      */
     std::vector<std::string> events(std::size_t count) {
       std::unique_lock lock {mutex_};
-      ready_.wait_for(lock, std::chrono::seconds(2), [&] {
+      ready_.wait_for(lock, std::chrono::seconds(2), [this, count] {
         return events_.size() >= count;
       });
       return events_;

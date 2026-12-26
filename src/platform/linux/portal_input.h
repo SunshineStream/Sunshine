@@ -42,7 +42,7 @@ namespace portal::input {
    * @brief Stop routing events before closing the corresponding portal session.
    * @param proxy Proxy of the session being closed.
    */
-  void detach(GDBusProxy *proxy);
+  void detach(const GDBusProxy *proxy);
 
   /**
    * @brief Move the pointer relative to its current position.
