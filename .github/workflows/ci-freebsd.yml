@@ -15,7 +15,6 @@ on:
 env:
   BRANCH: ${{ github.head_ref || github.ref_name }}
   BUILD_VERSION: ${{ inputs.release_version }}
-  PYTHON_VERSION: '3.14'
   COMMIT: ${{ inputs.release_commit }}
   FREEBSD_CLANG_VERSION: 19
 
@@ -29,7 +28,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - bsd_release: '15.1'
+          # renovate: freebsd-version
+          - FREEBSD_VERSION: '15.1'
+            # renovate: python-version
+            PYTHON_VERSION: '3.14'
             arch: x86_64
             cmake_processor: amd64
             runner: ubuntu-latest
@@ -49,6 +51,8 @@ jobs:
 
       - name: Setup FreeBSD
         uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915  # v1.6.1
+        env:
+          PYTHON_VERSION: ${{ matrix.PYTHON_VERSION }}
         with:
           arch: ${{ matrix.arch }}
           cpu: ${{ steps.processor_count.outputs.PROCESSOR_COUNT }}
@@ -57,6 +61,7 @@ jobs:
           prepare: |
             set -e
 
+            python_package_version="$(printf '%s' "${PYTHON_VERSION}" | tr -d '.')"
             pkg update
             pkg upgrade -y
             pkg install -y \
@@ -79,7 +84,7 @@ jobs:
               graphics/vulkan-headers \
               graphics/vulkan-loader \
               graphics/wayland \
-              lang/python314 \
+              "lang/python${python_package_version}" \
               multimedia/libva \
               multimedia/pipewire \
               net/miniupnpc \
@@ -99,8 +104,8 @@ jobs:
             ln -s /usr/local/bin/bash /bin/bash
 
             # setup python
-            ln -s /usr/local/bin/python3.14 /usr/local/bin/python
-          release: ${{ matrix.bsd_release }}
+            ln -s "/usr/local/bin/python${PYTHON_VERSION}" /usr/local/bin/python
+          release: ${{ matrix.FREEBSD_VERSION }}
           run: |
             set -e
             # Keep FreeBSD off Sunshine's default dependency path: lizardbyte-common[c]
@@ -183,7 +188,7 @@ jobs:
 
           # move compiled files to artifacts
           mv ./cpack_artifacts/Sunshine.pkg \
-            ../artifacts/Sunshine-FreeBSD-${{ matrix.bsd_release }}-${{ matrix.cmake_processor }}.pkg
+            ../artifacts/Sunshine-FreeBSD-${{ matrix.FREEBSD_VERSION }}-${{ matrix.cmake_processor }}.pkg
 
       - name: Debug
         if: always()
@@ -201,14 +206,14 @@ jobs:
           # use tar to print the contents of the pkg
           cd "${GITHUB_WORKSPACE}/artifacts"
           echo "===== Package Contents ====="
-          tar -tvf Sunshine-FreeBSD-${{ matrix.bsd_release }}-${{ matrix.cmake_processor }}.pkg
+          tar -tvf Sunshine-FreeBSD-${{ matrix.FREEBSD_VERSION }}-${{ matrix.cmake_processor }}.pkg
           echo ""
           echo "===== Package Statistics ====="
           echo -n "Total files in package: "
-          tar -tf Sunshine-FreeBSD-${{ matrix.bsd_release }}-${{ matrix.cmake_processor }}.pkg 2>&1 | wc -l
+          tar -tf Sunshine-FreeBSD-${{ matrix.FREEBSD_VERSION }}-${{ matrix.cmake_processor }}.pkg 2>&1 | wc -l
           echo ""
           echo "Package file size:"
-          ls -lh Sunshine-FreeBSD-${{ matrix.bsd_release }}-${{ matrix.cmake_processor }}.pkg
+          ls -lh Sunshine-FreeBSD-${{ matrix.FREEBSD_VERSION }}-${{ matrix.cmake_processor }}.pkg
 
       - name: Test
         id: test
