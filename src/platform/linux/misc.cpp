@@ -1353,7 +1353,8 @@ namespace platf {
 
 #ifdef SUNSHINE_BUILD_KWIN
   std::vector<std::string> kwin_display_names();
-  std::shared_ptr<display_t> kwin_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config);
+  std::vector<std::string> kwin_fallback_display_names();
+  std::shared_ptr<display_t> kwin_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config, bool kms_fallback = false);
 
   bool verify_kwin() {
     return verify_outputs(kwin_display_names());
@@ -1450,7 +1451,16 @@ namespace platf {
 #endif
 #ifdef SUNSHINE_BUILD_DRM
     if (sources[source::KMS]) {
-      return cache_outputs(kms_display_names(hwdevice_type));
+      auto names = kms_display_names(hwdevice_type);
+  #ifdef SUNSHINE_BUILD_KWIN
+      if (names.empty()) {
+        const auto fallback = kwin_fallback_output({}, verify_kms, kwin_fallback_display_names);
+        if (!fallback.empty()) {
+          names.emplace_back(fallback);
+        }
+      }
+  #endif
+      return cache_outputs(std::move(names));
     }
 #endif
 #ifdef SUNSHINE_BUILD_X11
@@ -1501,7 +1511,18 @@ namespace platf {
 #ifdef SUNSHINE_BUILD_DRM
     if (sources[source::KMS]) {
       BOOST_LOG(info) << "Screencasting with KMS"sv;
-      return kms_display(hwdevice_type, display_name, config);
+      auto result = kms_display(hwdevice_type, display_name, config);
+  #ifdef SUNSHINE_BUILD_KWIN
+      if (!result) {
+        const auto fallback = kwin_fallback_output(display_name, verify_kms, kwin_fallback_display_names);
+        if (!fallback.empty()) {
+          // Keep KMS selected and its DRM worker available for the next probe after wake.
+          BOOST_LOG(info) << "No lit KMS outputs. Trying KWin ScreenCast on "sv << fallback;
+          return kwin_display(hwdevice_type, fallback, config, true);
+        }
+      }
+  #endif
+      return result;
     }
 #endif
 

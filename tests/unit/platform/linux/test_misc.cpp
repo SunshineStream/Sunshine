@@ -14,6 +14,21 @@
   #include <cstdlib>
   #include <optional>
   #include <string>
+  #include <string_view>
+  #include <vector>
+
+  #if defined(SUNSHINE_BUILD_DRM) && defined(SUNSHINE_BUILD_KWIN)
+    // standard includes
+    #include <atomic>
+    #include <cstdint>
+    #include <filesystem>
+    #include <thread>
+
+    // platform includes
+    #include <kde-output-order-v1.h>
+    #include <wayland-server.h>
+    #include <zkde-screencast-unstable-v1.h>
+  #endif
 
   // local includes
   #include "src/config.h"
@@ -117,6 +132,54 @@ namespace {
   private:
     std::string saved_capture_;  ///< Capture method configured before the test.
   };
+
+  /**
+   * @brief Simulate a Wayland session with one KWin output and no lit KMS display.
+   */
+  class KwinFallback: public testing::Test {
+  public:
+    /**
+     * @brief Enable automatic capture in a simulated Wayland session.
+     */
+    void SetUp() override {
+      config::video.capture.clear();
+      config::video.output_name.clear();
+      window_system = window_system_e::WAYLAND;
+    }
+
+    /**
+     * @brief Restore the original session and display settings.
+     */
+    void TearDown() override {
+      config::video.capture = saved_capture;
+      config::video.output_name = saved_output;
+      window_system = saved_system;
+    }
+
+    /**
+     * @brief Run the display selection with simulated KMS and KWin probes.
+     * @param name Connector requested when opening the stream.
+     * @return Connector selected for KWin capture, or an empty string.
+     */
+    std::string select_output(std::string_view name = {}) {
+      const auto kms_available = [this] {
+        return lit;
+      };
+      return platf::kwin_fallback_output(name, kms_available, [this] {
+        ++probes;
+        return outputs;
+      });
+    }
+
+    bool lit = false;  ///< Whether unfiltered KMS enumeration finds any display.
+    int probes = 0;  ///< Number of KWin enumerations.
+    std::vector<std::string> outputs {"DP-1"};  ///< Connectors exposed by KWin.
+
+  private:
+    const std::string saved_capture = config::video.capture;  ///< Original capture method.
+    const std::string saved_output = config::video.output_name;  ///< Original display selection.
+    const window_system_e saved_system = window_system;  ///< Original window system.
+  };
   #endif
 }  // namespace
 
@@ -173,6 +236,118 @@ TEST(LinuxCaptureSessionHint, LogsOnlyWithoutSessionVariablesAndWithoutKms) {
 }
 
   #ifdef SUNSHINE_BUILD_DRM
+TEST_F(KwinFallback, UsesTheSameOutputForProbingAndStreamingUntilWake) {
+  EXPECT_EQ(select_output(), "DP-1");
+  EXPECT_EQ(select_output("DP-1"), "DP-1");
+  lit = true;
+  EXPECT_TRUE(select_output().empty());
+  EXPECT_EQ(probes, 2);
+}
+
+TEST_F(KwinFallback, SkipsKwinForForcedCaptureOtherSessionsAndFilteredGpus) {
+  config::video.capture = "kms";
+  EXPECT_TRUE(select_output().empty());
+  config::video.capture.clear();
+  window_system = window_system_e::X11;
+  EXPECT_TRUE(select_output().empty());
+  window_system = window_system_e::WAYLAND;
+  lit = true;
+  EXPECT_TRUE(select_output().empty());
+  EXPECT_EQ(probes, 0);
+}
+
+TEST_F(KwinFallback, NeverSubstitutesAnotherMonitor) {
+  EXPECT_TRUE(select_output("DP-2").empty());
+  config::video.output_name = "HDMI-A-1";
+  EXPECT_TRUE(select_output().empty());
+  config::video.output_name = "DP-1";
+  EXPECT_EQ(select_output(), "DP-1");
+  outputs.emplace_back("DP-2");
+  EXPECT_TRUE(select_output().empty());
+  outputs.clear();
+  EXPECT_TRUE(select_output().empty());
+}
+
+    #ifdef SUNSHINE_BUILD_KWIN
+// Exercise both stream startup paths with a private Wayland server and no DRM devices.
+TEST_F(CaptureSources, ProbesTheSleepingDisplayThroughKwinWithoutReplacingKms) {
+  if (std::filesystem::exists("/dev/dri")) {
+    GTEST_SKIP() << "Requires a host without DRM devices";
+  }
+
+  const auto saved_system = window_system;
+  const auto saved_output = config::video.output_name;
+  auto restore = util::fail_guard([&] {
+    window_system = saved_system;
+    config::video.output_name = saved_output;
+  });
+  window_system = window_system_e::WAYLAND;
+  config::video.capture.clear();
+  config::video.output_name.clear();
+  platf::set_kms_verifier_for_testing([] {
+    return true;
+  });
+  ASSERT_TRUE(platf::choose_kms_capture_if_none());
+
+  auto directory = (std::filesystem::temp_directory_path() / "sunshine-kwin-XXXXXX").string();
+  ASSERT_NE(mkdtemp(directory.data()), nullptr);
+  auto remove_directory = util::fail_guard([&] {
+    std::error_code ec;
+    std::filesystem::remove(directory, ec);
+  });
+  std::array interfaces {&kde_output_order_v1_interface, &zkde_screencast_unstable_v1_interface};
+  std::atomic_bool output_bound {false};
+  auto *server = wl_display_create();
+  ASSERT_NE(server, nullptr);
+  auto cleanup = util::fail_guard([server] {
+    wl_display_destroy_clients(server);
+    wl_display_destroy(server);
+  });
+  const auto bind = [](wl_client *client, void *data, std::uint32_t version, std::uint32_t id) {
+    const auto *interface = *static_cast<const wl_interface **>(data);
+    wl_resource_create(client, interface, version, id);
+  };
+  for (auto &interface : interfaces) {
+    ASSERT_NE(wl_global_create(server, interface, interface->version, &interface, bind), nullptr);
+  }
+
+  const auto bind_output = [](wl_client *client, void *data, std::uint32_t version, std::uint32_t id) {
+    auto *resource = wl_resource_create(client, &wl_output_interface, version, id);
+    static_cast<std::atomic_bool *>(data)->store(true);
+    wl_output_send_name(resource, "DP-1");
+  };
+  ASSERT_NE(wl_global_create(server, &wl_output_interface, wl_output_interface.version, &output_bound, bind_output), nullptr);
+
+  const auto socket_name = directory + "/wayland-test";
+  ASSERT_EQ(wl_display_add_socket(server, socket_name.c_str()), 0);
+  environment_guard_t socket_guard {"WAYLAND_SOCKET"};
+  environment_guard_t display_guard {"WAYLAND_DISPLAY"};
+  ASSERT_EQ(unsetenv("WAYLAND_SOCKET"), 0);
+  ASSERT_EQ(setenv("WAYLAND_DISPLAY", socket_name.c_str(), 1), 0);
+
+  std::jthread compositor([server](std::stop_token stop) {
+    while (!stop.stop_requested() && wl_event_loop_dispatch(wl_display_get_event_loop(server), 10) >= 0) {
+      wl_display_flush_clients(server);
+    }
+  });
+  platf::set_kms_verifier_for_testing({});
+  const auto names = platf::display_names(platf::mem_type_e::system);
+  ASSERT_EQ(names, std::vector<std::string> {"DP-1"});
+  EXPECT_TRUE(output_bound.exchange(false));
+
+  // The direct encoder probe must rediscover the connector. An unsupported memory type stops before EGL setup.
+  const video::config_t capture_config {.width = 1920, .height = 1080, .framerate = 60};
+  EXPECT_EQ(platf::display(platf::mem_type_e::unknown, names.front(), capture_config), nullptr);
+  EXPECT_TRUE(output_bound.exchange(false));
+  EXPECT_TRUE(platf::kms_capture_chosen_for_testing());
+
+  config::video.capture = "kms";
+  EXPECT_EQ(platf::display(platf::mem_type_e::unknown, names.front(), capture_config), nullptr);
+  EXPECT_FALSE(output_bound.load());
+  EXPECT_TRUE(platf::kms_capture_chosen_for_testing());
+}
+    #endif
+
 // No display lit when the capture method is chosen at startup (every screen blanked by power saving): once a display
 // is lit, KMS is chosen instead of keeping no capture method for the life of the process.
 TEST_F(CaptureSources, ChoosesKmsOnceADisplayIsLit) {
