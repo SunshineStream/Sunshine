@@ -572,6 +572,7 @@ namespace platf {
           if (!server_info) {
             BOOST_LOG(error) << "Couldn't get pulseaudio server info: "sv << pa_strerror(pa_context_errno(callback_ctx));
             alarm->ring(-1);
+            return;
           }
 
           if (server_info->default_sink_name) {
