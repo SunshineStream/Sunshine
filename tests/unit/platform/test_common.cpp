@@ -77,9 +77,14 @@ TEST(BatchedSendInfoTest, ConstLookupPreservesBuffersAndFindsEveryBoundary) {
  */
 class UdpSourceAddressTest: public testing::TestWithParam<std::tuple<bool, bool, bool>> {};
 
-TEST_P(UdpSourceAddressTest, SendsTheExpectedDatagramFromTheRequestedAddress) {
-  const auto [ipv6, batched, with_header] = GetParam();
-  auto address = boost::asio::ip::make_address(ipv6 ? "::1" : "127.0.0.1");
+/**
+ * @brief Check that the requested send mode delivers each packet separately over loopback.
+ * @param source Source address supplied to the platform send function.
+ * @param batched Whether to submit two packets in one call.
+ * @param with_header Whether to prepend a header to each payload.
+ */
+static void expect_loopback_datagrams(boost::asio::ip::address source, bool batched, bool with_header) {
+  auto address = boost::asio::ip::make_address(source.is_v6() ? "::1" : "127.0.0.1");
   boost::asio::io_context context;
   boost::asio::ip::udp::socket receiver(context, {address, 0});
   // FreeBSD requires a bound port before accepting IP_SENDSRCADDR.
@@ -102,7 +107,7 @@ TEST_P(UdpSourceAddressTest, SendsTheExpectedDatagramFromTheRequestedAddress) {
       native_socket,
       address,
       port,
-      address
+      source
     };
     ASSERT_TRUE(platf::send_batch(batch_info));
   } else {
@@ -114,7 +119,7 @@ TEST_P(UdpSourceAddressTest, SendsTheExpectedDatagramFromTheRequestedAddress) {
       native_socket,
       address,
       port,
-      address
+      source
     };
     ASSERT_TRUE(platf::send(packet_info));
   }
@@ -135,9 +140,35 @@ TEST_P(UdpSourceAddressTest, SendsTheExpectedDatagramFromTheRequestedAddress) {
     ASSERT_TRUE(completed);
     ASSERT_FALSE(receive_error) << receive_error.message();
     EXPECT_EQ(peer.address(), address);
+    EXPECT_EQ(peer.port(), sender.local_endpoint().port());
     EXPECT_EQ(std::string_view(bytes.data(), received), with_header ? "headerpayload" : "payload");
   }
 }
+
+TEST_P(UdpSourceAddressTest, SendsTheExpectedDatagramFromTheRequestedAddress) {
+  const auto [ipv6, batched, with_header] = GetParam();
+  expect_loopback_datagrams(boost::asio::ip::make_address(ipv6 ? "::1" : "127.0.0.1"), batched, with_header);
+}
+
+  #ifdef _WIN32
+TEST_P(UdpSourceAddressTest, LetsWindowsChooseAnUnspecifiedSource) {
+  const auto [ipv6, batched, with_header] = GetParam();
+  expect_loopback_datagrams(boost::asio::ip::make_address(ipv6 ? "::" : "0.0.0.0"), batched, with_header);
+}
+
+TEST_P(UdpSourceAddressTest, RecoversWhenWindowsRejectsTheRequestedSource) {
+  const auto [ipv6, batched, with_header] = GetParam();
+  // Documentation addresses cannot be used as the source on the loopback interface.
+  expect_loopback_datagrams(boost::asio::ip::make_address(ipv6 ? "2001:db8::1" : "192.0.2.1"), batched, with_header);
+}
+
+TEST(UdpSendTest, ReportsInvalidSocketErrors) {
+  auto address = boost::asio::ip::make_address("127.0.0.1");
+  const std::string_view payload = "payload";
+  platf::send_info_t packet {nullptr, 0, payload.data(), payload.size(), INVALID_SOCKET, address, 1234, address};
+  EXPECT_FALSE(platf::send(packet));
+}
+  #endif
 
 INSTANTIATE_TEST_SUITE_P(
   Loopback,
