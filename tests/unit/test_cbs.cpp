@@ -8,6 +8,7 @@
 
 // standard includes
 #include <algorithm>
+#include <array>
 #include <memory>
 #include <span>
 #include <vector>
@@ -30,6 +31,25 @@ namespace {
    */
   struct CodedBitstreamTest: testing::TestWithParam<AVCodecID> {};
 }  // namespace
+
+TEST(HevcCodedBitstreamTest, SkipsMetadataWhenNoParameterSetsAreActive) {
+  // FFmpeg accepts an HEVC access unit delimiter without activating a VPS or SPS.
+  constexpr std::array<std::uint8_t, 7> delimiter {0, 0, 0, 1, 0x46, 0x01, 0x10};
+  util::safe_ptr<AVPacket, &release_packet> packet {av_packet_alloc()};
+  ASSERT_NE(packet.get(), nullptr);
+  ASSERT_EQ(av_new_packet(packet.get(), static_cast<int>(delimiter.size())), 0);
+  std::ranges::copy(delimiter, packet->data);
+
+  EXPECT_FALSE(cbs::validate_sps(packet.get(), AV_CODEC_ID_HEVC));
+
+  video::avcodec_ctx_t context {avcodec_alloc_context3(nullptr)};
+  ASSERT_NE(context.get(), nullptr);
+  const auto result = cbs::make_sps_hevc(context.get(), packet.get());
+  EXPECT_EQ(result.vps.old.size(), 0U);
+  EXPECT_EQ(result.vps._new.size(), 0U);
+  EXPECT_EQ(result.sps.old.size(), 0U);
+  EXPECT_EQ(result.sps._new.size(), 0U);
+}
 
 TEST_P(CodedBitstreamTest, RewrittenParameterSetsRetainValidVuiMetadata) {
   const auto codec_id = GetParam();
