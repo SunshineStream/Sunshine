@@ -524,6 +524,13 @@ TEST(WaylandCaptureTest, ExplicitSharedMemoryBypassesDmabufForRamAndHardwareEnco
   }
 }
 
+TEST(WaylandCaptureTest, ExplicitSharedMemoryRequiresShmAndBufferDone) {
+  EXPECT_FALSE(wl::validate_shm_capture(false, 3));
+  EXPECT_FALSE(wl::validate_shm_capture(true, 2));
+  EXPECT_TRUE(wl::validate_shm_capture(true, 3));
+  EXPECT_TRUE(wl::validate_shm_capture(true, 4));
+}
+
 TEST(WaylandCaptureTest, DefaultAndWlrRetainDmabufAndRamFallback) {
   using enum platf::mem_type_e;
   for (const auto capture : {""sv, "wlr"sv}) {
