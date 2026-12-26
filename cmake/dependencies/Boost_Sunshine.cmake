@@ -3,6 +3,9 @@
 #
 include_guard(GLOBAL)
 
+# App shortcut validation uses the header-only UTF helpers. Avoid Boost.Locale auto-linking on MSVC.
+list(APPEND SUNSHINE_DEFINITIONS BOOST_LOCALE_NO_LIB)
+
 set(BOOST_MINIMUM_VERSION "1.89.0")
 set(BOOST_COMPONENTS
         filesystem
@@ -52,7 +55,8 @@ if(NOT Boost_FOUND)
     set(Boost_FOUND TRUE)  # cmake-lint: disable=C0103
     set(Boost_VERSION "${BOOST_VERSION}")  # cmake-lint: disable=C0103
     set(Boost_INCLUDE_DIRS  # cmake-lint: disable=C0103
-            "$<BUILD_INTERFACE:${Boost_SOURCE_DIR}/libs/headers/include>")
+            "$<BUILD_INTERFACE:${Boost_SOURCE_DIR}/libs/headers/include>"
+            "$<BUILD_INTERFACE:${Boost_SOURCE_DIR}/libs/locale/include>")
 
     if(WIN32)
         # Windows build is failing to create .h file in this directory

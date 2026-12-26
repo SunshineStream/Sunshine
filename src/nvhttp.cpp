@@ -25,6 +25,7 @@
 #include <Simple-Web-Server/server_http.hpp>
 
 // local includes
+#include "app_list.h"
 #include "config.h"
 #include "display_device.h"
 #include "file_handler.h"
@@ -1345,29 +1346,12 @@ namespace nvhttp {
     print_req<SunshineHTTPS>(request);
     proc::refresh(config::stream.file_apps);
 
-    pt::ptree tree;
-
-    auto g = util::fail_guard([&tree, &response]() {
-      std::ostringstream data;
-
-      pt::write_xml(data, tree);
-      response->write(data.str());
-      response->close_connection_after_response = true;
-    });
-
-    auto &apps = tree.add_child("root", pt::ptree {});
-
-    apps.put("<xmlattr>.status_code", 200);
-
-    for (auto &proc : proc::proc.get_apps()) {
-      pt::ptree app;
-
-      app.put("IsHdrSupported"s, video::active_hevc_mode >= 3 ? 1 : 0);
-      app.put("AppTitle"s, proc.name);
-      app.put("ID", proc.id);
-
-      apps.push_back(std::make_pair("App", app));
-    }
+    const bool include_shortcuts = get_arg(request->parse_query_string(), "shortcuts", "0") == "1";
+    const auto tree = make_app_list(proc::proc.get_apps(), video::active_hevc_mode >= 3, include_shortcuts);
+    std::ostringstream data;
+    pt::write_xml(data, tree);
+    response->write(data.str());
+    response->close_connection_after_response = true;
   }
 
   /**
