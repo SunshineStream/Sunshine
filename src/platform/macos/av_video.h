@@ -9,12 +9,13 @@
 #import <CoreGraphics/CoreGraphics.h>
 
 /**
- * @brief macOS capture session and video output handles.
+ * @brief Reason the AVFoundation capture loop returned.
  */
-struct CaptureSession {
-  AVCaptureVideoDataOutput *output;  ///< Output.
-  NSCondition *captureStopped;  ///< Capture stopped.
-};
+typedef enum AVVideoCaptureResult {
+  AVVideoCaptureFailed,  ///< The session could not start delivering video.
+  AVVideoCaptureStopped,  ///< The caller requested shutdown.
+  AVVideoCaptureWoke,  ///< Rebuild the stream after display sleep.
+} AVVideoCaptureResult;
 
 /**
  * @brief AVFoundation video capture controller used by the macOS backend.
@@ -43,7 +44,9 @@ struct CaptureSession {
 @property (nonatomic, assign) int frameHeight;
 
 /**
- * @brief Objective-C block invoked for each captured sample buffer.
+ * @brief Process a frame or a timeout on the capture thread.
+ * A null sample lets the caller check for interruption even while the display sleeps.
+ * @return False to stop capture.
  */
 typedef bool (^FrameCallbackBlock)(CMSampleBufferRef);
 
@@ -51,18 +54,6 @@ typedef bool (^FrameCallbackBlock)(CMSampleBufferRef);
  * @brief Capture session that owns the active AVFoundation inputs and outputs.
  */
 @property (nonatomic, assign) AVCaptureSession *session;
-/**
- * @brief Video outputs property.
- */
-@property (nonatomic, assign) NSMapTable<AVCaptureConnection *, AVCaptureVideoDataOutput *> *videoOutputs;
-/**
- * @brief Capture callbacks property.
- */
-@property (nonatomic, assign) NSMapTable<AVCaptureConnection *, FrameCallbackBlock> *captureCallbacks;
-/**
- * @brief Capture signals property.
- */
-@property (nonatomic, assign) NSMapTable<AVCaptureConnection *, dispatch_semaphore_t> *captureSignals;
 
 /**
  * @brief Initialize AVFoundation capture for a display and frame rate.
@@ -87,20 +78,12 @@ typedef bool (^FrameCallbackBlock)(CMSampleBufferRef);
  */
 - (void)setCapturesCursor:(BOOL)visible;
 /**
- * @brief Start frame delivery.
+ * @brief Run a single capture loop until interrupted or the display wakes.
  *
- * @param frameCallback Frame callback.
- * @return Semaphore signaled when capture stops, or nil if capture could not start.
- */
-- (dispatch_semaphore_t)capture:(FrameCallbackBlock)frameCallback;
-
-/**
- * @brief Apply cursor visibility before starting capture and poll it until capture stops.
- *
- * @param frameCallback Frame callback.
+ * @param frameCallback Receives a borrowed sample or NULL on a poll timeout.
  * @param cursorVisibility Returns whether captured frames should include the cursor.
- * @return YES when capture stops normally, or NO if capture could not start.
+ * @return Why capture ended, after detaching and draining the output.
  */
-- (BOOL)capture:(FrameCallbackBlock)frameCallback cursorVisibility:(BOOL (^)(void))cursorVisibility;
+- (AVVideoCaptureResult)capture:(FrameCallbackBlock)frameCallback cursorVisibility:(BOOL (^)(void))cursorVisibility;
 
 @end

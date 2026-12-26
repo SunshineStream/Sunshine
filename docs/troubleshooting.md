@@ -432,6 +432,11 @@ Some users have reported stuttering issues when streaming games running within G
 
 ## macOS
 
+### Video freezes after display sleep
+If the log shows that Sunshine is using AVFoundation, wake the display selected for streaming.
+Sunshine restarts capture when that display wakes. A still desktop can go without new frames
+and does not trigger a restart. You can disconnect in Moonlight while the display is asleep.
+
 ### No gamepad detected
 Confirm **Enable Gamepad Input** is on under **Configuration > Input**. Install
 [Virtual HID Broker](https://github.com/LizardByte/libvirtualhid/releases/latest) separately from Sunshine,
