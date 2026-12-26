@@ -10,6 +10,7 @@
   #include <array>
   #include <cerrno>
   #include <chrono>
+  #include <cstdint>
   #include <cstdlib>
   #include <filesystem>
   #include <fstream>
@@ -113,7 +114,7 @@ namespace {
      */
     negotiation_display_t(platf::mem_type_e type, int dma_formats, bool nvidia = false) {
       mem_type = type;
-      n_dmabuf_infos = dma_formats;
+      formats.resize(dma_formats);
       display_is_nvidia = nvidia;
       width = 640;
       height = 480;
@@ -572,6 +573,131 @@ namespace {
     }
   };
 }  // namespace
+
+TEST_F(PipeWireDisplayTest, VulkanOffersOnlySharedLayoutsForEachFormat) {
+  const auto display = pipewire::query_dmabuf_formats(
+    EGL_NO_DISPLAY,
+    [](EGLDisplay, EGLint, EGLint *formats, EGLint *count) -> EGLBoolean {
+      formats[0] = DRM_FORMAT_XRGB8888;
+      formats[1] = DRM_FORMAT_ARGB8888;
+      *count = 2;
+      return EGL_TRUE;
+    },
+    [](EGLDisplay, EGLint format, EGLint, EGLuint64KHR *modifiers, EGLBoolean *, EGLint *count) -> EGLBoolean {
+      modifiers[0] = I915_FORMAT_MOD_Y_TILED_CCS;
+      modifiers[1] = DRM_FORMAT_MOD_LINEAR;
+      *count = format == DRM_FORMAT_XRGB8888 ? 2 : 1;
+      return EGL_TRUE;
+    }
+  );
+  const pipewire::modifier_map_t encoder {
+    {DRM_FORMAT_XRGB8888, {DRM_FORMAT_MOD_LINEAR}},
+    {DRM_FORMAT_ARGB8888, {DRM_FORMAT_MOD_LINEAR}}
+  };
+  const auto offers = pipewire::capture_formats(platf::mem_type_e::vulkan, display, encoder, false);
+  ASSERT_EQ(offers.size(), 1U);
+  EXPECT_EQ(offers.front().format, SPA_VIDEO_FORMAT_BGRx);
+  EXPECT_EQ(offers.front().modifiers, (std::vector<std::uint64_t> {DRM_FORMAT_MOD_LINEAR}));
+
+  // The enum contains the preferred layout followed by every selectable layout.
+  pipewire::pipewire_t stream;
+  alignas(8) std::array<uint8_t, 1024> storage {};
+  spa_pod_builder builder = SPA_POD_BUILDER_INIT(storage.data(), storage.size());
+  const auto *param = stream.build_format_parameter(&builder, 1920, 1080, {60, 1}, offers.front());
+  ASSERT_NE(param, nullptr);
+  const auto *prop = spa_pod_find_prop(param, nullptr, SPA_FORMAT_VIDEO_modifier);
+  ASSERT_NE(prop, nullptr);
+  ASSERT_TRUE(spa_pod_is_choice(&prop->value));
+  const auto *choice = reinterpret_cast<const spa_pod_choice *>(&prop->value);
+  ASSERT_EQ(SPA_POD_CHOICE_N_VALUES(choice), 2U);
+  const auto *values = static_cast<const std::int64_t *>(SPA_POD_CHOICE_VALUES(choice));
+  EXPECT_EQ(values[0], DRM_FORMAT_MOD_LINEAR);
+  EXPECT_EQ(values[1], DRM_FORMAT_MOD_LINEAR);
+}
+
+TEST(PipeWireBufferTest, VulkanRejectsMissingAndDisjointCapabilities) {
+  const pipewire::modifier_map_t display {{DRM_FORMAT_XRGB8888, {I915_FORMAT_MOD_Y_TILED_CCS}}};
+  const pipewire::modifier_map_t encoder {
+    {DRM_FORMAT_ARGB8888, {I915_FORMAT_MOD_Y_TILED_CCS}},
+    {DRM_FORMAT_XRGB8888, {DRM_FORMAT_MOD_LINEAR}}
+  };
+  using enum platf::mem_type_e;
+  EXPECT_TRUE(pipewire::capture_formats(vulkan, display, encoder, false).empty());
+  EXPECT_TRUE(pipewire::capture_formats(vulkan, display, {}, true).empty());
+  EXPECT_TRUE(pipewire::capture_formats(vulkan, {}, encoder, false).empty());
+  EXPECT_TRUE(pipewire::query_dmabuf_formats(EGL_NO_DISPLAY, nullptr, nullptr).empty());
+}
+
+TEST(PipeWireBufferTest, VulkanPreservesTenBitAndCompositorPreferenceOrder) {
+  const pipewire::modifier_map_t display {
+    {DRM_FORMAT_XRGB8888, {DRM_FORMAT_MOD_LINEAR}},
+    {DRM_FORMAT_XBGR2101010, {I915_FORMAT_MOD_Y_TILED, DRM_FORMAT_MOD_LINEAR}}
+  };
+  const pipewire::modifier_map_t encoder {
+    {DRM_FORMAT_XRGB8888, {DRM_FORMAT_MOD_LINEAR}},
+    {DRM_FORMAT_XBGR2101010, {DRM_FORMAT_MOD_LINEAR, I915_FORMAT_MOD_Y_TILED}}
+  };
+  const auto offers = pipewire::capture_formats(platf::mem_type_e::vulkan, display, encoder, true);
+  ASSERT_EQ(offers.size(), 2U);
+  EXPECT_EQ(offers[0].format, SPA_VIDEO_FORMAT_xBGR_210LE);
+  EXPECT_EQ(offers[0].modifiers, display.at(DRM_FORMAT_XBGR2101010));
+  EXPECT_EQ(offers[1].format, SPA_VIDEO_FORMAT_BGRx);
+}
+
+TEST(PipeWireBufferTest, OtherConvertersRetainMemoryFallbackAndNativeLayouts) {
+  using enum platf::mem_type_e;
+  const pipewire::modifier_map_t display {{DRM_FORMAT_XRGB8888, {I915_FORMAT_MOD_Y_TILED_CCS}}};
+  for (const auto type : {vaapi, cuda}) {
+    const auto offers = pipewire::capture_formats(type, display, {}, true);
+    ASSERT_EQ(offers.size(), pipewire::format_map.size() + 1);
+    EXPECT_EQ(offers.front().modifiers, display.at(DRM_FORMAT_XRGB8888));
+    EXPECT_TRUE(offers.back().modifiers.empty());
+  }
+  for (const auto type : {system, cuda}) {
+    const auto offers = pipewire::capture_formats(type, display, {}, false);
+    ASSERT_EQ(offers.size(), pipewire::format_map.size());
+    for (const auto &offer : offers) {
+      EXPECT_TRUE(offer.modifiers.empty());
+    }
+  }
+}
+
+TEST(PipeWireBufferTest, FailedEglQueriesDoNotAdvertiseLayouts) {
+  const auto read_formats = [](EGLDisplay, EGLint, EGLint *formats, EGLint *count) -> EGLBoolean {
+    formats[0] = DRM_FORMAT_XRGB8888;
+    formats[1] = DRM_FORMAT_ARGB8888;
+    *count = 2;
+    return EGL_TRUE;
+  };
+  const auto read_modifiers = [](EGLDisplay, EGLint format, EGLint, EGLuint64KHR *, EGLBoolean *, EGLint *count) -> EGLBoolean {
+    *count = 0;
+    return format == DRM_FORMAT_ARGB8888 ? EGL_TRUE : EGL_FALSE;
+  };
+  EXPECT_TRUE(pipewire::query_dmabuf_formats(EGL_NO_DISPLAY, read_formats, nullptr).empty());
+  EXPECT_TRUE(pipewire::query_dmabuf_formats(EGL_NO_DISPLAY, read_formats, read_modifiers).empty());
+  EXPECT_TRUE(pipewire::query_dmabuf_formats(EGL_NO_DISPLAY, [](EGLDisplay, EGLint, EGLint *, EGLint *) -> EGLBoolean {
+                return EGL_FALSE;
+              },
+                                             read_modifiers)
+                .empty());
+}
+
+TEST_F(PipeWireDisplayTest, MaximumModifierListsLeaveRoomForAllMemoryOffers) {
+  pipewire::modifier_map_t display;
+  for (const auto &fmt : pipewire::format_map) {
+    display[fmt.fourcc].resize(MAX_DMABUF_MODIFIERS);
+  }
+  const auto offers = pipewire::capture_formats(platf::mem_type_e::vaapi, display, {}, false);
+  ASSERT_EQ(offers.size(), 2 * pipewire::format_map.size());
+  pipewire::pipewire_t stream;
+  alignas(8) std::array<uint8_t, pipewire::format_buffer_size> storage {};
+  spa_pod_builder builder = SPA_POD_BUILDER_INIT(storage.data(), storage.size());
+  for (const auto &offer : offers) {
+    const auto *param = stream.build_format_parameter(&builder, 1920, 1080, {60, 1}, offer);
+    ASSERT_NE(param, nullptr);
+    EXPECT_EQ(spa_pod_find_prop(param, nullptr, SPA_FORMAT_VIDEO_modifier) == nullptr, offer.modifiers.empty());
+  }
+}
 
 TEST(PipeWireBufferTest, NegotiationDistinguishesPendingMemoryAndDmabuf) {
   EXPECT_EQ(pipewire::pipewire_t::negotiated_buffer_type(nullptr, DRM_FORMAT_XRGB8888), SPA_ID_INVALID);

@@ -147,12 +147,16 @@ namespace vk {
     // Find the device matching the render node that will be used for encoding
     VkPhysicalDevice phys_dev = find_device_by_render_node(devs, platf::resolve_render_device());
 
-    // Common capture formats (ARGB/XRGB variants)
-    static const std::array<std::pair<uint32_t, VkFormat>, 4> formats_to_query = {{
+    // Match the 8-bit and 10-bit RGB layouts handled by drm_fourcc_to_vk_format().
+    static const std::array<std::pair<uint32_t, VkFormat>, 8> formats_to_query = {{
       {DRM_FORMAT_ARGB8888, VK_FORMAT_B8G8R8A8_UNORM},
       {DRM_FORMAT_XRGB8888, VK_FORMAT_B8G8R8A8_UNORM},
       {DRM_FORMAT_ABGR8888, VK_FORMAT_R8G8B8A8_UNORM},
       {DRM_FORMAT_XBGR8888, VK_FORMAT_R8G8B8A8_UNORM},
+      {DRM_FORMAT_ARGB2101010, VK_FORMAT_A2R10G10B10_UNORM_PACK32},
+      {DRM_FORMAT_XRGB2101010, VK_FORMAT_A2R10G10B10_UNORM_PACK32},
+      {DRM_FORMAT_ABGR2101010, VK_FORMAT_A2B10G10R10_UNORM_PACK32},
+      {DRM_FORMAT_XBGR2101010, VK_FORMAT_A2B10G10R10_UNORM_PACK32},
     }};
 
     for (const auto &[drm_fmt, vk_fmt] : formats_to_query) {
