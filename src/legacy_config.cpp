@@ -190,6 +190,22 @@ namespace config {
     }
 
     /**
+     * @brief Accept the legacy list syntax shared by configuration files and command-line overrides.
+     * @param key Setting name.
+     * @param value Text supplied at startup.
+     * @return Validated setting in the same format as a Web UI save.
+     */
+    std::string startup_value(const std::string &key, const std::string &value) {
+      if (key == "global_prep_cmd") {
+        return setting_value(key, import_commands(value));
+      }
+      if (key == "keybindings") {
+        return setting_value(key, import_keybindings(trim(value)));
+      }
+      return setting_value(key, value);
+    }
+
+    /**
      * @brief Normalize imported values and report skipped keys without exposing their contents.
      * @param result Preferences accepted so far.
      * @param key Legacy option name.
@@ -201,18 +217,11 @@ namespace config {
         return;
       }
       try {
-        if (key == "global_prep_cmd") {
-          result.try_emplace(key, setting_value(key, import_commands(value)));
-          return;
-        }
-        if (key == "keybindings") {
-          value = import_keybindings(value);
-        }
         // Preserve the old reader's low 32 bits for oversized hexadecimal integer preferences.
         if (value.starts_with("0x") && value.size() > 10 && value.find_first_not_of("0123456789abcdefABCDEF", 2) == std::string::npos && setting_definitions().contains(key) && setting_definitions().at(key).at("type") == "integer") {
           value.erase(2, value.size() - 10);
         }
-        result.try_emplace(key, setting_value(key, value));
+        result.try_emplace(key, startup_value(key, value));
       } catch (const std::invalid_argument &) {
         sunshine.import_warnings.emplace_back(std::format("Cannot migrate setting '{}'. Original file retained.", key));
       }
@@ -378,7 +387,7 @@ namespace config {
     }
     for (auto &[key, value] : settings) {
       if (key != "flags") {
-        value = setting_value(key, value);
+        value = command.contains(key) ? startup_value(key, value) : setting_value(key, value);
       }
     }
     return settings;

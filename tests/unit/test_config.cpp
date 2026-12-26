@@ -325,6 +325,32 @@ TEST_F(ConfigPersistenceTest, PreservesVerySlowQuickSyncPreset) {
   EXPECT_THROW(config::setting_value("qsv_preset", "unknown"), std::invalid_argument);
 }
 
+/** @brief Command-line lists retain their original syntax without changing saved settings or the API. */
+TEST_F(ConfigPersistenceTest, KeepsLegacyListOverridesTransient) {
+  const auto root = config_file().parent_path();
+  const auto file = root / "old.conf";
+  const config::config_map_t paths {{"file_apps", (root / "apps.json").string()}, {"file_state", (root / "state.json").string()}};
+  std::ofstream(file) << "keybindings = [65,66]\nglobal_prep_cmd = []\n";
+  const config::config_map_t saved {{"keybindings", "[65,66]"}, {"global_prep_cmd", "[]"}};
+  EXPECT_EQ(config::load_profile(config_file(), file, paths), saved);
+
+  const auto keys = config::load_profile(config_file(), file, {{"keybindings", "0x4A, 0x4B,"}});
+  EXPECT_EQ(keys.at("keybindings"), "[0x4A, 0x4B]");
+  EXPECT_EQ(keys.at("global_prep_cmd"), "[]");
+
+  const auto commands = R"([{"do":"start","elevated":"true"},{"undo":"stop","elevated":0}])";
+  const auto override_settings = config::load_profile(config_file(), file, {{"global_prep_cmd", commands}});
+  const auto expected = nlohmann::json::parse(R"([{"do":"start","elevated":true},{"undo":"stop","elevated":false}])");
+  EXPECT_EQ(nlohmann::json::parse(override_settings.at("global_prep_cmd")), expected);
+  EXPECT_EQ(config::load_profile(config_file(), file, {}), saved);
+
+  EXPECT_THROW(config::load_profile(config_file(), file, {{"keybindings", "65,66,67"}}), std::invalid_argument);
+  EXPECT_THROW(config::load_profile(config_file(), file, {{"global_prep_cmd", R"([{"elevated":2}])"}}), std::invalid_argument);
+  EXPECT_THROW(config::validated_settings({{"keybindings", "65,66"}}), std::invalid_argument);
+  EXPECT_THROW(config::validated_settings({{"global_prep_cmd", commands}}), std::invalid_argument);
+  EXPECT_EQ(state_store::load_settings(config_file()), saved);
+}
+
 /** @brief Keep every command when a legacy list mixes quoted, numeric and boolean elevation flags. */
 TEST_F(ConfigPersistenceTest, ImportsLegacyCommandElevationOnce) {
   const auto root = config_file().parent_path();
