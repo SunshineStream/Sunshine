@@ -72,6 +72,10 @@ TEST(ConfigDefaultsTest, PacesKmsCaptureOnTimer) {
   EXPECT_FALSE(config::video.kms_vblank_capture);
 }
 
+TEST(ConfigDefaultsTest, CapturesCursorByDefault) {
+  EXPECT_TRUE(config::video.capture_cursor);
+}
+
 TEST(ConfigDefaultsTest, PreservesAmdEncoderNumericDefaults) {
   EXPECT_EQ(config::video.amd.amd_usage_h264, 1);
   EXPECT_EQ(config::video.amd.amd_usage_hevc, 1);
@@ -242,6 +246,25 @@ TEST_F(ConfigPersistenceTest, ParsesKmsVblankCaptureOption) {
 
   config::apply_config_for_test("kms_vblank_capture = disabled\n");
   EXPECT_FALSE(config::video.kms_vblank_capture);
+}
+
+/**
+ * @brief Verify the capture cursor option parses enabled and disabled values.
+ */
+TEST_F(ConfigPersistenceTest, ParsesCaptureCursorOption) {
+  const auto original_video = config::video;
+  const auto restore_video = util::fail_guard([original_video]() {
+    config::video = original_video;
+  });
+  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
+  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
+  config::stream.file_apps = apps_file.string();
+
+  config::apply_config_for_test("capture_cursor = disabled\n");
+  EXPECT_FALSE(config::video.capture_cursor);
+
+  config::apply_config_for_test("capture_cursor = enabled\n");
+  EXPECT_TRUE(config::video.capture_cursor);
 }
 
 /**

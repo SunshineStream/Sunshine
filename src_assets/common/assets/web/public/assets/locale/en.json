@@ -429,6 +429,8 @@
     "qsv_slow_hevc_desc": "This can enable HEVC encoding on older Intel GPUs, at the cost of higher GPU usage and worse performance.",
     "restart_note": "Sunshine is restarting to apply changes.",
     "search_options": "Search configuration options...",
+    "capture_cursor": "Capture Cursor",
+    "capture_cursor_desc": "Draw the mouse cursor into the streamed video. Disable it to stream without the cursor, e.g. when a game is streamed from a dedicated output while the host keeps using its own display. Applies to the XDG portal capture method.",
     "stream_audio": "Stream Audio",
     "stream_audio_desc": "Whether to stream audio or not. Disabling this can be useful for streaming headless displays as second monitors.",
     "sunshine_name": "Sunshine Name",
