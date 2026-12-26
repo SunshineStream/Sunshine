@@ -53,6 +53,7 @@
 #include "globals.h"
 #include "httpcommon.h"
 #include "input.h"
+#include "legacy_config.h"
 #include "logging.h"
 #include "network.h"
 #include "nvhttp.h"
@@ -1646,7 +1647,7 @@ namespace confighttp {
 
     config::config_map_t vars;
     try {
-      vars = state_store::load_settings(config::sunshine.database);
+      vars = config::load_saved_settings(config::sunshine.database);
       vars.erase("flags");
     } catch (const std::system_error &e) {
       BOOST_LOG(error) << "Cannot access the settings database: "sv << e.what();

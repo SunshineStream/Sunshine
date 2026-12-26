@@ -39,6 +39,13 @@ namespace config {
   void log_import_warnings();
 
   /**
+   * @brief Read explicit preferences for startup and the Web UI without modifying the database.
+   * @param database Active SQLite profile.
+   * @return Saved settings with previously ignored packet limits represented as disabled.
+   */
+  config_map_t load_saved_settings(const std::filesystem::path &database);
+
+  /**
    * @brief Import an uninitialized profile and load its preferences with transient command-line overrides.
    * @param database Active SQLite profile.
    * @param file Path to the old configuration, if present.

@@ -2244,6 +2244,28 @@ TEST_F(ConfigHttpTest, UpdateDefaultsAreReadOnly) {
   EXPECT_EQ(defaults.at("command"), config::update_defaults::command);
 }
 
+/** @brief An inactive packet limit must not prevent saving a change to an unrelated setting. */
+TEST_F(ConfigHttpTest, CanResaveInactivePacketLimit) {
+  ScopedCatalog profile;
+  const std::filesystem::path file = config::sunshine.database;
+  const config::config_map_t saved {{"packetsize", "199"}, {"port", "48800"}};
+  state_store::save_settings(file, saved);
+  const auto headers = authenticated_json_headers();
+  const auto response = client->request("GET", "/config-test", "", headers);
+  ASSERT_EQ(response->status_code, "200 OK");
+  const auto body = nlohmann::json::parse(response->content.string());
+  EXPECT_EQ(body.at("packetsize"), "0");
+  EXPECT_EQ(state_store::load_settings(file), saved);
+
+  const nlohmann::json update {{"packetsize", body.at("packetsize")}, {"port", 48801}};
+  ASSERT_EQ(client->request("POST", "/config-test", update.dump(), headers)->status_code, "200 OK");
+  const auto updated = state_store::load_settings(file);
+  EXPECT_EQ(updated.at("port"), "48801");
+  EXPECT_EQ(updated.at("packetsize"), "0");
+  EXPECT_EQ(client->request("POST", "/config-test", R"({"packetsize":199})", headers)->status_code, "400 Bad Request");
+  EXPECT_EQ(state_store::load_settings(file), updated);
+}
+
 TEST_F(ConfigHttpTest, PermissionsEndpointRequiresAuthenticationAndCsrf) {
   SimpleWeb::CaseInsensitiveMultimap headers;
   headers.emplace("Content-Type", "application/json");
