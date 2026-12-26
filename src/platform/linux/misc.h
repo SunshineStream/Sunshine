@@ -135,6 +135,13 @@ namespace platf {
   bool sanitize_process_environment();
 
   /**
+   * @brief Explain how to test startup without an inherited MangoHud Vulkan overlay.
+   *
+   * @return True if the environment enables the implicit layer and the hint was logged.
+   */
+  bool log_mangohud_hint();
+
+  /**
    * @brief Log a hint when no graphical session is visible to Sunshine.
    *
    * Called after every capture method failed to initialize. When neither `WAYLAND_DISPLAY` nor `DISPLAY` is set

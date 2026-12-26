@@ -204,6 +204,20 @@ namespace platf {
     return true;
   }
 
+  bool log_mangohud_hint() {
+    // The Vulkan loader matches the enable value exactly, but a disable variable only needs to exist.
+    std::string disabled;
+    if (lizardbyte::common::get_env("MANGOHUD") != "1"sv || lizardbyte::common::get_env("DISABLE_MANGOHUD", disabled)) {
+      return false;
+    }
+
+    BOOST_LOG(info) << "MANGOHUD=1 can load the MangoHud overlay into Sunshine. "sv
+                    << "If startup fails during encoder detection, try running \"env -u MANGOHUD sunshine\"."sv;
+    // Keep the hint in the log even if the graphics driver exits during the probe.
+    logging::log_flush();
+    return true;
+  }
+
   bool log_missing_graphical_session_hint() {
     // KMS capture runs without a session, so the hint does not apply to it.
     if (std::string value; config::video.capture == "kms" || lizardbyte::common::get_env("WAYLAND_DISPLAY", value) || lizardbyte::common::get_env("DISPLAY", value)) {
@@ -1549,6 +1563,8 @@ namespace platf {
    * @brief Initialize the Linux high-precision timer file descriptor.
    */
   std::unique_ptr<deinit_t> init() {
+    log_mangohud_hint();
+
     // enable low latency mode for AMD
     // https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/30039
     lizardbyte::common::set_env("AMD_DEBUG", "lowlatencyenc");
