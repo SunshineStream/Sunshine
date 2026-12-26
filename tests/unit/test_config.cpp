@@ -295,6 +295,28 @@ TEST(ConfigParsingTest, IsolatesIncompleteDisplayRemapping) {
   EXPECT_EQ(entries.at("port"), "48001");
 }
 
+/** @brief Unclosed lists must not hide custom file locations or later settings during import. */
+TEST(ConfigParsingTest, ResumesAfterIncompleteLegacyLists) {
+  auto &warnings = config::sunshine.import_warnings;
+  const auto before = warnings.size();
+  const auto entries = config::parse_legacy_config(R"(global_prep_cmd = [
+    {"do":"echo name=value"}
+    file_apps = custom apps.json
+    keybindings = [
+      0x10, 0xA0,
+    # The next setting starts a new entry.
+    file_state = custom state.json
+    port = 48001)");
+  EXPECT_EQ(warnings.size(), before + 2);
+  warnings.resize(before);
+  EXPECT_FALSE(entries.contains("global_prep_cmd"));
+  EXPECT_FALSE(entries.contains("keybindings"));
+  ASSERT_EQ(entries.size(), 3U);
+  EXPECT_EQ(entries.at("file_apps"), "custom apps.json");
+  EXPECT_EQ(entries.at("file_state"), "custom state.json");
+  EXPECT_EQ(entries.at("port"), "48001");
+}
+
 TEST_F(ConfigPersistenceTest, InvalidAccountPreventsImportAndCanBeRepaired) {
   const auto root = config_file().parent_path();
   const auto state = root / "old.json";

@@ -81,7 +81,7 @@ namespace config {
     }
 
     /**
-     * @brief Recognize a new assignment after an unterminated display mapping.
+     * @brief Recognize a new assignment after an unterminated list or display mapping.
      * @param line Trimmed physical line of the old configuration.
      * @return Whether the line starts with a setting name followed by an equals sign.
      */
@@ -245,8 +245,8 @@ namespace config {
       if (line.empty() || line.front() == '#') {
         continue;
       }
-      if (key == "dd_mode_remapping" && starts_assignment(line)) {
-        sunshine.import_warnings.emplace_back("Incomplete display mode remapping in legacy settings");
+      if (!key.empty() && starts_assignment(line)) {
+        sunshine.import_warnings.emplace_back(std::format("Incomplete value in legacy setting '{}'", key));
         key.clear();
         value.clear();
         depth = 0;
