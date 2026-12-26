@@ -187,7 +187,8 @@ namespace wl {
     return wl_display_get_registry(display_internal.get());
   }
 
-  std::optional<dev_t> main_device(wl_display *display) {
+  std::optional<dev_t> main_device([[maybe_unused]] wl_display *display) {
+#ifdef ZWP_LINUX_DMABUF_V1_GET_DEFAULT_FEEDBACK_SINCE_VERSION  // wayland-protocols 1.24 or later
     struct feedback_t {
       util::safe_ptr<zwp_linux_dmabuf_v1, zwp_linux_dmabuf_v1_destroy> dmabuf;
       std::optional<dev_t> device;
@@ -238,6 +239,9 @@ namespace wl {
       return std::nullopt;
     }
     return state.device;
+#else
+    return std::nullopt;
+#endif
   }
 
   std::optional<pci_bus_id> device_pci_id(dev_t device, const std::filesystem::path &sysfs) {

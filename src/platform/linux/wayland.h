@@ -929,7 +929,7 @@ namespace wl {
   /**
    * @brief Ask the compositor for the GPU that it renders on.
    * @param display Connection to the compositor. Must not be in use on another thread.
-   * @return Device number, or nullopt if the compositor does not report it.
+   * @return Device number, or nullopt if the compositor does not report it or the build uses protocol headers without DMA-BUF feedback.
    */
   std::optional<dev_t> main_device(wl_display *display);
 

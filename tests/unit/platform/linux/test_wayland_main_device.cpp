@@ -29,6 +29,7 @@
   // local includes
   #include <src/platform/linux/wayland.h>
 
+  #ifdef ZWP_LINUX_DMABUF_V1_GET_DEFAULT_FEEDBACK_SINCE_VERSION  // wayland-protocols 1.24 or later
 namespace {
   /**
    * @brief Compositor on a private connection that reports a GPU through DMA-BUF feedback.
@@ -138,6 +139,8 @@ TEST_F(WaylandMainDeviceTest, UnknownWithoutFeedback) {
   reported.reset();
   EXPECT_EQ(ask(4), std::nullopt);
 }
+
+  #endif
 
 TEST(WaylandGpuTest, ReadsThePciAddressOfADevice) {
   const auto sysfs = std::filesystem::path {SUNSHINE_TEST_BIN_DIR} / "main_device_tests";
