@@ -1346,7 +1346,31 @@ namespace cuda {
   };
 
   /**
-   * @brief Create AVCodec encode device.
+   * @brief Check whether RAM frames need CPU conversion before upload to NVENC.
+   * @param functions Initialized CUDA driver table.
+   * @param vram Whether capture supplies GPU-only textures.
+   * @param min_arch Lowest compiled kernel architecture, e.g. 75 for compute capability 7.5.
+   * @return True only for host frames on a device known to be below the build's minimum.
+   */
+  bool needs_cpu_conversion(const CudaFunctions &functions, bool vram, int min_arch) {
+    // NvFBC supplies CUDA textures, which the software converter cannot read.
+    if (vram) {
+      return false;
+    }
+
+    // FFmpeg opens device 0 for NVENC. Keep the normal probe on a driver query failure.
+    CUdevice device {};
+    int major {};
+    int minor {};
+    if (functions.cuDeviceGet(&device, 0) != CUDA_SUCCESS || functions.cuDeviceComputeCapability(&major, &minor, device) != CUDA_SUCCESS) {
+      return false;
+    }
+
+    return major * 10 + minor < min_arch;
+  }
+
+  /**
+   * @brief Choose frame conversion for NVENC without requiring a CUDA kernel for host frames.
    *
    * @param width Frame or display width in pixels.
    * @param height Frame or display height in pixels.
@@ -1356,6 +1380,12 @@ namespace cuda {
   std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_encode_device(int width, int height, bool vram) {
     if (init()) {
       return nullptr;
+    }
+
+    if (needs_cpu_conversion(*cdf, vram, SUNSHINE_CUDA_MIN_ARCH)) {
+      BOOST_LOG(warning) << "GPU is below this build's minimum CUDA kernel architecture (sm_"
+                         << SUNSHINE_CUDA_MIN_ARCH << "). Using CPU color conversion and upload for NVENC.";
+      return std::make_unique<platf::avcodec_encode_device_t>();
     }
 
     std::unique_ptr<cuda_t> cuda;
