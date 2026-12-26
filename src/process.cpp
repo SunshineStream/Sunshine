@@ -52,6 +52,17 @@ namespace proc {
 
   proc_t proc;  ///< Global process registry used to track and terminate child processes.
 
+  namespace {
+    /**
+     * @brief Serialize child reaping and cleanup with launch, cancel and refresh.
+     * @return The shared lock for process lifecycle operations.
+     */
+    std::mutex &lifecycle_mutex() {
+      static std::mutex mutex;
+      return mutex;
+    }
+  }  // namespace
+
   /**
    * @brief RAII helper that runs shutdown cleanup when destroyed.
    */
@@ -230,8 +241,9 @@ namespace proc {
   }
 
   int proc_t::execute(int app_id, std::shared_ptr<rtsp_stream::launch_session_t> launch_session) {
+    std::lock_guard lock {lifecycle_mutex()};
     // Ensure starting from a clean slate
-    terminate();
+    terminate_locked();
 
     auto iter = std::find_if(_apps.begin(), _apps.end(), [&app_id](const auto app) {
       return app.id == std::to_string(app_id);
@@ -290,7 +302,7 @@ namespace proc {
     std::error_code ec;
     // Executed when returning from function
     auto fg = util::fail_guard([this]() {
-      terminate();
+      terminate_locked();
     });
 
     for (; _app_prep_it != std::end(_app.prep_cmds); ++_app_prep_it) {
@@ -351,6 +363,30 @@ namespace proc {
   }
 
   int proc_t::running() {
+    std::lock_guard lock {lifecycle_mutex()};
+    return running_locked();
+  }
+
+  bool proc_t::on_last_disconnect() {
+    std::lock_guard lock {lifecycle_mutex()};
+    const bool resumable = running_locked() != 0;
+    _watch_paused_app = resumable && !placebo;
+    return resumable;
+  }
+
+  bool proc_t::poll_paused_app() {
+    // Don't stall the RTSP handler on a launch or its prep commands.
+    if (std::unique_lock lock {lifecycle_mutex(), std::try_to_lock}; lock) {
+      if (_watch_paused_app) {
+        // A short-lived launcher can become detached during this check.
+        _watch_paused_app = running_locked() != 0 && !placebo;
+      }
+      return _watch_paused_app;
+    }
+    return true;
+  }
+
+  int proc_t::running_locked() {
 #ifndef _WIN32
     // On POSIX OSes, we must periodically wait for our children to avoid
     // them becoming zombies. This must be synchronized carefully with
@@ -383,13 +419,19 @@ namespace proc {
     // Perform cleanup actions now if needed
     if (_process) {
       BOOST_LOG(info) << "App exited with code ["sv << _process.native_exit_code() << ']';
-      terminate();
+      terminate_locked();
     }
 
     return 0;
   }
 
   void proc_t::terminate() {
+    std::lock_guard lock {lifecycle_mutex()};
+    terminate_locked();
+  }
+
+  void proc_t::terminate_locked() {
+    _watch_paused_app = false;
     input::terminate_gamepads();
     std::error_code ec;
     placebo = false;
@@ -466,6 +508,7 @@ namespace proc {
   }
 
   void proc_t::update_apps_and_env(proc_t &&other) {
+    std::lock_guard lock {lifecycle_mutex()};
     if (_app_id > 0 || placebo) {
       // Preserve session-specific environment variables for the running app
       for (const auto &var : _env) {
