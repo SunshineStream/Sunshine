@@ -4,6 +4,9 @@
  */
 #pragma once
 
+// standard includes
+#include <unordered_map>
+
 // lib includes
 #include <nlohmann/json_fwd.hpp>
 
@@ -16,6 +19,14 @@ namespace config {
    * @return Options indexed by name, with package defaults applied.
    */
   const nlohmann::json &setting_definitions();
+
+  /**
+   * @brief Decode the validated decimal or hexadecimal key pairs used by the input handler.
+   * @param text Bracketed list of client and host key codes.
+   * @return The first mapping for each client key.
+   * @throws std::invalid_argument For malformed or incomplete pairs.
+   */
+  std::unordered_map<int, int> parse_keybindings(std::string_view text);
 
   /**
    * @brief Normalize one stored, imported or submitted preference.

@@ -49,24 +49,14 @@ namespace config {
       return result;
     }
 
-    /** @brief Check the keybinding list without passing hexadecimal entries through JSON. */
-    bool valid_pairs(std::string_view text) {
-      if (!text.starts_with('[') || !text.ends_with(']') || text.ends_with(",]")) {
-        return false;
+    /** @brief Read one key code, ignoring padding and line breaks around the token. */
+    int key_code(std::string_view part) {
+      constexpr auto whitespace = " \t\r\n"sv;
+      const auto first = part.find_first_not_of(whitespace);
+      if (first == std::string_view::npos) {
+        invalid("keybindings");
       }
-      std::istringstream pairs {std::string(text.substr(1, text.size() - 2))};
-      std::string part;
-      unsigned count = 0;
-      while (std::getline(pairs, part, ',')) {
-        const auto first = part.find_first_not_of(" \t\r\n");
-        if (first == std::string::npos) {
-          return false;
-        }
-        const auto token = std::string_view(part).substr(first, part.find_last_not_of(" \t\r\n") - first + 1);
-        integer(token, "keybindings");
-        ++count;
-      }
-      return count % 2 == 0;
+      return integer(part.substr(first, part.find_last_not_of(whitespace) - first + 1), "keybindings");
     }
 
     /** @brief Check the types read by the launch-command parser. */
@@ -136,7 +126,7 @@ namespace config {
         return parse_stream_resolution(text, width, height);
       }
       if (type == "pairs") {
-        return valid_pairs(text);
+        static_cast<void>(parse_keybindings(text));
       }
       if (type == "origins") {
         std::istringstream origins(text);
@@ -171,6 +161,23 @@ namespace config {
       }
     }
   }  // namespace
+
+  std::unordered_map<int, int> parse_keybindings(std::string_view text) {
+    if (!text.starts_with('[') || !text.ends_with(']') || text.ends_with(",]")) {
+      invalid("keybindings");
+    }
+    std::unordered_map<int, int> bindings;
+    std::istringstream pairs {std::string(text.substr(1, text.size() - 2))};
+    std::string source;
+    std::string destination;
+    while (std::getline(pairs, source, ',')) {
+      if (!std::getline(pairs, destination, ',')) {
+        invalid("keybindings");
+      }
+      bindings.emplace(key_code(source), key_code(destination));
+    }
+    return bindings;
+  }
 
   std::optional<std::string> normalize_web_ui_base_path(const std::string_view value) {
     constexpr std::size_t max_length = 256;

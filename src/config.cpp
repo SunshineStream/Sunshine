@@ -1211,55 +1211,6 @@ namespace config {
   }
 
   /**
-   * @brief Consume a comma-separated or bracketed string list setting.
-   *
-   * @param vars Parsed configuration entries; consumed keys are erased.
-   * @param name Configuration key to consume.
-   * @param destination Destination field updated when the setting exists and parses successfully.
-   */
-  void list_string_f(config_map_t &vars, const std::string &name, std::vector<std::string> &destination) {
-    std::string string;
-    string_f(vars, name, string);
-
-    if (string.empty()) {
-      return;
-    }
-
-    destination.clear();
-
-    auto begin = std::cbegin(string);
-    if (*begin == '[') {
-      ++begin;
-    }
-
-    begin = std::find_if_not(begin, std::cend(string), [](char ch) {
-      return std::isspace(static_cast<unsigned char>(ch));
-    });
-    if (begin == std::cend(string)) {
-      return;
-    }
-
-    auto pos = begin;
-    while (pos < std::cend(string)) {
-      if (*pos == ']') {
-        break;
-      } else if (*pos == ',') {
-        destination.emplace_back(begin, pos);
-        begin = std::find_if_not(pos + 1, std::cend(string), [](char ch) {
-          return std::isspace(static_cast<unsigned char>(ch));
-        });
-        pos = begin;
-      } else {
-        ++pos;
-      }
-    }
-
-    if (pos != begin) {
-      destination.emplace_back(begin, pos);
-    }
-  }
-
-  /**
    * @brief Consume the JSON preparation-command list setting.
    *
    * @param vars Parsed configuration entries; consumed keys are erased.
@@ -1289,72 +1240,6 @@ namespace config {
       auto elevated = prep_cmd.get_optional<bool>("elevated"s);
 
       destination.emplace_back(do_cmd.value_or(""), undo_cmd.value_or(""), elevated.value_or(false));
-    }
-  }
-
-  /**
-   * @brief Consume an integer list setting from decimal or hexadecimal configuration text.
-   *
-   * @param vars Parsed configuration entries; consumed keys are erased.
-   * @param name Configuration key to consume.
-   * @param destination Destination field updated when the setting exists and parses successfully.
-   */
-  void list_int_f(config_map_t &vars, const std::string &name, std::vector<int> &destination) {
-    std::vector<std::string> list;
-    list_string_f(vars, name, list);
-
-    // check if list is empty, i.e. when the value doesn't exist in the config file
-    if (list.empty()) {
-      return;
-    }
-
-    // The framerate list must be cleared before adding values from the file configuration.
-    // If the list is not cleared, then the specified parameters do not affect the behavior of the sunshine server.
-    // That is, if you set only 30 fps in the configuration file, it will not work because by default, during initialization the list includes 10, 30, 60, 90 and 120 fps.
-    destination.clear();
-    for (auto &el : list) {
-      std::string_view val = el;
-
-      // If value is something like: "756" instead of 756
-      if (val.size() >= 2 && val[0] == '"') {
-        val = val.substr(1, val.size() - 2);
-      }
-
-      int tmp;
-
-      // If the integer is a hexadecimal
-      if (val.size() >= 2 && val.substr(0, 2) == "0x"sv) {
-        tmp = util::from_hex<int>(val.substr(2));
-      } else {
-        tmp = (int) util::from_view(val);
-      }
-      destination.emplace_back(tmp);
-    }
-  }
-
-  /**
-   * @brief Consume an integer-pair list into a mapping table.
-   *
-   * @param vars Parsed configuration entries; consumed keys are erased.
-   * @param name Configuration key to consume.
-   * @param destination Destination field updated when the setting exists and parses successfully.
-   */
-  void map_int_int_f(config_map_t &vars, const std::string &name, std::unordered_map<int, int> &destination) {
-    std::vector<int> list;
-    list_int_f(vars, name, list);
-
-    // The list needs to be a multiple of 2
-    if (list.size() % 2) {
-      BOOST_LOG(warning) << "config: expected "sv << name << " to have a multiple of two elements --> not "sv << list.size();
-      return;
-    }
-
-    int x = 0;
-    while (x < list.size()) {
-      auto key = list[x++];
-      auto val = list[x++];
-
-      destination.emplace(key, val);
     }
   }
 
@@ -1654,7 +1539,11 @@ namespace config {
 
     int_f(vars, "fec_percentage", stream.fec_percentage);
 
-    map_int_int_f(vars, "keybindings"s, input.keybindings);
+    std::string keybindings;
+    string_f(vars, "keybindings", keybindings);
+    if (!keybindings.empty()) {
+      input.keybindings.merge(parse_keybindings(keybindings));
+    }
 
     input.key_rightalt_to_key_win = false;
     bool_f(vars, "key_rightalt_to_key_win", input.key_rightalt_to_key_win);

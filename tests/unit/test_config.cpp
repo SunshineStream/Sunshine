@@ -14,6 +14,7 @@
 #include <fstream>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <utility>
 
 // local includes
@@ -427,6 +428,29 @@ TEST(ConfigParsingTest, ImportsLegacyKeybindingLists) {
   EXPECT_EQ(bare.at("keybindings"), "[0x4A, 0x4B, 65, 66]");
   EXPECT_EQ(multiline.at("keybindings"), "[\n0x4A, 0x4B,\n65, 66]");
   EXPECT_THROW(config::setting_value("keybindings", "65, 66"), std::invalid_argument);
+}
+
+/** @brief Runtime mappings must use the same key codes that passed validation before the save. */
+TEST_F(ConfigPersistenceTest, AppliesValidatedKeybindingsAfterReload) {
+  const auto restore = util::fail_guard([original = config::input, settings = config::modified_config_settings]() {
+    config::input = original;
+    config::modified_config_settings = settings;
+  });
+  config::input.keybindings = {{16, 160}};
+  const auto saved = config::validated_settings({{"keybindings", "[65 , 66, 0X4A, \"0x4B\" , 65, 67, 16, 17, 68, 69\n]"}});
+  state_store::save_settings(config_file(), saved);
+  const auto loaded = state_store::load_settings(config_file());
+  EXPECT_EQ(loaded, saved);
+  config::apply_config_for_test("keybindings = " + loaded.at("keybindings"));
+  const std::unordered_map<int, int> expected {{16, 160}, {65, 66}, {74, 75}, {68, 69}};
+  EXPECT_EQ(config::input.keybindings, expected);
+}
+
+/** @brief Reject malformed pairs before any of the submitted mappings take effect. */
+TEST(ConfigParsingTest, RejectsIncompleteKeybindings) {
+  for (const auto value : {"[65,66", "[65,66,]", "[65,66,67]", "[65, ]", "[ ,66]", "[65,0xGG]", "[0x80000000,66]"}) {
+    EXPECT_THROW(config::validated_settings({{"keybindings", value}}), std::invalid_argument) << value;
+  }
 }
 
 /** @brief A missing brace must not consume the settings that follow it. */
