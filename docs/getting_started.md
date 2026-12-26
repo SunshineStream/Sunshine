@@ -535,6 +535,16 @@ You can run it offline.
 To uninstall, find Sunshine in the list <a href="ms-settings:installed-apps">here</a> and select "Uninstall" from the
 overflow menu. Different versions of Windows may provide slightly different steps for uninstall.
 
+##### Change when Sunshine starts
+
+Windows runs an installed copy of Sunshine as a service. To turn off automatic startup, press
+`Win+R` on the host, enter `services.msc`, and open **Sunshine Service**. Set **Startup type**
+to **Manual** and select **Apply**. This leaves the current session running. After the next boot,
+start Sunshine from the Start menu when you need it. Choose **Automatic** to restore startup at boot.
+
+Silent setup keeps the saved service startup type. In the interactive installer, selecting
+**Launch on Startup** overrides the saved setting.
+
 #### Standalone (lite version)
 
 > [!WARNING]
