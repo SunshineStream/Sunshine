@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import Config from '../../src_assets/common/assets/web/Config.vue'
 import configTabs, { definitions } from '../../src_assets/common/assets/web/configs/config_tabs.js'
 import DisplayDeviceOptions from '../../src_assets/common/assets/web/configs/tabs/audiovideo/DisplayDeviceOptions.vue'
+import IntelQuickSyncEncoder from '../../src_assets/common/assets/web/configs/tabs/encoders/IntelQuickSyncEncoder.vue'
 import Advanced from '../../src_assets/common/assets/web/configs/tabs/Advanced.vue'
 import General from '../../src_assets/common/assets/web/configs/tabs/General.vue'
 import Inputs from '../../src_assets/common/assets/web/configs/tabs/Inputs.vue'
@@ -337,6 +338,25 @@ describe('network configuration', () => {
 
     await input.setValue(true)
     expect(config.dscp_tagging).toBe('enabled')
+  })
+})
+
+describe('Intel Quick Sync configuration', () => {
+  it('displays the imported veryslow preset and saves the native preset names', async () => {
+    const config = structuredClone(configTabs.find(tab => tab.id === 'qsv').options)
+    config.qsv_preset = 'veryslow'
+    const wrapper = mount(IntelQuickSyncEncoder, {
+      props: { platform: 'windows', config },
+      global: globalOptions,
+    })
+    const select = wrapper.get('#qsv_preset')
+    expect(select.element.value).toBe('veryslow')
+    expect(select.findAll('option').map(option => option.element.value)).toEqual(definitions.qsv_preset.choices)
+    await select.setValue('medium')
+    expect(config.qsv_preset).toBe('medium')
+    await select.setValue('veryslow')
+    expect(config.qsv_preset).toBe('veryslow')
+    wrapper.unmount()
   })
 })
 

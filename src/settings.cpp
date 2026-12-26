@@ -159,6 +159,9 @@ namespace config {
         if (it != levels.end()) {
           text = std::to_string(it - levels.begin());
         }
+      } else if (name == "qsv_preset" && text == "slowest") {
+        // Older Web UI versions saved the label instead of the native preset name.
+        text = "veryslow";
       } else if (name.ends_with("_coder")) {
         if (text == "ac") {
           text = "cabac";

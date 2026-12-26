@@ -129,7 +129,7 @@
     "id": "qsv",
     "nameKey": "config.category_intel_quicksync_encoder",
     "options": {
-      "qsv_preset": {"type": "string", "default": "medium", "overridable": true, "choices": ["veryfast", "faster", "fast", "medium", "slow", "slower", "slowest"]},
+      "qsv_preset": {"type": "string", "default": "medium", "overridable": true, "choices": ["veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"]},
       "qsv_coder": {"type": "string", "default": "auto", "overridable": true, "choices": ["auto", "cabac", "cavlc"]},
       "qsv_slow_hevc": {"type": "boolean", "default": "disabled", "overridable": true}
     }

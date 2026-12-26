@@ -22,7 +22,7 @@ const config = ref(props.config)
         <option value="medium">{{ $t('config.qsv_preset_medium') }}</option>
         <option value="slow">{{ $t('config.qsv_preset_slow') }}</option>
         <option value="slower">{{ $t('config.qsv_preset_slower') }}</option>
-        <option value="slowest">{{ $t('config.qsv_preset_slowest') }}</option>
+        <option value="veryslow">{{ $t('config.qsv_preset_slowest') }}</option>
       </select>
     </div>
 

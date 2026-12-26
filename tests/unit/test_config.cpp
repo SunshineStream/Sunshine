@@ -307,6 +307,24 @@ TEST_F(ConfigPersistenceTest, ImportsMultilineDisplayRemappingOnce) {
   EXPECT_EQ(config::load_profile(config_file(), file, paths), settings);
 }
 
+/** @brief Preserve the documented Quick Sync preset and normalize the old editor's spelling. */
+TEST_F(ConfigPersistenceTest, PreservesVerySlowQuickSyncPreset) {
+  const auto root = config_file().parent_path();
+  const auto file = root / "old.conf";
+  const config::config_map_t paths {{"file_apps", (root / "apps.json").string()}, {"file_state", (root / "state.json").string()}};
+  std::ofstream(file) << "qsv_preset = veryslow\n";
+
+  const auto imported = config::load_profile(config_file(), file, paths);
+  ASSERT_TRUE(imported.contains("qsv_preset"));
+  EXPECT_EQ(imported.at("qsv_preset"), "veryslow");
+  std::ofstream(file) << "qsv_preset = medium\n";
+  EXPECT_EQ(config::load_profile(config_file(), file, paths), imported);
+
+  const auto saved = config::validated_settings({{"qsv_preset", "slowest"}});
+  EXPECT_EQ(saved.at("qsv_preset"), "veryslow");
+  EXPECT_THROW(config::setting_value("qsv_preset", "unknown"), std::invalid_argument);
+}
+
 /** @brief Keep every command when a legacy list mixes quoted, numeric and boolean elevation flags. */
 TEST_F(ConfigPersistenceTest, ImportsLegacyCommandElevationOnce) {
   const auto root = config_file().parent_path();
