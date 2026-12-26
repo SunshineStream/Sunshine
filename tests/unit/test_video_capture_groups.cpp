@@ -8,7 +8,9 @@
 // standard includes
 #include <array>
 #include <cstdint>
+#include <latch>
 #include <memory>
+#include <thread>
 #include <vector>
 
 // local includes
@@ -79,6 +81,52 @@ TEST_P(CaptureGroupOrderTest, SeparatesBackendsAndRetainsOtherClientsAfterOneLea
 }
 
 INSTANTIATE_TEST_SUITE_P(SessionArrivalOrder, CaptureGroupOrderTest, testing::Bool());
+
+/**
+ * @brief A session that passed the reinit check cannot join a display that is draining.
+ */
+TEST(VideoCaptureDisplayTest, WithdrawsBeforeWaitingForTheLastEncoder) {
+  video::capture_display_t<int> display;
+  EXPECT_FALSE(display.acquire());
+  auto original = std::make_shared<int>(1);
+  display.publish(original);
+  auto encoding = display.acquire();
+  ASSERT_EQ(encoding, original);
+
+  std::latch ready {1};
+  std::latch resume {1};
+  std::shared_ptr<int> late;
+  std::jthread encoder {[&ready, &resume, &late, &display] {
+    ready.count_down();
+    resume.wait();
+    late = display.acquire();
+  }};
+  ready.wait();
+  display.withdraw();
+  resume.count_down();
+  encoder.join();
+
+  EXPECT_FALSE(late);
+  EXPECT_EQ(encoding, original);
+  encoding.reset();
+  EXPECT_EQ(original.use_count(), 1);
+  original.reset();
+
+  auto replacement = std::make_shared<int>(2);
+  display.publish(replacement);
+  EXPECT_EQ(display.acquire(), replacement);
+}
+
+/**
+ * @brief A capture worker that exits before the first encoder starts leaves no display to use.
+ */
+TEST(VideoCaptureDisplayTest, CannotAcquireAnExpiredDisplay) {
+  video::capture_display_t<int> display;
+  auto owner = std::make_shared<int>(1);
+  display.publish(owner);
+  owner.reset();
+  EXPECT_FALSE(display.acquire());
+}
 
 /**
  * @brief A monitor request reaches every active group after its raw event has been consumed.

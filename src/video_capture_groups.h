@@ -21,6 +21,44 @@ namespace video {
   struct encoder_t;
 
   /**
+   * @brief Share a capture display with encoders without extending its lifetime between sessions.
+   * @tparam T Display type owned by the capture worker.
+   */
+  template<class T>
+  class capture_display_t {
+  public:
+    /**
+     * @brief Make a fully initialized display available to encoders.
+     * @param display Display owned by the capture worker.
+     */
+    void publish(const std::shared_ptr<T> &display) {
+      std::lock_guard lock {mutex_};
+      current_ = display;
+    }
+
+    /**
+     * @brief Stop new acquisitions before waiting for existing encoders to release the display.
+     */
+    void withdraw() {
+      std::lock_guard lock {mutex_};
+      current_.reset();
+    }
+
+    /**
+     * @brief Pin the display for one encoding session in a single ownership check.
+     * @return A strong reference, or an empty pointer during startup or reinitialization.
+     */
+    std::shared_ptr<T> acquire() {
+      std::lock_guard lock {mutex_};
+      return current_.lock();
+    }
+
+  private:
+    std::mutex mutex_;  ///< Serializes acquisition with display replacement.
+    std::weak_ptr<T> current_;  ///< Display currently accepting encoding sessions.
+  };
+
+  /**
    * @brief Broadcast the latest monitor request to every active capture group.
    */
   class display_switch_state_t {
