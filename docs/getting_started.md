@@ -612,8 +612,9 @@ systemctl --user --now enable app-dev.lizardbyte.app.Sunshine
 ```
 
 > [!NOTE]
-> The service has been renamed to "app-dev.lizardbyte.app.Sunshine" in order to increase compatibility with
-> XDG Desktop Portal, but it is also aliased to "sunshine.service" for convenience.
+> The full service name lets XDG Desktop Portal identify Sunshine. On a fresh install of a native Linux
+> package that ships the systemd user service, you can also run `systemctl --user enable --now sunshine`.
+> Use the full service name if you have already enabled the service.
 
 ### macOS
 On first launch, Sunshine requests Screen Recording and keyboard and mouse control when those features are enabled.
@@ -753,13 +754,15 @@ by default. You may replace *localhost* with your internal ip address.
 4. Find Moonlight clients and other tools for Sunshine in the `Featured Apps` tab.
    ![Featured Apps](images/featured-apps.png)
 5. In Moonlight, you may need to add the PC manually.
-6. When Moonlight requests for you insert the pin:
+6. When Moonlight displays a PIN, sign in to the web UI and open **PIN**.
+   - Select the pending request that matches your device and its address.
+   - Enter the four-digit PIN and a name for the device, then select **Send**.
+   - Wait for Moonlight to confirm pairing, then select an application.
 
-   - Login to the web-ui
-   - Go to "PIN" in the Navbar
-   - Type in your PIN and press `Enter`, and enter a name of your choosing for the device.
-     You should get a Success Message!
-   - In Moonlight, select one of the Applications listed
+   The PIN page requests a CSRF token when you approve or cancel a pairing.
+   If Sunshine cannot confirm the request, check Moonlight before trying again.
+   If you use a reverse proxy, make sure it forwards both `GET /api/csrf-token` and
+   the `X-CSRF-Token` header under the configured web UI base path.
 
 7. If you run into issues, logs are available in the `Troubleshooting` tab.
    You can navigate through each warning/error message for clues to the issue.

@@ -20,6 +20,8 @@ jobs:
     name: ${{ matrix.arch }}
     env:
       APP_ID: dev.lizardbyte.app.Sunshine
+      # Generate offline dependencies from the same revision that the Flatpak manifest builds.
+      COMMIT: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || inputs.release_commit }}
       MATRIX_ARCH: ${{ matrix.arch }}
     permissions:
       contents: read
@@ -43,6 +45,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          ref: ${{ env.COMMIT }}
           submodules: recursive
 
       - name: Setup python
@@ -174,23 +177,20 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ./build/.flatpak-builder
-          key: flatpak-${{ matrix.arch }}-${{ github.sha }}
+          key: flatpak-${{ matrix.arch }}-${{ env.COMMIT }}
           restore-keys: |
             flatpak-${{ matrix.arch }}-
 
       - name: Configure Flatpak Manifest
         env:
           INPUT_RELEASE_VERSION: ${{ inputs.release_version }}
-          INPUT_RELEASE_COMMIT: ${{ inputs.release_commit }}
           PR_CLONE_URL: ${{ github.event.pull_request.head.repo.clone_url }}
           PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           REPOSITORY_CLONE_URL: ${{ github.event.repository.clone_url }}
         run: |
           # variables for manifest
           branch="${GITHUB_REF}"
           build_version="${INPUT_RELEASE_VERSION}"
-          commit="${INPUT_RELEASE_COMMIT}"
           clone_url="${REPOSITORY_CLONE_URL}"
 
           if [ "${GITHUB_EVENT_NAME}" == "push" ]; then
@@ -199,18 +199,16 @@ jobs:
           elif [ "${GITHUB_EVENT_NAME}" == "pull_request" ]; then
             echo "This is a PR event"
             branch="${PR_HEAD_REF}"
-            commit="${PR_HEAD_SHA}"
             clone_url="${PR_CLONE_URL}"
           fi
 
           echo "Branch: ${branch}"
-          echo "Commit: ${commit}"
+          echo "Commit: ${COMMIT}"
           echo "Clone URL: ${clone_url}"
 
           export BRANCH=${branch}
           export BUILD_VERSION=${build_version}
           export CLONE_URL=${clone_url}
-          export COMMIT=${commit}
 
           mkdir -p build
           mkdir -p artifacts

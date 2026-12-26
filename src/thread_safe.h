@@ -250,7 +250,7 @@ namespace safe {
     }
 
     /**
-     * @brief Wait for for.
+     * @brief Wait for the alarm to ring or the timeout to expire.
      *
      * @param rel_time Rel time.
      * @return Wait result indicating whether the condition was satisfied before timeout.
@@ -265,7 +265,7 @@ namespace safe {
     }
 
     /**
-     * @brief Wait for for.
+     * @brief Wait for the alarm to ring, the predicate to pass, or the timeout to expire.
      *
      * @param rel_time Rel time.
      * @param pred Predicate used to decide whether the wait is complete.
@@ -281,7 +281,7 @@ namespace safe {
     }
 
     /**
-     * @brief Wait for until.
+     * @brief Wait for the alarm to ring or the deadline to pass.
      *
      * @param rel_time Rel time.
      * @return Wait result indicating whether the condition was satisfied before the deadline.
@@ -296,7 +296,7 @@ namespace safe {
     }
 
     /**
-     * @brief Wait for until.
+     * @brief Wait for the alarm to ring, the predicate to pass, or the deadline to pass.
      *
      * @param rel_time Rel time.
      * @param pred Predicate used to decide whether the wait is complete.

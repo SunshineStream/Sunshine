@@ -150,6 +150,11 @@ jobs:
             /usr/lib/udev/rules.d/60-sunshine.rules
           udevadm verify /usr/lib/udev/rules.d/60-sunshine.rules
 
+          # The short name must resolve before the user enables the service.
+          unit=/usr/lib/systemd/user/sunshine.service
+          test -f "$unit"
+          test "$(readlink "$unit")" = app-dev.lizardbyte.app.Sunshine.service
+
           # Remove debug package
           rm -f sunshine-debug*.pkg.tar.zst
 
