@@ -443,7 +443,7 @@ TEST_F(ExternalAudioTest, InitializesComOnASeparateCaptureWorkerBeforeLookingUpT
   fake_device_enumerator_t enumerator {L"configured-id"};
   enumerator.get_device_status = E_FAIL;
   const auto control = platf::audio::tests::shared_audio_control(enumerator);
-  std::jthread worker {[&] {
+  std::jthread worker {[&control] {
     EXPECT_FALSE(control->microphone(nullptr, 2, 48000, 240, false, false));
     EXPECT_TRUE(in_explicit_mta());
   }};
@@ -456,14 +456,14 @@ TEST_F(ExternalAudioTest, InitializesComOnSinkRetryAndRestoreWorkers) {
   config::audio.external_audio = false;
   fake_device_enumerator_t enumerator {L"configured-id"};
   const auto control = platf::audio::tests::shared_audio_control(enumerator);
-  std::jthread retry {[&] {
+  std::jthread retry {[&control] {
     EXPECT_TRUE(control->is_sink_available("configured-id"));
   }};
   retry.join();
   EXPECT_TRUE(enumerator.enumerated_in_mta);
 
   enumerator.enumerated_in_mta = false;
-  std::jthread restore {[&] {
+  std::jthread restore {[&control] {
     // Stop at lookup, before the controller would change the system default.
     EXPECT_NE(control->set_sink("missing-id"), 0);
   }};
