@@ -9,6 +9,7 @@
   // standard includes
   #include <array>
   #include <atomic>
+  #include <chrono>
   #include <csignal>
   #include <cstdio>
   #include <cstdlib>
@@ -19,6 +20,7 @@
   #include <future>
   #include <map>
   #include <optional>
+  #include <stop_token>
   #include <string>
   #include <thread>
   #include <utility>
@@ -35,6 +37,7 @@
   // local includes
   #include "src/logging.h"
   #include "src/platform/linux/misc.h"
+  #include "src/platform/linux/portal_cancellation.h"
 
 namespace platf {
   std::vector<std::string> portal_display_names(bool allow_start_timeout);
@@ -81,6 +84,16 @@ namespace {
 </node>)";
 
   /**
+   * @brief Point in the portal handshake where the test suspends a single request.
+   */
+  enum class stall_e {
+    none,  ///< Answer normally.
+    select_sources,  ///< Wait before completing device selection.
+    start_reply,  ///< Wait before returning the Start handle.
+    start_response,  ///< Return the Start handle but withhold the Response signal.
+  };
+
+  /**
    * @brief Fake xdg-desktop-portal that emits each Request::Response before returning the request handle.
    *
    * A client that subscribes to Response only after the method call returns never sees these responses,
@@ -106,6 +119,9 @@ namespace {
         ready.set_value(ok);
         if (ok) {
           g_main_loop_run(loop_);
+        }
+        if (pending_call_) {
+          g_dbus_method_invocation_return_dbus_error(pending_call_, "org.freedesktop.portal.Error.Cancelled", "Test finished");
         }
         for (const auto id : registrations_) {
           g_dbus_connection_unregister_object(conn_, id);
@@ -146,6 +162,16 @@ namespace {
      */
     ~fake_portal_t() {
       stop();
+    }
+
+    /**
+     * @brief Withhold one portal method reply or Response signal.
+     * @param point Stage to pause.
+     * @return A future that becomes ready when the fake portal has received the request.
+     */
+    std::future<void> stall_request(stall_e point) {
+      stall_.store(point);
+      return request_seen_.get_future();
     }
 
     /**
@@ -226,6 +252,30 @@ namespace {
     }
 
     /**
+     * @brief Leave one method or its response pending until the capture worker stops.
+     * @param method Requested method name.
+     * @param path Request handle returned by the portal.
+     * @param invocation Incoming method call.
+     * @return True if the normal response should be skipped.
+     */
+    bool pause_if_requested(const gchar *method, const gchar *path, GDBusMethodInvocation *invocation) {
+      using enum stall_e;
+      const auto stall = stall_.load();
+      const bool pause_selection = stall == select_sources && g_str_equal(method, "SelectSources");
+      if (const bool pause_start = (stall == start_reply || stall == start_response) && g_str_equal(method, "Start"); !pause_selection && !pause_start) {
+        return false;
+      }
+      stall_.store(none);
+      if (stall == start_reply) {
+        pending_call_ = invocation;
+      } else {
+        g_dbus_method_invocation_return_value(invocation, g_variant_new("(o)", path));
+      }
+      request_seen_.set_value();
+      return true;
+    }
+
+    /**
      * @brief Answer a portal method call, emitting the request's Response first.
      */
     static void handle_method_call(GDBusConnection *conn, const gchar *sender, [[maybe_unused]] const gchar *object_path, [[maybe_unused]] const gchar *interface_name, const gchar *method_name, GVariant *parameters, GDBusMethodInvocation *invocation, gpointer user_data) {  // NOSONAR(cpp:S107): GDBusInterfaceMethodCallFunc signature.
@@ -252,6 +302,10 @@ namespace {
 
       g_autofree gchar *sender_id = g_strdelimit(g_strdup(sender + 1), ".", '_');
       g_autofree gchar *request_path = g_strdup_printf("%s/request/%s/%s", PORTAL_PATH, sender_id, handle_token);
+
+      if (portal->pause_if_requested(method_name, request_path, invocation)) {
+        return;
+      }
 
       GVariantBuilder results;
       g_variant_builder_init(&results, G_VARIANT_TYPE_VARDICT);
@@ -305,6 +359,9 @@ namespace {
     std::atomic<bool> saw_restore_token_ {false};
     std::atomic<bool> reject_restored_sessions_ {true};
     std::atomic<bool> emit_empty_streams_array_ {false};
+    std::atomic<stall_e> stall_ {stall_e::none};
+    std::promise<void> request_seen_;
+    GDBusMethodInvocation *pending_call_ = nullptr;  ///< Completed on the fake portal thread during shutdown.
     std::jthread thread_;
   };
 
@@ -468,6 +525,64 @@ TEST_F(PortalRequestTest, ReceivesResponseEmittedBeforeMethodReturns) {
 
   EXPECT_EQ(names, std::vector<std::string> {"position-7x9-resolution-1234x567"});
 }
+
+TEST_F(PortalRequestTest, AlreadyStoppedWorkerDoesNotReopenThePortal) {
+  std::stop_source active;
+  const portal::capture_cancellation_t outer {active.get_token()};
+  auto *original = g_cancellable_get_current();
+  ASSERT_NE(original, nullptr);
+  {
+    std::stop_source stopped;
+    stopped.request_stop();
+    const portal::capture_cancellation_t inner {stopped.get_token()};
+    EXPECT_TRUE(platf::portal_display_names(true).empty());
+  }
+  EXPECT_EQ(g_cancellable_get_current(), original);
+  EXPECT_FALSE(g_cancellable_is_cancelled(original));
+  EXPECT_EQ(platf::portal_display_names(true), std::vector<std::string> {"position-7x9-resolution-1234x567"});
+}
+
+/**
+ * @brief A disconnect can arrive while waiting for a method reply or the user's decision.
+ */
+class PortalCaptureStopTest: public PortalRequestTest, public testing::WithParamInterface<stall_e> {};
+
+TEST_P(PortalCaptureStopTest, StopsPendingRequestWithoutShuttingDownSunshine) {
+  using namespace std::chrono_literals;
+  ASSERT_NO_FATAL_FAILURE(write_token("valid-token"));
+  auto pending = fake_portal().stall_request(GetParam());
+  std::promise<std::vector<std::string>> result;
+  auto names = result.get_future();
+  std::jthread capture {[&result](std::stop_token stop) {
+    const portal::capture_cancellation_t cancel {stop};
+    // Keep the ten-second discovery timeout as a safety net if cancellation regresses.
+    result.set_value(platf::portal_display_names(true));
+  }};
+
+  ASSERT_EQ(pending.wait_for(5s), std::future_status::ready);
+  ASSERT_EQ(names.wait_for(100ms), std::future_status::timeout);
+  capture.request_stop();
+  ASSERT_EQ(names.wait_for(3s), std::future_status::ready);
+  EXPECT_TRUE(names.get().empty());
+  capture.join();
+
+  // A new request on a different thread can still use the saved permission.
+  fake_portal().set_reject_restored_sessions(false);
+  EXPECT_TRUE(portal::has_saved_token());
+  EXPECT_EQ(platf::portal_display_names(true), std::vector<std::string> {"position-7x9-resolution-1234x567"});
+}
+
+INSTANTIATE_TEST_SUITE_P(
+  PendingRequest,
+  PortalCaptureStopTest,
+  testing::Values(stall_e::select_sources, stall_e::start_reply, stall_e::start_response),
+  [](const testing::TestParamInfo<stall_e> &info) {
+    if (info.param == stall_e::select_sources) {
+      return "SelectSources";
+    }
+    return info.param == stall_e::start_reply ? "MethodReply" : "ResponseSignal";
+  }
+);
 
 /**
  * @brief Parameterized stale-token recovery tests for omitted and empty `streams` responses.

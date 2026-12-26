@@ -10,6 +10,7 @@
 #include <cmath>
 #include <deque>
 #include <list>
+#include <stop_token>
 #include <thread>
 #include <utility>
 
@@ -38,6 +39,10 @@ extern "C" {
 #include "sync.h"
 #include "video.h"
 #include "video_capture_groups.h"
+
+#ifdef SUNSHINE_BUILD_PORTAL
+  #include "platform/linux/portal_cancellation.h"
+#endif
 
 #ifdef _WIN32
 extern "C" {
@@ -1786,15 +1791,20 @@ namespace video {
    * @brief Run the shared display capture thread for asynchronous encoding.
    * @details Capture callbacks share this thread's session queues and reusable image pool.
    *
+   * @param stop Requested when the last stream using this worker disconnects.
    * @param capture_ctx_queue Capture context queue.
    * @param display_wp Weak pointer holder for the active display.
    * @param reinit_event Signal raised while the display is being reinitialized.
    */
   void captureThread(
+    [[maybe_unused]] std::stop_token stop,
     std::shared_ptr<safe::queue_t<capture_ctx_t>> capture_ctx_queue,
     sync_util::sync_t<std::weak_ptr<platf::display_t>> &display_wp,
     safe::signal_t &reinit_event
   ) {
+#ifdef SUNSHINE_BUILD_PORTAL
+    const portal::capture_cancellation_t cancel {stop};
+#endif
     std::vector<capture_ctx_t> capture_ctxs;
 
     auto fg = util::fail_guard([&capture_ctx_queue, &capture_ctxs]() {
@@ -4106,6 +4116,8 @@ namespace video {
   void end_capture_async(capture_thread_async_ctx_t &capture_thread_ctx) {
     capture_thread_ctx.capture_ctx_queue->stop();
 
+    // Closing the queue alone cannot wake a worker waiting for portal consent.
+    capture_thread_ctx.capture_thread.request_stop();
     capture_thread_ctx.capture_thread.join();
   }
 
