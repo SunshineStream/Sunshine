@@ -2,6 +2,15 @@
 
 Sunshine has a RESTful API which can be used to interact with the service.
 
+@htmlonly
+<p><a href="openapi.json" download>Download the OpenAPI 3.1 specification</a></p>
+@endhtmlonly
+
+Import the JSON file into an API client and set the server URL to your Sunshine Web UI address.
+The default is `https://localhost:47990`. Include any configured Web UI base path in the server URL.
+The schemas describe fields shown in the examples. Additional fields may be available depending on
+your host platform and configuration.
+
 Unless otherwise specified, authentication is required for all API calls. You can authenticate using
 basic authentication with the admin username and password.
 
@@ -91,8 +100,20 @@ curl -u user:pass -H "X-CSRF-Token: your_token_here" \
 ## POST /api/password
 @copydoc confighttp::savePassword()
 
+## GET /api/permissions
+@copydoc confighttp::getPermissions()
+
+## POST /api/permissions/request
+@copydoc confighttp::requestPermission()
+
+## GET /api/pin
+@copydoc confighttp::getPendingPairings()
+
 ## POST /api/pin
 @copydoc confighttp::savePin()
+
+## DELETE /api/pin
+@copydoc confighttp::cancelPairing()
 
 ## POST /api/reset-display-device-persistence
 @copydoc confighttp::resetDisplayDevicePersistence()
@@ -102,6 +123,12 @@ curl -u user:pass -H "X-CSRF-Token: your_token_here" \
 
 ## POST /api/restart
 @copydoc confighttp::restart()
+
+## GET /api/virtual-input/license
+@copydoc confighttp::getVirtualInputLicense()
+
+## POST /api/virtual-input/license
+@copydoc confighttp::updateVirtualInputLicense()
 
 ## GET /api/virtual-input/status
 @copydoc confighttp::getVirtualInputStatus()

@@ -40,6 +40,19 @@ Run the Web UI unit tests with:
 npm test
 ```
 
+### Web UI API documentation
+
+When adding a route in `src/confighttp.cpp`, document the handler with a one-line `@brief` and
+`@api_examples` containing the URL, method and JSON request body (or `null` for no body).
+For JSON responses, add `@par Example response` followed by a one-line JSON code span.
+Field types come from these examples. Omitted fields remain allowed and examples do not set defaults.
+Add a matching method and path heading followed by the handler's `@copydoc` in `docs/api.md`.
+Use `{index}` for a numeric application index and a concrete number in the example.
+
+Read the Docs and the CMake `docs` target generate `_site/openapi.json` from these entries.
+To regenerate only the specification, run `python scripts/generate_openapi.py` with Python 3.11 or later.
+Run `python -m unittest discover -s tests/scripts` to check the generator.
+
 ### Localization
 Sunshine and related LizardByte projects are being localized into various languages.
 The default language is `en` (English).
