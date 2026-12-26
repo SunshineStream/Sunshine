@@ -125,11 +125,11 @@ namespace video {
 
   /**
    * @brief Give the input side the geometry of the streamed output, and move the pointer there if configured.
-   * @param event Event that carries the geometry to the input side.
+   * @param event Event that carries the geometry to the input side, from the mailbox of the connection.
    * @param port Geometry of the output.
    * @param stream_starts Whether the stream has sent no frame yet. A restarted capture leaves the pointer where it is.
    */
-  void publish_touch_port(safe::event_t<input::touch_port_t> &event, input::touch_port_t port, bool stream_starts);
+  void publish_touch_port(const safe::mail_raw_t::event_t<input::touch_port_t> &event, input::touch_port_t port, bool stream_starts);
 
   /**
    * @brief Map an FFmpeg hardware device type to Sunshine's memory type.

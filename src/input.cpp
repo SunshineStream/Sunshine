@@ -839,6 +839,7 @@ namespace input {
   struct pending_center_t {
     std::mutex mutex;  ///< Protects the other members.
     std::optional<platf::touch_port_t> bounds;  ///< Pointer bounds with the output, if a move is pending.
+    std::weak_ptr<safe::mail_raw_t> owner;  ///< Mailbox of the connection that the move belongs to.
     std::chrono::steady_clock::time_point due;  ///< Earliest time for the timer to repeat the move.
   };
 
@@ -876,7 +877,7 @@ namespace input {
     }
   }
 
-  void center_pointer(const touch_port_t &port) {
+  void center_pointer(const touch_port_t &port, const safe::mail_t &owner) {
     if (!config::input.mouse || !port || port.logical_width <= 0 || port.logical_height <= 0) {
       return;
     }
@@ -888,6 +889,7 @@ namespace input {
     // The first move can create the virtual mouse, and the compositor misses events from before it opened the device.
     std::lock_guard lock {pending_center.mutex};
     pending_center.bounds = bounds;
+    pending_center.owner = owner;
     pending_center.due = std::chrono::steady_clock::now() + 500ms;
     // The timer of an earlier call comes before this time and does nothing.
     task_pool.pushDelayed([] {
@@ -2547,8 +2549,11 @@ namespace input {
     --input->active_connections;
     const bool ending_current = source ? source == input->active_mail : input->active_connections == 0;
     const bool release_input = ending_current && switch_input_connection(*input, {});
-    if (ending_current) {
-      finish_center_pointer(false);
+    {
+      std::lock_guard guard {pending_center.mutex};
+      if (pending_center.owner.lock() == source) {
+        pending_center.bounds.reset();
+      }
     }
 
     dispatch_input_task([input, release_input]() {

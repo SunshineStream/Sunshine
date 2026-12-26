@@ -275,8 +275,9 @@ namespace input {
   /**
    * @brief Move the pointer to the center of the streamed output.
    * @param port Geometry of the output. Nothing happens without a known size.
+   * @param owner Mailbox of the connection that starts the stream. The end of this connection cancels a pending move.
    */
-  void center_pointer(const touch_port_t &port);
+  void center_pointer(const touch_port_t &port, const safe::mail_t &owner);
 
   /**
    * @brief Scale the ellipse axes according to the provided size.

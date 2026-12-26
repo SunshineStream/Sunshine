@@ -2989,11 +2989,11 @@ namespace video {
     return result;
   }
 
-  void publish_touch_port(safe::event_t<input::touch_port_t> &event, input::touch_port_t port, bool stream_starts) {
+  void publish_touch_port(const safe::mail_raw_t::event_t<input::touch_port_t> &event, input::touch_port_t port, bool stream_starts) {
     if (stream_starts && config::video.virtual_display_pointer && port.output_name == display_device::virtual_display_name()) {
-      input::center_pointer(port);
+      input::center_pointer(port, event->mail);
     }
-    event.raise(std::move(port));
+    event->raise(std::move(port));
   }
 
   /**
@@ -3016,7 +3016,7 @@ namespace video {
     }
 
     // absolute mouse coordinates require that the dimensions of the screen are known
-    publish_touch_port(*ctx.touch_port_events, make_port(disp, ctx.config), ctx.frame_nr == 1);
+    publish_touch_port(ctx.touch_port_events, make_port(disp, ctx.config), ctx.frame_nr == 1);
 
     // Update client with our current HDR display state
     auto hdr_info = std::make_unique<hdr_info_raw_t>(false);
@@ -3305,7 +3305,7 @@ namespace video {
       }
 
       // absolute mouse coordinates require that the dimensions of the screen are known
-      publish_touch_port(*touch_port_event, make_port(display.get(), config), frame_nr == 1);
+      publish_touch_port(touch_port_event, make_port(display.get(), config), frame_nr == 1);
 
       // Update client with our current HDR display state
       auto hdr_info = std::make_unique<hdr_info_raw_t>(false);
