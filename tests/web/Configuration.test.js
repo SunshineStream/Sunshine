@@ -5,6 +5,7 @@ import Config from '../../src_assets/common/assets/web/Config.vue'
 import configTabs from '../../src_assets/common/assets/web/configs/config_tabs.json'
 import DisplayDeviceOptions from '../../src_assets/common/assets/web/configs/tabs/audiovideo/DisplayDeviceOptions.vue'
 import Advanced from '../../src_assets/common/assets/web/configs/tabs/Advanced.vue'
+import VAAPIEncoder from '../../src_assets/common/assets/web/configs/tabs/encoders/VAAPIEncoder.vue'
 import General from '../../src_assets/common/assets/web/configs/tabs/General.vue'
 import Inputs from '../../src_assets/common/assets/web/configs/tabs/Inputs.vue'
 import Network from '../../src_assets/common/assets/web/configs/tabs/Network.vue'
@@ -312,6 +313,32 @@ describe('network configuration', () => {
 
     await input.setValue(true)
     expect(config.dscp_tagging).toBe('enabled')
+  })
+})
+
+describe('VA-API PipeWire capture', () => {
+  function mountEncoder(platform) {
+    const config = structuredClone(configTabs.find(tab => tab.id === 'vaapi').options)
+    const wrapper = mount(VAAPIEncoder, {
+      props: { platform, config },
+      global: { mocks: globalOptions.mocks },
+    })
+    return { wrapper, config }
+  }
+
+  it('opts into memory capture on Linux and restores automatic negotiation', async () => {
+    const { wrapper, config } = mountEncoder('linux')
+    const input = wrapper.get('#vaapi_pipewire_memory')
+    expect(input.element.checked).toBe(false)
+    await input.setValue(true)
+    expect(config.vaapi_pipewire_memory).toBe('enabled')
+    await input.setValue(false)
+    expect(config.vaapi_pipewire_memory).toBe('disabled')
+  })
+
+  it('hides the PipeWire setting on FreeBSD', () => {
+    const { wrapper } = mountEncoder('freebsd')
+    expect(wrapper.find('#vaapi_pipewire_memory').exists()).toBe(false)
   })
 })
 

@@ -472,6 +472,8 @@
     "upnp_desc": "Automatically configure port forwarding for streaming over the Internet",
     "vaapi_blbrc": "Block level based bitrate control (BLBRC)",
     "vaapi_blbrc_desc": "Enable block level rate control, which assigns different bitrate block by block. Can be combined with CBR/VBR-type rate control methods on supported encoders.",
+    "vaapi_pipewire_memory": "Use system memory for PipeWire capture",
+    "vaapi_pipewire_memory_desc": "Try this if KWin or portal capture gives you a black screen and the log reports an RGB image import error. VA-API still encodes the video on the GPU, but copying frames through system memory can increase latency.",
     "vaapi_quality": "VA-API Quality",
     "vaapi_quality_balanced": "balanced -- balanced",
     "vaapi_quality_desc": "Determines encoder tradeoff between quality and speed/power consumption.",
