@@ -10,6 +10,7 @@
 #include <array>
 #include <filesystem>
 #include <format>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -70,6 +71,10 @@ TEST(ConfigDefaultsTest, TreatsFp16SdrCapturesAsLinear) {
 
 TEST(ConfigDefaultsTest, PacesKmsCaptureOnTimer) {
   EXPECT_FALSE(config::video.kms_vblank_capture);
+}
+
+TEST(ConfigDefaultsTest, UsesAutomaticVaapiBufferSize) {
+  EXPECT_FALSE(config::video.vaapi.strict_rc_buffer.has_value());
 }
 
 TEST(ConfigDefaultsTest, PreservesAmdEncoderNumericDefaults) {
@@ -324,6 +329,33 @@ TEST_F(ConfigPersistenceTest, ParsesFecPercentagesAndRejectsOutOfRangeValues) {
     config::apply_config_for_test(std::format("fec_percentage = {}\n", setting));
     EXPECT_EQ(config::stream.fec_percentage, expected) << setting;
   }
+}
+
+/**
+ * @brief An explicit VA-API buffer choice must survive automatic rate control.
+ */
+TEST_F(ConfigPersistenceTest, DistinguishesDisabledVaapiBufferLimitFromAutomatic) {
+  const auto original_video = config::video;
+  const auto restore_video = util::fail_guard([original_video]() {
+    config::video = original_video;
+  });
+  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
+  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
+  config::stream.file_apps = apps_file.string();
+
+  for (const auto value : {"disabled", "Disable", "FALSE", "off", "no", "0"}) {
+    config::apply_config_for_test(std::format("vaapi_strict_rc_buffer = {}\n", value));
+    EXPECT_EQ(config::video.vaapi.strict_rc_buffer, false) << value;
+  }
+  for (const auto value : {"enabled", "Enable", "TRUE", "on", "yes", "1"}) {
+    config::apply_config_for_test(std::format("vaapi_strict_rc_buffer = {}\n", value));
+    EXPECT_EQ(config::video.vaapi.strict_rc_buffer, true) << value;
+  }
+  config::apply_config_for_test("vaapi_strict_rc_buffer = auto\n");
+  EXPECT_EQ(config::video.vaapi.strict_rc_buffer, std::nullopt);
+  config::apply_config_for_test("vaapi_strict_rc_buffer = enabled\n");
+  config::apply_config_for_test("vaapi_strict_rc_buffer = unknown\n");
+  EXPECT_EQ(config::video.vaapi.strict_rc_buffer, std::nullopt);
 }
 
 TEST_F(ConfigPersistenceTest, ParsesNvencTwoPassModesAndDefaultsUnknownValues) {

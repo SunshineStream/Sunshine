@@ -766,7 +766,7 @@ namespace config {
       std::to_underlying(vaapi::quality_e::_auto),  // quality
       std::to_underlying(vaapi::rc_e::_auto),  // rate control
       {},  // rate control string
-      false,  // strict_rc_buffer
+      std::nullopt,  // strict_rc_buffer
     },  // vaapi
 
     {
@@ -1816,7 +1816,16 @@ namespace config {
       video.vaapi.vaapi_rc = vaapi::rc_from_view<vaapi::rc_e>(video.vaapi.vaapi_rc_str, video.vaapi.vaapi_rc);
     }
     bool_f(vars, "vaapi_blbrc", (bool &) video.vaapi.blbrc);
-    bool_f(vars, "vaapi_strict_rc_buffer", video.vaapi.strict_rc_buffer);
+    generic_f(vars, "vaapi_strict_rc_buffer", video.vaapi.strict_rc_buffer, [](std::string &value) -> std::optional<bool> {
+      value.erase(value.find_last_not_of(" \t") + 1);
+      if (is_explicitly_enabled(value)) {
+        return true;
+      }
+      if (constexpr std::array disabled_values {"disabled"sv, "disable"sv, "false"sv, "off"sv, "no"sv, "0"sv}; std::ranges::find(disabled_values, value) != disabled_values.end()) {
+        return false;
+      }
+      return std::nullopt;
+    });
 
     int_f(vars, "vk_tune", video.vk.tune);
     int_f(vars, "vk_rc_mode", video.vk.rc_mode);

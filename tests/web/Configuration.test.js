@@ -32,7 +32,7 @@ const globalOptions = {
   },
 }
 
-describe('package update defaults', () => {
+describe('configuration defaults', () => {
   afterEach(() => vi.unstubAllGlobals())
 
   async function mountConfig(settings = {}) {
@@ -48,7 +48,6 @@ describe('package update defaults', () => {
     const wrapper = mount(Config, {
       global: {
         mocks: globalOptions.mocks,
-        stubs: { ContainerEncoders: true },
       },
     })
     await flushPromises()
@@ -58,6 +57,32 @@ describe('package update defaults', () => {
     }
     return { wrapper, save }
   }
+
+  it('saves an explicit VA-API buffer choice and omits automatic selection', async () => {
+    const { wrapper, save } = await mountConfig()
+    await wrapper.setData({ currentTab: 'vaapi' })
+    const buffer = wrapper.get('select#vaapi_strict_rc_buffer')
+    expect(buffer.element.value).toBe('auto')
+    expect(await save()).toEqual({})
+    for (const mode of ['disabled', 'enabled']) {
+      await buffer.setValue(mode)
+      expect(await save()).toEqual({ vaapi_strict_rc_buffer: mode })
+    }
+    await buffer.setValue('auto')
+    expect(await save()).toEqual({})
+    wrapper.unmount()
+  })
+
+  it.each([
+    ['OFF', 'disabled'],
+    ['1', 'enabled'],
+  ])('displays the saved VA-API buffer value %s without rewriting it', async (value, mode) => {
+    const { wrapper, save } = await mountConfig({ vaapi_strict_rc_buffer: value })
+    await wrapper.setData({ currentTab: 'vaapi' })
+    expect(wrapper.get('select#vaapi_strict_rc_buffer').element.value).toBe(mode)
+    expect(await save()).toEqual({ vaapi_strict_rc_buffer: value })
+    wrapper.unmount()
+  })
 
   it('shows the package defaults without saving or enabling them', async () => {
     const { wrapper, save } = await mountConfig()
