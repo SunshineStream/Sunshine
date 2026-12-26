@@ -149,13 +149,15 @@ namespace gl {
     static frame_buf_t make(std::size_t count);
 
     /**
-     * @brief Bind each framebuffer and clear its color attachment.
+     * @brief Detach each framebuffer's 2D color texture.
+     * @details Use the same OpenGL 3.0 entry point as attachment. GLAD only loads
+     * glFramebufferTexture on OpenGL 3.2 and newer.
      */
     inline void bind(std::nullptr_t, std::nullptr_t) {
       int x = 0;
       for (auto fb : (*this)) {
         ctx.BindFramebuffer(GL_FRAMEBUFFER, fb);
-        ctx.FramebufferTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + x, 0, 0);
+        ctx.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + x, GL_TEXTURE_2D, 0, 0);
 
         ++x;
       }
@@ -163,7 +165,7 @@ namespace gl {
     }
 
     /**
-     * @brief Bind textures to this object's framebuffers as color attachments.
+     * @brief Attach level zero of each 2D texture to the corresponding framebuffer.
      *
      * @param it_begin First texture object to attach.
      * @param it_end One-past-the-end iterator for texture objects to attach.
@@ -181,7 +183,7 @@ namespace gl {
         ctx.BindFramebuffer(GL_FRAMEBUFFER, (*this)[x]);
         ctx.BindTexture(GL_TEXTURE_2D, tex);
 
-        ctx.FramebufferTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + x, tex, 0);
+        ctx.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + x, GL_TEXTURE_2D, tex, 0);
 
         ++x;
       });

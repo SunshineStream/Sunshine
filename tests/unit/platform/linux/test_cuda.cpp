@@ -1513,7 +1513,7 @@ namespace {
     };
     gl::ctx.BindFramebuffer = [](GLenum, GLuint) {
     };
-    gl::ctx.FramebufferTexture = [](GLenum, GLenum, GLuint, GLint) {
+    gl::ctx.FramebufferTexture2D = [](GLenum, GLenum, GLenum, GLuint, GLint) {
     };
     gl::ctx.DrawBuffers = [](GLsizei, const GLenum *) {
     };
