@@ -109,10 +109,10 @@ namespace {
     /**
      * @brief Record the callback desktops in the given struct.
      *
-     * @param desktops Struct to record the desktops in.
+     * @param recorded Struct to record the desktops in.
      */
-    explicit desktop_recording_manager_t(callback_desktops_t &desktops):
-        desktops {&desktops} {
+    explicit desktop_recording_manager_t(callback_desktops_t &recorded):
+        desktops {&recorded} {
     }
 
     /**
