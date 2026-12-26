@@ -25,6 +25,15 @@ namespace config {
 
   namespace nv {
     /**
+     * @brief Lifetime of the NVIDIA driver override for OpenGL and Vulkan presentation.
+     */
+    enum class dxgi_mode_e {
+      disabled,  ///< Leave the global presentation method unchanged.
+      streaming,  ///< Override only while streaming.
+      enabled,  ///< Override while Sunshine is running.
+    };
+
+    /**
      * @brief Convert Sunshine's NVENC quality preset number to FFmpeg's stable symbolic name.
      *
      * @param quality_preset Validated Sunshine quality preset in the range 1 through 7.
@@ -93,7 +102,7 @@ namespace config {
 
     nvenc::nvenc_config nv;  ///< NVIDIA NVENC encoder settings.
     bool nv_realtime_hags;  ///< Enable the NVIDIA realtime HAGS workaround.
-    bool nv_opengl_vulkan_on_dxgi;  ///< Prefer NVIDIA OpenGL/Vulkan-on-DXGI interop.
+    nv::dxgi_mode_e nv_opengl_vulkan_on_dxgi;  ///< When to request NVIDIA OpenGL/Vulkan-on-DXGI interop.
     bool nv_sunshine_high_power_mode;  ///< Request NVIDIA high-power mode for Sunshine.
 
     struct {

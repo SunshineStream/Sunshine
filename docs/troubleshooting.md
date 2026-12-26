@@ -457,6 +457,17 @@ launchctl load -w /Library/LaunchAgents/org.freedesktop.dbus-session.plist
 
 ## Windows
 
+### OpenGL games flicker while Sunshine is idle
+
+If Minecraft Java Edition or another OpenGL game flickers with VSync on an NVIDIA GPU, close the game.
+In **Configuration → NVIDIA NVENC Encoder**, set **Present OpenGL/Vulkan on top of DXGI** to
+**Only while streaming**, then save and apply. Start the game again without a stream and compare.
+
+This keeps Sunshine from changing NVIDIA's global presentation method while you play locally.
+For remote play, connect to the desktop before opening the game. If the flicker also occurs while
+streaming, try [disabling the override](configuration.md#nvenc_opengl_vulkan_on_dxgi) and restart the game.
+Fullscreen capture may run at a lower frame rate.
+
 ### No gamepad detected
 Sunshine supports two virtual gamepad backends on Windows. You can install the
 [Virtual HID Broker](https://github.com/LizardByte/libvirtualhid/releases/latest) separately as an optional paid upgrade.

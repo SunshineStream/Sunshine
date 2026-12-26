@@ -326,6 +326,38 @@ TEST_F(ConfigPersistenceTest, ParsesFecPercentagesAndRejectsOutOfRangeValues) {
   }
 }
 
+/**
+ * @brief Existing boolean DXGI settings retain their meaning alongside the streaming-only mode.
+ */
+TEST_F(ConfigPersistenceTest, ParsesNvidiaPresentationLifetime) {
+  using enum config::nv::dxgi_mode_e;
+  const auto original_video = config::video;
+  const auto restore_video = util::fail_guard([original_video]() {
+    config::video = original_video;
+  });
+  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
+  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
+  config::stream.file_apps = apps_file.string();
+
+  EXPECT_EQ(config::video.nv_opengl_vulkan_on_dxgi, enabled);
+  constexpr std::array cases {
+    std::pair {"streaming"sv, streaming},
+    std::pair {"enabled"sv, enabled},
+    std::pair {"OFF"sv, disabled},
+    std::pair {"1"sv, enabled},
+    std::pair {"01"sv, enabled},
+    std::pair {"TrUe"sv, enabled},
+    std::pair {"disabled"sv, disabled},
+    std::pair {"yes"sv, enabled},
+    std::pair {"unknown"sv, disabled},
+    std::pair {"Streaming"sv, streaming},
+  };
+  for (const auto &[setting, expected] : cases) {
+    config::apply_config_for_test(std::format("nvenc_opengl_vulkan_on_dxgi = {}\n", setting));
+    EXPECT_EQ(config::video.nv_opengl_vulkan_on_dxgi, expected) << setting;
+  }
+}
+
 TEST_F(ConfigPersistenceTest, ParsesNvencTwoPassModesAndDefaultsUnknownValues) {
   using enum nvenc::nvenc_two_pass;
   const auto original_video = config::video;
