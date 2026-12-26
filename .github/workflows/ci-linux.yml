@@ -93,7 +93,7 @@ jobs:
         working-directory: build
         run: |
           # install sunshine to the DESTDIR
-          DESTDIR=AppDir ninja install
+          DESTDIR=AppDir cmake --install .
           test -f AppDir/usr/share/sunshine/udev/rules.d/60-sunshine.rules
           grep -Fq 'IMPORT{parent}="HID_*"' \
             AppDir/usr/share/sunshine/udev/rules.d/60-sunshine.rules
@@ -201,8 +201,7 @@ jobs:
 
       - name: Run tests
         id: test
-        working-directory: build/tests
-        run: ./test_sunshine --gtest_color=yes --gtest_output=xml:test_results.xml
+        run: ctest --test-dir build --output-on-failure --no-tests=error
 
       - name: Upload system tray screenshots
         if: >-

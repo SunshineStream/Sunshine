@@ -142,7 +142,7 @@ namespace rtsp_stream {
       }
 
       if (session->rtsp_cipher) {
-        // For encrypted RTSP, we will read the the entire header first
+        // For encrypted RTSP, we will read the entire header first
         boost::asio::async_read(sock, boost::asio::buffer(begin, sizeof(encrypted_rtsp_header_t)), boost::bind(&socket_t::handle_read_encrypted_header, shared_from_this(), boost::asio::placeholders::error, boost::asio::placeholders::bytes_transferred));
       } else {
         sock.async_read_some(

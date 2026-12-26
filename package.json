@@ -24,14 +24,14 @@
   },
   "type": "module",
   "dependencies": {
-    "@intlify/message-compiler": "11.5.0",
-    "@lucide/vue": "1.94.0",
+    "@intlify/message-compiler": "11.6.0",
+    "@lucide/vue": "1.96.0",
     "bootstrap": "5.3.9",
     "date-fns": "4.4.0",
     "marked": "18.0.12",
     "vue": "3.5.48",
-    "vue-i18n": "11.5.2",
-    "vue-router": "5.7.5",
+    "vue-i18n": "11.6.0",
+    "vue-router": "5.7.7",
     "vue3-simple-icons": "16.10.0"
   },
   "devDependencies": {

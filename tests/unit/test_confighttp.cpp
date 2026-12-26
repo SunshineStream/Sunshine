@@ -9,6 +9,7 @@
 
 // test includes
 #include "../tests_common.h"
+#include "../tests_log_checker.h"
 
 // standard includes
 #include <array>
@@ -31,6 +32,7 @@
 #include <src/config.h>
 #include <src/confighttp.h>
 #include <src/crypto.h>
+#include <src/display_device.h>
 #include <src/httpcommon.h>
 #include <src/network.h>
 #include <src/nvhttp.h>
@@ -680,6 +682,45 @@ TEST_F(ConfigHttpTest, PairingMutationsRejectCrossOriginRestRequestsWithoutCsrfT
   EXPECT_EQ(delete_response->status_code, "400 Bad Request");
   EXPECT_TRUE(delete_response->content.string().contains("Missing CSRF token"));
   EXPECT_EQ(nvhttp::get_pending_pairings().size(), 1);
+}
+
+/**
+ * @brief The PIN page can cancel a request from a LAN origin without exposing the token in debug logs.
+ */
+TEST_F(ConfigHttpTest, PairingAcceptsTokenFromLanWithoutLoggingIt) {
+  const auto pairing_id = insert_pending_pairing();
+  auto headers = authenticated_json_headers();
+  headers.emplace("Origin", "https://192.0.2.10:47990");
+  const auto token_header = headers.find("X-CSRF-Token");
+  ASSERT_NE(token_header, headers.end());
+  const auto token = token_header->second;
+  headers.erase(token_header);
+  headers.emplace("x-csrf-token", token);
+
+  const auto response = client->request(
+    "DELETE",
+    "/pairing-test",
+    nlohmann::json {{"pairing_id", pairing_id}}.dump(),
+    headers
+  );
+  ASSERT_EQ(response->status_code, "200 OK");
+  EXPECT_TRUE(nlohmann::json::parse(response->content.string()).at("status").get<bool>());
+  EXPECT_TRUE(nvhttp::get_pending_pairings().empty());
+  EXPECT_TRUE(log_checker::line_contains("test_sunshine.log", "x-csrf-token -- CREDENTIALS REDACTED", true));
+  EXPECT_FALSE(log_checker::line_contains("test_sunshine.log", token));
+}
+
+/**
+ * @brief Redact the query parameter accepted as an alternative to the CSRF header.
+ */
+TEST_F(ConfigHttpTest, RedactsCsrfQueryParameterInRequestLog) {
+  SimpleWeb::CaseInsensitiveMultimap headers;
+  headers.emplace("authorization", create_auth_header("testuser", "testpass"));
+  const auto response = client->request("GET", "/pairing-test?csrf_token=private-query-value&check=visible-value", "", headers);
+  ASSERT_EQ(response->status_code, "200 OK");
+  EXPECT_TRUE(log_checker::line_contains("test_sunshine.log", "check -- visible-value"));
+  EXPECT_TRUE(log_checker::line_contains("test_sunshine.log", "csrf_token -- CREDENTIALS REDACTED"));
+  EXPECT_FALSE(log_checker::line_contains("test_sunshine.log", "private-query-value"));
 }
 
 TEST_F(ConfigHttpTest, PairingRestApiListsAuthenticatedPendingRequests) {
@@ -1464,6 +1505,31 @@ TEST_F(WebUiProductionRoutesTest, WelcomeBasePathRedirectsToPrefixedWelcomeWitho
   expect_redirect("/pin", "/welcome", false);
 }
 
+// Only authenticated users may view display names, including behind a reverse proxy.
+TEST_F(WebUiProductionRoutesTest, DisplayOptionsRespectAuthenticationAndBasePaths) {
+  ASSERT_NO_FATAL_FAILURE(start_production_server("/proxy/config"));
+  EXPECT_EQ(get("/api/displays", false)->status_code, "401 Unauthorized");
+  EXPECT_EQ(get("/proxy/config/api/displays", false)->status_code, "401 Unauthorized");
+
+  const auto clear_outputs = util::fail_guard([]() {
+    display_device::set_capture_outputs({});
+  });
+  display_device::set_capture_outputs({"DP-1"});
+  const auto response = get("/proxy/config/api/displays");
+  ASSERT_EQ(response->status_code, "200 OK");
+  const auto body = nlohmann::json::parse(response->content.string());
+  EXPECT_EQ(body.at("status"), true);
+  EXPECT_EQ(body.at("displays").at("DP-1"), "DP-1");
+
+  // A backend can supply a name that is not valid UTF-8.
+  display_device::set_capture_outputs({"\x{FF}"});
+  const auto invalid = get("/api/displays");
+  ASSERT_EQ(invalid->status_code, "200 OK");
+  const auto fallback = nlohmann::json::parse(invalid->content.string());
+  EXPECT_EQ(fallback.at("status"), false);
+  EXPECT_FALSE(fallback.contains("displays"));
+}
+
 // Test: base paths equal to page routes dispatch requests under them relative to the base path
 TEST_F(WebUiProductionRoutesTest, BasePathsEqualToPageRoutesDispatchRelativeToTheBasePath) {
   for (const std::string base_path : {"/apps", "/pin", "/config", "/troubleshooting", "/proxy/config"}) {
@@ -1524,6 +1590,26 @@ TEST_F(WebUiProductionRoutesTest, NoBasePathKeepsDirectRoutes) {
   EXPECT_EQ(get("/api/apps", false)->status_code, "401 Unauthorized");
   EXPECT_EQ(get("/assets/web-ui-base-path-test.js")->status_code, "200 OK");
   expect_page("/proxy/config/api/apps", "/");
+}
+
+// Audio endpoint names must only be exposed to authenticated users.
+TEST_F(WebUiProductionRoutesTest, AudioSinkDiscoveryRequiresAuthenticationAndSupportsBasePaths) {
+  ASSERT_NO_FATAL_FAILURE(start_production_server("/proxy/config"));
+  EXPECT_EQ(get("/api/audio-sinks", false)->status_code, "401 Unauthorized");
+  EXPECT_EQ(get("/proxy/config/api/audio-sinks", false)->status_code, "401 Unauthorized");
+
+  const auto response = get("/proxy/config/api/audio-sinks");
+  ASSERT_EQ(response->status_code, "200 OK");
+  const auto body = nlohmann::json::parse(response->content.string());
+  ASSERT_TRUE(body.at("status").is_boolean());
+  EXPECT_EQ(body.contains("sinks"), body.at("status").get<bool>());
+  if (body.contains("sinks")) {
+    ASSERT_TRUE(body.at("sinks").is_object());
+    for (const auto &[id, name] : body.at("sinks").items()) {
+      EXPECT_FALSE(id.empty());
+      EXPECT_TRUE(name.is_string());
+    }
+  }
 }
 
 // Test: confighttp::getLocale() returns locale JSON

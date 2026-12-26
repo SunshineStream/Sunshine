@@ -114,6 +114,10 @@ Dependencies vary depending on the distribution. You can reference our
 dependencies we use in Debian-based, Fedora-based and Arch-based distributions. Please submit a PR if you would like to extend the
 script to support other distributions.
 
+Linux builds with GCC 15 or newer use shared `libstdc++` and `libgcc_s`. If you supply custom linker flags, avoid
+`-static-libgcc` with shared `libstdc++`. Mixing the two exception unwinders can cause Sunshine to abort before
+it can report a startup error such as a port already in use.
+
 ##### KMS Capture
 If you are using KMS, patching the Sunshine binary with `setcap` is required. Some post-install scripts handle this. If building
 from source and using the binary directly, this will also work:
@@ -289,7 +293,7 @@ To omit that branch from the history view, use `git log --exclude=refs/remotes/o
 
 ```bash
 cmake -B build -G Ninja -S .
-ninja -C build
+cmake --build build
 ```
 
 > [!TIP]

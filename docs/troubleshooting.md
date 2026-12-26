@@ -30,11 +30,15 @@ If you experience unusual mouse behavior, try attaching a physical mouse to the 
 For absolute-positioning problems, set **Configuration > Advanced > Log Level** to **Debug** and reproduce the issue.
 Sunshine forwards libvirtualhid diagnostics with a `[libvirtualhid]` prefix, including the streamed display viewport and
 full desktop bounds used for mouse coordinate mapping.
+If clicks work but the pointer stays in one place on X11,
+[check the absolute mouse mapping](#clicks-work-but-the-pointer-stays-in-one-place-on-x11).
 
 For native touch or pen input on KDE Wayland, Sunshine maps its virtual devices to the streamed display.
 Use Plasma 6.5.1 or later, which fixes changing a device's assigned output. Display layouts with monitors
-left of or above the desktop origin are supported. Other Wayland compositors retain their device mapping
-settings; assign Sunshine's virtual touchscreen and pen tablet through the compositor's input configuration.
+left of or above the desktop origin are supported.
+
+On other Wayland compositors, assign Sunshine's virtual touchscreen and pen tablet through the compositor's
+input settings. See [GNOME Wayland sends taps to the wrong monitor](#gnome-wayland-sends-taps-to-the-wrong-monitor).
 
 ### Web UI Access
 Can't access the web UI?
@@ -86,7 +90,7 @@ If the host PC (running Sunshine) has a much faster connection to the network
 than the slowest segment of the network path to the client device (running
 Moonlight), massive packet loss can occur: Sunshine emits its stream in bursts
 every 16 ms (for 60 fps), but those bursts can't be passed on fast enough to the
-client and must be buffered by one of the network devices inbetween. If the
+client and must be buffered by one of the network devices in between. If the
 bitrate is high enough, these buffers will overflow and data will be discarded.
 
 This can easily happen if e.g., the host has a 2.5 Gbit/s connection and the
@@ -233,6 +237,43 @@ If the input is still not working, you may need to add your user to the `input` 
 sudo usermod -aG input $USER
 ```
 
+#### Clicks work but the pointer stays in one place on X11
+
+If the `x` and `y` values change in Sunshine's `absolute mouse move packet` debug logs, the host is
+receiving coordinates. Use `xinput` to check how X11 maps them to the desktop. Skip these steps on
+Wayland, including Xwayland.
+
+Keep the stream active and run `xinput list --short` in a terminal on the host desktop. Find
+`libvirtualhid Mouse (Absolute)` or its seat-specific name, such as `libvirtualhid Mouse (seat1) (Absolute)`.
+Replace `ID` below with that device's numeric ID. Check it again after reconnecting.
+If the device is missing, stop here and check Sunshine's log for mouse creation errors.
+The XTest fallback does not create a separate absolute mouse.
+
+Run `xinput list-props ID` and save the output. If `Device Enabled` is `0` and you want to use this mouse,
+run `xinput enable ID`. Then watch the device while moving the pointer in Moonlight's absolute mouse mode.
+
+```bash
+xinput test-xi2 --root ID
+```
+
+Move diagonally across the screen, then press Ctrl+C. Compare several `RawMotion` events. In a line
+such as `0: 32768.00 (23315.00)`, the number in parentheses is the raw axis value. The number before it
+is the value after X11 applies the mapping.
+
+If the raw values change but the mapped values stay fixed, check the saved `Coordinate Transformation Matrix`.
+If it differs from the default below and you did not intend a custom mapping, try mapping the mouse to the full desktop.
+
+```bash
+xinput set-prop ID "Coordinate Transformation Matrix" 1 0 0 0 1 0 0 0 1
+```
+
+Repeat the motion test.
+To undo the change, run `xinput set-prop ID "Coordinate Transformation Matrix" VALUES`, replacing
+`VALUES` with the nine saved numbers separated by spaces, without commas.
+
+If the pointer still stays put, report the device name, enabled state, matrix and whether the raw and
+mapped values changed, along with the viewport and desktop bounds from Sunshine's debug log.
+
 #### Multiseat
 
 If you run multiple concurrent Wayland sessions on separate logind seats (e.g. `seat0`, `seat1`),
@@ -265,6 +306,44 @@ Then reload udev:
 ```bash
 sudo udevadm control --reload-rules && sudo udevadm trigger -s input
 ```
+
+### GNOME Wayland sends taps to the wrong monitor
+
+If Moonlight shows the right display but taps land on another monitor or appear offset, GNOME may have
+assigned Sunshine's virtual touchscreen to the wrong output. You can change this mapping without changing
+which display Sunshine captures.
+
+Start a stream with native touch enabled. In the host's GNOME session, open a terminal outside any Flatpak
+sandbox. Run the following commands as the desktop user without `sudo`. You'll need `gdctl` and `gsettings`.
+
+```bash
+grep -B1 -F 'libvirtualhid Touchscreen' /proc/bus/input/devices
+gdctl show
+```
+
+* From the line above `libvirtualhid Touchscreen`, read `Vendor` and `Product`. Enter them as `vendor:product`
+  in lowercase, keeping the leading zeros. If the touchscreen is missing, check `native_pen_touch` before continuing.
+* In `gdctl show`, find the **streamed monitor** by its connector and resolution. Copy its **Vendor**,
+  **Product** and **Serial** in that order. If two monitors share all three values, add the streamed monitor's
+  connector as a fourth value, for example `['ABC', 'Display', '0000', 'DP-2']`.
+
+Replace the example values below with yours. Keep this terminal open so you can restore the previous mapping.
+
+```bash
+device=1209:0004
+touchscreen="org.gnome.desktop.peripherals.touchscreen:/org/gnome/desktop/peripherals/touchscreens/$device/"
+previous=$(gsettings get "$touchscreen" output)
+gsettings set "$touchscreen" output "['MetaVendor', 'MetaVirtualMonitor', '0x01']"
+```
+
+Tap near each corner in Moonlight to check the alignment. GNOME remembers the mapping across streams.
+To switch displays, rerun only the last command with the new monitor's values.
+
+To undo the change, run `echo "$previous"` in the same terminal.
+
+* If you see `['', '', '']`, run `gsettings reset "$touchscreen" output` to restore automatic mapping.
+  Setting the empty values explicitly prevents GNOME from choosing a monitor automatically.
+* If you see a monitor, run `gsettings set "$touchscreen" output "$previous"` to restore that mapping.
 
 ### KMS Streaming fails
 KMS screencasting requires elevated privileges which are not allowed for Flatpak or AppImage packages.

@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -1024,6 +1025,17 @@ namespace platf {
    * @return Port in network byte order and printable address, or zero and an empty string for an unsupported family.
    */
   std::pair<std::uint16_t, std::string> from_sockaddr_ex(const sockaddr *const);
+
+  /**
+   * @brief Configurable audio sink identifiers mapped to their display names.
+   */
+  using audio_sink_map_t = std::map<std::string, std::string, std::less<>>;
+
+  /**
+   * @brief Discover audio sinks without starting capture or changing audio routing.
+   * @return Available sinks, or no value if discovery failed.
+   */
+  std::optional<audio_sink_map_t> audio_sinks();
 
   /**
    * @brief Create the platform audio controller.

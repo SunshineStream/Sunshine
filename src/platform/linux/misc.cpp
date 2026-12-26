@@ -62,12 +62,17 @@
 #include "misc.h"
 #include "src/compat/boost_process.h"
 #include "src/config.h"
+#include "src/display_device.h"
 #include "src/entry_handler.h"
 #include "src/globals.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/platform/permissions.h"
 #include "vaapi.h"
+
+#ifdef SUNSHINE_BUILD_X11
+  #include "x11grab.h"
+#endif
 
 #ifdef __GNUC__
   #define SUNSHINE_GNUC_EXTENSION __extension__
@@ -1181,6 +1186,19 @@ namespace platf {
   static std::bitset<source::MAX_FLAGS> sources;
 
   /**
+   * @brief Retain selectors from the preferred capture probe for the Web UI.
+   * @param names Display names returned by the backend.
+   * @return Whether the backend found any displays.
+   */
+  [[maybe_unused]] static bool verify_outputs(const std::vector<std::string> &names) {
+    // An additional X11 fallback probe must not replace the preferred backend's names.
+    if (sources.none()) {
+      display_device::set_capture_outputs(names);
+    }
+    return !names.empty();
+  }
+
+  /**
    * @brief Replacement for the KMS display check in choose_kms_capture_if_none(), set by tests.
    *
    * @return Reference to the replacement, empty outside of tests.
@@ -1195,7 +1213,7 @@ namespace platf {
   std::shared_ptr<display_t> nvfbc_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config);
 
   bool verify_nvfbc() {
-    return !nvfbc_display_names().empty();
+    return verify_outputs(nvfbc_display_names());
   }
 #endif
 
@@ -1222,7 +1240,7 @@ namespace platf {
    * @return True when the active window system is Wayland and at least one output is discoverable.
    */
   bool verify_wl() {
-    return window_system == window_system_e::WAYLAND && !wl_display_names().empty();
+    return window_system == window_system_e::WAYLAND && verify_outputs(wl_display_names());
   }
 #endif
 
@@ -1231,16 +1249,26 @@ namespace platf {
   std::shared_ptr<display_t> kms_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config);
 
   bool verify_kms() {
-    return !kms_display_names(mem_type_e::unknown).empty();
+    return verify_outputs(kms_display_names(mem_type_e::unknown));
   }
 #endif
 
 #ifdef SUNSHINE_BUILD_X11
-  std::vector<std::string> x11_display_names();
   std::shared_ptr<display_t> x11_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config);
 
+  std::vector<std::string> x11::output_names_t::take_names(bool update_cache) && {
+    if (update_cache) {
+      display_device::set_capture_outputs(active);
+    }
+    return std::move(all);
+  }
+
+  /**
+   * @brief Probe X11 without replacing choices from a preferred capture backend.
+   * @return Whether RandR found outputs in the current X11 session.
+   */
   bool verify_x11() {
-    return window_system == window_system_e::X11 && !x11_display_names().empty();
+    return window_system == window_system_e::X11 && !x11::query_outputs().take_names(sources.none()).empty();
   }
 #endif
 
@@ -1272,7 +1300,7 @@ namespace platf {
     if (!portal::has_saved_token()) {
       return no_token;
     }
-    return portal_display_names(true).empty() ? stale_token : available;
+    return verify_outputs(portal_display_names(true)) ? available : stale_token;
   }
 
   /**
@@ -1328,7 +1356,7 @@ namespace platf {
   std::shared_ptr<display_t> kwin_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config);
 
   bool verify_kwin() {
-    return !kwin_display_names().empty();
+    return verify_outputs(kwin_display_names());
   }
 #endif
 
@@ -1398,42 +1426,49 @@ namespace platf {
   }
 
   /**
-   * @brief List display names accepted by the selected capture backend.
+   * @brief Publish selectors when every output offered by a backend can also be selected in the Web UI.
+   * @param names Backend-specific output selectors.
+   * @return Unmodified capture list.
    */
+  static std::vector<std::string> cache_outputs(std::vector<std::string> names) {
+    display_device::set_capture_outputs(names);
+    return names;
+  }
+
   std::vector<std::string> display_names([[maybe_unused]] mem_type_e hwdevice_type) {
     choose_kms_capture_if_none();
 #ifdef SUNSHINE_BUILD_CUDA
     // display using NvFBC only supports mem_type_e::cuda
     if (sources[source::NVFBC] && hwdevice_type == mem_type_e::cuda) {
-      return nvfbc_display_names();
+      return cache_outputs(nvfbc_display_names());
     }
 #endif
 #ifdef SUNSHINE_BUILD_WAYLAND
     if (sources[source::WAYLAND]) {
-      return wl_display_names();
+      return cache_outputs(wl_display_names());
     }
 #endif
 #ifdef SUNSHINE_BUILD_DRM
     if (sources[source::KMS]) {
-      return kms_display_names(hwdevice_type);
+      return cache_outputs(kms_display_names(hwdevice_type));
     }
 #endif
 #ifdef SUNSHINE_BUILD_X11
     if (sources[source::X11]) {
-      return x11_display_names();
+      return x11::query_outputs().take_names(true);
     }
 #endif
 #ifdef SUNSHINE_BUILD_PORTAL
     if (sources[source::PORTAL]) {
-      return portal_display_names(true);
+      return cache_outputs(portal_display_names(true));
     }
 #endif
 #ifdef SUNSHINE_BUILD_KWIN
     if (sources[source::KWIN]) {
-      return kwin_display_names();
+      return cache_outputs(kwin_display_names());
     }
 #endif
-    return {};
+    return cache_outputs({});
   }
 
   /**

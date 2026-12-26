@@ -225,7 +225,7 @@ jobs:
             -DSUNSHINE_PUBLISHER_WEBSITE="https://app.lizardbyte.dev" \
             -DSUNSHINE_PUBLISHER_ISSUE_URL="https://app.lizardbyte.dev/support"
           echo "::add-matcher::.github/matchers/gcc.json"
-          ninja -C build
+          cmake --build build
           echo "::remove-matcher owner=gcc::"
 
       - name: Check Windows linkage
@@ -377,8 +377,7 @@ jobs:
       - name: Run tests
         id: test
         shell: msys2 {0}
-        working-directory: build/tests
-        run: ./test_sunshine.exe --gtest_color=yes --gtest_output=xml:test_results.xml
+        run: ctest --test-dir build --output-on-failure --no-tests=error
 
       - name: Upload system tray screenshots
         if: >-
