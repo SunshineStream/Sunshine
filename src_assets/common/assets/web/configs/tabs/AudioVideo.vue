@@ -8,6 +8,7 @@ import DisplayOutputSelector from './audiovideo/DisplayOutputSelector.vue'
 import DisplayDeviceOptions from "./audiovideo/DisplayDeviceOptions.vue";
 import DisplayModesSettings from "./audiovideo/DisplayModesSettings.vue";
 import Checkbox from "../../Checkbox.vue";
+import { parseBooleanSetting } from '../boolean.js'
 
 const props = defineProps({
   platform: String,
@@ -15,6 +16,7 @@ const props = defineProps({
 })
 
 const config = ref(props.config)
+const virtualDisplayEnabled = computed(() => parseBooleanSetting(config.value.virtual_display)?.enabled ?? false)
 const sinks = ref(null)
 const devices = computed(() => {
   if (!sinks.value) return null
@@ -134,7 +136,7 @@ onMounted(async () => {
               v-model="config.virtual_display"
               default="false"
     ></Checkbox>
-    <Checkbox v-if="platform === 'linux' && config.virtual_display === 'enabled'"
+    <Checkbox v-if="platform === 'linux' && virtualDisplayEnabled"
               class="mb-3"
               id="virtual_display_pointer"
               locale-prefix="config"
@@ -143,7 +145,7 @@ onMounted(async () => {
     ></Checkbox>
 
     <DisplayOutputSelector
-      v-if="(platform !== 'macos' && platform !== 'linux') || config.virtual_display !== 'enabled'"
+      v-if="(platform !== 'macos' && platform !== 'linux') || !virtualDisplayEnabled"
       :platform="platform"
       :config="config"
     />
