@@ -998,11 +998,11 @@ namespace wl {
 
   class output_watch_t {
   public:
-    int init(std::string_view) {
+    int init(std::string_view) const {
       return -1;
     }
 
-    std::optional<std::int32_t> transform() {
+    std::optional<std::int32_t> transform() const {
       return std::nullopt;
     }
   };

@@ -172,7 +172,7 @@ TEST(KmsDisplayEnumerationTest, GivesTheRotationToTheMonitorWithTheOutputsMode) 
     const platf::kms::card_descriptor_t other {"/dev/dri/card0", {{51U, {.type = 10U, .index = 1U, .viewport = {.width = 1920, .height = 1080}}}}};
     const platf::kms::card_descriptor_t rotated {"/dev/dri/card1", {{61U, {.type = 10U, .index = 1U, .viewport = {.width = 3840, .height = 2160}}}}};
     std::array<platf::kms::card_descriptor_t, 2> cards {{rotated_first ? rotated : other, rotated_first ? other : rotated}};
-    auto &other_monitor = cards[rotated_first ? 1 : 0].crtc_to_monitor.at(51U);
+    const auto &other_monitor = cards[rotated_first ? 1 : 0].crtc_to_monitor.at(51U);
     auto &rotated_monitor = cards[rotated_first ? 0 : 1].crtc_to_monitor.at(61U);
 
     const auto *monitor = platf::kms::apply_compositor_output(cards, 10U, 1U, {.width = 3840, .height = 2160, .logical_width = 2160, .logical_height = 3840, .output_name = "DP-1", .transform = 3});
