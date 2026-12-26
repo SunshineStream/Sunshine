@@ -80,7 +80,7 @@
       "lan_encryption_mode": {"type": "integer", "default": 0, "overridable": false, "choices": ["0", "1", "2"]},
       "wan_encryption_mode": {"type": "integer", "default": 1, "overridable": false, "choices": ["0", "1", "2"]},
       "ping_timeout": {"type": "integer", "default": 10000, "overridable": false, "min": -1},
-      "packetsize": {"type": "integer", "default": 0, "overridable": false, "min": 0, "max": 65535},
+      "packetsize": {"type": "integer", "default": 0, "overridable": false, "min": 200, "max": 65535, "allow_zero": true},
       "dscp_tagging": {"type": "boolean", "default": "enabled", "overridable": false}
     }
   },

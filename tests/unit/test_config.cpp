@@ -340,6 +340,28 @@ TEST_F(ConfigPersistenceTest, ImportsMultilineDisplayRemappingOnce) {
   EXPECT_EQ(config::load_profile(config_file(), file, paths), settings);
 }
 
+/** @brief A saved limit that streaming ignored must not prevent loading the rest of the profile. */
+TEST_F(ConfigPersistenceTest, IgnoresInactiveStoredPacketLimits) {
+  const auto root = config_file().parent_path();
+  const auto file = root / "sunshine.conf";
+  const config::config_map_t paths {{"file_apps", (root / "apps.json").string()}, {"file_state", (root / "state.json").string()}};
+  config::load_profile(config_file(), file, paths);
+  const config::config_map_t saved {{"packetsize", "199"}, {"port", "48800"}};
+  state_store::save_settings(config_file(), saved);
+
+  const auto settings = config::load_profile(config_file(), file, {});
+  EXPECT_EQ(settings.at("packetsize"), "0");
+  EXPECT_EQ(settings.at("port"), "48800");
+  EXPECT_EQ(config::load_profile(config_file(), file, {{"packetsize", "200"}}).at("packetsize"), "200");
+  EXPECT_THROW(config::load_profile(config_file(), file, {{"packetsize", "199"}}), std::invalid_argument);
+  EXPECT_EQ(state_store::load_settings(config_file()), saved);
+
+  state_store::save_settings(config_file(), {{"packetsize", "200"}});
+  EXPECT_EQ(config::load_profile(config_file(), file, {}).at("packetsize"), "200");
+  state_store::save_settings(config_file(), {{"packetsize", "1x"}});
+  EXPECT_THROW(config::load_profile(config_file(), file, {}), std::invalid_argument);
+}
+
 /** @brief Preserve the documented Quick Sync preset and normalize the old editor's spelling. */
 TEST_F(ConfigPersistenceTest, PreservesVerySlowQuickSyncPreset) {
   const auto root = config_file().parent_path();

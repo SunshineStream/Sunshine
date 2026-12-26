@@ -181,7 +181,7 @@ const effectivePort = computed(() => Number(config.value?.port ?? defaultMoonlig
     <!-- Packet Size Limit -->
     <div class="mb-3">
       <label for="packetsize" class="form-label">{{ $t('config.packetsize') }}</label>
-      <input type="number" v-bind="numberInput('packetsize')" class="form-control" id="packetsize" v-model="config.packetsize" />
+      <input type="number" v-bind="numberInput('packetsize', config.packetsize)" class="form-control" id="packetsize" v-model="config.packetsize" />
       <div class="form-text">{{ $t('config.packetsize_desc') }}</div>
     </div>
 

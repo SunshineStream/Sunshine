@@ -307,6 +307,19 @@ describe('configuration accessibility', () => {
 })
 
 describe('network configuration', () => {
+  it('allows a disabled packet limit or a value in the streaming range', async () => {
+    const wrapper = mount(Network, {
+      props: { platform: 'linux', config: { packetsize: '0' } },
+      global: globalOptions,
+    })
+    const limit = wrapper.get('#packetsize')
+    expect(limit.element.checkValidity()).toBe(true)
+    for (const size of [1, 199, 200, 65535, 65536, 0]) {
+      await limit.setValue(String(size))
+      expect(limit.element.checkValidity()).toBe(size === 0 || (size >= 200 && size <= 65535))
+    }
+  })
+
   it('uses the default Moonlight port when the configured port is absent', () => {
     const wrapper = mount(Network, {
       props: {

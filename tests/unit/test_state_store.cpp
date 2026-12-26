@@ -288,6 +288,19 @@ TEST(SettingsTest, ValidatesRangesAndChoicesBeforeSaving) {
   EXPECT_THROW(config::validated_settings({{"origin_web_ui_allowed", "invalid"}}), std::invalid_argument);
 }
 
+/** @brief Zero disables the packet limit. Active limits must be usable by the stream. */
+TEST(SettingsTest, ValidatesPacketSizeBeforeSaving) {
+  EXPECT_EQ(config::setting_value("packetsize", 0), "0");
+  EXPECT_EQ(config::setting_value("packetsize", "0"), "0");
+  EXPECT_EQ(config::setting_value("packetsize", config::PACKETSIZE_MIN), std::to_string(config::PACKETSIZE_MIN));
+  EXPECT_EQ(config::setting_value("packetsize", config::PACKETSIZE_MAX), std::to_string(config::PACKETSIZE_MAX));
+  for (const int size : {-1, 1, config::PACKETSIZE_MIN - 1, config::PACKETSIZE_MAX + 1}) {
+    EXPECT_THROW(config::validated_settings({{"packetsize", size}}), std::invalid_argument);
+    EXPECT_THROW(config::validated_settings({{"packetsize", std::to_string(size)}}), std::invalid_argument);
+  }
+  EXPECT_THROW(config::setting_value("port", 0), std::invalid_argument);
+}
+
 TEST_F(StateStoreTest, ImportsPreviousDatabaseWithoutReusingDeletedShortcuts) {
   EXPECT_EQ(query("SELECT COUNT(*) FROM applications",
                   "CREATE TABLE applications(id INTEGER PRIMARY KEY, client_id INTEGER);"

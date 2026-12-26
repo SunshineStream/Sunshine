@@ -4,6 +4,7 @@
  */
 
 // standard includes
+#include <charconv>
 #include <format>
 #include <fstream>
 #include <iterator>
@@ -268,6 +269,23 @@ namespace config {
     }
 
     /**
+     * @brief Load saved preferences without activating a packet limit the stream previously ignored.
+     * @param key Stored setting name.
+     * @param value Canonical text from the profile.
+     * @return Effective setting for this invocation, leaving the stored value untouched.
+     */
+    std::string stored_value(const std::string &key, const std::string &value) {
+      if (key == "packetsize") {
+        int size = 0;
+        const auto end = value.data() + value.size();
+        if (const auto parsed = std::from_chars(value.data(), end, size); parsed.ec == std::errc {} && parsed.ptr == end && size > 0 && size < PACKETSIZE_MIN) {
+          return "0";
+        }
+      }
+      return setting_value(key, value);
+    }
+
+    /**
      * @brief Normalize imported values and report skipped keys without exposing their contents.
      * @param result Preferences accepted so far.
      * @param key Legacy option name.
@@ -445,7 +463,7 @@ namespace config {
     }
     for (auto &[key, value] : settings) {
       if (key != "flags") {
-        value = command.contains(key) ? startup_value(key, value) : setting_value(key, value);
+        value = command.contains(key) ? startup_value(key, value) : stored_value(key, value);
       }
     }
     return settings;

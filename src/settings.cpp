@@ -95,11 +95,14 @@ namespace config {
       invalid(name);
     }
 
-    /** @brief Validate finite numeric input and enforce both limits from the schema. */
+    /** @brief Enforce numeric bounds, allowing zero to disable a limit only when specified. */
     std::string numeric(const json &rule, const std::string &name, std::string text) {
       double number = 0;
       if (rule.at("type") == "integer") {
         const auto value = integer(text, name);
+        if (value == 0 && rule.value("allow_zero", false)) {
+          return "0";
+        }
         text = std::to_string(value);
         number = value;
       } else {
