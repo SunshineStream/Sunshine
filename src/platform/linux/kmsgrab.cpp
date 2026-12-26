@@ -1169,7 +1169,7 @@ namespace platf {
         logical_width = viewport.logical_width;
         logical_height = viewport.logical_height;
 
-        compositor_output.transform = viewport.transform;
+        compositor_output.initial_transform = viewport.transform;
         plane_rotation = card.get_panel_orientation(plane->plane_id);
 
         // The compositor draws every orientation into a framebuffer of the same size, so only
@@ -1740,7 +1740,7 @@ namespace platf {
         }
 
         // Before any framebuffer is exported: the frame of an output turned meanwhile is not used.
-        if (output_transform_changed(compositor_output.watch.transform(), compositor_output.transform)) {
+        if (output_transform_changed(compositor_output.watch.transform(), compositor_output.initial_transform)) {
           BOOST_LOG(info) << "Reinitializing capture: the compositor turned the output"sv;
           return capture_e::reinit;
         }
@@ -1831,9 +1831,9 @@ namespace platf {
        * @param supported Whether the encode device can turn the picture (the EGL conversion).
        */
       void apply_output_transform(bool supported) {
-        const int turns = upright_quarter_turns(compositor_output.transform, plane_rotation);
+        const int turns = upright_quarter_turns(compositor_output.initial_transform, plane_rotation);
         if (turns < 0) {
-          BOOST_LOG(warning) << "Output transform "sv << compositor_output.transform << " (flipped) is unsupported: the stream shows the screen as scanned out"sv;
+          BOOST_LOG(warning) << "Output transform "sv << compositor_output.initial_transform << " (flipped) is unsupported: the stream shows the screen as scanned out"sv;
           return;
         }
         if (turns == 0) {
@@ -1841,7 +1841,7 @@ namespace platf {
         }
 
         if (!supported) {
-          BOOST_LOG(warning) << "The screen is rotated (output transform "sv << compositor_output.transform << "), but this encoder can't turn the captured picture: the stream shows it on its side"sv;
+          BOOST_LOG(warning) << "The screen is rotated (output transform "sv << compositor_output.initial_transform << "), but this encoder can't turn the captured picture: the stream shows it on its side"sv;
           return;
         }
 
@@ -1849,7 +1849,7 @@ namespace platf {
         if (turns % 2) {
           std::swap(width, height);
         }
-        BOOST_LOG(info) << "Screen rotated by the compositor (output transform "sv << compositor_output.transform << "): turning the stream upright, "sv << width << 'x' << height;
+        BOOST_LOG(info) << "Screen rotated by the compositor (output transform "sv << compositor_output.initial_transform << "): turning the stream upright, "sv << width << 'x' << height;
       }
 
       /**
@@ -1874,7 +1874,7 @@ namespace platf {
        * @brief What the compositor does with the captured output.
        */
       struct compositor_output_t {
-        int transform {0};  ///< Wayland output transform capture was initialized with.
+        int initial_transform {0};  ///< Wayland output transform capture was initialized with.
         [[no_unique_address]] wl::output_watch_t watch;  ///< Reports the output's transform while capturing.
       };
 
