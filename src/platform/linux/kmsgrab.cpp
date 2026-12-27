@@ -1180,16 +1180,7 @@ namespace platf {
           BOOST_LOG(warning) << "Couldn't follow the compositor's output "sv << viewport.output_name << ": turning the screen while streaming won't be noticed"sv;
         }
 
-        // Planes are placed on the CRTC in the coordinates of the screen. A framebuffer the
-        // hardware turns by a half turn is captured from before the turn, so the cursor is
-        // drawn onto it turned back (see update_cursor()).
-        captured_cursor.half_turn = {.plane = kms::is_half_turn(plane_rotation), .crtc_width = crtc->width, .crtc_height = crtc->height};
-        for (const auto &[prop, value] : card.plane_props(plane->plane_id)) {
-          if (prop->name == "rotation"sv) {
-            captured_cursor.half_turn.rotation_id = prop->prop_id;
-            break;
-          }
-        }
+        note_half_turn(plane->plane_id, crtc->width, crtc->height);
 
         switch (plane_rotation) {
           case DRM_MODE_ROTATE_270:
@@ -1536,6 +1527,27 @@ namespace platf {
       }
 
       /**
+       * @brief Note whether the hardware turns the captured plane by a half turn, for the cursor.
+       *
+       * Planes are placed on the CRTC in the coordinates of the screen. A framebuffer the hardware
+       * turns by a half turn is captured from before the turn, so the cursor is drawn onto it
+       * turned back (see update_cursor()).
+       *
+       * @param captured_plane_id The plane that is captured, its rotation already in plane_rotation.
+       * @param crtc_width Width of the CRTC the plane is on.
+       * @param crtc_height Height of the CRTC the plane is on.
+       */
+      void note_half_turn(std::uint32_t captured_plane_id, std::uint32_t crtc_width, std::uint32_t crtc_height) {
+        captured_cursor.half_turn = {.plane = kms::is_half_turn(plane_rotation), .crtc_width = crtc_width, .crtc_height = crtc_height};
+        for (const auto &[prop, value] : card.plane_props(captured_plane_id)) {
+          if (prop->name == "rotation"sv) {
+            captured_cursor.half_turn.rotation_id = prop->prop_id;
+            break;
+          }
+        }
+      }
+
+      /**
        * @brief Whether the captured plane gained or lost its half turn since capture started.
        *
        * The cursor is placed by that turn, and it can change with the plane, its framebuffer's size
@@ -1552,13 +1564,13 @@ namespace platf {
         if (!current) {
           return false;
         }
-        const auto rotation = kms::property_value(
+        const auto current_rotation = kms::property_value(
           {current->props, current->count_props},
           {current->prop_values, current->count_props},
           turn.rotation_id,
           turn.plane ? DRM_MODE_ROTATE_180 : DRM_MODE_ROTATE_0
         );
-        return turn.plane_changed(rotation);
+        return turn.plane_changed(current_rotation);
       }
 
       /**
