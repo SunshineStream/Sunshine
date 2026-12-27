@@ -60,6 +60,30 @@ describe('configuration defaults', () => {
     return { wrapper, save }
   }
 
+  it.each(['"50000"', '"0xc350"'])('allows unrelated edits with a quoted port %s', async port => {
+    const { wrapper } = await mountConfig({ port })
+    await wrapper.get('#sunshine_name').setValue('Office')
+    expect(wrapper.find('#port').exists()).toBe(false)
+    expect(await wrapper.vm.save()).toBe(true)
+    expect(JSON.parse(fetch.mock.lastCall[1].body)).toEqual({ port: 50000, sunshine_name: 'Office' })
+
+    await wrapper.setData({ currentTab: 'network' })
+    expect(wrapper.get('#port').element.value).toBe('50000')
+    expect(wrapper.get('tbody tr:nth-child(2) td:nth-child(2)').text()).toBe('50000')
+    wrapper.unmount()
+  })
+
+  it('shows a quoted port outside the selected profile when validation fails', async () => {
+    const { wrapper } = await mountConfig({ port: '"65520"' })
+    fetch.mockClear()
+    expect(await wrapper.vm.save()).toBe(false)
+    expect(fetch).not.toHaveBeenCalled()
+    const port = wrapper.get('#port').element
+    expect(port.value).toBe('65520')
+    expect(port.validity.rangeOverflow).toBe(true)
+    wrapper.unmount()
+  })
+
   it.each(['1024', '65520'])('blocks saving Compact port %s after switching to Standard and leaving Network', async port => {
     const { wrapper, save } = await mountConfig({ port, port_profile: 'compact' })
     await wrapper.setData({ currentTab: 'network' })

@@ -202,7 +202,7 @@ TEST_F(ConfigPersistenceTest, FitsCompactPortsInOneForwardingBlock) {
 }
 
 /**
- * @brief Port bounds account for the lowest pairing port and the highest active offset.
+ * @brief Check both port limits and the fallback when Standard cannot retain a Compact port.
  */
 TEST_F(ConfigPersistenceTest, ChecksPortBoundsForTheSelectedProfile) {
   const auto original = config::sunshine;
@@ -226,7 +226,10 @@ TEST_F(ConfigPersistenceTest, ChecksPortBoundsForTheSelectedProfile) {
   EXPECT_EQ(net::map_port(stream::CONTROL_PORT), 65535);
   config::apply_config_for_test("port = 65521\n");
   EXPECT_EQ(net::map_port(nvhttp::PORT_HTTPS), 65520);
-  config::apply_config_for_test("port = 1024\n");
+  config::apply_config_for_test("port_profile = standard\n");
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 47989);
+
+  config::apply_config_for_test("port = 1024\nport_profile = compact\n");
   EXPECT_EQ(net::map_port(nvhttp::PORT_HTTPS), 1024);
   config::apply_config_for_test("port = 1023\n");
   EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 1029);

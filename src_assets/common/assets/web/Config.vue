@@ -284,6 +284,11 @@
               settings[key] = settings[key].trim().toLowerCase();
             }
           }
+          // The API preserves quotes around decimal and hex ports accepted by parse_config_integer().
+          const quotedPort = typeof settings.port === 'string' && settings.port.match(/^"(\d+|0x[\da-fA-F]+)"$/);
+          if (quotedPort) {
+            settings.port = Number(quotedPort[1]);
+          }
           this.config = settings;
           this.platform = this.config.platform;
 
