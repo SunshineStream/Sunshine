@@ -2239,7 +2239,10 @@ namespace video {
 
   std::optional<avcodec_open_attempt_t> avcodec_open_attempt(const encoder_t::codec_t &video_format, const config_t &config, int attempt) {
     const bool nvenc_intra_refresh = config.enableIntraRefresh == 1 && (video_format.name == "h264_nvenc"sv || video_format.name == "hevc_nvenc"sv);
-    const int last_attempt = nvenc_intra_refresh ? 2 : (video_format.fallback_options.empty() ? 0 : 1);
+    int last_attempt = video_format.fallback_options.empty() ? 0 : 1;
+    if (nvenc_intra_refresh) {
+      last_attempt = 2;
+    }
     if (attempt < 0 || attempt > last_attempt) {
       return std::nullopt;
     }
@@ -2551,7 +2554,7 @@ namespace video {
       // NVENC encoder (nvenc_base.cpp) does. Without it, clients that rely on intra-refresh
       // (e.g. moonlight-xbox) accumulate artifacts. FFmpeg uses gop_size as the intra-refresh
       // period and keeps the real GOP infinite.
-      if (attempt->intra_refresh_period) {
+      if (attempt->intra_refresh_period.has_value()) {
         ctx->gop_size = *attempt->intra_refresh_period;
         av_dict_set_int(&options, "intra-refresh", 1, 0);
         if (attempt->single_slice_intra_refresh) {
@@ -2621,7 +2624,7 @@ namespace video {
       }
 
       // Successfully opened the codec
-      if (attempt->intra_refresh_period) {
+      if (attempt->intra_refresh_period.has_value()) {
         BOOST_LOG(info)
           << "NVENC: client requested intra-refresh; enabled "sv
           << (attempt->single_slice_intra_refresh ? "single-slice"sv : "multi-slice"sv)
