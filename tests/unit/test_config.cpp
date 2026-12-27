@@ -16,6 +16,10 @@
 // local includes
 #include <src/config.h>
 #include <src/file_handler.h>
+#include <src/network.h>
+#include <src/nvhttp.h>
+#include <src/rtsp.h>
+#include <src/stream.h>
 #include <src/utility.h>
 #include <sunshine/update_defaults.h>
 
@@ -163,6 +167,61 @@ namespace {
   };
 
 }  // namespace
+
+/**
+ * @brief A 16-port block keeps pairing and control stable while moving RTSP and audio.
+ */
+TEST_F(ConfigPersistenceTest, FitsCompactPortsInOneForwardingBlock) {
+  const auto original = config::sunshine;
+  const auto restore = util::fail_guard([&original]() {
+    config::sunshine = original;
+  });
+  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
+  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
+  config::stream.file_apps = apps_file.string();
+
+  config::apply_config_for_test("port = 50005\n");
+  EXPECT_EQ(net::map_port(rtsp_stream::RTSP_SETUP_PORT), 50026);
+  EXPECT_EQ(net::map_port(stream::AUDIO_STREAM_PORT), 50016);
+
+  config::apply_config_for_test("port_profile = compact\n");
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTPS), 50000);
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 50005);
+  EXPECT_EQ(net::map_port(rtsp_stream::RTSP_SETUP_PORT), 50007);
+  EXPECT_EQ(net::map_port(stream::AUDIO_STREAM_PORT), 50013);
+  EXPECT_EQ(net::map_port(stream::VIDEO_STREAM_PORT), 50014);
+  EXPECT_EQ(net::map_port(stream::CONTROL_PORT), 50015);
+
+  config::apply_config_for_test("port_profile = standard\n");
+  EXPECT_EQ(net::map_port(rtsp_stream::RTSP_SETUP_PORT), 50026);
+  EXPECT_EQ(net::map_port(stream::AUDIO_STREAM_PORT), 50016);
+}
+
+/**
+ * @brief Port bounds account for the lowest pairing port and the highest active offset.
+ */
+TEST_F(ConfigPersistenceTest, ChecksPortBoundsForTheSelectedProfile) {
+  const auto original = config::sunshine;
+  const auto restore = util::fail_guard([&original]() {
+    config::sunshine = original;
+  });
+  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
+  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
+  config::stream.file_apps = apps_file.string();
+
+  config::apply_config_for_test("port = 65514\nport_profile = unknown\n");
+  EXPECT_EQ(net::map_port(rtsp_stream::RTSP_SETUP_PORT), 65535);
+  config::apply_config_for_test("port = 65515\n");
+  EXPECT_EQ(config::sunshine.port, 65514);
+  config::apply_config_for_test("port = 65525\nport_profile = compact\n");
+  EXPECT_EQ(net::map_port(stream::CONTROL_PORT), 65535);
+  config::apply_config_for_test("port = 65526\n");
+  EXPECT_EQ(config::sunshine.port, 65525);
+  config::apply_config_for_test("port = 1029\n");
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTPS), 1024);
+  config::apply_config_for_test("port = 1028\n");
+  EXPECT_EQ(config::sunshine.port, 1029);
+}
 
 TEST_F(ConfigPersistenceTest, AppendsMissingOptionWithoutReplacingExistingText) {
   ASSERT_EQ(file_handler::write_file(config_file().string().c_str(), "# retained comment"), 0);

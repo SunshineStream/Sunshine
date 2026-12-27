@@ -402,6 +402,7 @@ namespace config {
     cmd_t cmd;  ///< Command line used to launch the application.
 
     std::uint16_t port;  ///< TCP port used by Sunshine services.
+    std::string port_profile;  ///< Port layout for GameStream listeners and client negotiation.
     std::string address_family;  ///< Address family requested for listening sockets.
     std::string bind_address;  ///< Local address Sunshine should bind to.
 
