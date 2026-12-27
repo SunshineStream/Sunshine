@@ -5,6 +5,7 @@ import {
   TriangleAlert,
 } from '@lucide/vue'
 import Checkbox from "../../Checkbox.vue";
+import { portLimits } from '../port_limits'
 
 const props = defineProps({
   platform: String,
@@ -16,8 +17,7 @@ const defaultMoonlightPort = 47989
 const config = ref(props.config)
 const configuredPort = computed(() => Number(config.value?.port ?? defaultMoonlightPort))
 const compact = computed(() => config.value?.port_profile === 'compact')
-const minPort = computed(() => compact.value ? 1024 : 1029)
-const maxPort = computed(() => compact.value ? 65520 : 65514)
+const limits = computed(() => portLimits(config.value.port_profile))
 const httpPort = computed(() => configuredPort.value + (compact.value ? 5 : 0))
 </script>
 
@@ -60,15 +60,15 @@ const httpPort = computed(() => configuredPort.value + (compact.value ? 5 : 0))
     <!-- Port family -->
     <div class="mb-3">
       <label for="port" class="form-label">{{ $t('config.port') }}</label>
-      <input type="number" :min="minPort" :max="maxPort" class="form-control" id="port" :placeholder="defaultMoonlightPort"
+      <input type="number" :min="limits.min" :max="limits.max" class="form-control" id="port" :placeholder="defaultMoonlightPort"
              v-model="config.port" />
       <div class="form-text">{{ $t('config.port_desc') }}</div>
       <!-- Add warning if any port is less than 1024 -->
-      <div class="alert alert-danger" v-if="configuredPort < minPort">
+      <div class="alert alert-danger" v-if="configuredPort < limits.min">
         <TriangleAlert :size="20" /> {{ $t('config.port_alert_1') }}
       </div>
       <!-- Add warning if any port is above 65535 -->
-      <div class="alert alert-danger" v-if="configuredPort > maxPort">
+      <div class="alert alert-danger" v-if="configuredPort > limits.max">
         <TriangleAlert :size="20" /> {{ $t('config.port_alert_2') }}
       </div>
       <!-- Create a port table for the various ports needed by Sunshine -->

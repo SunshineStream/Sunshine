@@ -35,7 +35,7 @@ const globalOptions = {
 describe('configuration defaults', () => {
   afterEach(() => vi.unstubAllGlobals())
 
-  async function mountConfig(settings = {}) {
+  async function mountConfig(settings = {}, attachTo) {
     const fetch = vi.fn(async () => ({
       status: 200,
       json: async () => ({
@@ -46,6 +46,7 @@ describe('configuration defaults', () => {
     }))
     vi.stubGlobal('fetch', fetch)
     const wrapper = mount(Config, {
+      attachTo,
       global: {
         mocks: globalOptions.mocks,
         stubs: { ContainerEncoders: true },
@@ -58,6 +59,57 @@ describe('configuration defaults', () => {
     }
     return { wrapper, save }
   }
+
+  it.each(['1024', '65520'])('blocks saving Compact port %s after switching to Standard and leaving Network', async port => {
+    const { wrapper, save } = await mountConfig({ port, port_profile: 'compact' })
+    await wrapper.setData({ currentTab: 'network' })
+    expect(wrapper.get('#port').element.checkValidity()).toBe(true)
+    await wrapper.get('#port_profile').setValue('standard')
+    expect(wrapper.get('#port').element.checkValidity()).toBe(false)
+    await wrapper.setData({ currentTab: 'general' })
+    fetch.mockClear()
+
+    expect(await wrapper.vm.save()).toBe(false)
+    expect(fetch).not.toHaveBeenCalled()
+    expect(wrapper.vm.currentTab).toBe('network')
+    expect(wrapper.get('#port').element.value).toBe(port)
+    await wrapper.get('#port').setValue(50000)
+    expect(await save()).toEqual({ port: 50000 })
+    wrapper.unmount()
+  })
+
+  it('rechecks the port on Apply and reveals a field hidden by search', async () => {
+    const { wrapper, save } = await mountConfig({ port: '65520', port_profile: 'compact' }, document.body)
+    try {
+      await wrapper.setData({ currentTab: 'network' })
+      await save()
+      await wrapper.get('#port_profile').setValue('standard')
+      // jsdom does not implement the search result's scroll behavior.
+      wrapper.get('#port_profile').element.closest('.mb-3').scrollIntoView = vi.fn()
+      await wrapper.get('#config-search').setValue('port profile')
+      const port = wrapper.get('#port')
+      expect(port.isVisible()).toBe(false)
+      const report = vi.spyOn(port.element, 'reportValidity')
+      fetch.mockClear()
+      await wrapper.get('.config-actions .btn-success').trigger('click')
+      await flushPromises()
+
+      expect(fetch).not.toHaveBeenCalled()
+      expect(wrapper.find('.config-actions .btn-success').exists()).toBe(false)
+      expect(port.isVisible()).toBe(true)
+      expect(report).toHaveBeenCalledOnce()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each([1023, 50000.5, 65521])('rejects invalid Compact port %s', async port => {
+    const { wrapper } = await mountConfig({ port, port_profile: 'compact' })
+    fetch.mockClear()
+    expect(await wrapper.vm.save()).toBe(false)
+    expect(fetch).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
 
   it('saves the compact port profile and drops the default on reset', async () => {
     const { wrapper, save } = await mountConfig()
@@ -327,7 +379,10 @@ describe('network configuration', () => {
 
   it('previews the selected forwarding block and validates the highest port', async () => {
     const wrapper = mount(Network, {
-      props: { platform: 'linux', config: { port: 50000, port_profile: 'compact' } },
+      props: {
+        platform: 'linux',
+        config: { ...configTabs.find(tab => tab.id === 'network').options, port: 50000, port_profile: 'compact' },
+      },
       global: globalOptions,
     })
     const ports = () => wrapper.findAll('tbody tr').map(row => row.findAll('td')[1].text())
