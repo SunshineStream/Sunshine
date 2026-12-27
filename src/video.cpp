@@ -2237,6 +2237,26 @@ namespace video {
     return -1;
   }
 
+  std::optional<avcodec_open_attempt_t> avcodec_open_attempt(const encoder_t::codec_t &video_format, const config_t &config, int attempt) {
+    const bool nvenc_intra_refresh = config.enableIntraRefresh == 1 && (video_format.name == "h264_nvenc"sv || video_format.name == "hevc_nvenc"sv);
+    const int default_retries = video_format.fallback_options.empty() ? 0 : 1;
+    const int last_attempt = nvenc_intra_refresh ? 2 : default_retries;
+    if (attempt < 0 || attempt > last_attempt) {
+      return std::nullopt;
+    }
+
+    avcodec_open_attempt_t result {};
+    result.fallback_options = attempt > 0;
+
+    // Try single-slice refresh, then regular refresh, then the original infinite GOP.
+    if (nvenc_intra_refresh && attempt < last_attempt) {
+      result.intra_refresh_period = NVENC_AVCODEC_INTRA_REFRESH_PERIOD;
+      result.single_slice_intra_refresh = attempt == 0;
+    }
+
+    return result;
+  }
+
   /**
    * @brief Create an AVCodec encode session.
    *
@@ -2245,6 +2265,11 @@ namespace video {
    * encoder. Requests for 3, 4, and 5 slices produce 2×1, 2×2, and 4×2 tiles, respectively, in rows × columns order.
    * If codec initialization fails, the session retries once with both tile options set to -1 to restore the
    * encoder's automatic layout.
+   *
+   * When the client requests intra-refresh, `h264_nvenc` and `hevc_nvenc` are opened with up to three attempts,
+   * as planned by avcodec_open_attempt(): single-slice intra-refresh with a 300 frame period, then regular
+   * intra-refresh with the same period for devices without single-slice support, then the original infinite GOP
+   * with neither option for devices without intra-refresh.
    *
    * @param disp Display being encoded.
    * @param encoder Selected encoder.
@@ -2310,13 +2335,16 @@ namespace video {
       sw_fmt = AV_PIX_FMT_YUV420P;
     }
 
-    // Allow up to 1 retry to apply the set of fallback options.
-    //
-    // Note: If we later end up needing multiple sets of
-    // fallback options, we may need to allow more retries
-    // to try applying each set.
+    // Each failed open moves on to the next attempt planned by avcodec_open_attempt(),
+    // until it reports that there is nothing left to try.
     avcodec_ctx_t ctx;
-    for (int retries = 0; retries < 2; retries++) {
+    for (int retries = 0;; retries++) {
+      const auto attempt = avcodec_open_attempt(video_format, config, retries);
+      if (!attempt) {
+        BOOST_LOG(error) << "Could not open codec ["sv << video_format.name << ']';
+        return nullptr;
+      }
+
       ctx.reset(avcodec_alloc_context3(codec));
       ctx->width = config.width;
       ctx->height = config.height;
@@ -2514,9 +2542,21 @@ namespace video {
           handle_option(option);
         }
       }
-      if (retries > 0) {
+      if (attempt->fallback_options) {
         for (auto &option : video_format.fallback_options) {
           handle_option(option);
+        }
+      }
+
+      // Honor the client's opt-in intra-refresh request on the avcodec NVENC path, as the native
+      // NVENC encoder (nvenc_base.cpp) does. Without it, clients that rely on intra-refresh
+      // (e.g. moonlight-xbox) accumulate artifacts. FFmpeg uses gop_size as the intra-refresh
+      // period and keeps the real GOP infinite.
+      if (attempt->intra_refresh_period.has_value()) {
+        ctx->gop_size = *attempt->intra_refresh_period;
+        av_dict_set_int(&options, "intra-refresh", 1, 0);
+        if (attempt->single_slice_intra_refresh) {
+          av_dict_set_int(&options, "single-slice-intra-refresh", 1, 0);
         }
       }
 
@@ -2565,7 +2605,7 @@ namespace video {
       if (status) {
         std::array<char, AV_ERROR_MAX_STRING_SIZE> err_str {0};
 
-        if (!video_format.fallback_options.empty() && retries == 0) {
+        if (avcodec_open_attempt(video_format, config, retries + 1)) {
           BOOST_LOG(info)
             << "Retrying with fallback configuration options for ["sv << video_format.name << "] after error: "sv
             << av_make_error_string(err_str.data(), AV_ERROR_MAX_STRING_SIZE, status);
@@ -2582,6 +2622,12 @@ namespace video {
       }
 
       // Successfully opened the codec
+      if (attempt->intra_refresh_period.has_value()) {
+        BOOST_LOG(info)
+          << "NVENC: client requested intra-refresh; enabled "sv
+          << (attempt->single_slice_intra_refresh ? "single-slice"sv : "multi-slice"sv)
+          << " refresh with a "sv << *attempt->intra_refresh_period << " frame period"sv;
+      }
       break;
     }
 

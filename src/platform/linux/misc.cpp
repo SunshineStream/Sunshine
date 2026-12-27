@@ -1409,12 +1409,39 @@ namespace platf {
     return sources.any();
   }
 
+#ifdef SUNSHINE_BUILD_DRM
+  bool kms_waiting_for_display() {
+    if (!sources[source::KMS] && (sources.any() || !kms_retry_allowed())) {
+      return false;
+    }
+    if (kms_verifier_for_testing()) {
+      return !kms_verifier_for_testing()();
+    }
+    return kms_display_names(mem_type_e::system).empty();
+  }
+#endif
+
   void set_kms_verifier_for_testing(std::function<bool()> verifier) {
     kms_verifier_for_testing() = std::move(verifier);
   }
 
   void reset_capture_sources_for_testing() {
     sources.reset();
+  }
+
+  bool choose_other_capture_for_testing() {
+    // The first capture method built in that is not KMS.
+    std::size_t index = 0;
+#ifdef SUNSHINE_BUILD_DRM
+    if (index == source::KMS) {
+      ++index;
+    }
+#endif
+    if (index >= source::MAX_FLAGS) {
+      return false;
+    }
+    sources[index] = true;
+    return true;
   }
 
   bool kms_capture_chosen_for_testing() {

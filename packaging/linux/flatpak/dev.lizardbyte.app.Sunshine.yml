@@ -5,8 +5,9 @@ runtime-version: "6.11"
 sdk: org.kde.Sdk
 add-build-extensions:
   org.freedesktop.Sdk.Extension.node20:
-    directory: lib/sdk/node20
+    # renovate: freedesktop-sdk-version
     version: "25.08"
+    directory: lib/sdk/node20
     no-autodownload: true
     autodelete: false
 command: sunshine
