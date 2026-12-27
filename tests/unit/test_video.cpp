@@ -259,6 +259,71 @@ TEST(NvencAvcodecOptionsTest, Av1FallbackRestoresAutomaticTiles) {
     EXPECT_EQ(-1, std::get<int>(option->value)) << name;
   }
 }
+
+TEST(NvencAvcodecOptionsTest, IntraRefreshFallsBackToRegularRefreshThenOriginalGop) {
+  video::config_t config {};
+  config.enableIntraRefresh = 1;
+
+  for (const auto *codec : {&video::nvenc.hevc, &video::nvenc.h264}) {
+    ASSERT_TRUE(codec->fallback_options.empty()) << codec->name;
+
+    const auto first = video::avcodec_open_attempt(*codec, config, 0);
+    ASSERT_TRUE(first) << codec->name;
+    EXPECT_FALSE(first->fallback_options) << codec->name;
+    EXPECT_EQ(300, first->intra_refresh_period) << codec->name;
+    EXPECT_TRUE(first->single_slice_intra_refresh) << codec->name;
+
+    // The first open was rejected: keep the refresh period and drop single-slice
+    const auto second = video::avcodec_open_attempt(*codec, config, 1);
+    ASSERT_TRUE(second) << codec->name;
+    EXPECT_EQ(300, second->intra_refresh_period) << codec->name;
+    EXPECT_FALSE(second->single_slice_intra_refresh) << codec->name;
+
+    // The second open was rejected too: return to the original GOP with neither option
+    const auto third = video::avcodec_open_attempt(*codec, config, 2);
+    ASSERT_TRUE(third) << codec->name;
+    EXPECT_EQ(std::nullopt, third->intra_refresh_period) << codec->name;
+    EXPECT_FALSE(third->single_slice_intra_refresh) << codec->name;
+
+    EXPECT_FALSE(video::avcodec_open_attempt(*codec, config, 3)) << codec->name;
+  }
+}
+
+TEST(NvencAvcodecOptionsTest, IntraRefreshOptOutKeepsSingleAttempt) {
+  video::config_t config {};
+  config.enableIntraRefresh = 0;
+
+  for (const auto *codec : {&video::nvenc.hevc, &video::nvenc.h264}) {
+    const auto first = video::avcodec_open_attempt(*codec, config, 0);
+    ASSERT_TRUE(first) << codec->name;
+    EXPECT_FALSE(first->fallback_options) << codec->name;
+    EXPECT_EQ(std::nullopt, first->intra_refresh_period) << codec->name;
+    EXPECT_FALSE(first->single_slice_intra_refresh) << codec->name;
+
+    EXPECT_FALSE(video::avcodec_open_attempt(*codec, config, 1)) << codec->name;
+  }
+}
+
+TEST(NvencAvcodecOptionsTest, Av1KeepsSingleFallbackRetryWithoutIntraRefresh) {
+  for (const int enable_intra_refresh : {0, 1}) {
+    video::config_t config {};
+    config.enableIntraRefresh = enable_intra_refresh;
+
+    const auto first = video::avcodec_open_attempt(video::nvenc.av1, config, 0);
+    ASSERT_TRUE(first) << enable_intra_refresh;
+    EXPECT_FALSE(first->fallback_options) << enable_intra_refresh;
+    EXPECT_EQ(std::nullopt, first->intra_refresh_period) << enable_intra_refresh;
+    EXPECT_FALSE(first->single_slice_intra_refresh) << enable_intra_refresh;
+
+    const auto second = video::avcodec_open_attempt(video::nvenc.av1, config, 1);
+    ASSERT_TRUE(second) << enable_intra_refresh;
+    EXPECT_TRUE(second->fallback_options) << enable_intra_refresh;
+    EXPECT_EQ(std::nullopt, second->intra_refresh_period) << enable_intra_refresh;
+    EXPECT_FALSE(second->single_slice_intra_refresh) << enable_intra_refresh;
+
+    EXPECT_FALSE(video::avcodec_open_attempt(video::nvenc.av1, config, 2)) << enable_intra_refresh;
+  }
+}
 #endif
 
 TEST_P(EncoderTest, ValidateEncoder) {
