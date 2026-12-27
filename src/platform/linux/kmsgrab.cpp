@@ -1526,9 +1526,6 @@ namespace platf {
       }
 
       /**
-       * @brief Update cached cursor-plane image and position.
-       */
-      /**
        * @brief Whether the captured plane gained or lost its half turn since capture started.
        *
        * The cursor is placed by that turn, and it can change with the plane, its framebuffer's size
@@ -1554,6 +1551,9 @@ namespace platf {
         return turn.plane_changed(rotation);
       }
 
+      /**
+       * @brief Update cached cursor-plane image and position.
+       */
       void update_cursor() {
         if (cursor_plane_id < 0) {
           return;
