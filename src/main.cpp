@@ -317,10 +317,11 @@ int main(int argc, char *argv[]) {
   };
   lifetime::set_forced_shutdown_cleanup(deinit_display_device);
   // Restore on every return from main, or wait for a forced shutdown that is already restoring. Unregister only
-  // afterwards, so a forced shutdown meanwhile still waits for the restore.
+  // afterwards, so a forced shutdown meanwhile still waits for the restore. Early returns during startup skip the
+  // normal task pool shutdown, so this also joins the pool if it's still running.
   auto display_device_cleanup_guard = util::fail_guard([deinit_display_device]() {
     deinit_display_device();
-    lifetime::set_forced_shutdown_cleanup({});
+    lifetime::retire_forced_shutdown_cleanup(task_pool);
   });
 
 #ifdef _WIN32

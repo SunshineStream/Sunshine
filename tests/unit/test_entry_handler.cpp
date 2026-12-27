@@ -23,6 +23,7 @@
 
 // local includes
 #include <src/entry_handler.h>
+#include <src/thread_pool.h>
 
 /**
  * @brief Test fixture that restores Web UI URL configuration after each test.
@@ -268,6 +269,35 @@ TEST_F(ForcedShutdownCleanupTest, ReportsCleanupThatThrowsUnknown) {
 
   EXPECT_FALSE(lifetime::run_forced_shutdown_cleanup());
   EXPECT_TRUE(log_checker::line_contains("test_sunshine.log", "Forced-shutdown cleanup failed with an unknown error"));
+}
+
+/**
+ * @brief Test that a watchdog that has already started still finds the cleanup, which is cleared only after it ends.
+ */
+TEST_F(ForcedShutdownCleanupTest, RetiringWaitsForRunningWatchdog) {
+  std::atomic_int calls = 0;
+  std::promise<void> watchdog_started;
+  auto started = watchdog_started.get_future();
+  lifetime::set_forced_shutdown_cleanup([&calls]() {
+    ++calls;
+  });
+
+  thread_pool_util::ThreadPool pool {1};
+  pool.push([&watchdog_started]() {
+    watchdog_started.set_value();
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    lifetime::run_forced_shutdown_cleanup();
+  });
+  ASSERT_EQ(started.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+
+  lifetime::retire_forced_shutdown_cleanup(pool);
+  EXPECT_FALSE(pool.running());
+  EXPECT_EQ(calls, 1);
+
+  // The cleanup is cleared, and retiring again after the pool was joined is harmless.
+  lifetime::retire_forced_shutdown_cleanup(pool);
+  EXPECT_TRUE(lifetime::run_forced_shutdown_cleanup());
+  EXPECT_EQ(calls, 1);
 }
 
 /**

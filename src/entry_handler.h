@@ -132,6 +132,16 @@ namespace lifetime {
   void force_shutdown();
 
   /**
+   * @brief Join the task pool that runs the shutdown watchdogs, then clear the forced-shutdown cleanup.
+   *
+   * A watchdog that has already started can still look the cleanup up, and the cleanup is destroyed before the
+   * global task pool. Joining the pool first keeps that lookup from outliving the cleanup.
+   *
+   * @param pool Task pool to stop and join, unless that has already been done.
+   */
+  void retire_forced_shutdown_cleanup(thread_pool_util::ThreadPool &pool);
+
+  /**
    * @brief Finish a graceful shutdown: wait for capture to stop, then restore the display configuration.
    *
    * Restoring while a session is still capturing races with the capture, so the order matters.
