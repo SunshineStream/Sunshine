@@ -311,7 +311,7 @@ TEST_F(WindowsThreadDesktopTest, RunsDisplayDeviceCallsOnInputDesktop) {
   ASSERT_FALSE(expected.empty());
   callback_desktops_t desktops;
 
-  run_on_new_thread([this, &desktops]() {
+  run_on_new_thread([this, &desktops, &expected]() {
     platf::thread_desktop_t caller;
     ASSERT_EQ(caller.attach(std::move(first.desktop)), ERROR_SUCCESS);
     const auto reset = util::fail_guard([]() {
@@ -320,6 +320,7 @@ TEST_F(WindowsThreadDesktopTest, RunsDisplayDeviceCallsOnInputDesktop) {
     display_device::test_install_settings_manager(std::make_unique<desktop_recording_manager_t>(desktops), display_device::test_make_watched_persistence());
 
     EXPECT_EQ(display_device::enumerate_devices().size(), 1u);
+    EXPECT_EQ(desktops.enumerated_on, expected);
     EXPECT_EQ(current_desktop(), first.handle);
     EXPECT_EQ(display_device::map_output_name("panel"), "panel");
     EXPECT_EQ(current_desktop(), first.handle);
