@@ -1383,9 +1383,23 @@ namespace cuda {
       return nullptr;
     }
 
-    if (needs_cpu_conversion(*cdf, vram, SUNSHINE_CUDA_MIN_ARCH)) {
+    return make_avcodec_encode_device(width, height, vram, *cdf, SUNSHINE_CUDA_MIN_ARCH);
+  }
+
+  /**
+   * @brief Select the NVENC converter after CUDA initialization.
+   *
+   * @param width Capture width in pixels.
+   * @param height Capture height in pixels.
+   * @param vram Whether capture supplies GPU-only textures.
+   * @param functions Initialized CUDA driver table for querying the device.
+   * @param min_arch Lowest compiled kernel architecture.
+   * @return The selected conversion device, or null on initialization failure.
+   */
+  std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_encode_device(int width, int height, bool vram, const CudaFunctions &functions, int min_arch) {
+    if (needs_cpu_conversion(functions, vram, min_arch)) {
       BOOST_LOG(warning) << "GPU is below this build's minimum CUDA kernel architecture (sm_"
-                         << SUNSHINE_CUDA_MIN_ARCH << "). Using CPU color conversion and upload for NVENC.";
+                         << min_arch << "). Using CPU color conversion and upload for NVENC.";
       return std::make_unique<platf::avcodec_encode_device_t>();
     }
 

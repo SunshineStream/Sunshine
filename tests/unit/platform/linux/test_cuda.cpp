@@ -99,6 +99,10 @@ TEST(CudaConversionTest, PascalNeedsCpuConversionOnlyForHostFramesBelowTheBuildM
   EXPECT_FALSE(cuda::needs_cpu_conversion(functions, false, 61));
   EXPECT_FALSE(cuda::needs_cpu_conversion(functions, false, 50));
   EXPECT_FALSE(cuda::needs_cpu_conversion(functions, true, 75));
+
+  const auto host = cuda::make_avcodec_encode_device(1920, 1080, false, functions, 75);
+  ASSERT_NE(host, nullptr);
+  EXPECT_FALSE(host->hardware);
 }
 
 TEST(CudaConversionTest, PreservesTheNormalProbeWhenDeviceOrCapabilityIsUnknown) {
