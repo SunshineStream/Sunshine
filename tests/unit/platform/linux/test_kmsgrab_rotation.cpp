@@ -11,11 +11,11 @@
 #include <optional>
 #include <tuple>
 
-// platform includes
-#include <fcntl.h>
-#include <unistd.h>
-
 #ifdef SUNSHINE_BUILD_DRM
+  // lib includes
+  #include <fcntl.h>
+  #include <unistd.h>
+
   // local includes
   #include "src/platform/linux/graphics.h"
   #include "src/platform/linux/kms_rotation.h"
