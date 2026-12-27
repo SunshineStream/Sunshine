@@ -1,5 +1,6 @@
 <script setup>
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
+import { parseBooleanSetting } from '../../boolean.js'
 import Checkbox from "../../../Checkbox.vue";
 
 const props = defineProps({
@@ -8,6 +9,20 @@ const props = defineProps({
 })
 
 const config = ref(props.config)
+
+// Display legacy boolean spellings without rewriting them when another option is saved.
+const presentationMode = computed({
+  get() {
+    const value = config.value.nvenc_opengl_vulkan_on_dxgi
+    if (String(value).trim().toLowerCase() === 'streaming') {
+      return 'streaming'
+    }
+    return parseBooleanSetting(value)?.enabled ? 'enabled' : 'disabled'
+  },
+  set(mode) {
+    config.value.nvenc_opengl_vulkan_on_dxgi = mode
+  },
+})
 </script>
 
 <template>
@@ -104,13 +119,17 @@ const config = ref(props.config)
             ></Checkbox>
 
             <!-- Present OpenGL/Vulkan on top of DXGI -->
-            <Checkbox v-if="platform === 'windows'"
-                      class="mb-3"
-                      id="nvenc_opengl_vulkan_on_dxgi"
-                      locale-prefix="config"
-                      v-model="config.nvenc_opengl_vulkan_on_dxgi"
-                      default="true"
-            ></Checkbox>
+            <div class="mb-3" v-if="platform === 'windows'">
+              <label for="nvenc_opengl_vulkan_on_dxgi" class="form-label">
+                {{ $t('config.nvenc_opengl_vulkan_on_dxgi') }}
+              </label>
+              <select id="nvenc_opengl_vulkan_on_dxgi" class="form-select" v-model="presentationMode">
+                <option value="enabled">{{ $t('_common.enabled_def') }}</option>
+                <option value="streaming">{{ $t('config.nvenc_opengl_vulkan_on_dxgi_streaming') }}</option>
+                <option value="disabled">{{ $t('_common.disabled') }}</option>
+              </select>
+              <div class="form-text">{{ $t('config.nvenc_opengl_vulkan_on_dxgi_desc') }}</div>
+            </div>
 
             <!-- NVENC H264 CAVLC -->
             <Checkbox class="mb-3"

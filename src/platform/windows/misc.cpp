@@ -55,6 +55,7 @@
 // local includes
 #include "misc.h"
 #include "nvprefs/nvprefs_interface.h"
+#include "nvprefs/profile_lifetime.h"
 #include "src/entry_handler.h"
 #include "src/globals.h"
 #include "src/logging.h"
@@ -1259,15 +1260,7 @@ namespace platf {
     // Promote ourselves to high priority class
     SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
 
-    // Modify NVIDIA control panel settings again, in case they have been changed externally since sunshine launch
-    if (nvprefs_instance.load()) {
-      if (!nvprefs_instance.owning_undo_file()) {
-        nvprefs_instance.restore_from_and_delete_undo_file_if_exists();
-      }
-      nvprefs_instance.modify_application_profile();
-      nvprefs_instance.modify_global_profile();
-      nvprefs_instance.unload();
-    }
+    nvprefs::update_profiles(nvprefs_instance, config::video.nv_opengl_vulkan_on_dxgi, nvprefs::profile_event_e::stream_start);
 
     // Enable low latency mode on all connected WLAN NICs if wlanapi.dll is available
     if (fn_WlanOpenHandle) {
@@ -1344,6 +1337,8 @@ namespace platf {
     } else {
       timeEndPeriod(1);
     }
+
+    nvprefs::update_profiles(nvprefs_instance, config::video.nv_opengl_vulkan_on_dxgi, nvprefs::profile_event_e::stream_stop);
 
     // Disable MMCSS scheduling for DWM
     DwmEnableMMCSS(false);
