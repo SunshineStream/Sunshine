@@ -678,6 +678,48 @@ namespace {
 
 using namespace std::chrono_literals;
 
+TEST(DisplayOutputOptions, UsesDeviceIdsAndLabelsWithoutChangingDisplaySettings) {
+  [[maybe_unused]] const display_device_revert_guard_t guard;
+  const auto persistence {display_device::test_make_watched_persistence()};
+  auto manager {std::make_unique<redock_settings_manager_t>(persistence)};
+  manager->set_devices({
+    {.m_device_id = "panel", .m_display_name = "DISPLAY1", .m_friendly_name = "Studio"},
+    {.m_device_id = "second", .m_display_name = "DISPLAY2", .m_friendly_name = "Studio"},
+    {.m_device_id = "virtual", .m_friendly_name = "Virtual"},
+    {.m_device_id = "unnamed", .m_display_name = "3"},
+    {.m_device_id = "same", .m_display_name = "4", .m_friendly_name = "4"},
+    {.m_device_id = "id-only"},
+    {.m_friendly_name = "No ID"},
+  });
+  auto *manager_ptr {manager.get()};
+  display_device::test_install_settings_manager(std::move(manager), persistence);
+
+  const auto options = display_device::output_options();
+  EXPECT_EQ(options.size(), 6);
+  EXPECT_EQ(options.at("panel"), "Studio (DISPLAY1)");
+  EXPECT_EQ(options.at("second"), "Studio (DISPLAY2)");
+  EXPECT_EQ(options.at("virtual"), "Virtual");
+  EXPECT_EQ(options.at("unnamed"), "3");
+  EXPECT_EQ(options.at("same"), "4");
+  EXPECT_EQ(options.at("id-only"), "id-only");
+  EXPECT_EQ(manager_ptr->progress().revert_calls, 0);
+}
+
+TEST(DisplayOutputOptions, UsesOnlyTheLatestCaptureNamesWithoutASettingsManager) {
+  [[maybe_unused]] const display_device_revert_guard_t guard;
+  display_device::set_capture_outputs({"DP-1", "DP-1", "", "HDMI-A-1"});
+  const auto options = display_device::output_options();
+  EXPECT_EQ(options.size(), 2);
+  EXPECT_EQ(options.at("DP-1"), "DP-1");
+  EXPECT_EQ(options.at("HDMI-A-1"), "HDMI-A-1");
+  display_device::set_capture_outputs({"0"});
+  const auto updated = display_device::output_options();
+  ASSERT_EQ(updated.size(), 1);
+  EXPECT_EQ(updated.at("0"), "0");
+  display_device::set_capture_outputs({});
+  EXPECT_TRUE(display_device::output_options().empty());
+}
+
 TEST(DisplayDeviceRevert, CompletedRevertStopsTheRetryLoop) {
   [[maybe_unused]] const display_device_revert_guard_t guard;
   display_device::test_set_retry_interval(30ms);

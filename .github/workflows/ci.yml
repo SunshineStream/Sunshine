@@ -272,7 +272,7 @@ jobs:
 
       - name: Upload test coverage
         if: matrix.coverage != false
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5  # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32  # v7.2.0
         with:
           disable_search: true
           fail_ci_if_error: true
@@ -283,7 +283,7 @@ jobs:
           verbose: true
 
       - name: Upload test results
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5  # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32  # v7.2.0
         with:
           disable_search: true
           fail_ci_if_error: true

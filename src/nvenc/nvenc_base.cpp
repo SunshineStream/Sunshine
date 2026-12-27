@@ -809,7 +809,7 @@ namespace NVENC_NAMESPACE {
     encoder_state.rfi_needs_confirmation = true;
 
     if (last_frame < first_frame) {
-      BOOST_LOG(error) << "NvEnc: invaid rfi request " << first_frame << "-" << last_frame << ", generating IDR";
+      BOOST_LOG(error) << "NvEnc: invalid rfi request " << first_frame << "-" << last_frame << ", generating IDR";
       return false;
     }
 

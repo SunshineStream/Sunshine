@@ -224,15 +224,15 @@ TEST(InputPacketValidationTest, ValidatesUnicodePacketBoundsWithoutOverflow) {
 
 TEST(InputPacketValidationTest, EnforcesEveryFixedPacketSize) {
   constexpr std::array packet_specs {
-    input_packet_spec_t {MOUSE_MOVE_REL_MAGIC_GEN5, sizeof(NV_REL_MOUSE_MOVE_PACKET)},
+    input_packet_spec_t {MOUSE_MOVE_REL_MAGIC, sizeof(NV_REL_MOUSE_MOVE_PACKET)},
     input_packet_spec_t {MOUSE_MOVE_ABS_MAGIC, sizeof(NV_ABS_MOUSE_MOVE_PACKET)},
-    input_packet_spec_t {MOUSE_BUTTON_DOWN_EVENT_MAGIC_GEN5, sizeof(NV_MOUSE_BUTTON_PACKET)},
-    input_packet_spec_t {MOUSE_BUTTON_UP_EVENT_MAGIC_GEN5, sizeof(NV_MOUSE_BUTTON_PACKET)},
-    input_packet_spec_t {SCROLL_MAGIC_GEN5, sizeof(NV_SCROLL_PACKET)},
+    input_packet_spec_t {MOUSE_BUTTON_DOWN_EVENT_MAGIC, sizeof(NV_MOUSE_BUTTON_PACKET)},
+    input_packet_spec_t {MOUSE_BUTTON_UP_EVENT_MAGIC, sizeof(NV_MOUSE_BUTTON_PACKET)},
+    input_packet_spec_t {SCROLL_MAGIC, sizeof(NV_SCROLL_PACKET)},
     input_packet_spec_t {SS_HSCROLL_MAGIC, sizeof(SS_HSCROLL_PACKET)},
     input_packet_spec_t {KEY_DOWN_EVENT_MAGIC, sizeof(NV_KEYBOARD_PACKET)},
     input_packet_spec_t {KEY_UP_EVENT_MAGIC, sizeof(NV_KEYBOARD_PACKET)},
-    input_packet_spec_t {MULTI_CONTROLLER_MAGIC_GEN5, sizeof(NV_MULTI_CONTROLLER_PACKET)},
+    input_packet_spec_t {MULTI_CONTROLLER_MAGIC, sizeof(NV_MULTI_CONTROLLER_PACKET)},
     input_packet_spec_t {SS_TOUCH_MAGIC, sizeof(SS_TOUCH_PACKET)},
     input_packet_spec_t {SS_PEN_MAGIC, sizeof(SS_PEN_PACKET)},
     input_packet_spec_t {SS_CONTROLLER_ARRIVAL_MAGIC, sizeof(SS_CONTROLLER_ARRIVAL_PACKET)},
@@ -260,6 +260,18 @@ TEST(InputPacketValidationTest, EnforcesEveryFixedPacketSize) {
   }
 }
 
+/**
+ * @brief Check the Gen 5 wire IDs independently of Moonlight's header definitions.
+ *
+ * Unknown packet types allow an empty payload, but these mouse and controller packets require one.
+ */
+TEST(InputPacketValidationTest, RejectsHeaderOnlyGen5MouseAndControllerPackets) {
+  for (const std::uint32_t magic : {0x07u, 0x08u, 0x09u, 0x0Au, 0x0Cu}) {
+    const auto packet = make_input_packet(magic, sizeof(std::uint32_t), sizeof(NV_INPUT_HEADER));
+    EXPECT_FALSE(input::testing::is_valid_input_packet(packet)) << "magic=" << magic;
+  }
+}
+
 TEST(InputPacketValidationTest, PreservesUnknownPacketHandlingWithinDeclaredBounds) {
   constexpr std::uint32_t unknown_magic = 0x12345678;
   const auto packet = make_input_packet(unknown_magic, sizeof(std::uint32_t), sizeof(NV_INPUT_HEADER));
@@ -279,11 +291,11 @@ TEST_F(InputGamepadSessionTest, RejectsMalformedBatchablePacketsAtQueueIngress) 
   EXPECT_EQ(input::testing::queued_input_packet_count(stream_input), 0);
 
   constexpr std::array batchable_packet_specs {
-    input_packet_spec_t {MOUSE_MOVE_REL_MAGIC_GEN5, sizeof(NV_REL_MOUSE_MOVE_PACKET)},
+    input_packet_spec_t {MOUSE_MOVE_REL_MAGIC, sizeof(NV_REL_MOUSE_MOVE_PACKET)},
     input_packet_spec_t {MOUSE_MOVE_ABS_MAGIC, sizeof(NV_ABS_MOUSE_MOVE_PACKET)},
-    input_packet_spec_t {SCROLL_MAGIC_GEN5, sizeof(NV_SCROLL_PACKET)},
+    input_packet_spec_t {SCROLL_MAGIC, sizeof(NV_SCROLL_PACKET)},
     input_packet_spec_t {SS_HSCROLL_MAGIC, sizeof(SS_HSCROLL_PACKET)},
-    input_packet_spec_t {MULTI_CONTROLLER_MAGIC_GEN5, sizeof(NV_MULTI_CONTROLLER_PACKET)},
+    input_packet_spec_t {MULTI_CONTROLLER_MAGIC, sizeof(NV_MULTI_CONTROLLER_PACKET)},
     input_packet_spec_t {SS_TOUCH_MAGIC, sizeof(SS_TOUCH_PACKET)},
     input_packet_spec_t {SS_PEN_MAGIC, sizeof(SS_PEN_PACKET)},
     input_packet_spec_t {SS_CONTROLLER_TOUCH_MAGIC, sizeof(SS_CONTROLLER_TOUCH_PACKET)},
@@ -328,7 +340,7 @@ TEST_F(InputGamepadSessionTest, SerializesArrivalAndStatePacketsForOneController
 
   NV_MULTI_CONTROLLER_PACKET state {};
   state.header.size = util::endian::big<std::uint32_t>(sizeof(state) - sizeof(state.header.size));
-  state.header.magic = util::endian::little(MULTI_CONTROLLER_MAGIC_GEN5);
+  state.header.magic = util::endian::little(MULTI_CONTROLLER_MAGIC);
   state.controllerNumber = 0;
   state.activeGamepadMask = 1;
 
@@ -424,19 +436,19 @@ TEST_F(InputGamepadSessionTest, BatchesContinuousPacketsWithoutCrossingStateChan
   });
 
   NV_MULTI_CONTROLLER_PACKET controller {};
-  expect_packet_dispatches(controller, controller, MULTI_CONTROLLER_MAGIC_GEN5, 1);
+  expect_packet_dispatches(controller, controller, MULTI_CONTROLLER_MAGIC, 1);
   auto changed_controller = controller;
   changed_controller.controllerNumber = 1;
-  expect_packet_dispatches(controller, changed_controller, MULTI_CONTROLLER_MAGIC_GEN5, 2);
+  expect_packet_dispatches(controller, changed_controller, MULTI_CONTROLLER_MAGIC, 2);
   changed_controller = controller;
   changed_controller.activeGamepadMask = 1;
-  expect_packet_dispatches(controller, changed_controller, MULTI_CONTROLLER_MAGIC_GEN5, 3);
+  expect_packet_dispatches(controller, changed_controller, MULTI_CONTROLLER_MAGIC, 3);
   changed_controller = controller;
   changed_controller.buttonFlags = 1;
-  expect_packet_dispatches(controller, changed_controller, MULTI_CONTROLLER_MAGIC_GEN5, 3);
+  expect_packet_dispatches(controller, changed_controller, MULTI_CONTROLLER_MAGIC, 3);
   changed_controller = controller;
   changed_controller.buttonFlags2 = 1;
-  expect_packet_dispatches(controller, changed_controller, MULTI_CONTROLLER_MAGIC_GEN5, 3);
+  expect_packet_dispatches(controller, changed_controller, MULTI_CONTROLLER_MAGIC, 3);
 
   SS_TOUCH_PACKET touch {};
   touch.eventType = LI_TOUCH_EVENT_MOVE;
@@ -550,7 +562,7 @@ TEST_F(InputGamepadSessionTest, AllocatesOnlyTheNegotiatedController) {
 
   NV_MULTI_CONTROLLER_PACKET inactive {};
   inactive.header.size = util::endian::big<std::uint32_t>(sizeof(inactive) - sizeof(inactive.header.size));
-  inactive.header.magic = util::endian::little(MULTI_CONTROLLER_MAGIC_GEN5);
+  inactive.header.magic = util::endian::little(MULTI_CONTROLLER_MAGIC);
   inactive.activeGamepadMask = util::endian::little<std::uint16_t>(1);
   for (int slot = 1; slot < 4; ++slot) {
     inactive.controllerNumber = util::endian::little<std::int16_t>(slot);
@@ -706,7 +718,7 @@ TEST_F(InputGamepadSessionTest, SharesKeyboardAndMouseUntilLastDisconnectAndRecr
   });
   NV_SCROLL_PACKET scroll {};
   scroll.scrollAmt1 = util::endian::big<std::int16_t>(120);
-  queue_input_packet(second, scroll, SCROLL_MAGIC_GEN5);
+  queue_input_packet(second, scroll, SCROLL_MAGIC);
   input::testing::set_input_task_sink({});
   ASSERT_EQ(queued, second);
   ASSERT_EQ(input::testing::queued_input_packet_count(second), 1);
