@@ -35,6 +35,15 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('GameDB matching for installed games', () => {
+  it.each([0, -1, undefined, null, '1', 0.5, true])('ignores an invalid Steam UID count %j', async uid_count => {
+    files['store-index/v1/manifest.json'] = {
+      ...manifest,
+      stores: { steam: { ...manifest.stores.steam, uid_count } },
+    }
+    expect((await matchGame(steam, 'Portal')).name).toBe('Portal')
+    expect(fetch.mock.calls[1][0]).toBe(base + 'buckets/po.json')
+  })
+
   it('resolves Steam app 400 through shard 26 and verifies its external link', async () => {
     const match = await matchGame(steam, 'Local label')
     expect(match).toEqual({

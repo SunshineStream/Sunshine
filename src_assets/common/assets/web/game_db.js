@@ -90,7 +90,8 @@ async function steamIds(appId, signal) {
   const steam = manifest.stores?.steam
   if (manifest.schema_version !== 1 || manifest.partial !== false ||
       manifest.shards_per_store !== 256 || manifest.shard_algorithm !== 'uid-sha256-first-byte-hex' ||
-      steam?.external_game_source_id !== 1 || !(steam.uid_count > 0)) return []
+      steam?.external_game_source_id !== 1 ||
+      !Number.isSafeInteger(steam.uid_count) || steam.uid_count <= 0) return []
 
   const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(appId))
   const shard = new Uint8Array(hash)[0].toString(16).padStart(2, '0')
