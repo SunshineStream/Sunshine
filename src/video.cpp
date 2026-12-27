@@ -485,6 +485,7 @@ namespace video {
       frame_timestamps = std::move(other.frame_timestamps);
 
       inject = other.inject;
+      using_fallback = other.using_fallback;
 
       return *this;
     }
@@ -545,6 +546,7 @@ namespace video {
 
     // inject sps/vps data into idr pictures
     int inject;  ///< Number of upcoming IDR frames that should receive rewritten parameter sets.
+    bool using_fallback = false;  ///< The session already opened with the codec's fallback options.
 
     frame_timestamp_queue_t frame_timestamps;  ///< Capture timestamps of in-flight frames keyed by pts, awaiting their encoded packets.
   };
@@ -2098,7 +2100,7 @@ namespace video {
       std::array<char, AV_ERROR_MAX_STRING_SIZE> err_str {0};
       BOOST_LOG(error) << "Could not send a frame for encoding: "sv << av_make_error_string(err_str.data(), AV_ERROR_MAX_STRING_SIZE, ret);
 
-      return -1;
+      return ret;
     }
 
     while (ret >= 0) {
@@ -2310,13 +2312,11 @@ namespace video {
       sw_fmt = AV_PIX_FMT_YUV420P;
     }
 
-    // Allow up to 1 retry to apply the set of fallback options.
-    //
-    // Note: If we later end up needing multiple sets of
-    // fallback options, we may need to allow more retries
-    // to try applying each set.
+    // Reuse the options that passed the frame probe. A failed open can still
+    // switch from preferred to fallback options once, but never retry them twice.
     avcodec_ctx_t ctx;
-    for (int retries = 0; retries < 2; retries++) {
+    bool using_fallback = video_format.prefer_fallback;
+    while (true) {
       ctx.reset(avcodec_alloc_context3(codec));
       ctx->width = config.width;
       ctx->height = config.height;
@@ -2514,7 +2514,7 @@ namespace video {
           handle_option(option);
         }
       }
-      if (retries > 0) {
+      if (using_fallback) {
         for (auto &option : video_format.fallback_options) {
           handle_option(option);
         }
@@ -2565,7 +2565,8 @@ namespace video {
       if (status) {
         std::array<char, AV_ERROR_MAX_STRING_SIZE> err_str {0};
 
-        if (!video_format.fallback_options.empty() && retries == 0) {
+        if (!video_format.fallback_options.empty() && !using_fallback) {
+          using_fallback = true;
           BOOST_LOG(info)
             << "Retrying with fallback configuration options for ["sv << video_format.name << "] after error: "sv
             << av_make_error_string(err_str.data(), AV_ERROR_MAX_STRING_SIZE, status);
@@ -2656,6 +2657,7 @@ namespace video {
       // 0 ==> don't inject, 1 ==> inject for h264, 2 ==> inject for hevc
       config.videoFormat <= 1 ? (1 - static_cast<int>(video_format[encoder_t::VUI_PARAMETERS])) * (1 + config.videoFormat) : 0
     );
+    session->using_fallback = using_fallback;
 
     return session;
   }
@@ -3351,7 +3353,7 @@ namespace video {
    * @param disp Display connection or display handle.
    * @param encoder Encoder configuration or encoder instance.
    * @param config Configuration values to apply.
-   * @return 0 when the selected encoder/device accepts the configuration; nonzero otherwise.
+   * @return Packet flags on success, AVERROR_INVALIDDATA for invalid output in preferred mode, or -1 on other failures.
    */
   int validate_config(std::shared_ptr<platf::display_t> disp, const encoder_t &encoder, const config_t &config) {
     auto encode_device = make_encode_device(*disp, encoder, config);
@@ -3376,8 +3378,9 @@ namespace video {
 
     auto packets = mail::man->queue<packet_t>(mail::video_packets);
     while (!packets->peek()) {
-      if (encode(1, *session, packets, nullptr, {})) {
-        return -1;
+      if (const int status = encode(1, *session, packets, nullptr, {}); status != 0) {
+        const auto *avcodec = dynamic_cast<const avcodec_encode_session_t *>(session.get());
+        return status == AVERROR_INVALIDDATA && avcodec && !avcodec->using_fallback ? status : -1;
       }
     }
 
@@ -3445,6 +3448,30 @@ namespace video {
     return nullptr;
   }
 
+  std::pair<int, int> probe_h264(encoder_t::codec_t &codec, bool expect_failure, const std::function<int(bool)> &probe) {
+    const auto try_options = [&probe, expect_failure]() {
+      int restricted = expect_failure ? -1 : probe(true);
+      const int automatic = restricted >= 0 ? restricted : probe(false);
+      if (expect_failure && automatic >= 0) {
+        restricted = probe(true);
+      }
+      return std::pair {restricted, automatic};
+    };
+
+    // A virtual Intel GPU can accept low_power at open but reject the first frame.
+    // Keep the normal reference-frame probe order for each set of options.
+    codec.prefer_fallback = false;
+    auto result = try_options();
+    if (result.second == AVERROR_INVALIDDATA && codec.name == "h264_qsv" && !codec.fallback_options.empty()) {
+      BOOST_LOG(info) << "Retrying Quick Sync H.264 without low-power encoding after an invalid probe frame"sv;
+      codec.prefer_fallback = true;
+      result = try_options();
+      codec.prefer_fallback = result.second >= 0;
+    }
+
+    return result;
+  }
+
   /**
    * @brief Validate encoder before it is used.
    */
@@ -3479,15 +3506,11 @@ namespace video {
       return false;
     }
 
-    // If we're expecting failure, use the autoselect ref config first since that will always succeed
-    // if the encoder is available.
-    auto max_ref_frames_h264 = expect_failure ? -1 : validate_config(disp, encoder, config_max_ref_frames);
-    auto autoselect_h264 = max_ref_frames_h264 >= 0 ? max_ref_frames_h264 : validate_config(disp, encoder, config_autoselect);
+    const auto [max_ref_frames_h264, autoselect_h264] = probe_h264(encoder.h264, expect_failure, [&disp, &encoder, &config_max_ref_frames, &config_autoselect](bool restricted) {
+      return validate_config(disp, encoder, restricted ? config_max_ref_frames : config_autoselect);
+    });
     if (autoselect_h264 < 0) {
       return false;
-    } else if (expect_failure) {
-      // We expected failure, but actually succeeded. Do the max_ref_frames probe we skipped.
-      max_ref_frames_h264 = validate_config(disp, encoder, config_max_ref_frames);
     }
 
     std::vector<std::pair<validate_flag_e, encoder_t::flag_e>> packet_deficiencies {
