@@ -949,7 +949,15 @@ namespace wl {
      */
     std::optional<std::int32_t> transform();
 
+    /**
+     * @brief Whether the output was followed and the connection to its compositor ended.
+     *
+     * @return `true` once the compositor that was followed is gone.
+     */
+    bool lost() const;
+
   private:
+    bool was_lost {false};  ///< The followed compositor closed the connection.
     display_t display;  ///< Connection the output's events arrive on.
     interface_t interface;  ///< Globals of that connection, the outputs among them.
     monitor_t *monitor {nullptr};  ///< The followed output, owned by the interface.
@@ -963,7 +971,18 @@ namespace wl {
    */
   std::vector<std::unique_ptr<monitor_t>> monitors(const char *display_name = nullptr);
   /**
+   * @brief Whether the compositor named by WAYLAND_DISPLAY accepts a connection right now.
+   *
+   * Logs nothing, so it can be asked repeatedly while no compositor runs.
+   *
+   * @return `true` when a connection could be opened.
+   */
+  bool reachable();
+  /**
    * @brief Initialize Wayland registry interfaces required for capture.
+   *
+   * A compositor that wasn't there is looked for again at the next call: Sunshine can be started
+   * before it (a service started at boot, a login screen that hands over to a session).
    *
    * @return 0 on success; nonzero or negative platform status on failure.
    */
@@ -1005,7 +1024,15 @@ namespace wl {
     std::optional<std::int32_t> transform() const {
       return std::nullopt;
     }
+
+    bool lost() const {
+      return false;
+    }
   };
+
+  inline bool reachable() {
+    return false;
+  }
 
   inline int init() {
     return -1;

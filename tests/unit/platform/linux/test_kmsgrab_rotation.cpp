@@ -7,8 +7,11 @@
 
 // standard includes
 #include <array>
+#include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <optional>
+#include <string>
 #include <tuple>
 
 #ifdef SUNSHINE_BUILD_DRM
@@ -23,6 +26,7 @@
 
 namespace {
 
+  using platf::kms::compositor_lookout_t;
   using platf::kms::output_transform_changed;
   using platf::kms::upright_quarter_turns;
 
@@ -151,7 +155,88 @@ namespace {
     }
   }
 
+  TEST(KmsGrabRotation, CompositorThatAnsweredIsNotLookedFor) {
+    compositor_lookout_t lookout;
+    const std::chrono::steady_clock::time_point start {};
+    EXPECT_FALSE(lookout.due(start, std::chrono::seconds {2}));
+    EXPECT_FALSE(lookout.due(start + std::chrono::hours {1}, std::chrono::seconds {2}));
+  }
+
+  TEST(KmsGrabRotation, MissingCompositorIsLookedForOncePerInterval) {
+    const std::chrono::steady_clock::time_point start {};
+    const std::chrono::seconds interval {2};
+    compositor_lookout_t lookout {.missing = true, .next_look = start + interval};
+
+    // Not right after capture started, and not at every frame.
+    EXPECT_FALSE(lookout.due(start, interval));
+    EXPECT_FALSE(lookout.due(start + std::chrono::milliseconds {1999}, interval));
+    EXPECT_TRUE(lookout.due(start + interval, interval));
+    EXPECT_FALSE(lookout.due(start + interval + std::chrono::milliseconds {16}, interval));
+    EXPECT_TRUE(lookout.due(start + interval * 2, interval));
+  }
+
+  TEST(KmsGrabRotation, CompositorLostWhileCapturingIsLookedFor) {
+    const std::chrono::steady_clock::time_point start {};
+    const std::chrono::seconds interval {2};
+    compositor_lookout_t lookout {.next_look = start + interval};
+    EXPECT_FALSE(lookout.due(start + interval, interval));
+
+    lookout.missing = true;
+    EXPECT_TRUE(lookout.due(start + interval, interval));
+  }
+
   #ifdef SUNSHINE_BUILD_WAYLAND
+  /**
+   * @brief Sets WAYLAND_DISPLAY for one test and puts back what it was.
+   */
+  class wayland_display_env_t {
+  public:
+    /**
+     * @brief Set or unset WAYLAND_DISPLAY.
+     *
+     * @param value The value to set, or nullptr to unset it.
+     */
+    explicit wayland_display_env_t(const char *value) {
+      if (const char *old = std::getenv("WAYLAND_DISPLAY")) {
+        before = old;
+      }
+      if (value) {
+        setenv("WAYLAND_DISPLAY", value, 1);
+      } else {
+        unsetenv("WAYLAND_DISPLAY");
+      }
+    }
+
+    ~wayland_display_env_t() {
+      if (before) {
+        setenv("WAYLAND_DISPLAY", before->c_str(), 1);
+      } else {
+        unsetenv("WAYLAND_DISPLAY");
+      }
+    }
+
+    wayland_display_env_t(const wayland_display_env_t &) = delete;
+    wayland_display_env_t &operator=(const wayland_display_env_t &) = delete;
+
+  private:
+    std::optional<std::string> before;  ///< WAYLAND_DISPLAY before the test, if it was set.
+  };
+
+  TEST(KmsGrabRotation, NoCompositorIsReachableWithoutWaylandDisplay) {
+    const wayland_display_env_t env {nullptr};
+    EXPECT_FALSE(wl::reachable());
+  }
+
+  TEST(KmsGrabRotation, CompositorThatIsNotRunningIsNotReachable) {
+    const wayland_display_env_t env {"/nonexistent/sunshine-test-wayland-0"};
+    EXPECT_FALSE(wl::reachable());
+  }
+
+  TEST(KmsGrabRotation, WatchThatNeverFollowedAnOutputIsNotLost) {
+    const wl::output_watch_t watch;
+    EXPECT_FALSE(watch.lost());
+  }
+
   TEST(KmsGrabRotation, GeometryEventOfTheOutputReinitializes) {
     wl::monitor_t monitor {nullptr};
     monitor.wl_listener.geometry(&monitor, nullptr, 0, 0, 0, 0, WL_OUTPUT_SUBPIXEL_UNKNOWN, "", "", WL_OUTPUT_TRANSFORM_180);
