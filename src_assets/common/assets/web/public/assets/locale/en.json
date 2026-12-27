@@ -194,6 +194,7 @@
     "coder_cavlc": "cavlc -- context adaptive variable-length coding - faster decode",
     "configuration": "Configuration",
     "configuration_desc": "Configure Sunshine's host settings to match your streaming setup.",
+    "configuration_load_failed": "Could not load the configuration. Refresh the page and try again.",
     "controller": "Enable Gamepad Input",
     "controller_desc": "Allows guests to control the host system with a gamepad / controller",
     "credentials_file": "Credentials File",

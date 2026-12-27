@@ -39,9 +39,12 @@ describe('package update defaults', () => {
     const fetch = vi.fn(async () => ({
       status: 200,
       json: async () => ({
-        platform: 'linux',
-        update_defaults: { source: 'custom', check_command: 'probe --latest', command: 'upgrade sunshine' },
-        ...settings,
+        settings: {
+          platform: 'linux',
+          update_defaults: { source: 'custom', check_command: 'probe --latest', command: 'upgrade sunshine' },
+          ...settings,
+        },
+        options: { qsv: [], sw: [], vt: [], vulkan: [] },
       }),
     }))
     vi.stubGlobal('fetch', fetch)
