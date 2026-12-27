@@ -129,7 +129,7 @@ namespace {
       NV_SCROLL_PACKET packet {};
       packet.scrollAmt1 = util::endian::big(delta);
       packet.scrollAmt2 = packet.scrollAmt1;
-      send(packet, SCROLL_MAGIC_GEN5);
+      send(packet, 0x0Au);  // Gen 5 vertical scroll wire ID, independent of Moonlight's header names.
     } else {
       SS_HSCROLL_PACKET packet {};
       packet.scrollAmount = util::endian::big(delta);
