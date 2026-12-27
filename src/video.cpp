@@ -2239,10 +2239,8 @@ namespace video {
 
   std::optional<avcodec_open_attempt_t> avcodec_open_attempt(const encoder_t::codec_t &video_format, const config_t &config, int attempt) {
     const bool nvenc_intra_refresh = config.enableIntraRefresh == 1 && (video_format.name == "h264_nvenc"sv || video_format.name == "hevc_nvenc"sv);
-    int last_attempt = video_format.fallback_options.empty() ? 0 : 1;
-    if (nvenc_intra_refresh) {
-      last_attempt = 2;
-    }
+    const int default_retries = video_format.fallback_options.empty() ? 0 : 1;
+    const int last_attempt = nvenc_intra_refresh ? 2 : default_retries;
     if (attempt < 0 || attempt > last_attempt) {
       return std::nullopt;
     }
