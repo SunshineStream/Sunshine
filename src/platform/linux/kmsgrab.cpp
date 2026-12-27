@@ -1526,9 +1526,6 @@ namespace platf {
       }
 
       /**
-       * @brief Update cached cursor-plane image and position.
-       */
-      /**
        * @brief Whether a compositor answers now that didn't when capture started, or after the one followed ended.
        *
        * Capture then starts over, to ask it how it turns the output.
@@ -1542,6 +1539,9 @@ namespace platf {
         return compositor_output.lookout.due(std::chrono::steady_clock::now(), compositor_look_interval) && wl::reachable();
       }
 
+      /**
+       * @brief Update cached cursor-plane image and position.
+       */
       void update_cursor() {
         if (cursor_plane_id < 0) {
           return;
