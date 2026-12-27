@@ -48,6 +48,34 @@ namespace platf::kms {
     bool image {false};  ///< Whether the cursor image is stored as the screen shows it, and is turned back before it is drawn.
     std::uint32_t crtc_width {0};  ///< Width of the CRTC's mode.
     std::uint32_t crtc_height {0};  ///< Height of the CRTC's mode.
+    std::uint32_t rotation_id {0};  ///< ID of the captured plane's rotation property, or zero if it has none.
+
+    /**
+     * @brief Whether the captured plane is turned differently now than when capture started.
+     *
+     * @param plane_rotation DRM rotation property of the captured plane, as it is now.
+     * @return `true` if the plane gained or lost its half turn, which the capture has to start over for.
+     */
+    constexpr bool plane_changed(std::uint64_t plane_rotation) const {
+      return is_half_turn(plane_rotation) != plane;
+    }
+
+    /**
+     * @brief Take the cursor plane's rotation as it is now.
+     *
+     * A cursor plane the hardware doesn't turn with the captured one holds the image as the
+     * screen shows it: turned, on a screen turned by a half turn. A compositor can set the
+     * rotation only when it shows the cursor, so this is asked each time the cursor is read.
+     *
+     * @param cursor_rotation DRM rotation property of the cursor plane, as it is now.
+     * @return `true` if the stored image is to be turned differently than before, so an image read earlier is stale.
+     */
+    constexpr bool cursor_rotated(std::uint64_t cursor_rotation) {
+      const bool turn_image = plane && !is_half_turn(cursor_rotation);
+      const bool changed = turn_image != image;
+      image = turn_image;
+      return changed;
+    }
 
     /**
      * @brief Move a cursor placed on the CRTC to where it lies in the captured framebuffer.
@@ -64,6 +92,24 @@ namespace platf::kms {
       }
     }
   };
+
+  /**
+   * @brief The value of a property among those read from a DRM object.
+   *
+   * @param ids IDs of the object's properties.
+   * @param values Values of the same properties, in the same order.
+   * @param id ID of the property asked for.
+   * @param fallback Value to return when the object doesn't have the property.
+   * @return The property's value, or `fallback`.
+   */
+  constexpr std::uint64_t property_value(std::span<const std::uint32_t> ids, std::span<const std::uint64_t> values, std::uint32_t id, std::uint64_t fallback) {
+    for (std::size_t i = 0; i < ids.size() && i < values.size(); ++i) {
+      if (ids[i] == id) {
+        return values[i];
+      }
+    }
+    return fallback;
+  }
 
   /**
    * @brief Turn an image of 4-byte pixels by a half turn, in place.
