@@ -1963,8 +1963,9 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>Description</td>
         <td colspan="2">
-            Set the family of ports used by Sunshine.
-            Changing this value will offset other ports as shown in config UI.
+            In the standard profile, enter the HTTP port used to connect with Moonlight.
+            In the compact profile, enter the first port in your assigned block.
+            The Network tab shows the resulting ports for each service.
         </td>
     </tr>
     <tr>
@@ -1975,7 +1976,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
     <tr>
         <td>Range</td>
-        <td colspan="2">1029-65514 (standard) or 1029-65525 (compact)</td>
+        <td colspan="2">1029-65514 (standard) or 1024-65520 (compact)</td>
     </tr>
     <tr>
         <td>Example</td>
@@ -1987,35 +1988,111 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
 
 ### port_profile
 
-The default `standard` profile keeps the usual GameStream ports. Choose `compact` if your ISP assigns
-a block of 16 consecutive ports, as on some MAP-E networks. Set `port` to the **first port in your block
-plus 5**. Restart Sunshine and add the host in Moonlight with its public address and that port.
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Choose how Sunshine assigns ports for pairing and streaming.
+            Restart Sunshine after changing the profile or port.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            standard
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">
+            For an assigned block of 50000-50015, use these settings and add the host in
+            Moonlight with its public address and port 50005.
+            @code{}
+            port_profile = compact
+            port = 50000
+            @endcode</td>
+    </tr>
+    <tr>
+        <td rowspan="2">Choices</td>
+        <td>standard</td>
+        <td>Keep the usual GameStream offsets. Use this profile if your client requires fixed ports.</td>
+    </tr>
+    <tr>
+        <td>compact</td>
+        <td>
+            Fit pairing and streaming into 16 consecutive ports, as required by some MAP-E providers.
+            Moonlight connects to the sixth port in the block. The client must read the RTSP port
+            from the launch or resume URL and the audio port from the RTSP SETUP response.
+        </td>
+    </tr>
+    <tr>
+        <td>Port forwarding</td>
+        <td colspan="2">
+            Forward only the ports in the table below to the same ports on the Sunshine host.
+            Allow them through the host firewall. Keep the Web UI private. Its port is one above
+            the HTTP port (50006 in this example).
+        </td>
+    </tr>
+    <tr>
+        <td>Testing</td>
+        <td colspan="2">
+            Pair from another network and start a stream. Check video, audio and input, then
+            disconnect and resume. If you switch profiles, update your forwarding rules.
+        </td>
+    </tr>
+</table>
 
-For example, for the block **50000–50015**, use the following settings.
-
-@code{}
-port_profile = compact
-port = 50005
-@endcode
-
-Forward only these ports to the same port numbers on the Sunshine host. Allow them through the host firewall.
-
-| Service | Protocol | Standard offset | Compact offset | Compact example |
-| --- | --- | --- | --- | --- |
-| Pairing HTTPS | TCP | −5 | −5 | 50000 |
-| GameStream HTTP | TCP | 0 | 0 | 50005 |
-| RTSP setup | TCP | +21 | +2 | 50007 |
-| Audio | UDP | +11 | +8 | 50013 |
-| Video | UDP | +9 | +9 | 50014 |
-| Control | UDP | +10 | +10 | 50015 |
-
-Keep the Web UI private. It stays at `port + 1` (50006 in this example). Avoid forwarding the whole block.
-
-Compact mode requires a client that reads the RTSP port from the launch or resume URL and the audio
-port from the RTSP SETUP response. A client that assumes fixed offsets may pair but fail to stream.
-To check your forwarding rules, pair from another network and start a stream. Confirm that video,
-sound and input work, then disconnect and resume. If your client requires the usual offsets, switch
-back to `standard` and update the forwarding rules.
+<table>
+    <tr>
+        <th>Service</th>
+        <th>Protocol</th>
+        <th>Standard offset from port</th>
+        <th>Compact offset from port</th>
+        <th>Compact example</th>
+    </tr>
+    <tr>
+        <td>Pairing HTTPS</td>
+        <td>TCP</td>
+        <td>-5</td>
+        <td>0</td>
+        <td>50000</td>
+    </tr>
+    <tr>
+        <td>GameStream HTTP</td>
+        <td>TCP</td>
+        <td>0</td>
+        <td>+5</td>
+        <td>50005</td>
+    </tr>
+    <tr>
+        <td>RTSP setup</td>
+        <td>TCP</td>
+        <td>+21</td>
+        <td>+7</td>
+        <td>50007</td>
+    </tr>
+    <tr>
+        <td>Audio</td>
+        <td>UDP</td>
+        <td>+11</td>
+        <td>+13</td>
+        <td>50013</td>
+    </tr>
+    <tr>
+        <td>Video</td>
+        <td>UDP</td>
+        <td>+9</td>
+        <td>+14</td>
+        <td>50014</td>
+    </tr>
+    <tr>
+        <td>Control</td>
+        <td>UDP</td>
+        <td>+10</td>
+        <td>+15</td>
+        <td>50015</td>
+    </tr>
+</table>
 
 ### origin_web_ui_allowed
 

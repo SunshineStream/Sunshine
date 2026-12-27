@@ -7,6 +7,7 @@
 #include "../tests_common.h"
 
 // standard includes
+#include <algorithm>
 #include <array>
 #include <filesystem>
 #include <format>
@@ -169,7 +170,7 @@ namespace {
 }  // namespace
 
 /**
- * @brief A 16-port block keeps pairing and control stable while moving RTSP and audio.
+ * @brief Use the first port of a compact block for pairing and advertise the HTTP port to clients.
  */
 TEST_F(ConfigPersistenceTest, FitsCompactPortsInOneForwardingBlock) {
   const auto original = config::sunshine;
@@ -180,21 +181,24 @@ TEST_F(ConfigPersistenceTest, FitsCompactPortsInOneForwardingBlock) {
   ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
   config::stream.file_apps = apps_file.string();
 
-  config::apply_config_for_test("port = 50005\n");
-  EXPECT_EQ(net::map_port(rtsp_stream::RTSP_SETUP_PORT), 50026);
-  EXPECT_EQ(net::map_port(stream::AUDIO_STREAM_PORT), 50016);
-
-  config::apply_config_for_test("port_profile = compact\n");
+  config::apply_config_for_test("port = 50000\nport_profile = compact\n");
   EXPECT_EQ(net::map_port(nvhttp::PORT_HTTPS), 50000);
   EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 50005);
+  EXPECT_EQ(net::map_port(1), 50006);
+  const auto &origins = config::sunshine.csrf_allowed_origins;
+  EXPECT_NE(std::ranges::find(origins, "https://localhost:50006"), origins.end());
+  EXPECT_EQ(std::ranges::find(origins, "https://localhost:50001"), origins.end());
   EXPECT_EQ(net::map_port(rtsp_stream::RTSP_SETUP_PORT), 50007);
   EXPECT_EQ(net::map_port(stream::AUDIO_STREAM_PORT), 50013);
   EXPECT_EQ(net::map_port(stream::VIDEO_STREAM_PORT), 50014);
   EXPECT_EQ(net::map_port(stream::CONTROL_PORT), 50015);
 
+  config::apply_config_for_test("port_profile = compact\n");
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 50005);
   config::apply_config_for_test("port_profile = standard\n");
-  EXPECT_EQ(net::map_port(rtsp_stream::RTSP_SETUP_PORT), 50026);
-  EXPECT_EQ(net::map_port(stream::AUDIO_STREAM_PORT), 50016);
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 50000);
+  EXPECT_EQ(net::map_port(rtsp_stream::RTSP_SETUP_PORT), 50021);
+  EXPECT_EQ(net::map_port(stream::AUDIO_STREAM_PORT), 50011);
 }
 
 /**
@@ -213,14 +217,22 @@ TEST_F(ConfigPersistenceTest, ChecksPortBoundsForTheSelectedProfile) {
   EXPECT_EQ(net::map_port(rtsp_stream::RTSP_SETUP_PORT), 65535);
   config::apply_config_for_test("port = 65515\n");
   EXPECT_EQ(config::sunshine.port, 65514);
-  config::apply_config_for_test("port = 65525\nport_profile = compact\n");
-  EXPECT_EQ(net::map_port(stream::CONTROL_PORT), 65535);
-  config::apply_config_for_test("port = 65526\n");
-  EXPECT_EQ(config::sunshine.port, 65525);
   config::apply_config_for_test("port = 1029\n");
   EXPECT_EQ(net::map_port(nvhttp::PORT_HTTPS), 1024);
   config::apply_config_for_test("port = 1028\n");
   EXPECT_EQ(config::sunshine.port, 1029);
+
+  config::apply_config_for_test("port = 65520\nport_profile = compact\n");
+  EXPECT_EQ(net::map_port(stream::CONTROL_PORT), 65535);
+  config::apply_config_for_test("port = 65521\n");
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTPS), 65520);
+  config::apply_config_for_test("port = 1024\n");
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTPS), 1024);
+  config::apply_config_for_test("port = 1023\n");
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 1029);
+
+  config::apply_config_for_test("port_profile = standard\n");
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 47989);
 }
 
 TEST_F(ConfigPersistenceTest, AppendsMissingOptionWithoutReplacingExistingText) {

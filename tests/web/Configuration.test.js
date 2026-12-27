@@ -71,6 +71,22 @@ describe('configuration defaults', () => {
     wrapper.unmount()
   })
 
+  it('saves and reopens the first port without adding the Moonlight offset', async () => {
+    const { wrapper, save } = await mountConfig()
+    await wrapper.setData({ currentTab: 'network' })
+    await wrapper.get('#port_profile').setValue('compact')
+    await wrapper.get('#port').setValue(50000)
+    const saved = await save()
+    expect(saved).toEqual({ port_profile: 'compact', port: 50000 })
+    wrapper.unmount()
+
+    const { wrapper: reopened } = await mountConfig(saved)
+    await reopened.setData({ currentTab: 'network' })
+    expect(reopened.get('#port').element.value).toBe('50000')
+    expect(reopened.get('tbody tr:nth-child(2)').text()).toContain('50005')
+    reopened.unmount()
+  })
+
   it('shows the package defaults without saving or enabling them', async () => {
     const { wrapper, save } = await mountConfig()
     const enabled = wrapper.get('#update_command_enabled')
@@ -311,20 +327,28 @@ describe('network configuration', () => {
 
   it('previews the selected forwarding block and validates the highest port', async () => {
     const wrapper = mount(Network, {
-      props: { platform: 'linux', config: { port: 50005, port_profile: 'compact' } },
+      props: { platform: 'linux', config: { port: 50000, port_profile: 'compact' } },
       global: globalOptions,
     })
     const ports = () => wrapper.findAll('tbody tr').map(row => row.findAll('td')[1].text())
     expect(ports()).toEqual(['50000', '50005', '50006', '50007', '50013 - 50015'])
     expect(wrapper.get('table').text()).toContain('config.port_web_ui')
     const port = wrapper.get('#port')
-    expect(port.attributes('max')).toBe('65525')
-    await port.setValue(65525)
+    expect(port.attributes('min')).toBe('1024')
+    expect(port.attributes('max')).toBe('65520')
+    await port.setValue(1023)
+    expect(wrapper.get('.alert-danger').text()).toContain('config.port_alert_1')
+    await port.setValue(1024)
     expect(wrapper.find('.alert-danger').exists()).toBe(false)
-    await port.setValue(65526)
+    expect(ports()[0]).toBe('1024')
+    await port.setValue(65520)
+    expect(ports()[4]).toBe('65533 - 65535')
+    expect(wrapper.find('.alert-danger').exists()).toBe(false)
+    await port.setValue(65521)
     expect(wrapper.get('.alert-danger').text()).toContain('config.port_alert_2')
     await port.setValue(65515)
     await wrapper.get('#port_profile').setValue('standard')
+    expect(port.attributes('min')).toBe('1029')
     expect(port.attributes('max')).toBe('65514')
     expect(wrapper.get('.alert-danger').text()).toContain('config.port_alert_2')
     await port.setValue(1028)
