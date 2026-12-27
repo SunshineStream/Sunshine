@@ -306,3 +306,39 @@ TEST(ProbeForStream, ShutdownStopsBothRuns) {
   EXPECT_EQ(calls, 1);
   EXPECT_EQ(time.sleeps.size(), 1u);
 }
+
+// Sunshine shutting down while the last display lookup runs: the encoder that worked is not reported.
+TEST(ProbeForStream, ShutdownDuringFinalDisplayCheckRejectsSuccess) {
+  fake_time_t time;
+  int checks = 0;
+  const auto cached_encoder = [] {
+    return 0;
+  };
+  const auto blank = [&time, &checks] {
+    if (++checks == 2) {
+      time.cancelled = true;
+    }
+    return false;
+  };
+  EXPECT_EQ(nvhttp::probe_for_stream(cached_encoder, blank, 10s, 500ms, time.wait()), -1);
+  EXPECT_EQ(checks, 2);
+}
+
+// Sunshine already shutting down: no probe and no display lookup.
+TEST(ProbeForStream, AlreadyShuttingDownLooksUpNothing) {
+  fake_time_t time;
+  time.cancelled = true;
+  int calls = 0;
+  const auto works = [&calls] {
+    ++calls;
+    return 0;
+  };
+  int checks = 0;
+  const auto lit = [&checks] {
+    ++checks;
+    return true;
+  };
+  EXPECT_EQ(nvhttp::probe_for_stream(works, lit, 10s, 500ms, time.wait()), -1);
+  EXPECT_EQ(calls, 0);
+  EXPECT_EQ(checks, 0);
+}

@@ -91,7 +91,12 @@ namespace nvhttp {
     const auto probe_until_deadline = [&probe, &wait, deadline, interval] {
       return probe_until_ready(probe, deadline, interval, wait);
     };
-    return probe_again_if_display_appeared(probe_until_deadline, has_display);
+    // No display lookup once Sunshine is shutting down, and no success that a shutdown overtook.
+    const auto check_display = [&wait, &has_display] {
+      return !wait.cancelled() && has_display();
+    };
+    const int result = probe_again_if_display_appeared(probe_until_deadline, check_display);
+    return wait.cancelled() ? -1 : result;
   }
 
   /**
@@ -113,7 +118,8 @@ namespace nvhttp {
         shutdown->view(duration);
       },
       .cancelled = [&shutdown] {
-        return shutdown->peek();
+        // view() reads under the event's lock; peek() does not, and another thread raises this event.
+        return shutdown->view(0ms);
       },
     };
     const auto has_display = [] {
