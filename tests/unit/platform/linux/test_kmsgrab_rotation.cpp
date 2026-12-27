@@ -197,7 +197,7 @@ namespace {
      * @param value The value to set, or nullptr to unset it.
      */
     explicit wayland_display_env_t(const char *value) {
-      if (const char *old = std::getenv("WAYLAND_DISPLAY")) {
+      if (const char *old = std::getenv("WAYLAND_DISPLAY")) {  // NOSONAR(cpp:S1874): `_dupenv_s` not available
         before = old;
       }
       if (value) {
