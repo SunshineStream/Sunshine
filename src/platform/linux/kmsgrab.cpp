@@ -1875,7 +1875,8 @@ namespace platf {
        */
       struct compositor_output_t {
         int initial_transform {0};  ///< Wayland output transform capture was initialized with.
-        [[no_unique_address]] wl::output_watch_t watch;  ///< Reports the output's transform while capturing.
+        /// Reports the output's transform while capturing.
+        [[no_unique_address]] wl::output_watch_t watch;  // NOSONAR(cpp:S6226): The member is marked; SonarCloud reports it all the same.
       };
 
       compositor_output_t compositor_output;  ///< Transform of the captured output, then and now.
