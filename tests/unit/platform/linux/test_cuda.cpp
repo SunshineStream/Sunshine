@@ -81,6 +81,47 @@ TEST(NvFbcDisplaySelectionTest, OffersVirtualDesktopOnlyForValidNoOutputCapture)
 }
 
   #ifdef SUNSHINE_BUILD_CUDA
+TEST(CudaConversionTest, PascalNeedsCpuConversionOnlyForHostFramesBelowTheBuildMinimum) {
+  CudaFunctions functions {};
+  functions.cuDeviceGet = [](CUdevice *device, int index) {
+    EXPECT_EQ(index, 0);
+    *device = 3;
+    return CUDA_SUCCESS;
+  };
+  functions.cuDeviceComputeCapability = [](int *major, int *minor, CUdevice device) {
+    EXPECT_EQ(device, 3);
+    *major = 6;
+    *minor = 1;
+    return CUDA_SUCCESS;
+  };
+
+  EXPECT_TRUE(cuda::needs_cpu_conversion(functions, false, 75));
+  EXPECT_FALSE(cuda::needs_cpu_conversion(functions, false, 61));
+  EXPECT_FALSE(cuda::needs_cpu_conversion(functions, false, 50));
+  EXPECT_FALSE(cuda::needs_cpu_conversion(functions, true, 75));
+
+  const auto host = cuda::make_avcodec_encode_device(1920, 1080, false, functions, 75);
+  ASSERT_NE(host, nullptr);
+  EXPECT_FALSE(host->hardware);
+}
+
+TEST(CudaConversionTest, PreservesTheNormalProbeWhenDeviceOrCapabilityIsUnknown) {
+  CudaFunctions functions {};
+  functions.cuDeviceGet = [](CUdevice *, int) {
+    return static_cast<CUresult>(1);
+  };
+  EXPECT_FALSE(cuda::needs_cpu_conversion(functions, false, 75));
+
+  functions.cuDeviceGet = [](CUdevice *device, int) {
+    *device = 0;
+    return CUDA_SUCCESS;
+  };
+  functions.cuDeviceComputeCapability = [](int *, int *, CUdevice) {
+    return static_cast<CUresult>(1);
+  };
+  EXPECT_FALSE(cuda::needs_cpu_conversion(functions, false, 75));
+}
+
 namespace {
   /**
    * @brief Fake GL->CUDA handoff steps that record their order and check plane access.
