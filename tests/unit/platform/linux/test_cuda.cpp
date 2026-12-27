@@ -1992,6 +1992,34 @@ TEST_P(CudaGlDriverFormatTest, MappedFramesMapOnlyForTheCopies) {
   expect_copies(format, frame, api().mapped_arrays);
 }
 
+TEST_P(CudaGlDriverFormatTest, ViewportCoversEveryPlane) {
+  const auto &format = GetParam();
+  ASSERT_EQ(create(format), 0);
+
+  gl::ctx.CheckFramebufferStatus = [](GLenum) -> GLenum {
+    return GL_FRAMEBUFFER_COMPLETE;
+  };
+  gl::ctx.UseProgram = [](GLuint) {
+  };
+  gl::ctx.DrawArrays = [](GLenum, GLint, GLsizei) {
+  };
+  gl::ctx.Flush = [] {
+  };
+  gl::ctx.Viewport = [](GLint, GLint, GLsizei width, GLsizei height) {
+    const auto &expected = GetParam().planes;
+    const auto index = static_cast<std::size_t>(api().counts["Viewport"]++);
+    ASSERT_LT(index, expected.size());
+    EXPECT_EQ(width, expected[index].width);
+    EXPECT_EQ(height, expected[index].height);
+  };
+
+  egl::sws_t sws {};
+  sws.out_width = format.width;
+  sws.out_height = format.height;
+  ASSERT_EQ(format.is_yuv444 ? sws.convert_yuv444(textures.yuv444->buf) : sws.convert_nv12(textures.nv12->buf), 0);
+  EXPECT_EQ(api().counts["Viewport"], static_cast<int>(format.planes.size()));
+}
+
 INSTANTIATE_TEST_SUITE_P(StreamFormats, CudaGlDriverFormatTest, testing::ValuesIn(stream_formats()));
 INSTANTIATE_TEST_SUITE_P(OddStreamFormats, CudaGlDriverFormatTest, testing::ValuesIn(odd_stream_formats()));
 
