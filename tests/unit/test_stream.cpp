@@ -131,6 +131,13 @@ TEST(StreamPingTests, InitialPingWaitEndsWhenTheSessionStops) {
   EXPECT_LT(elapsed, 1s);
 }
 
+TEST(StreamPingTests, InitialPingAfterTheSessionStopsIsRejected) {
+  using namespace std::chrono_literals;
+  std::chrono::milliseconds elapsed {};
+  EXPECT_EQ(stream::test_recv_ping(true, 5s, 50ms, elapsed), -1);
+  EXPECT_LT(elapsed, 1s);
+}
+
 TEST(StreamPingTests, InitialPingIsReceived) {
   using namespace std::chrono_literals;
   std::chrono::milliseconds elapsed {};

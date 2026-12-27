@@ -2246,7 +2246,8 @@ namespace stream {
       message_queue_queue->raise(type, session_id, nullptr);
     });
 
-    // Wait in short slices so a stopped session doesn't wait out the whole timeout.
+    // Wait in short slices so a stopped session doesn't wait out the whole timeout. Check for the stop with view(),
+    // not peek(), which reads the event without its lock.
     constexpr auto stop_check_interval = 100ms;
     const auto deadline = std::chrono::steady_clock::now() + timeout;
 
@@ -2254,8 +2255,12 @@ namespace stream {
       return deadline - std::chrono::steady_clock::now();
     };
 
-    while (!session->shutdown_event->peek() && messages->running() && remaining() > 0ms) {
+    while (!session->shutdown_event->view(0ms) && messages->running() && remaining() > 0ms) {
       auto msg_opt = messages->pop(std::clamp<std::chrono::steady_clock::duration>(remaining(), 0ms, stop_check_interval));
+      if (session->shutdown_event->view(0ms)) {
+        // The session stopped during the wait: don't start capture for a ping that came too late.
+        break;
+      }
       if (!msg_opt) {
         continue;
       }
@@ -2277,7 +2282,7 @@ namespace stream {
       return 0;
     }
 
-    if (session->shutdown_event->peek()) {
+    if (session->shutdown_event->view(0ms)) {
       BOOST_LOG(debug) << "Session stopped before its first ping"sv;
     } else {
       BOOST_LOG(error) << "Initial Ping Timeout"sv;
@@ -2288,9 +2293,9 @@ namespace stream {
 #ifdef SUNSHINE_TESTS
   /**
    * @brief Wait for a session's first ping the way the audio and video threads do, without a broadcast context.
-   * @param send_ping Deliver a ping to the session as soon as it registers for one.
+   * @param send_ping Deliver a ping to the session once it registers for one, or right after the stop if there is one.
    * @param timeout Maximum time recv_ping() waits.
-   * @param stop_after Stop the session this long after the wait begins, or never.
+   * @param stop_after Stop the session this long after it registers for a ping, or never.
    * @param elapsed Receives how long recv_ping() took.
    * @return What recv_ping() returned.
    */
@@ -2303,15 +2308,14 @@ namespace stream {
     const std::string payload {"abcdefghijklmnop"};
     auto message_queue_queue = std::make_shared<message_queue_queue_t::element_type>(4);
     std::jthread helper {[&]() {
-      if (send_ping) {
-        if (auto registration = message_queue_queue->pop(1s)) {
-          auto &queue = std::get<message_queue_t>(*registration);
-          queue->raise(udp::endpoint {asio::ip::address_v4::loopback(), 1}, payload + std::string(4, '\0'));
-        }
-      }
+      auto registration = message_queue_queue->pop(1s);
       if (stop_after) {
         std::this_thread::sleep_for(*stop_after);
         session.shutdown_event->raise(true);
+      }
+      if (send_ping && registration) {
+        auto &queue = std::get<message_queue_t>(*registration);
+        queue->raise(udp::endpoint {asio::ip::address_v4::loopback(), 1}, payload + std::string(4, '\0'));
       }
     }};
 
