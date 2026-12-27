@@ -41,7 +41,6 @@ env:
   BUILD_VERSION: ${{ inputs.release_version }}
   COMMIT: ${{ inputs.release_commit }}
   MACOSX_DEPLOYMENT_TARGET: '15.0'  # Match the minimum version required by the prebuilt macOS dependencies.
-  PYTHON_VERSION: '3.14'
 
 jobs:
   build_dmg:
@@ -85,9 +84,10 @@ jobs:
         uses: LizardByte/tray/.github/actions/configure-macos-screen-recording@master
 
       - name: Setup Python
+        id: setup-python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
-          python-version: ${{ env.PYTHON_VERSION }}
+          python-version: '3.14'
 
       - name: Setup uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
@@ -95,10 +95,11 @@ jobs:
           enable-cache: true
 
       - name: Sync Python tools
+        env:
+          UV_PYTHON: ${{ steps.setup-python.outputs.python-path }}
         run: |
           uv_sync_args=(
             --locked
-            --python "${PYTHON_VERSION}"
             --no-python-downloads
             --no-install-project
           )
