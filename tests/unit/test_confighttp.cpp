@@ -9,6 +9,7 @@
 
 // test includes
 #include "../tests_common.h"
+#include "../tests_log_checker.h"
 
 // standard includes
 #include <array>
@@ -31,6 +32,7 @@
 #include <src/config.h>
 #include <src/confighttp.h>
 #include <src/crypto.h>
+#include <src/display_device.h>
 #include <src/httpcommon.h>
 #include <src/network.h>
 #include <src/nvhttp.h>
@@ -469,10 +471,12 @@ protected:
   /**
    * @brief Insert a test pairing request into the production pending-session registry.
    *
+   * @param certificate PEM client certificate supplied with the request.
    * @return Unguessable approval identifier assigned to the request.
    */
-  static std::string insert_pending_pairing() {
+  static std::string insert_pending_pairing(const std::string &certificate = {}) {
     nvhttp::pair_session_t session;
+    session.client.cert = certificate;
     session.client.uniqueID = "rest-api-client";
     session.async_insert_pin.salt = "ff5dc6eda99339a8a0793e216c4257c4";
     session.async_insert_pin.device_name = "REST client";
@@ -682,8 +686,47 @@ TEST_F(ConfigHttpTest, PairingMutationsRejectCrossOriginRestRequestsWithoutCsrfT
   EXPECT_EQ(nvhttp::get_pending_pairings().size(), 1);
 }
 
+/**
+ * @brief The PIN page can cancel a request from a LAN origin without exposing the token in debug logs.
+ */
+TEST_F(ConfigHttpTest, PairingAcceptsTokenFromLanWithoutLoggingIt) {
+  const auto pairing_id = insert_pending_pairing();
+  auto headers = authenticated_json_headers();
+  headers.emplace("Origin", "https://192.0.2.10:47990");
+  const auto token_header = headers.find("X-CSRF-Token");
+  ASSERT_NE(token_header, headers.end());
+  const auto token = token_header->second;
+  headers.erase(token_header);
+  headers.emplace("x-csrf-token", token);
+
+  const auto response = client->request(
+    "DELETE",
+    "/pairing-test",
+    nlohmann::json {{"pairing_id", pairing_id}}.dump(),
+    headers
+  );
+  ASSERT_EQ(response->status_code, "200 OK");
+  EXPECT_TRUE(nlohmann::json::parse(response->content.string()).at("status").get<bool>());
+  EXPECT_TRUE(nvhttp::get_pending_pairings().empty());
+  EXPECT_TRUE(log_checker::line_contains("test_sunshine.log", "x-csrf-token -- CREDENTIALS REDACTED", true));
+  EXPECT_FALSE(log_checker::line_contains("test_sunshine.log", token));
+}
+
+/**
+ * @brief Redact the query parameter accepted as an alternative to the CSRF header.
+ */
+TEST_F(ConfigHttpTest, RedactsCsrfQueryParameterInRequestLog) {
+  SimpleWeb::CaseInsensitiveMultimap headers;
+  headers.emplace("authorization", create_auth_header("testuser", "testpass"));
+  const auto response = client->request("GET", "/pairing-test?csrf_token=private-query-value&check=visible-value", "", headers);
+  ASSERT_EQ(response->status_code, "200 OK");
+  EXPECT_TRUE(log_checker::line_contains("test_sunshine.log", "check -- visible-value"));
+  EXPECT_TRUE(log_checker::line_contains("test_sunshine.log", "csrf_token -- CREDENTIALS REDACTED"));
+  EXPECT_FALSE(log_checker::line_contains("test_sunshine.log", "private-query-value"));
+}
+
 TEST_F(ConfigHttpTest, PairingRestApiListsAuthenticatedPendingRequests) {
-  const std::string pairing_id = insert_pending_pairing();
+  const std::string pairing_id = insert_pending_pairing(TEST_PUBLIC_CERT);
   SimpleWeb::CaseInsensitiveMultimap headers;
   headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
 
@@ -694,6 +737,7 @@ TEST_F(ConfigHttpTest, PairingRestApiListsAuthenticatedPendingRequests) {
   EXPECT_EQ(body.at("pairings").front().at("id"), pairing_id);
   EXPECT_EQ(body.at("pairings").front().at("name"), "REST client");
   EXPECT_EQ(body.at("pairings").front().at("address"), "192.0.2.30");
+  EXPECT_EQ(body.at("pairings").front().at("fingerprint"), "124548A2282F95A1F16FC98B713309F91806FFDC0100A8F760633171ADC0161F");
 }
 
 TEST_F(ConfigHttpTest, PairingRestApiRejectsMalformedFieldsWithoutConsumingRequest) {
@@ -1462,6 +1506,31 @@ TEST_F(WebUiProductionRoutesTest, WelcomeBasePathRedirectsToPrefixedWelcomeWitho
   expect_redirect("/welcome/apps", "/welcome/welcome", false);
   expect_page("/welcome/welcome", "/welcome/");
   expect_redirect("/pin", "/welcome", false);
+}
+
+// Only authenticated users may view display names, including behind a reverse proxy.
+TEST_F(WebUiProductionRoutesTest, DisplayOptionsRespectAuthenticationAndBasePaths) {
+  ASSERT_NO_FATAL_FAILURE(start_production_server("/proxy/config"));
+  EXPECT_EQ(get("/api/displays", false)->status_code, "401 Unauthorized");
+  EXPECT_EQ(get("/proxy/config/api/displays", false)->status_code, "401 Unauthorized");
+
+  const auto clear_outputs = util::fail_guard([]() {
+    display_device::set_capture_outputs({});
+  });
+  display_device::set_capture_outputs({"DP-1"});
+  const auto response = get("/proxy/config/api/displays");
+  ASSERT_EQ(response->status_code, "200 OK");
+  const auto body = nlohmann::json::parse(response->content.string());
+  EXPECT_EQ(body.at("status"), true);
+  EXPECT_EQ(body.at("displays").at("DP-1"), "DP-1");
+
+  // A backend can supply a name that is not valid UTF-8.
+  display_device::set_capture_outputs({"\x{FF}"});
+  const auto invalid = get("/api/displays");
+  ASSERT_EQ(invalid->status_code, "200 OK");
+  const auto fallback = nlohmann::json::parse(invalid->content.string());
+  EXPECT_EQ(fallback.at("status"), false);
+  EXPECT_FALSE(fallback.contains("displays"));
 }
 
 // Test: base paths equal to page routes dispatch requests under them relative to the base path

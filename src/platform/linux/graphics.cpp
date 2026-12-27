@@ -1123,9 +1123,10 @@ namespace egl {
    * @param color_p Color p.
    * @param tex Texture resource used by the converter.
    * @param is_yuv444 Is YUV444.
+   * @param rotation Quarter turns, counter-clockwise, the conversion passes turn the source by (0-3).
    * @return 0 when shaders, framebuffers, and color uniforms are ready; nonzero on failure.
    */
-  int configure_sws_pipeline(sws_t &sws, const video::color_t *color_p, gl::tex_t &&tex, bool is_yuv444) {
+  int configure_sws_pipeline(sws_t &sws, const video::color_t *color_p, gl::tex_t &&tex, bool is_yuv444, int rotation) {
     std::array<std::pair<const char *, std::string_view>, 5> members {{
       std::make_pair("color_vec_y", util::view(color_p->color_vec_y)),
       std::make_pair("color_vec_u", util::view(color_p->color_vec_u)),
@@ -1150,6 +1151,16 @@ namespace egl {
 
     for (int i = 0; i < programCount; i++) {
       sws.program[i].bind(sws.color_matrix);
+
+      // The conversion passes turn the picture upright; the cursor pass, drawn on the capture
+      // before them, keeps the uniform's default (0).
+      auto loc_rotation = gl::ctx.GetUniformLocation(sws.program[i].handle(), "rotation");
+      if (loc_rotation < 0) {
+        BOOST_LOG(error) << "Couldn't find uniform [rotation]"sv;
+        return -1;
+      }
+      gl::ctx.UseProgram(sws.program[i].handle());
+      gl::ctx.Uniform1i(loc_rotation, rotation);
     }
 
     gl::ctx.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -1158,28 +1169,22 @@ namespace egl {
     return 0;
   }
 
-  std::optional<sws_t> sws_t::make_nv12(int in_width, int in_height, int out_width, int out_height, gl::tex_t &&tex) {
+  std::optional<sws_t> sws_t::make_nv12(int in_width, int in_height, int out_width, int out_height, gl::tex_t &&tex, int rotation) {
     sws_t sws;
 
     sws.serial = std::numeric_limits<std::uint64_t>::max();
 
-    // Ensure aspect ratio is maintained
-    auto scalar = std::fminf(out_width / (float) in_width, out_height / (float) in_height);
-    auto out_width_f = in_width * scalar;
-    auto out_height_f = in_height * scalar;
+    // Ensure aspect ratio is maintained, of the picture as shown: turned a quarter, its sides swap
+    const auto placement = place_picture(in_width, in_height, out_width, out_height, rotation);
 
-    // result is always positive
-    auto offsetX_f = (out_width - out_width_f) / 2;
-    auto offsetY_f = (out_height - out_height_f) / 2;
-
-    sws.out_width = out_width_f;
-    sws.out_height = out_height_f;
+    sws.out_width = placement.width;
+    sws.out_height = placement.height;
 
     sws.in_width = in_width;
     sws.in_height = in_height;
 
-    sws.offsetX = offsetX_f;
-    sws.offsetY = offsetY_f;
+    sws.offsetX = placement.offsetX;
+    sws.offsetY = placement.offsetY;
 
     auto width_i = 1.0f / sws.out_width;
 
@@ -1256,7 +1261,7 @@ namespace egl {
 
     auto color_p = video::color_vectors_from_colorspace({video::colorspace_e::rec601, false, 8}, true);
 
-    int pipeline = configure_sws_pipeline(sws, color_p, std::move(tex), false);
+    int pipeline = configure_sws_pipeline(sws, color_p, std::move(tex), false, rotation);
     if (pipeline < 0) {
       return std::nullopt;
     }
@@ -1264,28 +1269,22 @@ namespace egl {
     return sws;
   }
 
-  std::optional<sws_t> sws_t::make_yuv444(int in_width, int in_height, int out_width, int out_height, gl::tex_t &&tex) {
+  std::optional<sws_t> sws_t::make_yuv444(int in_width, int in_height, int out_width, int out_height, gl::tex_t &&tex, int rotation) {
     sws_t sws;
 
     sws.serial = std::numeric_limits<std::uint64_t>::max();
 
-    // Ensure aspect ratio is maintained
-    auto scalar = std::fminf(out_width / (float) in_width, out_height / (float) in_height);
-    auto out_width_f = in_width * scalar;
-    auto out_height_f = in_height * scalar;
+    // Ensure aspect ratio is maintained, of the picture as shown: turned a quarter, its sides swap
+    const auto placement = place_picture(in_width, in_height, out_width, out_height, rotation);
 
-    // result is always positive
-    auto offsetX_f = out_width - out_width_f;
-    auto offsetY_f = out_height - out_height_f;
-
-    sws.out_width = out_width_f;
-    sws.out_height = out_height_f;
+    sws.out_width = placement.width;
+    sws.out_height = placement.height;
 
     sws.in_width = in_width;
     sws.in_height = in_height;
 
-    sws.offsetX = offsetX_f;
-    sws.offsetY = offsetY_f;
+    sws.offsetX = placement.offsetX;
+    sws.offsetY = placement.offsetY;
 
     {
       constexpr std::array<const char *, 5> sources {{
@@ -1361,7 +1360,7 @@ namespace egl {
 
     auto color_p = video::color_vectors_from_colorspace({video::colorspace_e::rec709, true, 8}, false);
 
-    int pipeline = configure_sws_pipeline(sws, color_p, std::move(tex), true);
+    int pipeline = configure_sws_pipeline(sws, color_p, std::move(tex), true, rotation);
     if (pipeline < 0) {
       return std::nullopt;
     }
@@ -1385,7 +1384,7 @@ namespace egl {
     return convert_nv12(fb);
   }
 
-  std::optional<sws_t> sws_t::make(int in_width, int in_height, int out_width, int out_height, AVPixelFormat format, bool is_yuv444) {
+  std::optional<sws_t> sws_t::make(int in_width, int in_height, int out_width, int out_height, AVPixelFormat format, bool is_yuv444, int rotation) {
     GLint gl_format;
 
     // Decide the bit depth format of the backing texture based the target frame format
@@ -1417,9 +1416,9 @@ namespace egl {
     gl::ctx.TexStorage2D(GL_TEXTURE_2D, 1, gl_format, in_width, in_height);
 
     if (is_yuv444) {
-      return make_yuv444(in_width, in_height, out_width, out_height, std::move(tex));
+      return make_yuv444(in_width, in_height, out_width, out_height, std::move(tex), rotation);
     }
-    return make_nv12(in_width, in_height, out_width, out_height, std::move(tex));
+    return make_nv12(in_width, in_height, out_width, out_height, std::move(tex), rotation);
   }
 
   void sws_t::load_ram(platf::img_t &img) {
