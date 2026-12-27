@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <span>
+#include <utility>
 
 // platform includes
 #include <d3dcompiler.h>
@@ -162,6 +163,21 @@ namespace platf::dxgi {
     }
 
     return gamma_encoded_sdr ? gamma_encoded : linear;
+  }
+
+  fp16_sdr_diagnostic_t::fp16_sdr_diagnostic_t(bool hdr, fp16_transfer_e transfer) {
+    if (!hdr) {
+      message = transfer == fp16_transfer_e::gamma_encoded ?
+                  "Treating FP16 SDR capture as gamma-encoded (fp16_sdr_gamma_encoded)"sv :
+                  "Applying the sRGB curve to FP16 SDR capture. If colors look washed out, try enabling fp16_sdr_gamma_encoded."sv;
+    }
+  }
+
+  std::string_view fp16_sdr_diagnostic_t::take(DXGI_FORMAT format, bool dummy) {
+    if (dummy || format != DXGI_FORMAT_R16G16B16A16_FLOAT) {
+      return {};
+    }
+    return std::exchange(message, {});
   }
 
   /**
@@ -622,10 +638,9 @@ namespace platf::dxgi {
 
       const bool downscaling = display->width > width || display->height > height;
 
-      const auto fp16_transfer = select_fp16_transfer(format, display->is_hdr(), config::video.fp16_sdr_gamma_encoded);
-      if (fp16_transfer == fp16_transfer_e::gamma_encoded) {
-        BOOST_LOG(info) << "Treating FP16 SDR capture as gamma-encoded (fp16_sdr_gamma_encoded)"sv;
-      }
+      const bool hdr = display->is_hdr();
+      const auto fp16_transfer = select_fp16_transfer(format, hdr, config::video.fp16_sdr_gamma_encoded);
+      fp16_sdr_diagnostic = {hdr, fp16_transfer};
 
       // Formats without PQ shaders pass their linear shader as perceptual_quantizer, which is never selected for them
       auto fp16_ps = [fp16_transfer](blob_t &gamma_encoded, blob_t &linear, blob_t &perceptual_quantizer) -> blob_t & {
@@ -1024,6 +1039,11 @@ namespace platf::dxgi {
 
       img_ctx.img_weak = img.weak_from_this();
 
+      // Shader creation alone does not tell us which input format the capture backend will supply.
+      if (const auto message = fp16_sdr_diagnostic.take(img.format, img.dummy); !message.empty()) {
+        BOOST_LOG(info) << message;
+      }
+
       return 0;
     }
 
@@ -1076,6 +1096,7 @@ namespace platf::dxgi {
 
     render_target_t out_Y_or_YUV_rtv;  ///< Out y or YUV rtv.
     render_target_t out_UV_rtv;  ///< Out UV rtv.
+    fp16_sdr_diagnostic_t fp16_sdr_diagnostic;  ///< Transfer diagnostic for the first real FP16 capture.
     bool rtvs_cleared = false;  ///< Whether render-target views have been cleared for the frame.
 
     // d3d_img_t::id -> encoder_img_ctx_t

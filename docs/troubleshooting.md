@@ -457,6 +457,26 @@ launchctl load -w /Library/LaunchAgents/org.freedesktop.dbus-session.plist
 
 ## Windows
 
+### Washed-out colors with NVENC
+
+If bright areas lose detail or dark text looks pale, check the capture format before changing the video range.
+Sunshine can apply the sRGB curve a second time if Windows supplies an FP16 image that already has it.
+
+1. Check that HDR is off on the **host display** you stream. Turning off HDR in Moonlight alone does not change
+   the host display mode.
+2. Start a stream with NVENC. In **Troubleshooting**, search the log for
+   `Applying the sRGB curve to FP16 SDR capture` during that session. The `Desktop format` line alone cannot
+   tell you which conversion Sunshine used.
+3. If you see that message, enable **Treat FP16 SDR captures as gamma-encoded** under
+   **Configuration > Advanced**. Save and apply the change, then reconnect to the same display.
+4. Look for `Treating FP16 SDR capture as gamma-encoded` and compare the same scene. Turn the setting back off
+   if the image gets darker than the host or the change does not help.
+
+If neither message appears, leave the setting disabled. For further diagnosis, include the Sunshine version,
+host HDR setting, GPU driver version and the session's capture format, encoder, color coding and color range
+log lines in your report. The color range line describes the encoded video levels and cannot tell you whether
+the sRGB curve was applied twice.
+
 ### No gamepad detected
 Sunshine supports two virtual gamepad backends on Windows. You can install the
 [Virtual HID Broker](https://github.com/LizardByte/libvirtualhid/releases/latest) separately as an optional paid upgrade.
