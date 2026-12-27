@@ -462,9 +462,10 @@ launchctl load -w /Library/LaunchAgents/org.freedesktop.dbus-session.plist
 If bright areas lose detail or dark text looks pale, check the capture format before changing the video range.
 Sunshine can apply the sRGB curve a second time if Windows supplies an FP16 image that already has it.
 
-1. Check that HDR is off on the **host display** you stream. Turning off HDR in Moonlight alone does not change
-   the host display mode.
-2. Start a stream with NVENC. In **Troubleshooting**, search the log for
+1. For this SDR test, turn off HDR in Moonlight and start an NVENC stream. While the stream is running,
+   check in Windows that HDR is off on the **display Sunshine is capturing**. Sunshine can switch HDR at
+   launch when display configuration is enabled and `dd_hdr_option` is set to `auto`.
+2. In **Troubleshooting**, search the log for
    `Applying the sRGB curve to FP16 SDR capture` during that session. The `Desktop format` line alone cannot
    tell you which conversion Sunshine used.
 3. If you see that message, enable **Treat FP16 SDR captures as gamma-encoded** under
