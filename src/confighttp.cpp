@@ -99,8 +99,8 @@ namespace confighttp {
      * @brief Return the optional permission response override used by HTTP tests.
      */
     auto &permission_status_override() {
-      static std::optional<nlohmann::json> override;
-      return override;
+      static std::optional<nlohmann::json> permission_override;
+      return permission_override;
     }
 #endif
 #if defined(linux) || defined(__FreeBSD__) || defined(SUNSHINE_TESTS)
