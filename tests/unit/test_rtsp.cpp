@@ -134,7 +134,13 @@ namespace rtsp_stream {
    * @param selected_audio_codec Codec accepted during negotiation.
    * @param high_quality_audio_selected Whether high-quality Dolby audio was selected by the host.
    */
-  void respond_announce_success(boost::asio::ip::tcp::socket &sock, launch_session_t &session, int sequence_number, audio::dolby_codec_e selected_audio_codec, bool high_quality_audio_selected);
+  void respond_announce_success(
+    boost::asio::ip::tcp::socket &sock,
+    launch_session_t &session,
+    int sequence_number,
+    audio::dolby_codec_e selected_audio_codec,
+    bool high_quality_audio_selected
+  );
 }  // namespace rtsp_stream
 
 /**
@@ -358,7 +364,7 @@ TEST(RtspAnnounceTest, ValidatesH263PlusDimensionsAfterApplyingResolutionCap) {
 }
 
 /**
- * @brief ANNOUNCE success responses expose the selected Dolby codec and quality while keeping legacy Opus headers unchanged.
+ * @brief ANNOUNCE success responses expose Dolby codec and quality while preserving legacy Opus headers.
  */
 TEST(RtspAnnounceResponseTest, SerializesDolbyCodecAndHostConfirmedQuality) {
   using boost::asio::ip::tcp;
