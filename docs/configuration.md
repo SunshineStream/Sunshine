@@ -2719,7 +2719,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
             @endcode</td>
     </tr>
     <tr>
-        <td rowspan="8">Choices</td>
+        <td rowspan="9">Choices</td>
         <td>nvfbc</td>
         <td>Use NVIDIA Frame Buffer Capture to capture direct to GPU memory. This is usually the fastest method for
             NVIDIA cards. NvFBC does not have native Wayland support and does not work with XWayland.
@@ -2733,6 +2733,14 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
             Sunshine's own, which avoids repeated frames; a virtual display at twice the stream's frame rate
             qualifies.
             @note{Applies to Linux only.}</td>
+    </tr>
+    <tr>
+        <td>wlr-shm</td>
+        <td>Ask the wlroots compositor to copy frames into shared memory instead of using DMA-BUF.
+            Try this if <code>wlr</code> shows a black picture or horizontal stripes on Sway. The extra copy can
+            increase CPU usage. The compositor must support shared memory with version 3 of the screencopy protocol.
+            Vulkan encoding requires DMA-BUF. Choose a different encoder before using this mode.
+            @note{Applies to Linux and FreeBSD only.}</td>
     </tr>
     <tr>
         <td>kms</td>

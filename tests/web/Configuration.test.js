@@ -315,6 +315,31 @@ describe('network configuration', () => {
   })
 })
 
+describe('wlroots capture', () => {
+  function mountCapture(platform) {
+    const config = structuredClone(configTabs.find(tab => tab.id === 'advanced').options)
+    const wrapper = mount(Advanced, {
+      props: { platform, config },
+      global: { mocks: globalOptions.mocks, stubs: { Checkbox: true } },
+    })
+    return { config, select: wrapper.get('#capture') }
+  }
+
+  it.each(['linux', 'freebsd'])('allows opting into shared memory on %s', async platform => {
+    const { config, select } = mountCapture(platform)
+    expect(select.element.value).toBe('')
+    await select.setValue('wlr-shm')
+    expect(config.capture).toBe('wlr-shm')
+    await select.setValue('wlr')
+    expect(config.capture).toBe('wlr')
+  })
+
+  it('keeps wlroots out of Windows capture choices', () => {
+    const { select } = mountCapture('windows')
+    expect(select.find('option[value="wlr-shm"]').exists()).toBe(false)
+  })
+})
+
 describe('legacy codec configuration', () => {
   it.each(['mpeg2_mode', 'h263p_mode'])('loads the default and updates %s for each advertised mode', async key => {
     const config = structuredClone(configTabs.find(tab => tab.id === 'advanced').options)

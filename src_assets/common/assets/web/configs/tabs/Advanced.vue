@@ -89,12 +89,14 @@ const config = ref(props.config)
         <PlatformLayout :platform="platform">
           <template #freebsd>
             <option value="wlr">wlroots</option>
+            <option value="wlr-shm">{{ $t('config.capture_wlr_shm') }}</option>
             <option value="x11">X11</option>
             <option value="portal">XDG Portal</option>
           </template>
           <template #linux>
             <option value="nvfbc">NvFBC</option>
             <option value="wlr">wlroots</option>
+            <option value="wlr-shm">{{ $t('config.capture_wlr_shm') }}</option>
             <option value="kms">KMS</option>
             <option value="x11">X11</option>
             <option value="kwin">KWin Screencast</option>
@@ -106,7 +108,8 @@ const config = ref(props.config)
           </template>
         </PlatformLayout>
       </select>
-      <div class="form-text">{{ $t('config.capture_desc') }}</div>
+      <div v-if="config.capture === 'wlr-shm'" class="form-text">{{ $t('config.capture_wlr_shm_desc') }}</div>
+      <div v-else class="form-text">{{ $t('config.capture_desc') }}</div>
     </div>
 
     <!-- FP16 SDR Gamma Encoded -->
