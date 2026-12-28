@@ -106,8 +106,8 @@ onMounted(async () => {
       <label for="audio_format" class="form-label">{{ $t('config.audio_format') }}</label>
       <select id="audio_format" class="form-select" v-model="config.audio_format">
         <option value="opus">Opus (default)</option>
-        <option value="ac3">AC-3 (Dolby Digital)</option>
-        <option value="eac3">E-AC-3 (Dolby Digital Plus)</option>
+        <option value="ac3" :disabled="!config.ac3_available">AC-3 (Dolby Digital)</option>
+        <option value="eac3" :disabled="!config.eac3_available">E-AC-3 (Dolby Digital Plus)</option>
       </select>
       <div class="form-text">{{ $t('config.audio_format_fallback_desc') }}</div>
     </div>
