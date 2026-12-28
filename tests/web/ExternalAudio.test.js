@@ -196,6 +196,7 @@ describe('externally managed audio configuration', () => {
       'audio_sink',
       'virtual_sink',
       'install_steam_audio_drivers',
+      'audio_format',
       'stream_audio',
       'external_audio',
     ])
