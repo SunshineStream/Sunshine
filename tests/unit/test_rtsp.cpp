@@ -15,6 +15,7 @@
 #include <array>
 #include <chrono>
 #include <format>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -73,7 +74,7 @@ namespace rtsp_stream {
    * @param ec Completion error to inject.
    * @param probe Client check run on a private loopback listener.
    */
-  void test_accept_error(const boost::system::error_code &ec, void (*probe)(boost::asio::io_context &, boost::asio::ip::tcp::endpoint));
+  void test_accept_error(const boost::system::error_code &ec, const std::function<void(boost::asio::io_context &, boost::asio::ip::tcp::endpoint)> &probe);
 
   /**
    * @brief Check shutdown with a pending retry.
