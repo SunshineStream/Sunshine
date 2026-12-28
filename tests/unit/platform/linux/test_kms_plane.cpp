@@ -13,8 +13,14 @@
   #include <chrono>
   #include <cstddef>
   #include <cstdint>
+  #include <optional>
   #include <span>
   #include <utility>
+
+  #ifdef SUNSHINE_BUILD_DRM
+    // lib includes
+    #include <xf86drmMode.h>
+  #endif
 
   // local includes
   #include "src/platform/linux/kms_plane.h"
@@ -105,8 +111,39 @@ TEST(KmsPlaneCropTest, KeepsCrtcFallbackWhenSourceCannotBeCopiedDirectly) {
   EXPECT_FALSE(crop.origin(3840, 1080, 1920, 1080));
   crop.y.value = 1ULL << 16;
   EXPECT_FALSE(crop.origin(3840, 1080, 1920, 1080));
-  crop.y = {};
-  EXPECT_FALSE(crop.origin(3840, 1080, 1920, 1080));
+  crop.y.value = 0;
+  for (auto *property : {&crop.x, &crop.y, &crop.width, &crop.height}) {
+    const auto id = std::exchange(property->id, 0);
+    EXPECT_FALSE(crop.origin(3840, 1080, 1920, 1080));
+    property->id = id;
+  }
 }
+
+  #ifdef SUNSHINE_BUILD_DRM
+TEST(KmsPlaneCropTest, ChecksOnlyActiveCropsAndReinitializesOnMovement) {
+  const platf::kms::plane_crop_t crop {{1, 0}, {2, 0}, {3, 1920ULL << 16}, {4, 1080ULL << 16}};
+  std::array<std::uint32_t, 5> ids {5, 4, 3, 2, 1};
+  std::array<std::uint64_t, 5> values {42, 1080ULL << 16, 1920ULL << 16, 0, 0};
+  drmModeObjectProperties props {5, ids.data(), values.data()};
+  drmModeObjectProperties *current = nullptr;
+  unsigned int reads = 0;
+  const auto read = [&current, &reads] {
+    ++reads;
+    return current;
+  };
+
+  EXPECT_EQ(platf::kms::check_plane_crop(std::nullopt, true, read), platf::capture_e::ok);
+  EXPECT_EQ(platf::kms::check_plane_crop(crop, false, read), platf::capture_e::ok);
+  EXPECT_EQ(reads, 0U);
+
+  EXPECT_EQ(platf::kms::check_plane_crop(crop, true, read), platf::capture_e::timeout);
+  current = &props;
+  EXPECT_EQ(platf::kms::check_plane_crop(crop, true, read), platf::capture_e::ok);
+  values.front() = 43;  // Only the framebuffer ID changed.
+  EXPECT_EQ(platf::kms::check_plane_crop(crop, true, read), platf::capture_e::ok);
+  values.back() = 1920ULL << 16;  // The plane moved to the other monitor.
+  EXPECT_EQ(platf::kms::check_plane_crop(crop, true, read), platf::capture_e::reinit);
+}
+  #endif
 
 #endif

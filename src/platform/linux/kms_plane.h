@@ -14,6 +14,9 @@
 #include <string_view>
 #include <utility>
 
+// local includes
+#include "src/platform/common.h"
+
 namespace platf::kms {
   /**
    * @brief The source rectangle of a DRM plane within a shared framebuffer.
@@ -96,6 +99,27 @@ namespace platf::kms {
       return true;
     }
   };
+
+  /**
+   * @brief Decide whether the next frame can use the original capture region.
+   *
+   * @tparam ReadProperties Callable returning the current DRM object properties or null on failure.
+   * @param crop Source rectangle selected at startup, if the framebuffer is shared.
+   * @param has_fb Whether this plane currently scans out a framebuffer.
+   * @param read_properties Read the selected plane only when a crop needs checking.
+   * @return Retry a failed read, reinitialize a changed crop, or continue capturing.
+   */
+  template<class ReadProperties>
+  capture_e check_plane_crop(const std::optional<plane_crop_t> &crop, bool has_fb, const ReadProperties &read_properties) {
+    if (!crop || !has_fb) {
+      return capture_e::ok;
+    }
+    const auto props = read_properties();
+    if (!props) {
+      return capture_e::timeout;
+    }
+    return crop->matches({props->props, props->count_props}, {props->prop_values, props->count_props}) ? capture_e::ok : capture_e::reinit;
+  }
 
   /**
    * @brief Decides when a captured plane that has lost its framebuffer should be picked again.
