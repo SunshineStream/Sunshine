@@ -45,6 +45,21 @@ async function openEditor(app, platform = 'macos') {
 }
 
 describe('application launch order', () => {
+  it('groups each pair of move buttons under its command list name', async () => {
+    await openEditor({
+      name: 'Game',
+      'prep-cmd': [{ do: 'setup' }, { do: 'start' }],
+      detached: ['helper', 'other'],
+    })
+
+    for (const [group, label] of [['prep-cmd', en.apps.cmd_prep_name], ['detached', en.apps.detached_cmds]]) {
+      const controls = wrapper.get(`#${group}-0-up`).element.closest('fieldset')
+      expect(controls?.getAttribute('aria-label')).toBe(label)
+      expect(controls.querySelectorAll('button')).toHaveLength(2)
+      expect(controls.contains(wrapper.get(`#${group}-0-down`).element)).toBe(true)
+    }
+  })
+
   it('moves a whole preparation pair, keeps focus on it and saves the edited order', async () => {
     const first = { do: 'setup', undo: 'reset', elevated: false }
     const second = { do: '', undo: 'cleanup', elevated: true }

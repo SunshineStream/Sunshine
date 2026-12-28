@@ -30,8 +30,8 @@ async function move(offset) {
 </script>
 
 <template>
-  <div v-if="commands.length > 1" class="btn-group btn-group-sm" role="group"
-       :aria-label="$t(group === 'prep-cmd' ? 'apps.cmd_prep_name' : 'apps.detached_cmds')">
+  <fieldset v-if="commands.length > 1" class="btn-group btn-group-sm"
+            :aria-label="$t(group === 'prep-cmd' ? 'apps.cmd_prep_name' : 'apps.detached_cmds')">
     <button type="button" class="btn btn-outline-secondary" :id="`${group}-${index}-up`"
             :title="$t('apps.move_up', { position: index + 1 })"
             :aria-label="$t('apps.move_up', { position: index + 1 })"
@@ -44,5 +44,5 @@ async function move(offset) {
             :disabled="index === commands.length - 1" @click="move(1)">
       <ArrowDown :size="16" aria-hidden="true" />
     </button>
-  </div>
+  </fieldset>
 </template>
