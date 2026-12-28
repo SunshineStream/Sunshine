@@ -10,6 +10,17 @@ and applications to Sunshine.
 > When a working directory is not specified, it defaults to the folder where the target application resides.
 
 
+## Command order
+
+In **Applications**, edit an app and use the up and down arrows to reorder commands within a list.
+Each preparation row keeps its **Do Command**, **Undo Command** and Windows elevation setting together.
+Expand **Preview command order** to check the draft before saving. The preview omits global commands.
+
+For example, put a display change before a helper that depends on the new resolution. Sunshine waits for each
+preparation command, starts detached commands in list order without waiting for them to finish, then starts the
+main command. At shutdown, Sunshine runs the undo commands in reverse order, so the helper stops before the
+display is restored. If preparation fails, Sunshine unwinds only the rows it completed.
+
 ## Common Examples
 
 ### Desktop

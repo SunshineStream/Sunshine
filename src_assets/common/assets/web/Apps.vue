@@ -139,6 +139,16 @@
               </div>
               <div id="appOutputHelp" class="form-text">{{ $t('apps.output_desc') }}</div>
             </div>
+            <details v-if="commandSteps.length" class="mb-3">
+              <summary class="fw-semibold">{{ $t('apps.command_order') }}</summary>
+              <div class="form-text">{{ $t('apps.command_order_desc') }}</div>
+              <ol class="mt-2">
+                <li v-for="(step, i) in commandSteps" :key="i" class="mb-1">
+                  <span class="me-2">{{ $t(step.label) }}</span>
+                  <code class="text-break command-preview">{{ step.command }}</code>
+                </li>
+              </ol>
+            </details>
             <!-- prep-cmd -->
             <Checkbox class="mb-3"
                       id="excludeGlobalPrep"
@@ -157,7 +167,7 @@
                   {{ $t('apps.add_cmds') }}
                 </button>
               </div>
-              <table class="table" v-if="editForm['prep-cmd'].length > 0">
+              <table class="table prep-commands" v-if="editForm['prep-cmd'].length > 0">
                 <thead>
                   <tr>
                     <th scope="col">
@@ -172,24 +182,24 @@
                       <shield :size="18" class="icon"></shield>
                       {{ $t('_common.run_as') }}
                     </th>
-                    <th scope="col"></th>
+                    <th scope="col"><span class="visually-hidden">{{ $t('apps.actions') }}</span></th>
                   </tr>
                 </thead>
                 <tbody>
                   <tr v-for="(c, i) in editForm['prep-cmd']" :key="i">
                     <td>
+                      <label :for="`prep-cmd-do-${i}`" class="small d-md-none">{{ $t('_common.do_cmd') }}</label>
                       <div class="input-group">
-                        <label :for="`prep-cmd-do-${i}`" class="visually-hidden">{{ $t('_common.do_cmd') }}</label>
-                        <input :id="`prep-cmd-do-${i}`" type="text" class="form-control monospace" v-model="c.do" />
+                        <input :id="`prep-cmd-do-${i}`" :aria-label="$t('_common.do_cmd')" type="text" class="form-control monospace" v-model="c.do" />
                         <button class="btn btn-secondary btn-sm" type="button" @click="browsePrep(i, 'do')">
                           <folder-open :size="14" class="icon"></folder-open>
                         </button>
                       </div>
                     </td>
                     <td>
+                      <label :for="`prep-cmd-undo-${i}`" class="small d-md-none">{{ $t('_common.undo_cmd') }}</label>
                       <div class="input-group">
-                        <label :for="`prep-cmd-undo-${i}`" class="visually-hidden">{{ $t('_common.undo_cmd') }}</label>
-                        <input :id="`prep-cmd-undo-${i}`" type="text" class="form-control monospace" v-model="c.undo" />
+                        <input :id="`prep-cmd-undo-${i}`" :aria-label="$t('_common.undo_cmd')" type="text" class="form-control monospace" v-model="c.undo" />
                         <button class="btn btn-secondary btn-sm" type="button" @click="browsePrep(i, 'undo')">
                           <folder-open :size="14" class="icon"></folder-open>
                         </button>
@@ -202,7 +212,8 @@
                                 v-model="c.elevated"
                       ></Checkbox>
                     </td>
-                    <td class="align-middle">
+                    <td class="align-middle text-nowrap">
+                      <CommandOrder v-model="editForm['prep-cmd']" group="prep-cmd" :index="i" />
                       <button class="btn btn-danger btn-sm ms-2" @click="deletePrepCmd(i)">
                         <trash-2 :size="16" class="icon"></trash-2>
                       </button>
@@ -217,12 +228,13 @@
             <!-- detached -->
             <div class="mb-3">
               <label for="appName" class="form-label">{{ $t('apps.detached_cmds') }}</label>
-              <div v-for="(c,i) in editForm.detached" :key="i" class="d-flex justify-content-between align-items-center my-2">
+              <div v-for="(c,i) in editForm.detached" :key="i" class="d-flex justify-content-between align-items-center my-2 detached-command">
                 <label :for="`detached-command-${i}`" class="visually-hidden">{{ $t('apps.detached_cmds') }}</label>
                 <input :id="`detached-command-${i}`" type="text" v-model="editForm.detached[i]" class="form-control monospace">
                 <button class="btn btn-secondary btn-sm ms-2" @click="browseDetached(i)">
                   <folder-open :size="14" class="icon"></folder-open>
                 </button>
+                <CommandOrder v-model="editForm.detached" group="detached" :index="i" class="ms-2" />
                 <button class="btn btn-danger btn-sm ms-2" @click="editForm.detached.splice(i,1)">
                   <trash-2 :size="16" class="icon"></trash-2>
                 </button>
@@ -570,6 +582,7 @@
   import { toRaw } from 'vue'
   import Navbar from './Navbar.vue'
   import Checkbox from './Checkbox.vue'
+  import CommandOrder from './CommandOrder.vue'
   import { apiFetch } from './fetch_utils'
   import SunshineVersion from './sunshine_version'
   import { Modal } from 'bootstrap/dist/js/bootstrap'
@@ -657,6 +670,7 @@
     components: {
       Navbar,
       Checkbox,
+      CommandOrder,
       ArrowDown,
       ArrowRight,
       ArrowUp,
@@ -760,6 +774,24 @@
         return shown === total
           ? `${total}`
           : `${shown} / ${total}`;
+      },
+      /**
+       * @brief Preview the app-specific commands for a successful launch and shutdown.
+       * @return {Array<{label: string, command: string}>} Nonempty commands in execution order.
+       */
+      commandSteps() {
+        const { 'prep-cmd': prep, detached, cmd } = this.editForm;
+        if (!Array.isArray(prep) || !Array.isArray(detached)) {
+          return [];
+        }
+        const cleanup = prep.map(row => ({ label: '_common.undo_cmd', command: row.undo }));
+        cleanup.reverse();
+        return [
+          ...prep.map(row => ({ label: '_common.do_cmd', command: row.do })),
+          ...detached.map(command => ({ label: 'apps.detached_cmds', command })),
+          { label: 'apps.cmd', command: cmd },
+          ...cleanup,
+        ].filter(step => step.command);
       },
       editModalTitle() {
         if (!this.editForm) {
@@ -1098,3 +1130,34 @@
     },
   }
 </script>
+
+<style scoped>
+  .command-preview {
+    white-space: pre-wrap;
+  }
+
+  .detached-command input {
+    min-width: 0;
+  }
+
+  @media (max-width: 767.98px) {
+    .prep-commands,
+    .prep-commands tbody {
+      display: block;
+    }
+
+    .prep-commands thead {
+      display: none;
+    }
+
+    .prep-commands tr {
+      display: grid;
+      border-bottom: var(--bs-border-width) solid var(--bs-border-color);
+    }
+
+    .prep-commands td {
+      border: 0;
+      padding-inline: 0;
+    }
+  }
+</style>
