@@ -44,6 +44,7 @@
 #endif
 
 // local includes
+#include "audio.h"
 #include "config.h"
 #include "confighttp.h"
 #include "crypto.h"
@@ -1709,6 +1710,8 @@ namespace confighttp {
       {"check_command", config::update_defaults::check_command},
       {"command", config::update_defaults::command}
     };
+    output_tree["ac3_available"] = audio::ac3_available();
+    output_tree["eac3_available"] = audio::eac3_available();
     send_response(response, output_tree);
   }
 
