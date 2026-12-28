@@ -1656,7 +1656,10 @@ namespace stream {
     }
     // Keep the bound IPv4 address and port and replace only the wildcard host with loopback.
     ENetAddress address = server._host->address;
-    reinterpret_cast<sockaddr_in *>(&address.address)->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    sockaddr_in loopback_address {};
+    std::memcpy(&loopback_address, &address.address, sizeof(loopback_address));
+    loopback_address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    std::memcpy(&address.address, &loopback_address, sizeof(loopback_address));
     if (!enet_host_connect(client.get(), &address, 1, connect_data)) {
       return std::nullopt;
     }
