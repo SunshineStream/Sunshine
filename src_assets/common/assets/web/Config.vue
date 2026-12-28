@@ -349,7 +349,11 @@
         this.$forceUpdate()
       },
       serialize() {
-        return structuredClone(toRaw(this.config));
+        const config = structuredClone(toRaw(this.config));
+        // Encoder availability is runtime metadata, not a persisted Sunshine setting.
+        delete config.ac3_available;
+        delete config.eac3_available;
+        return config;
       },
       save() {
         this.saved = false;
