@@ -19,6 +19,7 @@
 #include <format>
 #include <iomanip>
 #include <iterator>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <utility>
@@ -542,12 +543,12 @@ namespace platf {
   /**
    * @brief Create a `bp::child` object from the results of launching a process.
    * @param process_launched A boolean indicating if the launch was successful.
-   * @param cmd The command that was used to launch the process.
+   * @param cmd Display text for the launched command, redacted when requested.
    * @param ec A reference to an `std::error_code` object that will store any error that occurred during the launch.
    * @param process_info A reference to a `PROCESS_INFORMATION` structure that contains information about the new process.
    * @return A `bp::child` object representing the new process, or an empty `bp::child` object if the launch failed.
    */
-  bp::child create_boost_child_from_results(bool process_launched, const std::string &cmd, std::error_code &ec, PROCESS_INFORMATION &process_info) {
+  bp::child create_boost_child_from_results(bool process_launched, std::string_view cmd, std::error_code &ec, PROCESS_INFORMATION &process_info) {
     // Use RAII to ensure the process is closed when we're done with it, even if there was an error.
     auto close_process_handles = util::fail_guard([process_launched, process_info]() {
       if (process_launched) {
@@ -776,22 +777,146 @@ namespace platf {
   }
 
   /**
+   * @brief Escape the arguments following a shell target for the %* placeholder.
+   * @param raw_cmd_parts Split command line including the target.
+   * @param needs_cmd_escaping Whether cmd.exe will parse the arguments.
+   * @return Space-separated arguments for the registered command.
+   */
+  static std::wstring escape_shell_arguments(const std::vector<std::wstring> &raw_cmd_parts, bool needs_cmd_escaping) {
+    std::wstring arguments;
+    for (std::size_t i = 1; i < raw_cmd_parts.size(); i++) {
+      // Insert a space before arguments after the first one
+      if (i > 1) {
+        arguments += L' ';
+      }
+
+      // Argument escaping applies only to %*, not the single substitutions like %2
+      auto escaped_argument = escape_argument(raw_cmd_parts.at(i));
+      if (needs_cmd_escaping) {
+        // If we're using the cmd.exe trampoline, we'll need to add additional escaping
+        escaped_argument = escape_argument_for_cmd(escaped_argument);
+      }
+      arguments += escaped_argument;
+    }
+    return arguments;
+  }
+
+  std::wstring expand_shell_command(std::wstring cmd_string, const std::vector<std::wstring> &raw_cmd_parts, const std::wstring &working_dir, bool needs_cmd_escaping) {
+    const auto &raw_target = raw_cmd_parts.front();
+    size_t match_pos = 0;
+    while ((match_pos = cmd_string.find_first_of(L'%', match_pos)) != std::wstring::npos) {
+      std::wstring match_replacement;
+
+      // If no additional character exists after the match, the dangling '%' is stripped
+      if (match_pos + 1 == cmd_string.size()) {
+        cmd_string.erase(match_pos, 1);
+        break;
+      }
+
+      // Shell command replacements are strictly '%' followed by a single non-'%' character
+      auto next_char = std::tolower(cmd_string.at(match_pos + 1));
+      switch (next_char) {
+        // Escape character
+        case L'%':
+          match_replacement = L'%';
+          break;
+
+        // Argument replacements
+        case L'0':
+        case L'1':
+        case L'2':
+        case L'3':
+        case L'4':
+        case L'5':
+        case L'6':
+        case L'7':
+        case L'8':
+        case L'9':
+          {
+            // Arguments numbers are 1-based, except for %0 which is equivalent to %1
+            int index = next_char - L'0';
+            if (next_char != L'0') {
+              index--;
+            }
+
+            // Replace with the matching argument, or nothing if the index is invalid
+            if (index < raw_cmd_parts.size()) {
+              match_replacement = raw_cmd_parts.at(index);
+            }
+            break;
+          }
+
+        // All arguments following the target
+        case L'*':
+          match_replacement = escape_shell_arguments(raw_cmd_parts, needs_cmd_escaping);
+          break;
+
+        // Long file path of target
+        case L'l':
+        case L'd':
+        case L'v':
+          {
+            std::array<WCHAR, MAX_PATH> path;
+            std::array<PCWCHAR, 2> other_dirs {working_dir.c_str(), nullptr};
+
+            // PathFindOnPath() is a little gross because it uses the same
+            // buffer for input and output, so we need to copy our input
+            // into the path array.
+            std::wcsncpy(path.data(), raw_target.c_str(), path.size());  // NOSONAR(cpp:S5816): The copy is bounded and truncation falls back to the original path.
+            if (path[path.size() - 1] != 0) {
+              // The path was so long it was truncated by this copy. We'll
+              // assume it was an absolute path (likely) and use it unmodified.
+              match_replacement = raw_target;
+            }
+            // See if we can find the path on our search path or working directory
+            else if (PathFindOnPathW(path.data(), other_dirs.data())) {
+              match_replacement = std::wstring {path.data()};
+            } else {
+              // We couldn't find the target, so we'll just hope for the best
+              match_replacement = raw_target;
+            }
+            break;
+          }
+
+        // Working directory
+        case L'w':
+          match_replacement = working_dir;
+          break;
+
+        default:
+          BOOST_LOG(warning) << "Unsupported argument replacement: %%" << next_char;
+          break;
+      }
+
+      // Replace the % and following character with the match replacement
+      cmd_string.replace(match_pos, 2, match_replacement);
+
+      // Skip beyond the match replacement itself to prevent recursive replacement
+      match_pos += match_replacement.size();
+    }
+    return cmd_string;
+  }
+
+  /**
    * @brief Resolve the given raw command into a proper command string for CreateProcess().
    * @details This converts URLs and non-executable file paths into a runnable command like ShellExecute().
    * @param raw_cmd The raw command provided by the user.
    * @param working_dir The working directory for the new process.
    * @param token The user token currently being impersonated or `nullptr` if running as ourselves.
    * @param creation_flags The creation flags for CreateProcess(), which may be modified by this function.
+   * @param redact_command Suppress log messages containing the command, target or resolved arguments.
    * @return A command string suitable for use by CreateProcess().
    */
-  std::wstring resolve_command_string(const std::string &raw_cmd, const std::wstring &working_dir, HANDLE token, DWORD &creation_flags) {
+  std::wstring resolve_command_string(const std::string &raw_cmd, const std::wstring &working_dir, HANDLE token, DWORD &creation_flags, bool redact_command) {
     std::wstring raw_cmd_w = utf_utils::from_utf8(raw_cmd);
 
     // First, convert the given command into parts so we can get the executable/file/URL without parameters
     auto raw_cmd_parts = boost::program_options::split_winmain(raw_cmd_w);
     if (raw_cmd_parts.empty()) {
       // This is highly unexpected, but we'll just return the raw string and hope for the best.
-      BOOST_LOG(warning) << "Failed to split command string: "sv << raw_cmd;
+      if (!redact_command) {
+        BOOST_LOG(warning) << "Failed to split command string: "sv << raw_cmd;
+      }
       return utf_utils::from_utf8(raw_cmd);
     }
 
@@ -805,7 +930,9 @@ namespace platf {
       DWORD out_len = scheme.size();
       res = UrlGetPartW(raw_target.c_str(), scheme.data(), &out_len, URL_PART_SCHEME, 0);
       if (res != S_OK) {
-        BOOST_LOG(warning) << "Failed to extract URL scheme from URL: "sv << raw_target << " ["sv << util::hex(res).to_string_view() << ']';
+        if (!redact_command) {
+          BOOST_LOG(warning) << "Failed to extract URL scheme from URL: "sv << raw_target << " ["sv << util::hex(res).to_string_view() << ']';
+        }
         return utf_utils::from_utf8(raw_cmd);
       }
 
@@ -854,7 +981,9 @@ namespace platf {
       //
       // FIXME: Maybe we can improve this in the future.
       if (res == HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION)) {
-        BOOST_LOG(warning) << "Using trampoline to handle target: "sv << raw_cmd;
+        if (!redact_command) {
+          BOOST_LOG(warning) << "Using trampoline to handle target: "sv << raw_cmd;
+        }
         std::wcscpy(shell_command_string.data(), L"cmd.exe /c start \"\" /wait \"%1\" %*");  // NOSONAR(cpp:S5801): The fixed command literal and its terminator fit in the MAX_PATH buffer.
         needs_cmd_escaping = true;
 
@@ -870,143 +999,39 @@ namespace platf {
     }
 
     if (res != S_OK) {
-      BOOST_LOG(warning) << "Failed to query command string for raw command: "sv << raw_cmd << " ["sv << util::hex(res).to_string_view() << ']';
+      if (!redact_command) {
+        BOOST_LOG(warning) << "Failed to query command string for raw command: "sv << raw_cmd << " ["sv << util::hex(res).to_string_view() << ']';
+      }
       return utf_utils::from_utf8(raw_cmd);
     }
 
-    // Finally, construct the real command string that will be passed into CreateProcess().
-    // We support common substitutions (%*, %1, %2, %L, %W, %V, etc), but there are other
-    // uncommon ones that are unsupported here.
-    //
-    // https://web.archive.org/web/20111002101214/http://msdn.microsoft.com/en-us/library/windows/desktop/cc144101(v=vs.85).aspx
-    std::wstring cmd_string {shell_command_string.data()};
-    size_t match_pos = 0;
-    while ((match_pos = cmd_string.find_first_of(L'%', match_pos)) != std::wstring::npos) {
-      std::wstring match_replacement;
+    const auto cmd_string = expand_shell_command(shell_command_string.data(), raw_cmd_parts, working_dir, needs_cmd_escaping);
 
-      // If no additional character exists after the match, the dangling '%' is stripped
-      if (match_pos + 1 == cmd_string.size()) {
-        cmd_string.erase(match_pos, 1);
-        break;
-      }
-
-      // Shell command replacements are strictly '%' followed by a single non-'%' character
-      auto next_char = std::tolower(cmd_string.at(match_pos + 1));
-      switch (next_char) {
-        // Escape character
-        case L'%':
-          match_replacement = L'%';
-          break;
-
-        // Argument replacements
-        case L'0':
-        case L'1':
-        case L'2':
-        case L'3':
-        case L'4':
-        case L'5':
-        case L'6':
-        case L'7':
-        case L'8':
-        case L'9':
-          {
-            // Arguments numbers are 1-based, except for %0 which is equivalent to %1
-            int index = next_char - L'0';
-            if (next_char != L'0') {
-              index--;
-            }
-
-            // Replace with the matching argument, or nothing if the index is invalid
-            if (index < raw_cmd_parts.size()) {
-              match_replacement = raw_cmd_parts.at(index);
-            }
-            break;
-          }
-
-        // All arguments following the target
-        case L'*':
-          for (int i = 1; i < raw_cmd_parts.size(); i++) {
-            // Insert a space before arguments after the first one
-            if (i > 1) {
-              match_replacement += L' ';
-            }
-
-            // Argument escaping applies only to %*, not the single substitutions like %2
-            auto escaped_argument = escape_argument(raw_cmd_parts.at(i));
-            if (needs_cmd_escaping) {
-              // If we're using the cmd.exe trampoline, we'll need to add additional escaping
-              escaped_argument = escape_argument_for_cmd(escaped_argument);
-            }
-            match_replacement += escaped_argument;
-          }
-          break;
-
-        // Long file path of target
-        case L'l':
-        case L'd':
-        case L'v':
-          {
-            std::array<WCHAR, MAX_PATH> path;
-            std::array<PCWCHAR, 2> other_dirs {working_dir.c_str(), nullptr};
-
-            // PathFindOnPath() is a little gross because it uses the same
-            // buffer for input and output, so we need to copy our input
-            // into the path array.
-            std::wcsncpy(path.data(), raw_target.c_str(), path.size());  // NOSONAR(cpp:S5816): The copy is bounded and truncation falls back to the original path.
-            if (path[path.size() - 1] != 0) {
-              // The path was so long it was truncated by this copy. We'll
-              // assume it was an absolute path (likely) and use it unmodified.
-              match_replacement = raw_target;
-            }
-            // See if we can find the path on our search path or working directory
-            else if (PathFindOnPathW(path.data(), other_dirs.data())) {
-              match_replacement = std::wstring {path.data()};
-            } else {
-              // We couldn't find the target, so we'll just hope for the best
-              match_replacement = raw_target;
-            }
-            break;
-          }
-
-        // Working directory
-        case L'w':
-          match_replacement = working_dir;
-          break;
-
-        default:
-          BOOST_LOG(warning) << "Unsupported argument replacement: %%" << next_char;
-          break;
-      }
-
-      // Replace the % and following character with the match replacement
-      cmd_string.replace(match_pos, 2, match_replacement);
-
-      // Skip beyond the match replacement itself to prevent recursive replacement
-      match_pos += match_replacement.size();
+    if (!redact_command) {
+      BOOST_LOG(info) << "Resolved user-provided command '"sv << raw_cmd << "' to '"sv << cmd_string << '\'';
     }
-
-    BOOST_LOG(info) << "Resolved user-provided command '"sv << raw_cmd << "' to '"sv << cmd_string << '\'';
     return cmd_string;
   }
 
-  /**
-   * @brief Run a command on the users profile.
-   *
-   * Launches a child process as the user, using the current user's environment and a specific working directory.
-   *
-   * @param elevated Specify whether to elevate the process.
-   * @param interactive Specify whether this will run in a window or hidden.
-   * @param cmd The command to run.
-   * @param working_dir The working directory for the new process.
-   * @param env The environment variables to use for the new process.
-   * @param file A file object to redirect the child process's output to (may be `nullptr`).
-   * @param ec An error code, set to indicate any errors that occur during the launch process.
-   * @param group A pointer to a `bp::group` object to which the new process should belong (may be `nullptr`).
-   * @return A `bp::child` object representing the new process, or an empty `bp::child` object if the launch fails.
-   */
-  bp::child run_command(bool elevated, bool interactive, const std::string &cmd, boost::filesystem::path &working_dir, const bp::environment &env, FILE *file, std::error_code &ec, bp::group *group) {
+  namespace {
+    /**
+     * @brief Serialize environment snapshots with temporary changes to the process search path.
+     * @return A guard held until the snapshot is complete or PATH has been restored.
+     */
+    std::scoped_lock<std::mutex> lock_launch_path() {
+      static std::mutex launch_path_mutex;
+      return std::scoped_lock {launch_path_mutex};
+    }
+  }  // namespace
+
+  bp::environment command_environment() {
+    const auto lock = lock_launch_path();
+    return boost::this_process::environment();
+  }
+
+  bp::child run_command(const std::string &cmd, const boost::filesystem::path &working_dir, const bp::environment &env, FILE *file, std::error_code &ec, const launch_options_t &options) {
     std::wstring start_dir = utf_utils::from_utf8(working_dir.string());
-    HANDLE job = group ? group->native_handle() : nullptr;
+    HANDLE job = options.group ? options.group->native_handle() : nullptr;
     STARTUPINFOEXW startup_info = create_startup_info(file, job ? &job : nullptr, ec);
     PROCESS_INFORMATION process_info;
 
@@ -1025,10 +1050,16 @@ namespace platf {
       free_proc_thread_attr_list(list);
     });
 
-    DWORD creation_flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_BREAKAWAY_FROM_JOB;
+    DWORD creation_flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT;
+    if (!options.inherit_job) {
+      creation_flags |= CREATE_BREAKAWAY_FROM_JOB;
+    }
 
     // Create a new console for interactive processes and use no console for non-interactive processes
-    creation_flags |= interactive ? CREATE_NEW_CONSOLE : CREATE_NO_WINDOW;
+    creation_flags |= options.interactive ? CREATE_NEW_CONSOLE : CREATE_NO_WINDOW;
+
+    // Keep the lock until restore_path has put back the original process search path.
+    const auto path_lock = lock_launch_path();
 
     // Find the PATH variable in our environment block using a case-insensitive search
     auto sunshine_wenv = boost::this_process::wenvironment();
@@ -1059,7 +1090,7 @@ namespace platf {
     BOOL ret;
     if (is_running_as_system()) {
       // Duplicate the current user's token
-      HANDLE user_token = retrieve_users_token(elevated);
+      HANDLE user_token = retrieve_users_token(options.elevated);
       if (!user_token) {
         // Fail the launch rather than risking launching with Sunshine's permissions unmodified.
         ec = std::make_error_code(std::errc::permission_denied);
@@ -1080,7 +1111,7 @@ namespace platf {
       // Open the process as the current user account, elevation is handled in the token itself.
       ec = impersonate_current_user(user_token, [&]() {
         std::wstring env_block = create_environment_block(cloned_env);
-        std::wstring wcmd = resolve_command_string(cmd, start_dir, user_token, creation_flags);
+        std::wstring wcmd = resolve_command_string(cmd, start_dir, user_token, creation_flags, options.redact_command);
         ret = CreateProcessAsUserW(user_token, nullptr, (LPWSTR) wcmd.c_str(), nullptr, nullptr, !!(startup_info.StartupInfo.dwFlags & STARTF_USESTDHANDLES), creation_flags, env_block.data(), start_dir.empty() ? nullptr : start_dir.c_str(), (LPSTARTUPINFOW) &startup_info, &process_info);
       });
     }
@@ -1104,12 +1135,13 @@ namespace platf {
       }
 
       std::wstring env_block = create_environment_block(cloned_env);
-      std::wstring wcmd = resolve_command_string(cmd, start_dir, nullptr, creation_flags);
+      std::wstring wcmd = resolve_command_string(cmd, start_dir, nullptr, creation_flags, options.redact_command);
       ret = CreateProcessW(nullptr, (LPWSTR) wcmd.c_str(), nullptr, nullptr, !!(startup_info.StartupInfo.dwFlags & STARTF_USESTDHANDLES), creation_flags, env_block.data(), start_dir.empty() ? nullptr : start_dir.c_str(), (LPSTARTUPINFOW) &startup_info, &process_info);
     }
 
     // Use the results of the launch to create a bp::child object
-    return create_boost_child_from_results(ret, cmd, ec, process_info);
+    const auto display_command = options.redact_command ? "[redacted]"sv : std::string_view {cmd};
+    return create_boost_child_from_results(ret, display_command, ec, process_info);
   }
 
   std::wstring make_url_launch_command(const std::wstring &command_processor, const std::wstring &url) {
@@ -1130,11 +1162,11 @@ namespace platf {
     // Use the system command processor and disable AutoRun and delayed environment expansion.
     // start performs shell activation in the user's process context, including MSIX activation.
     const auto command = utf_utils::to_utf8(make_url_launch_command(std::wstring {system_directory.data(), length} + L"\\cmd.exe", utf_utils::from_utf8(url)));
-    boost::process::v1::environment _env = boost::this_process::environment();
+    const auto env = command_environment();
     auto working_dir = boost::filesystem::path();
     std::error_code ec;
 
-    auto child = run_command(false, false, command, working_dir, _env, nullptr, ec, nullptr);
+    auto child = run_command(command, working_dir, env, nullptr, ec);
     if (ec) {
       BOOST_LOG(warning) << "Couldn't open url ["sv << url << "]: System: "sv << ec.message();
     } else {

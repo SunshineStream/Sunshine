@@ -13,7 +13,9 @@
 
 // standard includes
 #include <array>
+#include <chrono>
 #include <format>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -65,6 +67,19 @@ TEST(RtspHeaderTest, ConstAccessorsPreserveTheSerializedHeader) {
 
 namespace rtsp_stream {
   class rtsp_server_t;
+
+  /**
+   * @brief Drive the listener after a simulated accept failure.
+   * @param ec Completion error to inject.
+   * @param probe Client check run on a private loopback listener.
+   */
+  void test_accept_error(const boost::system::error_code &ec, void (*probe)(boost::asio::io_context &, boost::asio::ip::tcp::endpoint));
+
+  /**
+   * @brief Check shutdown with a pending retry.
+   * @return True if the listener closes without another accept.
+   */
+  bool test_shutdown_during_retry();
 
   /**
    * @brief Release a parsed RTSP message and its allocation.
@@ -121,6 +136,48 @@ namespace rtsp_stream {
    */
   void respond_announce_success(boost::asio::ip::tcp::socket &sock, launch_session_t &session, int sequence_number, audio::dolby_codec_e selected_audio_codec, bool high_quality_audio_selected);
 }  // namespace rtsp_stream
+
+/**
+ * @brief After an accept failure the idle server must accept and close successive clients.
+ */
+TEST(RtspAcceptTest, ResumesAcceptingAfterInvalidArgument) {
+  using namespace std::chrono_literals;
+  using boost::asio::ip::tcp;
+  rtsp_stream::test_accept_error(boost::asio::error::invalid_argument, [](boost::asio::io_context &io, tcp::endpoint endpoint) {
+    ASSERT_FALSE(io.stopped());
+    for (int i = 0; i < 2; ++i) {
+      tcp::socket client {io};
+      client.connect(endpoint);
+      char byte {};
+      std::optional<boost::system::error_code> result;
+      client.async_read_some(boost::asio::buffer(&byte, 1), [&result](auto ec, auto) {
+        result = ec;
+      });
+      const auto deadline = std::chrono::steady_clock::now() + 2s;
+      while (!result) {
+        ASSERT_EQ(io.run_one_until(deadline), 1u);
+      }
+      EXPECT_EQ(*result, boost::asio::error::eof);
+    }
+  });
+}
+
+/**
+ * @brief Cancelling an accept during shutdown must not schedule a retry.
+ */
+TEST(RtspAcceptTest, DoesNotRetryCancelledAccept) {
+  rtsp_stream::test_accept_error(boost::asio::error::operation_aborted, [](boost::asio::io_context &io, boost::asio::ip::tcp::endpoint) {
+    EXPECT_EQ(io.run_one_for(std::chrono::seconds(1)), 0u);
+    EXPECT_TRUE(io.stopped());
+  });
+}
+
+/**
+ * @brief Shutdown must cancel a pending retry and close the acceptor on the handler side.
+ */
+TEST(RtspAcceptTest, ShutdownCancelsPendingRetry) {
+  EXPECT_TRUE(rtsp_stream::test_shutdown_during_retry());
+}
 
 /**
  * @brief All three handlers respond with the request's sequence even without a server instance.

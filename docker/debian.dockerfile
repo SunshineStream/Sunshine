@@ -60,7 +60,7 @@ COPY --link .. .
 RUN <<_BUILD
 #!/bin/bash
 set -e
-./scripts/linux_build.sh \
+CMAKE_TEST_LAUNCHER='xvfb-run;-a' ./scripts/linux_build.sh \
   --step=cmake \
   --publisher-name='LizardByte' \
   --publisher-website='https://app.lizardbyte.dev' \
@@ -91,15 +91,7 @@ if [ "${package_dependencies_valid}" = false ]; then
 fi
 _BUILD
 
-# run tests
-WORKDIR /build/sunshine/build/tests
-RUN <<_TEST
-#!/bin/bash
-set -e
-export DISPLAY=:1
-Xvfb "${DISPLAY}" -screen 0 1024x768x24 &
-./test_sunshine --gtest_color=yes
-_TEST
+RUN ctest --test-dir build --output-on-failure --no-tests=error
 
 FROM sunshine-base AS sunshine
 

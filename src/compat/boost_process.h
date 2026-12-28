@@ -5,6 +5,9 @@
 #pragma once
 
 #if defined(__APPLE__) && defined(__clang__)
+  // Boost.Process v1's locale header uses std::vector without including its definition.
+  #include <vector>
+
   #pragma clang diagnostic push
   #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 

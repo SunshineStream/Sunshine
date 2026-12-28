@@ -59,6 +59,7 @@
 #include "platform/permissions.h"
 #include "process.h"
 #include "rtsp.h"
+#include "sunshine/update_defaults.h"
 #include "system_tray.h"
 #include "utility.h"
 #include "uuid.h"
@@ -563,7 +564,7 @@ namespace confighttp {
 #endif
 
   /**
-   * @brief Log the request details.
+   * @brief Log request details without exposing credentials or CSRF tokens.
    * @param request The HTTP request object.
    */
   void print_req(const req_https_t &request) {
@@ -571,13 +572,14 @@ namespace confighttp {
     BOOST_LOG(debug) << "DESTINATION :: "sv << request->path;
 
     for (auto &[name, val] : request->header) {
-      BOOST_LOG(debug) << name << " -- " << (name == "Authorization" ? "CREDENTIALS REDACTED" : val);
+      const bool sensitive = boost::iequals(name, "Authorization") || boost::iequals(name, "X-CSRF-Token");
+      BOOST_LOG(debug) << name << " -- " << (sensitive ? "CREDENTIALS REDACTED" : val);
     }
 
     BOOST_LOG(debug) << " [--] "sv;
 
     for (auto &[name, val] : request->parse_query_string()) {
-      BOOST_LOG(debug) << name << " -- " << val;
+      BOOST_LOG(debug) << name << " -- " << (boost::iequals(name, "csrf_token") ? "CREDENTIALS REDACTED" : val);
     }
 
     BOOST_LOG(debug) << " [--] "sv;
@@ -1485,6 +1487,20 @@ namespace confighttp {
    * @brief Get the list of paired clients.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
+   * The response is JSON serialized in the following format:
+   * @code{.json}
+   * {
+   *   "named_certs": [
+   *     {
+   *       "name": "My Phone",
+   *       "uuid": "<uuid>",
+   *       "enabled": true,
+   *       "fingerprint": "<SHA-256 of the client certificate, uppercase hex>"
+   *     }
+   *   ],
+   *   "status": true
+   * }
+   * @endcode
    *
    * @api_examples{/api/clients/list|:| GET|:| null}
    */
@@ -1636,6 +1652,33 @@ namespace confighttp {
   }
 
   /**
+   * @brief List detected audio sink identifiers and display names for the configuration page.
+   *
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * On success, `sinks` maps suggested `audio_sink` values to display names for detected devices.
+   * On Windows, the same device IDs are also valid for `virtual_sink`. Other values can still be entered manually.
+   * An empty map means no devices were detected. When discovery fails, `status` is false and `sinks` is omitted.
+   *
+   * @api_examples{/api/audio-sinks|:| GET|:| null}
+   */
+  void getAudioSinks(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+    const auto sinks = platf::audio_sinks();
+    nlohmann::json output_tree;
+    output_tree["status"] = sinks.has_value();
+    if (sinks) {
+      output_tree["sinks"] = *sinks;
+    }
+    send_response(response, output_tree);
+  }
+
+  /**
    * @brief Get the configuration settings.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
@@ -1660,6 +1703,12 @@ namespace confighttp {
       output_tree[name] = std::move(value);
     }
 
+    // Prebuilt Web UI assets can be shared by packages with different update defaults.
+    output_tree["update_defaults"] = {
+      {"source", config::update_defaults::source},
+      {"check_command", config::update_defaults::check_command},
+      {"command", config::update_defaults::command}
+    };
     send_response(response, output_tree);
   }
 
@@ -1719,7 +1768,7 @@ namespace confighttp {
       nlohmann::json output_tree;
       nlohmann::json input_tree = nlohmann::json::parse(ss);
       for (const auto &[k, v] : input_tree.items()) {
-        if (v.is_null() || (v.is_string() && v.get<std::string>().empty())) {
+        if (k == "update_defaults" || v.is_null() || (v.is_string() && v.get<std::string>().empty())) {
           continue;
         }
 
@@ -1969,6 +2018,23 @@ namespace confighttp {
 
   /**
    * @brief List client pairing requests that are waiting for PIN approval.
+   * The response is JSON serialized in the following format:
+   * @code{.json}
+   * {
+   *   "pairings": [
+   *     {
+   *       "id": "<pairing_id>",
+   *       "name": "<device name reported by the client>",
+   *       "address": "192.0.2.10",
+   *       "fingerprint": "<SHA-256 of the client certificate, uppercase hex>"
+   *     }
+   *   ]
+   * }
+   * @endcode
+   * The fingerprint covers the certificate supplied with the pending request. It is empty when Sunshine
+   * cannot compute the digest. A match identifies the supplied certificate. The client proves possession
+   * of its private key later in the handshake, after PIN submission. On successful pairing, the same
+   * certificate fingerprint appears in `/api/clients/list`.
    *
    * @api_examples{/api/pin|:| GET|:| null}
    */
@@ -1986,6 +2052,7 @@ namespace confighttp {
         {"id", pairing.id},
         {"name", pairing.name},
         {"address", pairing.address},
+        {"fingerprint", pairing.fingerprint},
       });
     }
     send_response(response, output_tree);
@@ -2094,6 +2161,31 @@ namespace confighttp {
     } catch (std::exception &e) {
       BOOST_LOG(warning) << "SavePin: "sv << e.what();
       bad_request(response, e.what());
+    }
+  }
+
+  /**
+   * @brief List detected display selectors and their labels for the output_name setting.
+   *
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * Returns a `displays` object mapping each suggested `output_name` value to a label.
+   * An empty object means no outputs were detected. If a name cannot be encoded as JSON, `status` is false.
+   *
+   * @api_examples{/api/displays|:| GET|:| null}
+   */
+  void getDisplays(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+    try {
+      send_response(response, {{"status", true}, {"displays", display_device::output_options()}});
+    } catch (const nlohmann::json::type_error &e) {
+      BOOST_LOG(warning) << "Could not encode display names: "sv << e.what();
+      send_response(response, {{"status", false}});
     }
   }
 
@@ -2651,12 +2743,14 @@ namespace confighttp {
     server.resource[web_ui_route("^/api/clients/unpair$")]["POST"] = unpair;
     server.resource[web_ui_route("^/api/clients/unpair-all$")]["POST"] = unpairAll;
     server.resource[web_ui_route("^/api/clients/update$")]["POST"] = updateClient;
+    server.resource[web_ui_route("^/api/audio-sinks$")]["GET"] = getAudioSinks;
     server.resource[web_ui_route("^/api/config$")]["GET"] = getConfig;
     server.resource[web_ui_route("^/api/config$")]["POST"] = saveConfig;
     server.resource[web_ui_route("^/api/configLocale$")]["GET"] = getLocale;
     server.resource[web_ui_route("^/api/covers/([0-9]+)$")]["GET"] = getCover;
     server.resource[web_ui_route("^/api/covers/upload$")]["POST"] = uploadCover;
     server.resource[web_ui_route("^/api/csrf-token$")]["GET"] = getCSRFToken;
+    server.resource[web_ui_route("^/api/displays$")]["GET"] = getDisplays;
     server.resource[web_ui_route("^/api/password$")]["POST"] = savePassword;
     server.resource[web_ui_route("^/api/pin$")]["DELETE"] = cancelPairing;
     server.resource[web_ui_route("^/api/pin$")]["GET"] = getPendingPairings;

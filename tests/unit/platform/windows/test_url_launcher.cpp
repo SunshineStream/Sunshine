@@ -18,6 +18,7 @@
   #include <iterator>
   #include <string>
   #include <thread>
+  #include <vector>
 
   // platform includes
   #include <Windows.h>
@@ -200,5 +201,15 @@ TEST_F(WindowsOpenUrlTest, PreservesPercentAndExclamationDelimitedText) {
  */
 TEST_F(WindowsOpenUrlTest, ReportsTheActualLaunchRequestOutcome) {
   expect_launch_request_reported();
+}
+
+/**
+ * @brief Substitute arguments once and apply cmd.exe escaping only to the argument list.
+ */
+TEST(WindowsShellCommand, ExpandsArgumentsWithoutReinterpretingTheirContents) {
+  const std::vector<std::wstring> parts {L"target", L"two words", L"a&b", L"%1"};
+  EXPECT_EQ(platf::expand_shell_command(L"%1|%2|%W|%%|%*", parts, L"work", false), LR"(target|two words|work|%|"two words" a&b %1)");
+  EXPECT_EQ(platf::expand_shell_command(L"%2|%*", parts, L"work", true), LR"(two words|^"two words^" a^&b ^%1)");
+  EXPECT_EQ(platf::expand_shell_command(L"%1%*", {L"target"}, L"", false), L"target");
 }
 #endif

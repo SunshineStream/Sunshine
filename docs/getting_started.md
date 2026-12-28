@@ -50,7 +50,7 @@ sudo pkg delete Sunshine
 
 ### Linux
 
-LizardByte publishes DEB and RPM packages to the
+LizardByte publishes APK, DEB, and RPM packages to the
 [stable Cloudsmith repository](https://cloudsmith.io/~lizardbyte/repos/stable/) for releases and the
 [beta Cloudsmith repository](https://cloudsmith.io/~lizardbyte/repos/beta/) for prereleases. The packages also remain
 available for manual download from each GitHub release.
@@ -73,6 +73,12 @@ or newer. [CUDA Toolkit 13 removed offline compilation support for Maxwell, Pasc
 These GPUs can still have an NVENC hardware encoder, but that does not make the CUDA kernels in these packages
 compatible with them. Installing a different CUDA Toolkit alongside a prebuilt package does not change those kernels.
 
+When capture provides frames in system memory (for example, X11), Sunshine can still use NVENC on a GPU below
+the build's minimum CUDA architecture. Sunshine converts the frames on the CPU and uploads them to the encoder.
+This can increase CPU usage. The driver and GPU must still support the requested NVENC codec. This fallback
+does not apply to NvFBC textures. For GPU conversion on Pascal, build Sunshine with a compatible CUDA 12 toolkit
+and check that the CMake `CUDA Architectures` list includes your GPU (for example, `61` for a GTX 1080 Ti).
+
 Use [NVIDIA's GPU list](https://developer.nvidia.com/cuda-gpus) to check your GPU's compute capability.
 Toolkit versions can vary by package. Use an NVIDIA driver compatible with the package's toolkit and your GPU;
 see [NVIDIA's CUDA compatibility guide](https://docs.nvidia.com/deploy/cuda-compatibility/).
@@ -83,10 +89,43 @@ see [NVIDIA's CUDA compatibility guide](https://docs.nvidia.com/deploy/cuda-comp
 > The Alpine package is dynamically linked against Alpine 3.24 libraries. CUDA and NVFBC capture are not available in
 > this package, but the other capture and encoding backends supported by the system remain enabled.
 
-##### Install
+##### Install from Cloudsmith
+
+Run these commands as root. First, install Bash and curl for the Cloudsmith setup script.
+
+```sh
+apk add --no-cache bash curl
+```
+
+Choose one repository and run its setup script once. Use `stable` for releases or `beta` for prereleases.
+The script adds the repository and its signing key, then refreshes the package index.
+
+@tabs_grouped{release-channel|:|
+  @tab{ Stable |:| ```sh
+    curl -1sLf 'https://dl.cloudsmith.io/public/lizardbyte/stable/cfg/setup/bash.alpine.sh' | bash
+    ```}
+  @tab{ Beta |:| ```sh
+    curl -1sLf 'https://dl.cloudsmith.io/public/lizardbyte/beta/cfg/setup/bash.alpine.sh' | bash
+    ```}
+}
+
+Install Sunshine from the selected repository.
+
+```sh
+apk add sunshine
+```
+
+To refresh the package index and upgrade Sunshine later, run this command as root.
+
+```sh
+apk upgrade --update-cache sunshine
+```
+
+##### Install from GitHub releases
 
 1. Download `sunshine_{version}_alpine{distro-version}_{arch}.apk` from the [latest release][latest-release].
-2. Install the package as root. Release APKs use a per-build signing key, so explicitly allow the downloaded package.
+2. Install the package as root. GitHub release APKs use a per-build signing key.
+   Use `--allow-untrusted` only for the APK you downloaded from the official release.
 
    ```sh
    apk add --allow-untrusted ./sunshine_{version}_alpine{distro-version}_{arch}.apk
@@ -171,15 +210,35 @@ pacman -R sunshine
 
 ##### Install from Cloudsmith
 
-Configure the `stable` repository for releases or the `beta` repository for prereleases. The setup script
-automatically selects the appropriate Debian or Ubuntu release.
+Choose `stable` for releases or `beta` for prereleases.
+The commands below use the Ubuntu or Debian base named in `/etc/os-release` when your distribution provides
+`UBUNTU_CODENAME` or `DEBIAN_CODENAME`. For example, Pop!_OS 22.04 uses Ubuntu Jammy and Linux Mint 22.3 uses
+Ubuntu Noble. Otherwise, Cloudsmith detects your distribution and release automatically.
 
 @tabs_grouped{release-channel|:|
   @tab{ Stable |:| ```bash
-    curl -1sLf 'https://dl.cloudsmith.io/public/lizardbyte/stable/cfg/setup/bash.deb.sh' | sudo -E bash
+    (
+        . /etc/os-release
+        set --
+        if [ -n "${UBUNTU_CODENAME:-}" ]; then
+            set -- distro=ubuntu codename="$UBUNTU_CODENAME"
+        elif [ -n "${DEBIAN_CODENAME:-}" ]; then
+            set -- distro=debian codename="$DEBIAN_CODENAME"
+        fi
+        curl -1sLf 'https://dl.cloudsmith.io/public/lizardbyte/stable/cfg/setup/bash.deb.sh' | sudo "$@" bash
+    )
     ```}
   @tab{ Beta |:| ```bash
-    curl -1sLf 'https://dl.cloudsmith.io/public/lizardbyte/beta/cfg/setup/bash.deb.sh' | sudo -E bash
+    (
+        . /etc/os-release
+        set --
+        if [ -n "${UBUNTU_CODENAME:-}" ]; then
+            set -- distro=ubuntu codename="$UBUNTU_CODENAME"
+        elif [ -n "${DEBIAN_CODENAME:-}" ]; then
+            set -- distro=debian codename="$DEBIAN_CODENAME"
+        fi
+        curl -1sLf 'https://dl.cloudsmith.io/public/lizardbyte/beta/cfg/setup/bash.deb.sh' | sudo "$@" bash
+    )
     ```}
 }
 
@@ -192,17 +251,42 @@ sudo apt install sunshine
 
 ##### Install from GitHub releases
 
-Download `sunshine_{version}-1+{distro}{distro-version}_{arch}.deb` and run the following command.
-```bash
-sudo apt install ./sunshine_{version}-1+{distro}{distro-version}_{arch}.deb
+On the host that will run Sunshine, print the filename suffix for your distribution and architecture.
+
+```sh
+(
+    . /etc/os-release
+    arch=$(dpkg --print-architecture)
+    case "$ID" in
+        ubuntu) echo "+ubuntu${VERSION_ID}_${arch}.deb" ;;
+        debian) echo "+debian${VERSION_CODENAME}_${arch}.deb" ;;
+        *) echo "Check which Debian or Ubuntu release your distribution is based on." ;;
+    esac
+)
 ```
 
-> [!NOTE]
-> The `{version}` is the Sunshine version. The `1+{distro}{distro-version}` suffix is the Debian package revision and
-> identifies the distro used to build it. The `{arch}` is the architecture of your operating system.
+From the [release assets][latest-release], download the `sunshine_` file that ends with the exact suffix shown.
+Ubuntu 26.04 on x86_64 needs `+ubuntu26.04_amd64.deb`. Debian packages use the release codename, for example
+`+debiantrixie_arm64.deb` for Debian 13 on ARM64.
 
-> [!TIP]
-> You can double-click the deb file to see details about the package and begin installation.
+Double-click the downloaded package to open it in your graphical installer, or run this command in the download
+directory, replacing `PACKAGE.deb` with the full filename.
+
+```sh
+sudo apt install ./PACKAGE.deb
+```
+
+##### Recover from a package for the wrong release
+
+If `dpkg` left Sunshine unconfigured because of unmet dependencies, check the filename first. For example, the
+Ubuntu 26.10 package requires `libssl4`, which Ubuntu 26.04 does not provide.
+
+Download the matching package for your host. Use its full filename in the command below. APT may list Sunshine
+as a downgrade when correcting the package revision. Review the proposed changes before confirming.
+
+```sh
+sudo apt --fix-broken install ./PACKAGE.deb
+```
 
 ##### Uninstall
 ```bash
@@ -534,8 +618,9 @@ systemctl --user --now enable app-dev.lizardbyte.app.Sunshine
 ```
 
 > [!NOTE]
-> The service has been renamed to "app-dev.lizardbyte.app.Sunshine" in order to increase compatibility with
-> XDG Desktop Portal, but it is also aliased to "sunshine.service" for convenience.
+> The full service name lets XDG Desktop Portal identify Sunshine. On a fresh install of a native Linux
+> package that ships the systemd user service, you can also run `systemctl --user enable --now sunshine`.
+> Use the full service name if you have already enabled the service.
 
 ### macOS
 On first launch, Sunshine requests Screen Recording and keyboard and mouse control when those features are enabled.
@@ -675,13 +760,15 @@ by default. You may replace *localhost* with your internal ip address.
 4. Find Moonlight clients and other tools for Sunshine in the `Featured Apps` tab.
    ![Featured Apps](images/featured-apps.png)
 5. In Moonlight, you may need to add the PC manually.
-6. When Moonlight requests for you insert the pin:
+6. When Moonlight displays a PIN, sign in to the web UI and open **PIN**.
+   - Select the pending request that matches your device and its address.
+   - Enter the four-digit PIN and a name for the device, then select **Send**.
+   - Wait for Moonlight to confirm pairing, then select an application.
 
-   - Login to the web-ui
-   - Go to "PIN" in the Navbar
-   - Type in your PIN and press `Enter`, and enter a name of your choosing for the device.
-     You should get a Success Message!
-   - In Moonlight, select one of the Applications listed
+   The PIN page requests a CSRF token when you approve or cancel a pairing.
+   If Sunshine cannot confirm the request, check Moonlight before trying again.
+   If you use a reverse proxy, make sure it forwards both `GET /api/csrf-token` and
+   the `X-CSRF-Token` header under the configured web UI base path.
 
 7. If you run into issues, logs are available in the `Troubleshooting` tab.
    You can navigate through each warning/error message for clues to the issue.

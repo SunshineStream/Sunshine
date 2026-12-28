@@ -68,15 +68,21 @@ namespace cuda {
 
   std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_encode_device(int width, int height, bool vram);
 
+  std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_encode_device(int width, int height, bool vram, const CudaFunctions &functions, int min_arch);
+
+  bool needs_cpu_conversion(const CudaFunctions &functions, bool vram, int min_arch);
+
   /**
    * @brief Create a GL->CUDA encoding device for consuming captured dmabufs.
    * @param in_width Width of captured frames.
    * @param in_height Height of captured frames.
    * @param offset_x Offset of content in captured frame.
    * @param offset_y Offset of content in captured frame.
+   * @param rotation Quarter turns, counter-clockwise, that turn the capture upright (0-3); width and
+   *        height are the capture's, before turning.
    * @return FFmpeg encoding device context.
    */
-  std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_gl_encode_device(int width, int height, int offset_x, int offset_y);
+  std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_gl_encode_device(int width, int height, int offset_x, int offset_y, int rotation = 0);
 
   /**
    * @brief Functions used to query the PCI bus id of a CUDA device.

@@ -553,6 +553,31 @@ namespace video {
     virtual void invalidate_ref_frames(int64_t first_frame, int64_t last_frame) = 0;
   };
 
+  inline constexpr int NVENC_AVCODEC_INTRA_REFRESH_PERIOD = 300;  ///< Frames per intra-refresh cycle on the AVCodec NVENC path, matching the native NVENC encoder.
+
+  /**
+   * @brief Settings for one attempt at opening an AVCodec encoder.
+   */
+  struct avcodec_open_attempt_t {
+    bool fallback_options;  ///< Apply the codec's fallback options on this attempt.
+    std::optional<int> intra_refresh_period;  ///< Intra-refresh period in frames to use as the GOP size; unset keeps the original GOP without intra-refresh.
+    bool single_slice_intra_refresh;  ///< Request single-slice intra-refresh in addition to regular intra-refresh.
+  };
+
+  /**
+   * @brief Plan one attempt at opening an AVCodec encoder.
+   *
+   * Codecs with fallback options get one retry that applies them. When the client requests intra-refresh,
+   * `h264_nvenc` and `hevc_nvenc` get three attempts: single-slice intra-refresh, regular intra-refresh for devices
+   * without single-slice support, and finally the original settings for devices without intra-refresh.
+   *
+   * @param video_format Codec being opened.
+   * @param config Video configuration requested by the client.
+   * @param attempt Zero-based attempt number; each failed open advances it by one.
+   * @return Settings for the attempt, or std::nullopt when no attempts remain.
+   */
+  std::optional<avcodec_open_attempt_t> avcodec_open_attempt(const encoder_t::codec_t &video_format, const config_t &config, int attempt);
+
   // encoders
   extern encoder_t software;
 

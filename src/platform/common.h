@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -1026,6 +1027,17 @@ namespace platf {
   std::pair<std::uint16_t, std::string> from_sockaddr_ex(const sockaddr *const);
 
   /**
+   * @brief Configurable audio sink identifiers mapped to their display names.
+   */
+  using audio_sink_map_t = std::map<std::string, std::string, std::less<>>;
+
+  /**
+   * @brief Discover audio sinks without starting capture or changing audio routing.
+   * @return Available sinks, or no value if discovery failed.
+   */
+  std::optional<audio_sink_map_t> audio_sinks();
+
+  /**
    * @brief Create the platform audio controller.
    *
    * @return Platform audio controller, or nullptr when audio control is unavailable.
@@ -1051,26 +1063,72 @@ namespace platf {
    */
   std::vector<std::string> display_names(mem_type_e hwdevice_type);
 
+#ifdef SUNSHINE_BUILD_DRM
+  /**
+   * @brief Check for KMS capture having no lit display, without opening another capture backend.
+   *
+   * KMS lists only lit displays, so with every screen blanked (power saving) it has none. With another capture
+   * method chosen, or KMS neither chosen nor allowed by the configured capture method, nothing is enumerated.
+   *
+   * @return `true` if KMS is chosen, or may still be chosen, and no display is lit.
+   */
+  bool kms_waiting_for_display();
+#endif
+
   /**
    * @brief Check if GPUs/drivers have changed since the last call to this function.
    * @return `true` if a change has occurred or if it is unknown whether a change occurred.
    */
   bool needs_encoder_reenumeration();
 
+#ifndef _WIN32
   /**
-   * @brief Launch a configured preparation or application command.
+   * @brief Serialize the general POSIX reaper with probes that need their own exit status.
+   * @return Mutex held from probe creation through collection of the child status.
+   */
+  inline std::mutex &child_reaper_mutex() {
+    static std::mutex mutex;
+    return mutex;
+  }
+#endif
+
+  /**
+   * @brief Copy the child environment outside any temporary Windows launch path changes.
+   * @return A private snapshot that the caller may customize.
+   */
+#ifdef _WIN32
+  boost::process::v1::environment command_environment();
+#else
+  inline boost::process::v1::environment command_environment() {
+    return boost::this_process::environment();
+  }
+#endif
+
+  /**
+   * @brief Optional process settings for application and helper commands.
+   */
+  struct launch_options_t {
+    bool elevated = false;  ///< Request the user's elevated token when available on Windows.
+    bool interactive = false;  ///< Give the process its own console on Windows.
+    bool redact_command = false;  ///< Hide the command and its arguments in launch logs.
+    boost::process::v1::group *group = nullptr;  ///< Optional process group to join on creation.
+#ifdef _WIN32
+    bool inherit_job = false;  ///< Keep short-lived probes in Sunshine's job when breakaway is prohibited.
+#endif
+  };
+
+  /**
+   * @brief Launch a configured command using the current user's profile and environment.
    *
-   * @param elevated Whether the command should run with elevated privileges.
-   * @param interactive Whether the command should run in an interactive session.
-   * @param cmd Command line to execute or inspect.
+   * @param cmd Command line to execute.
    * @param working_dir Working directory for the child process.
    * @param env Environment variables for the child process.
    * @param file Optional stdio file handle connected to the child process.
-   * @param ec Error code returned by the asynchronous operation.
-   * @param group Process group used when launching the command.
+   * @param ec Launch error, if any.
+   * @param options Optional elevation, console and process group settings.
    * @return Child process handle for the launched command.
    */
-  boost::process::v1::child run_command(bool elevated, bool interactive, const std::string &cmd, boost::filesystem::path &working_dir, const boost::process::v1::environment &env, FILE *file, std::error_code &ec, boost::process::v1::group *group);
+  boost::process::v1::child run_command(const std::string &cmd, const boost::filesystem::path &working_dir, const boost::process::v1::environment &env, FILE *file, std::error_code &ec, const launch_options_t &options = {});
 
   /**
    * @brief Enumerates supported thread priority options.

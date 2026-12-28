@@ -502,16 +502,32 @@ namespace platf::virtualhid {
       runtime {create_runtime(backend)} {
     if (!runtime) {
       BOOST_LOG(warning) << "Unable to create libvirtualhid runtime"sv;
+    }
+  }
+
+  void input_context_t::start_stream() {
+    ++active_streams;
+    if (active_streams == 1) {
+      refresh_keyboard();
+      refresh_mouse();
+    }
+  }
+
+  void input_context_t::stop_stream() {
+    if (active_streams == 0) {
       return;
     }
 
-    refresh_keyboard();
-    refresh_mouse();
+    --active_streams;
+    if (active_streams == 0) {
+      keyboard.reset();
+      mouse.reset();
+    }
   }
 
   void input_context_t::refresh_keyboard() {
     keyboard.reset();
-    if (!runtime || !runtime->capabilities().supports_keyboard) {
+    if (active_streams == 0 || !config::input.keyboard || !runtime || !runtime->capabilities().supports_keyboard) {
       return;
     }
 
@@ -535,7 +551,7 @@ namespace platf::virtualhid {
     mouse.reset();
     mouse_desktop = desktop;
     mouse_viewport = viewport;
-    if (!runtime || !runtime->capabilities().supports_mouse) {
+    if (active_streams == 0 || !config::input.mouse || !runtime || !runtime->capabilities().supports_mouse) {
       return;
     }
 
@@ -981,6 +997,14 @@ namespace platf::virtualhid {
   void unicode(input_context_t &context, const char *utf8, int size) {
     if (context.keyboard && utf8 && size > 0) {
       log_failure("submit libvirtualhid text input"sv, context.keyboard->type_text({.text = std::string {utf8, static_cast<std::size_t>(size)}}));
+    }
+  }
+
+  void client_context_t::cancel_pointers(const touch_port_t &touch_port) {
+    cancel_all_touches(*this);
+    const bool pen_active = pen && pen->submit_count() > 0 && pen->last_submitted_tool().transition == lvh::PointerTransition::update;
+    if (pen_active || !pressed_pen_buttons.empty()) {
+      pen_update(*this, touch_port, {.eventType = LI_TOUCH_EVENT_CANCEL_ALL});
     }
   }
 

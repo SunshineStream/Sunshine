@@ -1,3 +1,4 @@
+import { flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../../src_assets/common/assets/web/Navbar.vue', () => ({
@@ -118,6 +119,30 @@ describe('fileBrowserConfirm – extension validation', () => {
 
     expect(onSelect).toHaveBeenCalledWith('/covers/art.png')
     expect(ctx.fileBrowserClose).toHaveBeenCalledOnce()
+  })
+})
+
+describe('performCoverSearch', () => {
+  it('loads the search bucket and game record from the published GameDB site', async () => {
+    const request = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ 72: { name: 'Portal 2' } }) })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          id: 72,
+          name: 'Portal 2',
+          cover: { url: '//images.igdb.com/igdb/image/upload/t_thumb/portal.jpg' },
+        }),
+      })
+    vi.stubGlobal('fetch', request)
+    const ctx = { coverSearchQuery: 'Portal 2' }
+
+    Apps.methods.performCoverSearch.call(ctx)
+    await flushPromises()
+
+    expect(request).toHaveBeenNthCalledWith(1, 'https://app.lizardbyte.dev/GameDB/buckets/po.json')
+    expect(request).toHaveBeenNthCalledWith(2, 'https://app.lizardbyte.dev/GameDB/games/72.json')
+    expect(ctx.coverCandidates).toMatchObject([{ name: 'Portal 2', key: 'igdb_72' }])
   })
 })
 

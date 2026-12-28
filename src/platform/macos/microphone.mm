@@ -165,6 +165,18 @@ namespace platf {
     }
   };
 
+  std::optional<audio_sink_map_t> audio_sinks() {
+    audio_sink_map_t sinks;
+    @autoreleasepool {
+      for (NSString *name in [AVAudio microphoneNames]) {
+        if (const auto *value = [name UTF8String]; value && *value) {
+          sinks.emplace(value, value);
+        }
+      }
+    }
+    return sinks;
+  }
+
   std::unique_ptr<audio_control_t> audio_control() {
     return std::make_unique<macos_audio_control_t>();
   }

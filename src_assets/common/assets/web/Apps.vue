@@ -609,7 +609,7 @@
   }
 
   /**
-   * Search GameDB for cover candidates matching an application name.
+   * Search the published GameDB site for cover candidates matching an application name.
    *
    * @param {string} name Application name to search for.
    * @returns {Promise<object[]>} Matching cover candidates.
@@ -620,8 +620,7 @@
     }
     let searchName = name.replaceAll(/\s+/g, '.').toLowerCase();
 
-    // Use raw.githubusercontent.com to avoid CORS issues as we migrate the CNAME
-    let dbUrl = "https://raw.githubusercontent.com/LizardByte/GameDB/gh-pages";
+    const dbUrl = "https://app.lizardbyte.dev/GameDB";
     let bucket = getSearchBucket(name);
     return fetch(`${dbUrl}/buckets/${bucket}.json`).then(function (r) {
       if (!r.ok) throw new Error("Failed to search covers");
