@@ -1,12 +1,19 @@
+﻿/**
+ * @file src/network_quality_history.h
+ * @brief Declarations for storing and summarizing per-session network quality metrics.
+ */
 #pragma once
 
-#include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
 
 namespace netq {
 
+/**
+ * @brief Network quality metrics captured for a single streaming session.
+ */
 struct SessionQualityRecord {
   std::string session_id;
   std::string client_name;
@@ -20,6 +27,9 @@ struct SessionQualityRecord {
   int fps = 0;
 };
 
+/**
+ * @brief Aggregated network quality metrics and profile recommendation.
+ */
 struct QualitySummary {
   size_t session_count = 0;
   double avg_packet_loss_pct = 0.0;
@@ -30,10 +40,12 @@ struct QualitySummary {
   std::string recommendation;
 };
 
+/**
+ * @brief Manages persistent NDJSON storage and summaries of session quality records.
+ */
 class NetworkQualityHistory {
 public:
   explicit NetworkQualityHistory(std::string storage_path);
-
   bool load();
   bool save() const;
   void record_session(const SessionQualityRecord &record);

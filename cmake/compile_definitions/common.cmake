@@ -1,4 +1,4 @@
-# common compile definitions
+﻿# common compile definitions
 # this file will also load platform specific definitions
 
 list(APPEND SUNSHINE_COMPILE_OPTIONS -Wall -Wno-sign-compare)
@@ -187,6 +187,8 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/process.h"
         "${CMAKE_SOURCE_DIR}/src/network.cpp"
         "${CMAKE_SOURCE_DIR}/src/network.h"
+    "${CMAKE_SOURCE_DIR}/src/network_quality_history.cpp"
+    "${CMAKE_SOURCE_DIR}/src/network_quality_history.h"
         "${CMAKE_SOURCE_DIR}/src/move_by_copy.h"
         "${CMAKE_SOURCE_DIR}/src/system_tray.cpp"
         "${CMAKE_SOURCE_DIR}/src/system_tray.h"
