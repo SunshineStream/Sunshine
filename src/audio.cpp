@@ -23,6 +23,8 @@ extern "C" {
 #include "globals.h"
 #include "logging.h"
 #include "platform/common.h"
+#include "rtsp.h"
+#include "stream.h"
 #include "thread_safe.h"
 #include "utility.h"
 
@@ -144,7 +146,7 @@ namespace audio {
         return false;
       }
 
-      const auto *codec = avcodec_find_encoder(codec_id);
+      const auto *codec = avcodec_find_encoder_by_name(codec_id == AV_CODEC_ID_AC3 ? "ac3" : "eac3");
       if (!codec) {
         return false;
       }
@@ -291,7 +293,9 @@ namespace audio {
       ffmpeg_audio_encoder_t encoder;
       if (bitrate_kbps <= 0 || !encoder.initialize(codec_id, static_cast<std::int64_t>(bitrate_kbps) * 1000, config.channels)) {
         BOOST_LOG(error) << "Couldn't initialize the linked FFmpeg "sv << codec_name << " encoder"sv;
-        packets->stop();
+        if (channel_data) {
+          stream::session::stop(*channel_data);
+        }
         return;
       }
 
@@ -303,7 +307,9 @@ namespace audio {
         const auto bytes = encoder.encode(*sample, packet);
         if (bytes < 0) {
           BOOST_LOG(error) << "Couldn't encode "sv << codec_name << " audio frame"sv;
-          packets->stop();
+          if (channel_data) {
+            stream::session::stop(*channel_data);
+          }
           return;
         }
 
@@ -502,7 +508,7 @@ namespace audio {
    * @return True when the AC-3 encoder is available in this build.
    */
   bool ac3_available() {
-    return avcodec_find_encoder(AV_CODEC_ID_AC3) != nullptr;
+    return avcodec_find_encoder_by_name("ac3") != nullptr;
   }
 
   /**
@@ -510,7 +516,7 @@ namespace audio {
    * @return True when the E-AC-3 encoder is available in this build.
    */
   bool eac3_available() {
-    return avcodec_find_encoder(AV_CODEC_ID_EAC3) != nullptr;
+    return avcodec_find_encoder_by_name("eac3") != nullptr;
   }
 
   int dolby_bitrate_kbps(bool eac3, bool high_quality, int channels) {
