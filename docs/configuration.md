@@ -1226,17 +1226,20 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>Description</td>
         <td colspan="2">
-            Enables capture-only operation when an external audio router manages application playback.
-            An explicit [audio_sink](#audio_sink) is required; use an endpoint ID when names are ambiguous.
-            Sunshine captures that endpoint directly without changing or restoring Windows default devices
-            or endpoint formats.
+            On Windows and Linux, enable this option when an external mixer manages playback.
+            Select an explicit [audio_sink](#audio_sink) and route applications to it in your mixer.
+            Sunshine leaves the default output alone, even if you change it during the stream.
+            Moonlight's host playback setting has no effect in this mode.
             <br>
             <br>
-            In this mode, [virtual_sink](#virtual_sink), automatic Steam audio driver installation,
-            and Moonlight's host-playback toggle do not affect routing. Configure local playback and the audio
-            sent to the selected endpoint in your external mixer. If the endpoint is unavailable, audio capture
-            fails rather than falling back to another endpoint. Video streaming can continue without audio.
-            @note{This option is only supported on Windows. Other platforms retain their existing behavior.}
+            On Linux, select a PulseAudio or PipeWire-Pulse sink such as `effect_input.eq10`.
+            Sunshine records its monitor without creating virtual sinks.
+            On Windows, use an endpoint ID when names are ambiguous. Sunshine leaves endpoint formats
+            unchanged and ignores [virtual_sink](#virtual_sink) and automatic Steam audio driver installation.
+            <br>
+            <br>
+            If the selected device is unavailable, video can continue without audio.
+            Sunshine does not fall back to another device.
         </td>
     </tr>
     <tr>

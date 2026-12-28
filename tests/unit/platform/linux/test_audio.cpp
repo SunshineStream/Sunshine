@@ -1,6 +1,6 @@
 /**
  * @file tests/unit/platform/linux/test_audio.cpp
- * @brief Tests for the Linux audio capture channel map.
+ * @brief Tests for Linux audio capture and sink selection.
  */
 
 #ifdef __linux__
@@ -13,6 +13,7 @@
   #include <chrono>
   #include <cstdint>
   #include <functional>
+  #include <memory>
   #include <optional>
   #include <span>
   #include <string>
@@ -23,13 +24,16 @@
   #include <pulse/pulseaudio.h>
 
   // local includes
+  #include "src/config.h"
   #include "src/platform/common.h"
   #include "src/thread_safe.h"
+  #include "src/utility.h"
 
 namespace platf {
   bool fill_canonical_channel_map(int channels, pa_channel_map &pa_map);
 
   namespace pa {
+    std::unique_ptr<audio_control_t> disconnected_audio_control();
     void add_sink(audio_sink_map_t &sinks, const pa_sink_info &sink);
 
     /**
@@ -79,6 +83,33 @@ namespace platf {
     std::optional<sink_t::null_t> ensure_null_sinks(const null_found_t &found, null_modules_t &modules, const null_loader_t &load);
   }  // namespace pa
 }  // namespace platf
+
+/**
+ * @brief External routing requires no server changes and never substitutes the default monitor.
+ */
+TEST(PulseAudioTest, ExternalAudioLeavesPlaybackToTheMixer) {
+  const auto saved = config::audio;
+  auto restore = util::fail_guard([&saved] {
+    config::audio = saved;
+  });
+  config::audio.external_audio = true;
+  config::audio.sink = "effect_input.eq10";
+
+  const auto control = platf::pa::disconnected_audio_control();
+  const auto sink = control->sink_info();
+  ASSERT_TRUE(sink);
+  EXPECT_EQ(sink->host, config::audio.sink);
+  EXPECT_FALSE(sink->null);
+  EXPECT_EQ(control->set_sink("another-sink"), 0);
+
+  // A disconnected server cannot resolve the requested monitor.
+  for (const bool host_audio : {false, true}) {
+    EXPECT_FALSE(control->microphone(nullptr, 2, 48000, 240, false, host_audio));
+  }
+
+  config::audio.sink.clear();
+  EXPECT_FALSE(control->sink_info());
+}
 
 TEST(PulseAudioTest, SinkSuggestionsUseMonitorLookupNamesAndIgnoreUnnamedSinks) {
   platf::audio_sink_map_t sinks;

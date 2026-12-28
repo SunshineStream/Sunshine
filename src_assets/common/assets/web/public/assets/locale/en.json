@@ -253,6 +253,7 @@
     "encoders": "Encoders",
     "external_audio": "Externally Managed Audio",
     "external_audio_desc": "Capture only the configured Audio Sink without changing Windows defaults or device formats. Requires an explicit Audio Sink. Virtual Sink selection, automatic Steam audio driver installation, and Moonlight's host-playback toggle are ignored; manage playback and application routing in your audio mixer.",
+    "external_audio_desc_linux": "Select an Audio Sink to capture its monitor without changing the default output or creating virtual sinks. Route applications and speakers in your mixer. Moonlight's host playback setting has no effect in this mode.",
     "external_ip": "External IP",
     "external_ip_desc": "If no external IP address is given, Sunshine will automatically detect external IP",
     "fec_percentage": "FEC Percentage",
