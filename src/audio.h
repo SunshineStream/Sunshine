@@ -4,20 +4,21 @@
  */
 #pragma once
 
-// local includes
-#include "platform/common.h"
-#include "thread_safe.h"
-#include "utility.h"
-
+// standard includes
 #include <array>
-#include <cstddef>
 #include <bitset>
-#include <vector>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
+
+// local includes
+#include "platform/common.h"
+#include "thread_safe.h"
+#include "utility.h"
 
 namespace stream {
   struct session_t;
@@ -180,14 +181,14 @@ namespace audio {
   bool is_audio_ctx_sink_available(const audio_ctx_t &ctx);
 
   /**
-   * @brief Check whether a compatible optional FFmpeg AC-3 encoder is available.
-   * @return True when the required FFmpeg DLLs and AC-3 encoder are available.
+   * @brief Check whether a compatible FFmpeg AC-3 encoder is available.
+   * @return True when the AC-3 encoder is available.
    */
   bool ac3_available();
 
   /**
    * @brief Check whether a compatible optional FFmpeg E-AC-3 encoder is available.
-   * @return True when the required FFmpeg DLLs and E-AC-3 encoder are available.
+   * @return True when the E-AC-3 encoder is available.
    */
   bool eac3_available();
 
