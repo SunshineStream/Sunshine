@@ -5,6 +5,7 @@
 #ifdef SUNSHINE_BUILD_WAYLAND
   // test includes
   #include "../../../tests_common.h"
+  #include "../../../tests_log_checker.h"
 
   // standard includes
   #include <array>
@@ -17,6 +18,7 @@
   #include <fstream>
   #include <limits>
   #include <map>
+  #include <memory>
   #include <optional>
   #include <string>
   #include <string_view>
@@ -34,10 +36,24 @@
   #endif
 
   // local includes
+  #include <src/config.h>
   #include <src/platform/linux/wayland.h>
   #ifdef SUNSHINE_BUILD_CUDA
     #include <src/platform/linux/cuda.h>
   #endif
+  #include <src/utility.h>
+  #include <src/video.h>
+
+namespace platf {
+  /**
+   * @brief Create a Wayland display using the same entry point as the platform selector.
+   * @param hwdevice_type Requested encoder memory type.
+   * @param display_name Name of the output to capture.
+   * @param config Stream configuration.
+   * @return The initialized display or nullptr for unsupported combinations.
+   */
+  std::shared_ptr<display_t> wl_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config);
+}  // namespace platf
 
 namespace {
   struct fake_gbm_bo_t {
@@ -512,6 +528,17 @@ TEST(WaylandCaptureTest, AsksOutrightAfterARequestThatCouldNotBeWithdrawn) {
   // Only that request was made with the new setting.
   requested_cursor = false;
   EXPECT_EQ(wl::next_screencopy_request(false, requested_cursor, false, true, true), copy_with_damage);
+}
+
+TEST(WaylandCaptureTest, FactoryRejectsVulkanForExplicitSharedMemoryBeforeOpeningADisplay) {
+  const auto previous = config::video.capture;
+  auto restore = util::fail_guard([&previous] {
+    config::video.capture = previous;
+  });
+  config::video.capture = wl::shm_capture;
+
+  EXPECT_EQ(platf::wl_display(platf::mem_type_e::vulkan, "", video::config_t {}), nullptr);
+  EXPECT_TRUE(log_checker::line_contains("test_sunshine.log", "[wlgrab] Vulkan encoding requires DMA-BUF"));
 }
 
 TEST(WaylandCaptureTest, ExplicitSharedMemoryBypassesDmabufForRamAndHardwareEncoders) {
