@@ -778,7 +778,7 @@ namespace wl {
     wl_output *output;  ///< Wayland output associated with this monitor.
     std::string name;  ///< xdg-output name used for display selection.
     std::string description;  ///< xdg-output description used for logs and UI.
-    platf::touch_port_t viewport;  ///< Logical monitor bounds used to scale absolute input.
+    platf::touch_port_t viewport {};  ///< Output geometry, with zero dimensions until the compositor supplies them.
     std::int32_t refresh_mhz {0};  ///< Refresh rate of the current mode in mHz, 0 when the compositor did not say.
     wl_output_listener wl_listener;  ///< Callback table for wl-output events.
     zxdg_output_v1_listener xdg_listener;  ///< Callback table for xdg-output events.
