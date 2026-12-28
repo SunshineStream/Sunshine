@@ -260,13 +260,48 @@ namespace audio {
       return -1;
     }
     ffmpeg_audio_encoder_t encoder;
-    const auto codec_id = eac3 ? AV_CODEC_ID_EAC3 : AV_CODEC_ID_AC3;
-    if (!encoder.initialize(codec_id, static_cast<std::int64_t>(bitrate_kbps) * 1000, channels)) {
+    if (const auto codec_id = eac3 ? AV_CODEC_ID_EAC3 : AV_CODEC_ID_AC3; !encoder.initialize(codec_id, static_cast<std::int64_t>(bitrate_kbps) * 1000, channels)) {
       return -1;
     }
     return encoder.encode(interleaved, output);
   }
 #endif
+
+  /**
+   * @brief Encode captured PCM samples into AC-3 or E-AC-3 packets.
+   */
+  template<typename PacketQueue>
+  static void encode_dolby_thread(sample_queue_t samples, const config_t &config, stream::session_t *channel_data, PacketQueue packets) {
+    const auto codec_id = config.use_eac3 ? AV_CODEC_ID_EAC3 : AV_CODEC_ID_AC3;
+    const auto codec_name = config.use_eac3 ? "E-AC-3"sv : "AC-3"sv;
+    const auto bitrate_kbps = dolby_bitrate_kbps(config.use_eac3, config.high_quality_dolby, config.channels);
+    ffmpeg_audio_encoder_t encoder;
+    if (bitrate_kbps <= 0 || !encoder.initialize(codec_id, static_cast<std::int64_t>(bitrate_kbps) * 1000, config.channels)) {
+      BOOST_LOG(error) << "Couldn't initialize the linked FFmpeg "sv << codec_name << " encoder"sv;
+      if (channel_data) {
+        stream::session::stop(*channel_data);
+      }
+      return;
+    }
+
+    BOOST_LOG(info) << codec_name << " initialized: "sv << config.channels
+                    << " channels, 48 kHz, "sv << bitrate_kbps << " kbit/s"sv;
+    while (auto sample = samples->pop()) {
+      // A 640 kbit/s AC-3 frame is 2560 bytes at 48 kHz; reserve additional packet capacity.
+      buffer_t packet {MAX_DOLBY_PACKET_SIZE};
+      const auto bytes = encoder.encode(*sample, packet);
+      if (bytes < 0) {
+        BOOST_LOG(error) << "Couldn't encode "sv << codec_name << " audio frame"sv;
+        if (channel_data) {
+          stream::session::stop(*channel_data);
+        }
+        return;
+      }
+
+      packet.fake_resize(bytes);
+      packets->raise(channel_data, std::move(packet));
+    }
+  }
 
   /**
    * @brief Encode captured PCM samples into Opus packets on the audio worker thread.
@@ -287,35 +322,7 @@ namespace audio {
     platf::adjust_thread_priority(platf::thread_priority_e::high);
 
     if (config.use_ac3 || config.use_eac3) {
-      const auto codec_id = config.use_eac3 ? AV_CODEC_ID_EAC3 : AV_CODEC_ID_AC3;
-      const auto codec_name = config.use_eac3 ? "E-AC-3"sv : "AC-3"sv;
-      const auto bitrate_kbps = dolby_bitrate_kbps(config.use_eac3, config.high_quality_dolby, config.channels);
-      ffmpeg_audio_encoder_t encoder;
-      if (bitrate_kbps <= 0 || !encoder.initialize(codec_id, static_cast<std::int64_t>(bitrate_kbps) * 1000, config.channels)) {
-        BOOST_LOG(error) << "Couldn't initialize the linked FFmpeg "sv << codec_name << " encoder"sv;
-        if (channel_data) {
-          stream::session::stop(*channel_data);
-        }
-        return;
-      }
-
-      BOOST_LOG(info) << codec_name << " initialized: "sv << config.channels
-                      << " channels, 48 kHz, "sv << bitrate_kbps << " kbit/s"sv;
-      while (auto sample = samples->pop()) {
-        // A 640 kbit/s AC-3 frame is 2560 bytes at 48 kHz; reserve additional packet capacity.
-        buffer_t packet {MAX_DOLBY_PACKET_SIZE};
-        const auto bytes = encoder.encode(*sample, packet);
-        if (bytes < 0) {
-          BOOST_LOG(error) << "Couldn't encode "sv << codec_name << " audio frame"sv;
-          if (channel_data) {
-            stream::session::stop(*channel_data);
-          }
-          return;
-        }
-
-        packet.fake_resize(bytes);
-        packets->raise(channel_data, std::move(packet));
-      }
+      encode_dolby_thread(samples, config, channel_data, packets);
       return;
     }
 
