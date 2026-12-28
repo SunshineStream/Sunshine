@@ -197,6 +197,15 @@ namespace wl {
   capture_path_e select_capture_path(platf::mem_type_e type, std::string_view capture, bool force_ram);
 
   /**
+   * @brief Check the compositor requirements for explicit shared-memory capture.
+   *
+   * @param has_shm Whether the compositor provided a usable wl_shm interface.
+   * @param screencopy_version Version of the compositor's screencopy protocol.
+   * @return True when Sunshine can select a shared-memory buffer at buffer_done.
+   */
+  bool validate_shm_capture(bool has_shm, std::uint32_t screencopy_version);
+
+  /**
    * @brief Determine whether wlroots capture should ask for frames with `copy_with_damage`.
    *
    * With `copy_with_damage` the compositor answers when the output has a new picture, so capture

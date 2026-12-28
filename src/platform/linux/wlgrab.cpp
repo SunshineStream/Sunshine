@@ -269,6 +269,18 @@ namespace wl {
     return (needs_dmabuf || !force_ram) && use_vram_capture(type) ? capture_path_e::vram : capture_path_e::ram;
   }
 
+  bool validate_shm_capture(bool has_shm, std::uint32_t screencopy_version) {
+    if (!has_shm) {
+      BOOST_LOG(error) << "[wlgrab] Shared memory requires wl_shm"sv;
+      return false;
+    }
+    if (screencopy_version < 3) {
+      BOOST_LOG(error) << "[wlgrab] Shared memory requires screencopy version 3 or later, got "sv << screencopy_version;
+      return false;
+    }
+    return true;
+  }
+
   bool use_damage_capture(std::uint32_t screencopy_version, double stream_fps, std::int32_t refresh_mhz) {
     return screencopy_version >= 2 && stream_fps > 0 && refresh_mhz / 1000.0 >= stream_fps * 1.5;
   }
@@ -708,8 +720,7 @@ namespace wl {
       }
 
       if (!dmabuf.allow_dmabuf) {
-        if (!interface.shm_interface || interface.screencopy_version < 3) {
-          BOOST_LOG(error) << "[wlgrab] Shared memory requires wl_shm and screencopy version 3"sv;
+        if (!validate_shm_capture(interface.shm_interface != nullptr, interface.screencopy_version)) {
           return -1;
         }
         BOOST_LOG(info) << "[wlgrab] Using shared memory for wlroots capture"sv;
