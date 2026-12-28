@@ -181,7 +181,7 @@ TEST(AudioDolbyEncoderTest, FailureKeepsTheSharedPacketQueueRunning) {
   ASSERT_TRUE(packets->running());
   ASSERT_TRUE(samples->raise(std::vector<float>(1535U * 2U, 0.0F)));
   safe::event_t<bool> finished;
-  std::jthread worker([&] {
+  std::jthread worker([&samples, &config, &finished] {
     audio::encodeThread(samples, config, nullptr);
     finished.raise(true);
   });
