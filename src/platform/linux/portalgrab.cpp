@@ -6,8 +6,6 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
-#include <optional>
-#include <utility>
 
 // lib includes
 #include <lizardbyte/common/env.h>
@@ -324,23 +322,18 @@ namespace portal {
   struct pipewire_streaminfo_t {
     uint32_t pipewire_node = PW_ID_ANY;  ///< PipeWire node ID selected by the portal.
     uint64_t pipewire_object_serial = SPA_ID_INVALID;  ///< PipeWire object serial selected by the portal.
-    int width = 0;  ///< Width reported by the portal in compositor coordinates.
-    int height = 0;  ///< Height reported by the portal in compositor coordinates.
-    int pos_x = 0;  ///< Output X position reported by the portal.
-    int pos_y = 0;  ///< Output Y position reported by the portal.
-    std::string monitor_name;  ///< Monitor name.
-    std::optional<std::pair<int, int>> capture_size;  ///< Preferred frame dimensions before PipeWire negotiation.
+    platf::portal_geometry_t geometry;  ///< Portal coordinates and preferred PipeWire dimensions.
 
     /**
      * @brief Convert to display name.
      *
      * @return Value converted to display name.
      */
-    std::string to_display_name() {
-      if (!monitor_name.empty()) {
-        return monitor_name;
+    std::string to_display_name() const {
+      if (!geometry.monitor_name.empty()) {
+        return geometry.monitor_name;
       }
-      return std::format("position-{}x{}-resolution-{}x{}", pos_x, pos_y, width, height);
+      return std::format("position-{}x{}-resolution-{}x{}", geometry.pos_x, geometry.pos_y, geometry.width, geometry.height);
     }
 
     /**
@@ -873,23 +866,9 @@ namespace portal {
         auto stream = pipewire_streaminfo_t {
           .pipewire_node = out_pipewire_node,
           .pipewire_object_serial = out_pipewire_object_serial,
-          .width = out_width,
-          .height = out_height,
-          .pos_x = out_pos_x,
-          .pos_y = out_pos_y,
+          .geometry = {.width = out_width, .height = out_height, .pos_x = out_pos_x, .pos_y = out_pos_y},
         };
-
-        const auto match = std::ranges::find_if(wl_monitors, [&stream](const auto &monitor) {
-          const auto &viewport = monitor->viewport;
-          return viewport.offset_x == stream.pos_x && viewport.offset_y == stream.pos_y && viewport.logical_width == stream.width && viewport.logical_height == stream.height;
-        });
-        if (match != wl_monitors.end()) {
-          stream.monitor_name = (*match)->name;
-          // A fallback origin can identify a display by convention, but cannot confirm its pixel mode.
-          if (has_position) {
-            stream.capture_size = platf::portal_capture_size((*match)->viewport);
-          }
-        }
+        stream.geometry.match_monitor(wl_monitors, has_position);
 
         out_pipewire_streams.emplace_back(stream);
       }
@@ -897,7 +876,7 @@ namespace portal {
       // The portal call returns the streams sorted by out_pipewire_node which can shuffle displays around, so
       // we have to sort pipewire streams by position here to be consistent
       std::ranges::sort(out_pipewire_streams, [](const auto &a, const auto &b) {
-        return a.pos_x < b.pos_x || a.pos_y < b.pos_y;
+        return a.geometry.pos_x < b.geometry.pos_x || a.geometry.pos_y < b.geometry.pos_y;
       });
 
       return portal_start_e::success;
@@ -1170,14 +1149,7 @@ namespace portal {
       out_pipewire_node = stream.pipewire_node;
       out_pipewire_object_serial = stream.pipewire_object_serial;
       // Set/update basic stream parameters on display_t
-      this->output_name = stream.monitor_name;
-      this->offset_x = stream.pos_x;
-      this->offset_y = stream.pos_y;
-      const auto [capture_width, capture_height] = stream.capture_size.value_or(std::pair {stream.width, stream.height});
-      this->width = capture_width;
-      this->height = capture_height;
-      this->logical_width = stream.capture_size ? stream.width : 0;
-      this->logical_height = stream.capture_size ? stream.height : 0;
+      stream.geometry.apply(*this);
       // Flag successful setup
       return 0;
     }
@@ -1295,8 +1267,9 @@ namespace platf {
       return {};
     }
 
-    for (auto stream_ : dbus->pipewire_streams) {
-      BOOST_LOG(info) << "[portalgrab] Found stream for display id/name: '"sv << stream_.monitor_name << "' position: "sv << stream_.pos_x << "x"sv << stream_.pos_y << " resolution: "sv << stream_.width << "x"sv << stream_.height;
+    for (const auto &stream_ : dbus->pipewire_streams) {
+      const auto &geometry = stream_.geometry;
+      BOOST_LOG(info) << "[portalgrab] Found stream for display id/name: '"sv << geometry.monitor_name << "' position: "sv << geometry.pos_x << "x"sv << geometry.pos_y << " resolution: "sv << geometry.width << "x"sv << geometry.height;
       display_names.emplace_back(stream_.to_display_name());
     }
     // Release the portal session as soon as possible to properly release related resources early.

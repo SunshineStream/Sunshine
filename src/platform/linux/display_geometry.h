@@ -6,6 +6,8 @@
 
 // standard includes
 #include <algorithm>
+#include <optional>
+#include <string>
 #include <utility>
 
 // local includes
@@ -31,6 +33,58 @@ namespace platf {
     }
     return {viewport.width, viewport.height};
   }
+
+  /**
+   * @brief Keep portal coordinates separate from the initial PipeWire frame size.
+   */
+  struct portal_geometry_t {
+    int width = 0;  ///< Width reported by the portal in compositor coordinates.
+    int height = 0;  ///< Height reported by the portal in compositor coordinates.
+    int pos_x = 0;  ///< Output X position reported by the portal.
+    int pos_y = 0;  ///< Output Y position reported by the portal.
+    std::string monitor_name;  ///< Monitor name.
+    std::optional<std::pair<int, int>> capture_size;  ///< Preferred frame dimensions before PipeWire negotiation.
+
+    /**
+     * @brief Resolve a portal stream against the current Wayland outputs.
+     *
+     * @param monitors Wayland monitors in discovery order.
+     * @param has_position Whether the portal supplied the position instead of a fallback origin.
+     */
+    void match_monitor(const auto &monitors, bool has_position) {
+      monitor_name.clear();
+      capture_size.reset();
+      const auto match = std::ranges::find_if(monitors, [this](const auto &monitor) {
+        const auto &viewport = monitor->viewport;
+        return viewport.offset_x == pos_x && viewport.offset_y == pos_y && viewport.logical_width == width && viewport.logical_height == height;
+      });
+      if (match == monitors.end()) {
+        return;
+      }
+
+      monitor_name = (*match)->name;
+      // A fallback origin can identify a display by convention, but cannot confirm its pixel mode.
+      if (has_position) {
+        capture_size = portal_capture_size((*match)->viewport);
+      }
+    }
+
+    /**
+     * @brief Set up capture while leaving unmatched logical dimensions for PipeWire to infer.
+     *
+     * @param display Capture display receiving the selected stream.
+     */
+    void apply(display_t &display) const {
+      display.output_name = monitor_name;
+      display.offset_x = pos_x;
+      display.offset_y = pos_y;
+      const auto [capture_width, capture_height] = capture_size.value_or(std::pair {width, height});
+      display.width = capture_width;
+      display.height = capture_height;
+      display.logical_width = capture_size ? width : 0;
+      display.logical_height = capture_size ? height : 0;
+    }
+  };
 
   /**
    * @brief Accumulate monitor extents while preserving a negative desktop origin.
