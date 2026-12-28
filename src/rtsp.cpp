@@ -16,6 +16,7 @@ extern "C" {
 #include <cctype>
 #include <chrono>
 #include <format>
+#include <functional>
 #include <set>
 #include <unordered_map>
 #include <utility>
@@ -715,7 +716,7 @@ namespace rtsp_stream {
 
   private:
 #ifdef SUNSHINE_TESTS
-    friend void test_accept_error(const boost::system::error_code &, void (*)(asio::io_context &, tcp::endpoint));
+    friend void test_accept_error(const boost::system::error_code &, const std::function<void(asio::io_context &, tcp::endpoint)> &);
     friend bool test_shutdown_during_retry();
 #endif
     std::unordered_map<std::string_view, cmd_func_t> _map_cmd_cb;
@@ -740,7 +741,7 @@ namespace rtsp_stream {
    * @param ec Error to deliver instead of the initial accept completion.
    * @param probe Check the resulting listener using its event loop and endpoint.
    */
-  void test_accept_error(const boost::system::error_code &ec, void (*probe)(asio::io_context &, tcp::endpoint)) {
+  void test_accept_error(const boost::system::error_code &ec, const std::function<void(asio::io_context &, tcp::endpoint)> &probe) {
     rtsp_server_t listener;
     listener.acceptor.open(tcp::v4());
     listener.acceptor.bind({asio::ip::address_v4::loopback(), 0});
