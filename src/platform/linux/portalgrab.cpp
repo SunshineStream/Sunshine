@@ -879,14 +879,15 @@ namespace portal {
           .pos_y = out_pos_y,
         };
 
-        // Try to match the stream to a monitor_name by position/resolution and update stream info
-        for (const auto &monitor : wl_monitors) {
-          if (monitor->viewport.offset_x == out_pos_x && monitor->viewport.offset_y == out_pos_y && monitor->viewport.logical_width == out_width && monitor->viewport.logical_height == out_height) {
-            stream.monitor_name = monitor->name;
-            if (has_position) {
-              stream.capture_size = platf::portal_capture_size(monitor->viewport);
-            }
-            break;
+        const auto match = std::ranges::find_if(wl_monitors, [&stream](const auto &monitor) {
+          const auto &viewport = monitor->viewport;
+          return viewport.offset_x == stream.pos_x && viewport.offset_y == stream.pos_y && viewport.logical_width == stream.width && viewport.logical_height == stream.height;
+        });
+        if (match != wl_monitors.end()) {
+          stream.monitor_name = (*match)->name;
+          // A fallback origin can identify a display by convention, but cannot confirm its pixel mode.
+          if (has_position) {
+            stream.capture_size = platf::portal_capture_size((*match)->viewport);
           }
         }
 
