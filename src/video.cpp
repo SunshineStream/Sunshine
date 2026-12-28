@@ -1734,8 +1734,7 @@ namespace video {
   }
 
   int initial_display_index(std::span<const std::string> display_names, std::string_view output_name) {
-    const auto match = std::ranges::find(display_names, output_name);
-    if (match != display_names.end()) {
+    if (const auto match = std::ranges::find(display_names, output_name); match != display_names.end()) {
       return static_cast<int>(match - display_names.begin());
     }
 
