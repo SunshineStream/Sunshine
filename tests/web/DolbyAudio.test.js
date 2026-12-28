@@ -88,6 +88,16 @@ describe('Dolby audio configuration', () => {
     expect(page.get('option[value="ac3"]').element.disabled).toBe(true)
   })
 
+  it('keeps runtime encoder capabilities out of serialized settings', async () => {
+    const page = await mountConfig({ platform: 'linux', audioFormat: 'opus' })
+    const serialized = page.vm.serialize()
+
+    expect(page.vm.config.ac3_available).toBe(true)
+    expect(page.vm.config.eac3_available).toBe(true)
+    expect(serialized).not.toHaveProperty('ac3_available')
+    expect(serialized).not.toHaveProperty('eac3_available')
+  })
+
   it('does not expose a server-side high quality audio override', async () => {
     const page = await mountConfig({ platform: 'macos', audioFormat: 'opus' })
 
