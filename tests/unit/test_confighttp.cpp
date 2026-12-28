@@ -29,6 +29,7 @@
 #include <Simple-Web-Server/server_https.hpp>
 
 // local includes
+#include <src/audio.h>
 #include <src/config.h>
 #include <src/confighttp.h>
 #include <src/crypto.h>
@@ -632,6 +633,22 @@ INSTANTIATE_TEST_SUITE_P(
   ),
   invalid_license_request_name
 );
+
+/**
+ * @brief The configuration endpoint reports the encoders available in its linked FFmpeg build.
+ */
+TEST_F(ConfigHttpTest, ConfigEndpointReportsDolbyEncoderAvailability) {
+  SimpleWeb::CaseInsensitiveMultimap headers;
+  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+
+  const auto response = client->request("GET", "/config-test", "", headers);
+  ASSERT_EQ(response->status_code, "200 OK");
+  const auto body = nlohmann::json::parse(response->content.string());
+  ASSERT_TRUE(body.contains("ac3_available"));
+  ASSERT_TRUE(body.contains("eac3_available"));
+  EXPECT_EQ(body.at("ac3_available").get<bool>(), audio::ac3_available());
+  EXPECT_EQ(body.at("eac3_available").get<bool>(), audio::eac3_available());
+}
 
 TEST_F(ConfigHttpTest, PairingMutationsRejectUnauthenticatedRestRequests) {
   SimpleWeb::CaseInsensitiveMultimap headers;
