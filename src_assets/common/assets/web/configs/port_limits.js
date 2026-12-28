@@ -5,9 +5,9 @@
 
 /**
  * @brief Keep every service port within 1024–65535 for the selected layout.
- * @param {string} profile Compact takes the block start, Standard the HTTP port.
+ * @param {string} profile Port profile selected for the HTTP listener.
  * @return {{min: number, max: number}} Inclusive bounds for the Port setting.
  */
 export function portLimits(profile) {
-  return profile === 'compact' ? { min: 1024, max: 65520 } : { min: 1029, max: 65514 }
+  return profile === 'compact' ? { min: 1024, max: 65529 } : { min: 1029, max: 65514 }
 }

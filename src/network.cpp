@@ -8,8 +8,10 @@
 
 // local includes
 #include "config.h"
+#include "confighttp.h"
 #include "logging.h"
 #include "network.h"
+#include "nvhttp.h"
 #include "rtsp.h"
 #include "stream.h"
 #include "utility.h"
@@ -264,12 +266,29 @@ namespace net {
 
   std::uint16_t map_port(int port) {
     // Keep listeners, UPnP, launch/resume URLs and RTSP SETUP replies on the same ports.
-    // A compact block starts at HTTPS (-5) and ends at control (+10).
+    // Compact groups the three public TCP listeners before the private Web UI and the UDP streams.
     if (config::sunshine.port_profile == "compact"sv) {
-      if (port == rtsp_stream::RTSP_SETUP_PORT) {
-        port = 2;
-      } else if (port == stream::AUDIO_STREAM_PORT) {
-        port = 8;
+      switch (port) {
+        case nvhttp::PORT_HTTPS:
+          port = 1;
+          break;
+        case rtsp_stream::RTSP_SETUP_PORT:
+          port = 2;
+          break;
+        case confighttp::PORT_HTTPS:
+          port = 3;
+          break;
+        case stream::AUDIO_STREAM_PORT:
+          port = 4;
+          break;
+        case stream::VIDEO_STREAM_PORT:
+          port = 5;
+          break;
+        case stream::CONTROL_PORT:
+          port = COMPACT_CONTROL_OFFSET;
+          break;
+        default:
+          break;
       }
     }
 

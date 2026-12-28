@@ -1963,8 +1963,8 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>Description</td>
         <td colspan="2">
-            In the standard profile, enter the HTTP port used to connect with Moonlight.
-            In the compact profile, enter the first port in your assigned block.
+            Enter the same HTTP port in Sunshine and Moonlight for either profile.
+            For the compact profile, choose the first of seven consecutive ports in your assigned block.
             The Network tab shows the resulting ports for each service.
         </td>
     </tr>
@@ -1976,7 +1976,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
     <tr>
         <td>Range</td>
-        <td colspan="2">1029-65514 (standard) or 1024-65520 (compact)</td>
+        <td colspan="2">1029-65514 (standard) or 1024-65529 (compact)</td>
     </tr>
     <tr>
         <td>Example</td>
@@ -2006,7 +2006,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
         <td>Example</td>
         <td colspan="2">
             For an assigned block of 50000-50015, use these settings and add the host in
-            Moonlight with its public address and port 50005.
+            Moonlight with its public address and port 50000.
             @code{}
             port_profile = compact
             port = 50000
@@ -2020,17 +2020,19 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>compact</td>
         <td>
-            Fit pairing and streaming into 16 consecutive ports, as required by some MAP-E providers.
-            Moonlight connects to the sixth port in the block. The client must read the RTSP port
-            from the launch or resume URL and the audio port from the RTSP SETUP response.
+            Use seven consecutive ports within a single 16-port block assigned by a MAP-E provider.
+            Moonlight connects to the first port. The client must read the HTTPS port from
+            @c HttpsPort in @c /serverinfo, the RTSP port from the launch or resume URL,
+            and the UDP ports from the RTSP SETUP responses.
         </td>
     </tr>
     <tr>
         <td>Port forwarding</td>
         <td colspan="2">
-            Forward only the ports in the table below to the same ports on the Sunshine host.
-            Allow them through the host firewall. Keep the Web UI private. Its port is one above
-            the HTTP port (50006 in this example).
+            Forward the ports in the table below to the same ports on the Sunshine host.
+            In the compact example, forward TCP 50000-50002 and UDP 50004-50006.
+            Allow those ranges through the host firewall. Keep the Web UI private.
+            It uses port +3 in compact (50003 here) and port +1 in standard.
         </td>
     </tr>
     <tr>
@@ -2051,46 +2053,46 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
         <th>Compact example</th>
     </tr>
     <tr>
-        <td>Pairing HTTPS</td>
+        <td>GameStream HTTP</td>
         <td>TCP</td>
-        <td>-5</td>
+        <td>0</td>
         <td>0</td>
         <td>50000</td>
     </tr>
     <tr>
-        <td>GameStream HTTP</td>
+        <td>Pairing HTTPS</td>
         <td>TCP</td>
-        <td>0</td>
-        <td>+5</td>
-        <td>50005</td>
+        <td>-5</td>
+        <td>+1</td>
+        <td>50001</td>
     </tr>
     <tr>
         <td>RTSP setup</td>
         <td>TCP</td>
         <td>+21</td>
-        <td>+7</td>
-        <td>50007</td>
+        <td>+2</td>
+        <td>50002</td>
     </tr>
     <tr>
         <td>Audio</td>
         <td>UDP</td>
         <td>+11</td>
-        <td>+13</td>
-        <td>50013</td>
+        <td>+4</td>
+        <td>50004</td>
     </tr>
     <tr>
         <td>Video</td>
         <td>UDP</td>
         <td>+9</td>
-        <td>+14</td>
-        <td>50014</td>
+        <td>+5</td>
+        <td>50005</td>
     </tr>
     <tr>
         <td>Control</td>
         <td>UDP</td>
         <td>+10</td>
-        <td>+15</td>
-        <td>50015</td>
+        <td>+6</td>
+        <td>50006</td>
     </tr>
 </table>
 

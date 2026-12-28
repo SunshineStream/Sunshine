@@ -16,6 +16,7 @@
 
 // local includes
 #include <src/config.h>
+#include <src/confighttp.h>
 #include <src/file_handler.h>
 #include <src/network.h>
 #include <src/nvhttp.h>
@@ -182,21 +183,23 @@ TEST_F(ConfigPersistenceTest, FitsCompactPortsInOneForwardingBlock) {
   config::stream.file_apps = apps_file.string();
 
   config::apply_config_for_test("port = 50000\nport_profile = compact\n");
-  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTPS), 50000);
-  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 50005);
-  EXPECT_EQ(net::map_port(1), 50006);
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 50000);
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTPS), 50001);
+  EXPECT_EQ(net::map_port(rtsp_stream::RTSP_SETUP_PORT), 50002);
+  EXPECT_EQ(net::map_port(confighttp::PORT_HTTPS), 50003);
+  EXPECT_EQ(net::map_port(stream::AUDIO_STREAM_PORT), 50004);
+  EXPECT_EQ(net::map_port(stream::VIDEO_STREAM_PORT), 50005);
+  EXPECT_EQ(net::map_port(stream::CONTROL_PORT), 50006);
   const auto &origins = config::sunshine.csrf_allowed_origins;
-  EXPECT_NE(std::ranges::find(origins, "https://localhost:50006"), origins.end());
+  EXPECT_NE(std::ranges::find(origins, "https://localhost:50003"), origins.end());
   EXPECT_EQ(std::ranges::find(origins, "https://localhost:50001"), origins.end());
-  EXPECT_EQ(net::map_port(rtsp_stream::RTSP_SETUP_PORT), 50007);
-  EXPECT_EQ(net::map_port(stream::AUDIO_STREAM_PORT), 50013);
-  EXPECT_EQ(net::map_port(stream::VIDEO_STREAM_PORT), 50014);
-  EXPECT_EQ(net::map_port(stream::CONTROL_PORT), 50015);
 
   config::apply_config_for_test("port_profile = compact\n");
-  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 50005);
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 50000);
   config::apply_config_for_test("port_profile = standard\n");
   EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 50000);
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTPS), 49995);
+  EXPECT_EQ(net::map_port(confighttp::PORT_HTTPS), 50001);
   EXPECT_EQ(net::map_port(rtsp_stream::RTSP_SETUP_PORT), 50021);
   EXPECT_EQ(net::map_port(stream::AUDIO_STREAM_PORT), 50011);
 }
@@ -222,17 +225,18 @@ TEST_F(ConfigPersistenceTest, ChecksPortBoundsForTheSelectedProfile) {
   config::apply_config_for_test("port = 1028\n");
   EXPECT_EQ(config::sunshine.port, 1029);
 
-  config::apply_config_for_test("port = 65520\nport_profile = compact\n");
+  config::apply_config_for_test("port = 65529\nport_profile = compact\n");
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 65529);
   EXPECT_EQ(net::map_port(stream::CONTROL_PORT), 65535);
-  config::apply_config_for_test("port = 65521\n");
-  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTPS), 65520);
+  config::apply_config_for_test("port = 65530\n");
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 65529);
   config::apply_config_for_test("port_profile = standard\n");
   EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 47989);
 
   config::apply_config_for_test("port = 1024\nport_profile = compact\n");
-  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTPS), 1024);
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 1024);
   config::apply_config_for_test("port = 1023\n");
-  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 1029);
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 1024);
 
   config::apply_config_for_test("port_profile = standard\n");
   EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 47989);

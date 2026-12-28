@@ -24,13 +24,14 @@
 
 // local includes
 #include "config.h"
+#include "confighttp.h"
 #include "entry_handler.h"
 #include "file_handler.h"
 #include "logging.h"
+#include "network.h"
 #include "nvhttp.h"
 #include "platform/common.h"
 #include "rtsp.h"
-#include "stream.h"
 #include "sunshine/update_defaults.h"
 #include "utility.h"
 
@@ -1721,25 +1722,21 @@ namespace config {
   }
 
   /**
-   * @brief Resolve the configured port or compact block start to the GameStream HTTP port.
+   * @brief Keep every listener in range when the HTTP port or port profile changes.
    *
    * @param vars Parsed configuration entries for the port and profile.
    */
   void apply_port_config(config_map_t &vars) {
-    // Recover the configured value before applying a partial configuration or switching profiles.
-    int port = sunshine.port + (sunshine.port_profile == "compact"sv ? nvhttp::PORT_HTTPS : 0);
+    int port = sunshine.port;
     string_restricted_f(vars, "port_profile", sunshine.port_profile, {"standard"sv, "compact"sv});
     const bool compact = sunshine.port_profile == "compact"sv;
-    const int http_offset = compact ? -nvhttp::PORT_HTTPS : 0;
     const int min_port = compact ? 1024 : 1024 - nvhttp::PORT_HTTPS;
-    const int max_port = 65535 - (compact ? stream::CONTROL_PORT : rtsp_stream::RTSP_SETUP_PORT) - http_offset;
+    const int max_port = 65535 - (compact ? net::COMPACT_CONTROL_OFFSET : rtsp_stream::RTSP_SETUP_PORT);
     if (port < min_port || port > max_port) {
       port = DEFAULT_PORT;
     }
     int_between_f(vars, "port"s, port, {min_port, max_port});
-
-    // Listeners, discovery and the Web UI all use offsets from GameStream HTTP.
-    sunshine.port = static_cast<std::uint16_t>(port + http_offset);
+    sunshine.port = static_cast<std::uint16_t>(port);
   }
 
   /**
@@ -2044,7 +2041,7 @@ namespace config {
     apply_port_config(vars);
 
     // Allow the Web UI origins on the actual listener port.
-    const unsigned short web_ui_port = sunshine.port + 1;
+    const auto web_ui_port = net::map_port(confighttp::PORT_HTTPS);
     sunshine.csrf_allowed_origins.push_back(std::format("https://localhost:{}", web_ui_port));
     sunshine.csrf_allowed_origins.push_back(std::format("https://127.0.0.1:{}", web_ui_port));
     sunshine.csrf_allowed_origins.push_back(std::format("https://[::1]:{}", web_ui_port));

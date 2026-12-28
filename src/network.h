@@ -17,6 +17,8 @@
 #include "utility.h"
 
 namespace net {
+  constexpr int COMPACT_CONTROL_OFFSET = 6;  ///< Control uses the last of seven consecutive Compact ports.
+
   /**
    * @brief Destroy an ENet host allocated by host_create().
    *
@@ -26,7 +28,7 @@ namespace net {
 
   /**
    * @brief Resolve a standard service offset using the configured port profile and base.
-   * @param port Standard GameStream offset. The compact profile relocates RTSP and audio.
+   * @param port Standard service offset relative to the GameStream HTTP port.
    * @return The mapped port number.
    * @examples
    * std::uint16_t mapped_port = net::map_port(1);

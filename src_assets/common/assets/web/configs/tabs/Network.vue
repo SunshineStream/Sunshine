@@ -15,10 +15,17 @@ const props = defineProps({
 const defaultMoonlightPort = 47989
 
 const config = ref(props.config)
-const configuredPort = computed(() => Number(config.value?.port ?? defaultMoonlightPort))
+const httpPort = computed(() => Number(config.value?.port ?? defaultMoonlightPort))
 const compact = computed(() => config.value?.port_profile === 'compact')
 const limits = computed(() => portLimits(config.value.port_profile))
-const httpPort = computed(() => configuredPort.value + (compact.value ? 5 : 0))
+// Show listeners in port order so the private Web UI stays outside the Compact forwarding range.
+const tcpPorts = computed(() => {
+  const http = { port: httpPort.value, note: 'config.port_http_port_note' }
+  const https = { port: httpPort.value + (compact.value ? 1 : -5), note: 'config.port_https' }
+  const rtsp = { port: httpPort.value + (compact.value ? 2 : 21), note: 'config.port_rtsp' }
+  const web = { port: httpPort.value + (compact.value ? 3 : 1), note: 'config.port_web_ui' }
+  return compact.value ? [http, https, rtsp, web] : [https, http, web, rtsp]
+})
 </script>
 
 <template>
@@ -64,11 +71,11 @@ const httpPort = computed(() => configuredPort.value + (compact.value ? 5 : 0))
              v-model="config.port" />
       <div class="form-text">{{ $t('config.port_desc') }}</div>
       <!-- Add warning if any port is less than 1024 -->
-      <div class="alert alert-danger" v-if="configuredPort < limits.min">
+      <div class="alert alert-danger" v-if="httpPort < limits.min">
         <TriangleAlert :size="20" /> {{ $t('config.port_alert_1') }}
       </div>
       <!-- Add warning if any port is above 65535 -->
-      <div class="alert alert-danger" v-if="configuredPort > limits.max">
+      <div class="alert alert-danger" v-if="httpPort > limits.max">
         <TriangleAlert :size="20" /> {{ $t('config.port_alert_2') }}
       </div>
       <!-- Create a port table for the various ports needed by Sunshine -->
@@ -81,38 +88,22 @@ const httpPort = computed(() => configuredPort.value + (compact.value ? 5 : 0))
         </tr>
         </thead>
         <tbody>
-        <tr>
-          <!-- HTTPS -->
+        <tr v-for="service in tcpPorts" :key="service.note">
           <td>{{ $t('config.port_tcp') }}</td>
-          <td>{{ httpPort - 5 }}</td>
-          <td>{{ $t('config.port_https') }}</td>
-        </tr>
-        <tr>
-          <!-- HTTP -->
-          <td>{{ $t('config.port_tcp') }}</td>
-          <td>{{ httpPort }}</td>
+          <td>{{ service.port }}</td>
           <td>
-            <div class="alert alert-primary" role="alert" v-if="compact || httpPort !== defaultMoonlightPort">
-              <Info :size="20" /> {{ $t('config.port_http_port_note') }}
-            </div>
+            <template v-if="service.note === 'config.port_http_port_note'">
+              <div class="alert alert-primary" role="alert" v-if="compact || httpPort !== defaultMoonlightPort">
+                <Info :size="20" /> {{ $t(service.note) }}
+              </div>
+            </template>
+            <template v-else>{{ $t(service.note) }}</template>
           </td>
         </tr>
         <tr>
-          <!-- Web UI -->
-          <td>{{ $t('config.port_tcp') }}</td>
-          <td>{{ httpPort + 1 }}</td>
-          <td>{{ $t('config.port_web_ui') }}</td>
-        </tr>
-        <tr>
-          <!-- RTSP -->
-          <td>{{ $t('config.port_tcp') }}</td>
-          <td>{{ httpPort + (compact ? 2 : 21) }}</td>
-          <td>{{ $t('config.port_rtsp') }}</td>
-        </tr>
-        <tr>
-          <!-- Video, Control, Audio -->
+          <!-- Streaming ports -->
           <td>{{ $t('config.port_udp') }}</td>
-          <td>{{ httpPort + (compact ? 8 : 9) }} - {{ httpPort + (compact ? 10 : 11) }}</td>
+          <td>{{ httpPort + (compact ? 4 : 9) }} - {{ httpPort + (compact ? 6 : 11) }}</td>
           <td>{{ $t('config.port_streams') }}</td>
         </tr>
         </tbody>

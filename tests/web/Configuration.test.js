@@ -74,17 +74,17 @@ describe('configuration defaults', () => {
   })
 
   it('shows a quoted port outside the selected profile when validation fails', async () => {
-    const { wrapper } = await mountConfig({ port: '"65520"' })
+    const { wrapper } = await mountConfig({ port: '"65529"' })
     fetch.mockClear()
     expect(await wrapper.vm.save()).toBe(false)
     expect(fetch).not.toHaveBeenCalled()
     const port = wrapper.get('#port').element
-    expect(port.value).toBe('65520')
+    expect(port.value).toBe('65529')
     expect(port.validity.rangeOverflow).toBe(true)
     wrapper.unmount()
   })
 
-  it.each(['1024', '65520'])('blocks saving Compact port %s after switching to Standard and leaving Network', async port => {
+  it.each(['1024', '65529'])('blocks saving Compact port %s after switching to Standard and leaving Network', async port => {
     const { wrapper, save } = await mountConfig({ port, port_profile: 'compact' })
     await wrapper.setData({ currentTab: 'network' })
     expect(wrapper.get('#port').element.checkValidity()).toBe(true)
@@ -103,7 +103,7 @@ describe('configuration defaults', () => {
   })
 
   it('rechecks the port on Apply and reveals a field hidden by search', async () => {
-    const { wrapper, save } = await mountConfig({ port: '65520', port_profile: 'compact' }, document.body)
+    const { wrapper, save } = await mountConfig({ port: '65529', port_profile: 'compact' }, document.body)
     try {
       await wrapper.setData({ currentTab: 'network' })
       await save()
@@ -127,7 +127,7 @@ describe('configuration defaults', () => {
     }
   })
 
-  it.each([1023, 50000.5, 65521])('rejects invalid Compact port %s', async port => {
+  it.each([1023, 50000.5, 65530])('rejects invalid Compact port %s', async port => {
     const { wrapper } = await mountConfig({ port, port_profile: 'compact' })
     fetch.mockClear()
     expect(await wrapper.vm.save()).toBe(false)
@@ -147,7 +147,7 @@ describe('configuration defaults', () => {
     wrapper.unmount()
   })
 
-  it('saves and reopens the first port without adding the Moonlight offset', async () => {
+  it('uses the saved Compact port for Moonlight after reopening Network', async () => {
     const { wrapper, save } = await mountConfig()
     await wrapper.setData({ currentTab: 'network' })
     await wrapper.get('#port_profile').setValue('compact')
@@ -159,7 +159,8 @@ describe('configuration defaults', () => {
     const { wrapper: reopened } = await mountConfig(saved)
     await reopened.setData({ currentTab: 'network' })
     expect(reopened.get('#port').element.value).toBe('50000')
-    expect(reopened.get('tbody tr:nth-child(2)').text()).toContain('50005')
+    const http = reopened.findAll('tbody tr').find(row => row.text().includes('config.port_http_port_note'))
+    expect(http.get('td:nth-child(2)').text()).toBe('50000')
     reopened.unmount()
   })
 
@@ -409,21 +410,26 @@ describe('network configuration', () => {
       },
       global: globalOptions,
     })
-    const ports = () => wrapper.findAll('tbody tr').map(row => row.findAll('td')[1].text())
-    expect(ports()).toEqual(['50000', '50005', '50006', '50007', '50013 - 50015'])
-    expect(wrapper.get('table').text()).toContain('config.port_web_ui')
+    const rows = () => wrapper.findAll('tbody tr').map(row => row.findAll('td').map(cell => cell.text()))
+    expect(rows()).toEqual([
+      ['config.port_tcp', '50000', 'config.port_http_port_note'],
+      ['config.port_tcp', '50001', 'config.port_https'],
+      ['config.port_tcp', '50002', 'config.port_rtsp'],
+      ['config.port_tcp', '50003', 'config.port_web_ui'],
+      ['config.port_udp', '50004 - 50006', 'config.port_streams'],
+    ])
     const port = wrapper.get('#port')
     expect(port.attributes('min')).toBe('1024')
-    expect(port.attributes('max')).toBe('65520')
+    expect(port.attributes('max')).toBe('65529')
     await port.setValue(1023)
     expect(wrapper.get('.alert-danger').text()).toContain('config.port_alert_1')
     await port.setValue(1024)
     expect(wrapper.find('.alert-danger').exists()).toBe(false)
-    expect(ports()[0]).toBe('1024')
-    await port.setValue(65520)
-    expect(ports()[4]).toBe('65533 - 65535')
+    expect(rows()[0][1]).toBe('1024')
+    await port.setValue(65529)
+    expect(rows()[4][1]).toBe('65533 - 65535')
     expect(wrapper.find('.alert-danger').exists()).toBe(false)
-    await port.setValue(65521)
+    await port.setValue(65530)
     expect(wrapper.get('.alert-danger').text()).toContain('config.port_alert_2')
     await port.setValue(65515)
     await wrapper.get('#port_profile').setValue('standard')
