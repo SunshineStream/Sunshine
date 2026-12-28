@@ -172,6 +172,25 @@ TEST(AudioDolbyEncoderTest, RejectsInvalidInputAndUnsupportedChannelCount) {
   const std::vector<float> unsupported_layout(1536U * 8U, 0.0F);
   EXPECT_LT(encode_dolby_frame_for_testing(false, false, 8, unsupported_layout, output), 0);
 }
+
+
+TEST(AudioDolbyEncoderTest, FailureKeepsTheSharedPacketQueueRunning) {
+  config_t config {.packetDuration = 32, .channels = 2, .mask = 0x3, .use_ac3 = true};
+  auto samples = std::make_shared<safe::queue_t<std::vector<float>>>();
+  auto packets = mail::man->queue<packet_t>(mail::audio_packets);
+  ASSERT_TRUE(packets->running());
+  ASSERT_TRUE(samples->raise(std::vector<float>(1535U * 2U, 0.0F)));
+  safe::event_t<bool> finished;
+  std::jthread worker([&] {
+    audio::encodeThread(samples, config, nullptr);
+    finished.raise(true);
+  });
+  const auto done = finished.view(2s);
+  samples->stop();
+  worker.join();
+  ASSERT_TRUE(done);
+  EXPECT_TRUE(packets->running());
+}
 #endif
 
 TEST(AudioPacketTransportTest, ChecksPkcs7CiphertextCapacityAtBlockBoundaries) {
