@@ -10,6 +10,7 @@
 #include <functional>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -70,6 +71,15 @@ namespace video {
    * @return Touch port forwarded from the video pipeline to input handling.
    */
   input::touch_port_t make_port(platf::display_t *display, const config_t &config);
+
+  /**
+   * @brief Select the initial capture display, giving an exact name priority over a legacy index.
+   *
+   * @param display_names Displays in the capture backend's enumeration order.
+   * @param output_name Mapped output name from the host configuration.
+   * @return Matching zero-based index or zero for the default display.
+   */
+  int initial_display_index(std::span<const std::string> display_names, std::string_view output_name);
 
   namespace amf {
 
