@@ -266,7 +266,7 @@ namespace net {
 
   std::uint16_t map_port(int port) {
     // Keep listeners, UPnP, launch/resume URLs and RTSP SETUP replies on the same ports.
-    // Compact groups the three public TCP listeners before the private Web UI and the UDP streams.
+    // Compact groups three TCP and three UDP ports before the private Web UI.
     if (config::sunshine.port_profile == "compact"sv) {
       switch (port) {
         case nvhttp::PORT_HTTPS:
@@ -275,17 +275,17 @@ namespace net {
         case rtsp_stream::RTSP_SETUP_PORT:
           port = 2;
           break;
-        case confighttp::PORT_HTTPS:
+        case stream::AUDIO_STREAM_PORT:
           port = 3;
           break;
-        case stream::AUDIO_STREAM_PORT:
+        case stream::VIDEO_STREAM_PORT:
           port = 4;
           break;
-        case stream::VIDEO_STREAM_PORT:
+        case stream::CONTROL_PORT:
           port = 5;
           break;
-        case stream::CONTROL_PORT:
-          port = COMPACT_CONTROL_OFFSET;
+        case confighttp::PORT_HTTPS:
+          port = COMPACT_WEB_UI_OFFSET;
           break;
         default:
           break;

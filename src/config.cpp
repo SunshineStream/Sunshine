@@ -1731,7 +1731,7 @@ namespace config {
     string_restricted_f(vars, "port_profile", sunshine.port_profile, {"standard"sv, "compact"sv});
     const bool compact = sunshine.port_profile == "compact"sv;
     const int min_port = compact ? 1024 : 1024 - nvhttp::PORT_HTTPS;
-    const int max_port = 65535 - (compact ? net::COMPACT_CONTROL_OFFSET : rtsp_stream::RTSP_SETUP_PORT);
+    const int max_port = 65535 - (compact ? net::COMPACT_WEB_UI_OFFSET : rtsp_stream::RTSP_SETUP_PORT);
     if (port < min_port || port > max_port) {
       port = DEFAULT_PORT;
     }

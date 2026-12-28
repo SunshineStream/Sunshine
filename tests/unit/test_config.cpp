@@ -171,7 +171,7 @@ namespace {
 }  // namespace
 
 /**
- * @brief Use the first port of a compact block for pairing and advertise the HTTP port to clients.
+ * @brief Keep the six forwarded ports together and the private Web UI last in a Compact block.
  */
 TEST_F(ConfigPersistenceTest, FitsCompactPortsInOneForwardingBlock) {
   const auto original = config::sunshine;
@@ -186,12 +186,15 @@ TEST_F(ConfigPersistenceTest, FitsCompactPortsInOneForwardingBlock) {
   EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 50000);
   EXPECT_EQ(net::map_port(nvhttp::PORT_HTTPS), 50001);
   EXPECT_EQ(net::map_port(rtsp_stream::RTSP_SETUP_PORT), 50002);
-  EXPECT_EQ(net::map_port(confighttp::PORT_HTTPS), 50003);
-  EXPECT_EQ(net::map_port(stream::AUDIO_STREAM_PORT), 50004);
-  EXPECT_EQ(net::map_port(stream::VIDEO_STREAM_PORT), 50005);
-  EXPECT_EQ(net::map_port(stream::CONTROL_PORT), 50006);
+  EXPECT_EQ(net::map_port(stream::AUDIO_STREAM_PORT), 50003);
+  EXPECT_EQ(net::map_port(stream::VIDEO_STREAM_PORT), 50004);
+  EXPECT_EQ(net::map_port(stream::CONTROL_PORT), 50005);
+  EXPECT_EQ(net::map_port(confighttp::PORT_HTTPS), 50006);
   const auto &origins = config::sunshine.csrf_allowed_origins;
-  EXPECT_NE(std::ranges::find(origins, "https://localhost:50003"), origins.end());
+  EXPECT_NE(std::ranges::find(origins, "https://localhost:50006"), origins.end());
+  EXPECT_NE(std::ranges::find(origins, "https://127.0.0.1:50006"), origins.end());
+  EXPECT_NE(std::ranges::find(origins, "https://[::1]:50006"), origins.end());
+  EXPECT_EQ(std::ranges::find(origins, "https://localhost:50003"), origins.end());
   EXPECT_EQ(std::ranges::find(origins, "https://localhost:50001"), origins.end());
 
   config::apply_config_for_test("port_profile = compact\n");
@@ -227,7 +230,8 @@ TEST_F(ConfigPersistenceTest, ChecksPortBoundsForTheSelectedProfile) {
 
   config::apply_config_for_test("port = 65529\nport_profile = compact\n");
   EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 65529);
-  EXPECT_EQ(net::map_port(stream::CONTROL_PORT), 65535);
+  EXPECT_EQ(net::map_port(stream::CONTROL_PORT), 65534);
+  EXPECT_EQ(net::map_port(confighttp::PORT_HTTPS), 65535);
   config::apply_config_for_test("port = 65530\n");
   EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 65529);
   config::apply_config_for_test("port_profile = standard\n");
@@ -235,6 +239,7 @@ TEST_F(ConfigPersistenceTest, ChecksPortBoundsForTheSelectedProfile) {
 
   config::apply_config_for_test("port = 1024\nport_profile = compact\n");
   EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 1024);
+  EXPECT_EQ(net::map_port(confighttp::PORT_HTTPS), 1030);
   config::apply_config_for_test("port = 1023\n");
   EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 1024);
 

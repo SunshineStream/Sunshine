@@ -17,7 +17,7 @@
 #include "utility.h"
 
 namespace net {
-  constexpr int COMPACT_CONTROL_OFFSET = 6;  ///< Control uses the last of seven consecutive Compact ports.
+  constexpr int COMPACT_WEB_UI_OFFSET = 6;  ///< The private Web UI follows the six forwarded Compact ports.
 
   /**
    * @brief Destroy an ENet host allocated by host_create().

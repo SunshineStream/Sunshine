@@ -415,8 +415,8 @@ describe('network configuration', () => {
       ['config.port_tcp', '50000', 'config.port_http_port_note'],
       ['config.port_tcp', '50001', 'config.port_https'],
       ['config.port_tcp', '50002', 'config.port_rtsp'],
-      ['config.port_tcp', '50003', 'config.port_web_ui'],
-      ['config.port_udp', '50004 - 50006', 'config.port_streams'],
+      ['config.port_udp', '50003 - 50005', 'config.port_streams'],
+      ['config.port_tcp', '50006', 'config.port_web_ui'],
     ])
     const port = wrapper.get('#port')
     expect(port.attributes('min')).toBe('1024')
@@ -426,8 +426,11 @@ describe('network configuration', () => {
     await port.setValue(1024)
     expect(wrapper.find('.alert-danger').exists()).toBe(false)
     expect(rows()[0][1]).toBe('1024')
+    expect(rows()[3][1]).toBe('1027 - 1029')
+    expect(rows()[4][1]).toBe('1030')
     await port.setValue(65529)
-    expect(rows()[4][1]).toBe('65533 - 65535')
+    expect(rows()[3][1]).toBe('65532 - 65534')
+    expect(rows()[4][1]).toBe('65535')
     expect(wrapper.find('.alert-danger').exists()).toBe(false)
     await port.setValue(65530)
     expect(wrapper.get('.alert-danger').text()).toContain('config.port_alert_2')
@@ -436,6 +439,8 @@ describe('network configuration', () => {
     expect(port.attributes('min')).toBe('1029')
     expect(port.attributes('max')).toBe('65514')
     expect(wrapper.get('.alert-danger').text()).toContain('config.port_alert_2')
+    await port.setValue(50000)
+    expect(rows().map(row => row[1])).toEqual(['49995', '50000', '50001', '50021', '50009 - 50011'])
     await port.setValue(1028)
     expect(wrapper.get('.alert-danger').text()).toContain('config.port_alert_1')
     wrapper.unmount()

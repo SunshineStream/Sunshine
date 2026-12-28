@@ -2030,9 +2030,9 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
         <td>Port forwarding</td>
         <td colspan="2">
             Forward the ports in the table below to the same ports on the Sunshine host.
-            In the compact example, forward TCP 50000-50002 and UDP 50004-50006.
-            Allow those ranges through the host firewall. Keep the Web UI private.
-            It uses port +3 in compact (50003 here) and port +1 in standard.
+            In the compact example, forward TCP 50000-50002 and UDP 50003-50005.
+            Allow those ranges through the host firewall. Keep the Web UI private on the seventh
+            port (TCP 50006 in this example). It uses port +6 in compact and port +1 in standard.
         </td>
     </tr>
     <tr>
@@ -2077,22 +2077,22 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
         <td>Audio</td>
         <td>UDP</td>
         <td>+11</td>
-        <td>+4</td>
-        <td>50004</td>
+        <td>+3</td>
+        <td>50003</td>
     </tr>
     <tr>
         <td>Video</td>
         <td>UDP</td>
         <td>+9</td>
-        <td>+5</td>
-        <td>50005</td>
+        <td>+4</td>
+        <td>50004</td>
     </tr>
     <tr>
         <td>Control</td>
         <td>UDP</td>
         <td>+10</td>
-        <td>+6</td>
-        <td>50006</td>
+        <td>+5</td>
+        <td>50005</td>
     </tr>
 </table>
 

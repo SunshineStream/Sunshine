@@ -18,13 +18,15 @@ const config = ref(props.config)
 const httpPort = computed(() => Number(config.value?.port ?? defaultMoonlightPort))
 const compact = computed(() => config.value?.port_profile === 'compact')
 const limits = computed(() => portLimits(config.value.port_profile))
-// Show listeners in port order so the private Web UI stays outside the Compact forwarding range.
-const tcpPorts = computed(() => {
+// Show the two Compact forwarding ranges first and the private Web UI last.
+const services = computed(() => {
   const http = { port: httpPort.value, note: 'config.port_http_port_note' }
   const https = { port: httpPort.value + (compact.value ? 1 : -5), note: 'config.port_https' }
   const rtsp = { port: httpPort.value + (compact.value ? 2 : 21), note: 'config.port_rtsp' }
-  const web = { port: httpPort.value + (compact.value ? 3 : 1), note: 'config.port_web_ui' }
-  return compact.value ? [http, https, rtsp, web] : [https, http, web, rtsp]
+  const web = { port: httpPort.value + (compact.value ? 6 : 1), note: 'config.port_web_ui' }
+  const firstUdp = httpPort.value + (compact.value ? 3 : 9)
+  const streams = { port: `${firstUdp} - ${firstUdp + 2}`, note: 'config.port_streams', udp: true }
+  return compact.value ? [http, https, rtsp, streams, web] : [https, http, web, rtsp, streams]
 })
 </script>
 
@@ -88,8 +90,8 @@ const tcpPorts = computed(() => {
         </tr>
         </thead>
         <tbody>
-        <tr v-for="service in tcpPorts" :key="service.note">
-          <td>{{ $t('config.port_tcp') }}</td>
+        <tr v-for="service in services" :key="service.note">
+          <td>{{ $t(service.udp ? 'config.port_udp' : 'config.port_tcp') }}</td>
           <td>{{ service.port }}</td>
           <td>
             <template v-if="service.note === 'config.port_http_port_note'">
@@ -99,12 +101,6 @@ const tcpPorts = computed(() => {
             </template>
             <template v-else>{{ $t(service.note) }}</template>
           </td>
-        </tr>
-        <tr>
-          <!-- Streaming ports -->
-          <td>{{ $t('config.port_udp') }}</td>
-          <td>{{ httpPort + (compact ? 4 : 9) }} - {{ httpPort + (compact ? 6 : 11) }}</td>
-          <td>{{ $t('config.port_streams') }}</td>
         </tr>
         </tbody>
       </table>
