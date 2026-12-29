@@ -289,6 +289,10 @@ namespace wl {
           (wl_output *) wl_registry_bind(registry, id, &wl_output_interface, 2)
         )
       );
+#ifdef SUNSHINE_BUILD_KWIN
+    } else if (!std::strcmp(interface_name, kde_output_order_v1_interface.name)) {
+      output_order_id = id;
+#endif
     } else if (!std::strcmp(interface_name, zxdg_output_manager_v1_interface.name)) {
       BOOST_LOG(info) << "[wayland] Found interface: "sv << interface_name << '(' << id << ") version "sv << version;
       output_manager = (zxdg_output_manager_v1 *) wl_registry_bind(registry, id, &zxdg_output_manager_v1_interface, version);
@@ -996,7 +1000,8 @@ namespace wl {
     }
 
     interface_t interface;
-    interface.listen(display.registry());
+    auto *registry = display.registry();
+    interface.listen(registry);
 
     display.roundtrip();
 
@@ -1005,12 +1010,35 @@ namespace wl {
       return {};
     }
 
+#ifdef SUNSHINE_BUILD_KWIN
+    // Listen on the same connection as xdg-output so names describe the same desktop.
+    output_order_t order;
+    std::unique_ptr<kde_output_order_v1, decltype(&kde_output_order_v1_destroy)> notifier {nullptr, kde_output_order_v1_destroy};
+    if (interface.output_order_id) {
+      static constexpr kde_output_order_v1_listener listener {
+        .output = &CLASS_CALL(output_order_t, output),
+        .done = &CLASS_CALL(output_order_t, done),
+      };
+      notifier.reset(static_cast<kde_output_order_v1 *>(wl_registry_bind(registry, *interface.output_order_id, &kde_output_order_v1_interface, 1)));
+      if (notifier) {
+        kde_output_order_v1_add_listener(notifier.get(), &listener, &order);
+      }
+    }
+#endif
+
     for (auto &monitor : interface.monitors) {
       monitor->listen(interface.output_manager);
     }
 
     display.roundtrip();
 
+#ifdef SUNSHINE_BUILD_KWIN
+    if (!order.primary.empty()) {
+      for (auto &monitor : interface.monitors) {
+        monitor->primary = monitor->name == order.primary;
+      }
+    }
+#endif
     return std::move(interface.monitors);
   }
 
