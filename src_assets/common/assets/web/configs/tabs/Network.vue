@@ -18,16 +18,16 @@ const config = ref(props.config)
 const httpPort = computed(() => Number(config.value?.port ?? defaultMoonlightPort))
 const compact = computed(() => config.value?.port_profile === 'compact')
 const limits = computed(() => portLimits(config.value.port_profile))
-// Show the two Compact forwarding ranges first and the private Web UI last.
-const services = computed(() => {
-  const http = { port: httpPort.value, note: 'config.port_http_port_note' }
-  const https = { port: httpPort.value + (compact.value ? 1 : -5), note: 'config.port_https' }
-  const rtsp = { port: httpPort.value + (compact.value ? 2 : 21), note: 'config.port_rtsp' }
-  const web = { port: httpPort.value + (compact.value ? -1 : 1), note: 'config.port_web_ui' }
-  const firstUdp = httpPort.value + (compact.value ? 3 : 9)
-  const streams = { port: `${firstUdp} - ${firstUdp + 2}`, note: 'config.port_streams', udp: true }
-  return compact.value ? [http, https, rtsp, streams, web] : [https, http, web, rtsp, streams]
-})
+// Keep the same service order when switching profiles.
+const services = computed(() => [
+  { port: httpPort.value + (compact.value ? -1 : -5), note: 'config.port_https' },
+  { port: httpPort.value, note: 'config.port_http_port_note' },
+  { port: httpPort.value + 1, note: 'config.port_web_ui' },
+  { port: httpPort.value + (compact.value ? -2 : 21), note: 'config.port_rtsp' },
+  { port: httpPort.value + (compact.value ? -5 : 9), note: 'config.port_video', udp: true },
+  { port: httpPort.value + (compact.value ? -4 : 10), note: 'config.port_control', udp: true },
+  { port: httpPort.value + (compact.value ? -3 : 11), note: 'config.port_audio', udp: true },
+])
 </script>
 
 <template>
@@ -95,7 +95,7 @@ const services = computed(() => {
           <td>{{ service.port }}</td>
           <td>
             <template v-if="service.note === 'config.port_http_port_note'">
-              <div class="alert alert-primary" role="alert" v-if="compact || httpPort !== defaultMoonlightPort">
+              <div class="alert alert-primary" role="alert" v-if="httpPort !== defaultMoonlightPort">
                 <Info :size="20" /> {{ $t(service.note) }}
               </div>
             </template>

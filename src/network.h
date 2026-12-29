@@ -17,8 +17,7 @@
 #include "utility.h"
 
 namespace net {
-  constexpr int COMPACT_WEB_UI_OFFSET = -1;  ///< The private Web UI precedes the six forwarded Compact ports.
-  constexpr int COMPACT_CONTROL_OFFSET = 5;  ///< Control uses the last forwarded Compact port.
+  constexpr int COMPACT_VIDEO_OFFSET = -5;  ///< First of the six Compact ports forwarded to Moonlight.
 
   /**
    * @brief Destroy an ENet host allocated by host_create().

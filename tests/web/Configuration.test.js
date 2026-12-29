@@ -84,7 +84,7 @@ describe('configuration defaults', () => {
     wrapper.unmount()
   })
 
-  it.each(['1025', '65530'])('blocks saving Compact port %s after switching to Standard and leaving Network', async port => {
+  it.each(['65515', '65534'])('blocks saving Compact port %s after switching to Standard and leaving Network', async port => {
     const { wrapper, save } = await mountConfig({ port, port_profile: 'compact' })
     await wrapper.setData({ currentTab: 'network' })
     expect(wrapper.get('#port').element.checkValidity()).toBe(true)
@@ -103,7 +103,7 @@ describe('configuration defaults', () => {
   })
 
   it('rechecks the port on Apply and reveals a field hidden by search', async () => {
-    const { wrapper, save } = await mountConfig({ port: '65530', port_profile: 'compact' }, document.body)
+    const { wrapper, save } = await mountConfig({ port: '65534', port_profile: 'compact' }, document.body)
     try {
       await wrapper.setData({ currentTab: 'network' })
       await save()
@@ -127,7 +127,7 @@ describe('configuration defaults', () => {
     }
   })
 
-  it.each([1024, 50000.5, 65531])('rejects invalid Compact port %s', async port => {
+  it.each([1028, 50000.5, 65535])('rejects invalid Compact port %s', async port => {
     const { wrapper } = await mountConfig({ port, port_profile: 'compact' })
     fetch.mockClear()
     expect(await wrapper.vm.save()).toBe(false)
@@ -162,6 +162,57 @@ describe('configuration defaults', () => {
     const http = reopened.findAll('tbody tr').find(row => row.text().includes('config.port_http_port_note'))
     expect(http.get('td:nth-child(2)').text()).toBe('50000')
     reopened.unmount()
+  })
+
+  it('keeps the same service rows and only shows the Moonlight hint for a custom port', async () => {
+    const { wrapper } = await mountConfig({ port: '"47989"', port_profile: 'compact' })
+    await wrapper.setData({ currentTab: 'network' })
+    const rows = () => wrapper.findAll('tbody tr').map(row => row.findAll('td').map(cell => cell.text()))
+    const compact = [
+      ['config.port_tcp', '47988', 'config.port_https'],
+      ['config.port_tcp', '47989', ''],
+      ['config.port_tcp', '47990', 'config.port_web_ui'],
+      ['config.port_tcp', '47987', 'config.port_rtsp'],
+      ['config.port_udp', '47984', 'config.port_video'],
+      ['config.port_udp', '47985', 'config.port_control'],
+      ['config.port_udp', '47986', 'config.port_audio'],
+    ]
+    expect(rows()).toEqual(compact)
+    const profile = wrapper.get('#port_profile')
+    await profile.setValue('standard')
+    const standard = ['47984', '47989', '47990', '48010', '47998', '47999', '48000']
+    expect(rows()).toEqual(compact.map(([protocol, , note], i) => [protocol, standard[i], note]))
+    await wrapper.get('#port').setValue(50005)
+    expect(rows()[1]).toEqual(['config.port_tcp', '50005', 'config.port_http_port_note'])
+    await profile.setValue('compact')
+    expect(rows()[1]).toEqual(['config.port_tcp', '50005', 'config.port_http_port_note'])
+    expect(rows().map(row => row[1])).toEqual(['50004', '50005', '50006', '50003', '50000', '50001', '50002'])
+    await wrapper.get('#port').setValue(47989)
+    expect(rows()).toEqual(compact)
+    wrapper.unmount()
+  })
+
+  it('validates both ends of the Compact forwarding block and the private Web UI port', async () => {
+    const { wrapper } = await mountConfig({ port: 1029, port_profile: 'compact' })
+    await wrapper.setData({ currentTab: 'network' })
+    const port = wrapper.get('#port')
+    expect(port.attributes('min')).toBe('1029')
+    expect(port.attributes('max')).toBe('65534')
+    expect(wrapper.find('.alert-danger').exists()).toBe(false)
+    expect(wrapper.get('tbody tr:nth-child(5) td:nth-child(2)').text()).toBe('1024')
+    await port.setValue(1028)
+    expect(wrapper.get('.alert-danger').text()).toContain('config.port_alert_1')
+    await port.setValue(65534)
+    expect(wrapper.get('tbody tr:nth-child(3) td:nth-child(2)').text()).toBe('65535')
+    expect(wrapper.find('.alert-danger').exists()).toBe(false)
+    await port.setValue(65535)
+    expect(wrapper.get('.alert-danger').text()).toContain('config.port_alert_2')
+    await port.setValue(65515)
+    await wrapper.get('#port_profile').setValue('standard')
+    expect(port.attributes('min')).toBe('1029')
+    expect(port.attributes('max')).toBe('65514')
+    expect(wrapper.get('.alert-danger').text()).toContain('config.port_alert_2')
+    wrapper.unmount()
   })
 
   it('shows the package defaults without saving or enabling them', async () => {
@@ -400,50 +451,6 @@ describe('network configuration', () => {
     expect(tableText).toContain('47989')
     expect(tableText).toContain('48010')
     expect(tableText).not.toContain('NaN')
-  })
-
-  it('previews the selected forwarding block and validates the highest port', async () => {
-    const wrapper = mount(Network, {
-      props: {
-        platform: 'linux',
-        config: { ...configTabs.find(tab => tab.id === 'network').options, port: 50000, port_profile: 'compact' },
-      },
-      global: globalOptions,
-    })
-    const rows = () => wrapper.findAll('tbody tr').map(row => row.findAll('td').map(cell => cell.text()))
-    expect(rows()).toEqual([
-      ['config.port_tcp', '50000', 'config.port_http_port_note'],
-      ['config.port_tcp', '50001', 'config.port_https'],
-      ['config.port_tcp', '50002', 'config.port_rtsp'],
-      ['config.port_udp', '50003 - 50005', 'config.port_streams'],
-      ['config.port_tcp', '49999', 'config.port_web_ui'],
-    ])
-    const port = wrapper.get('#port')
-    expect(port.attributes('min')).toBe('1025')
-    expect(port.attributes('max')).toBe('65530')
-    await port.setValue(1024)
-    expect(wrapper.get('.alert-danger').text()).toContain('config.port_alert_1')
-    await port.setValue(1025)
-    expect(wrapper.find('.alert-danger').exists()).toBe(false)
-    expect(rows()[0][1]).toBe('1025')
-    expect(rows()[3][1]).toBe('1028 - 1030')
-    expect(rows()[4][1]).toBe('1024')
-    await port.setValue(65530)
-    expect(rows()[3][1]).toBe('65533 - 65535')
-    expect(rows()[4][1]).toBe('65529')
-    expect(wrapper.find('.alert-danger').exists()).toBe(false)
-    await port.setValue(65531)
-    expect(wrapper.get('.alert-danger').text()).toContain('config.port_alert_2')
-    await port.setValue(65515)
-    await wrapper.get('#port_profile').setValue('standard')
-    expect(port.attributes('min')).toBe('1029')
-    expect(port.attributes('max')).toBe('65514')
-    expect(wrapper.get('.alert-danger').text()).toContain('config.port_alert_2')
-    await port.setValue(50000)
-    expect(rows().map(row => row[1])).toEqual(['49995', '50000', '50001', '50021', '50009 - 50011'])
-    await port.setValue(1028)
-    expect(wrapper.get('.alert-danger').text()).toContain('config.port_alert_1')
-    wrapper.unmount()
   })
 
   it('toggles DSCP tagging between enabled and disabled', async () => {

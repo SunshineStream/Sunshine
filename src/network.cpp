@@ -8,7 +8,6 @@
 
 // local includes
 #include "config.h"
-#include "confighttp.h"
 #include "logging.h"
 #include "network.h"
 #include "nvhttp.h"
@@ -266,26 +265,23 @@ namespace net {
 
   std::uint16_t map_port(int port) {
     // Keep listeners, UPnP, launch/resume URLs and RTSP SETUP replies on the same ports.
-    // Compact keeps the private Web UI below the three TCP and three UDP ports forwarded to Moonlight.
+    // Compact puts UDP and TCP in adjacent groups, leaving HTTP and the private Web UI unchanged.
     if (config::sunshine.port_profile == "compact"sv) {
       switch (port) {
-        case nvhttp::PORT_HTTPS:
-          port = 1;
-          break;
-        case rtsp_stream::RTSP_SETUP_PORT:
-          port = 2;
-          break;
-        case stream::AUDIO_STREAM_PORT:
-          port = 3;
-          break;
         case stream::VIDEO_STREAM_PORT:
-          port = 4;
+          port = COMPACT_VIDEO_OFFSET;
           break;
         case stream::CONTROL_PORT:
-          port = COMPACT_CONTROL_OFFSET;
+          port = -4;
           break;
-        case confighttp::PORT_HTTPS:
-          port = COMPACT_WEB_UI_OFFSET;
+        case stream::AUDIO_STREAM_PORT:
+          port = -3;
+          break;
+        case rtsp_stream::RTSP_SETUP_PORT:
+          port = -2;
+          break;
+        case nvhttp::PORT_HTTPS:
+          port = -1;
           break;
         default:
           break;
