@@ -267,6 +267,9 @@
         );
       }
     },
+    /**
+     * @brief Load the host configuration and normalize values for the form controls.
+     */
     created() {
       fetch("./api/config")
         .then((r) => r.json())
@@ -284,10 +287,12 @@
               settings[key] = settings[key].trim().toLowerCase();
             }
           }
-          // The API preserves quotes around decimal and hex ports accepted by parse_config_integer().
-          const quotedPort = typeof settings.port === 'string' && settings.port.match(/^"(\d+|0x[\da-fA-F]+)"$/);
-          if (quotedPort) {
-            settings.port = Number(quotedPort[1]);
+          // The number input needs a decimal value even when parse_config_integer() accepts quotes or hex.
+          if (typeof settings.port === 'string') {
+            const port = settings.port.replace(/^"(.+)"$/, '$1');
+            if (/^(?:\d+|0x[\da-fA-F]+)$/.test(port)) {
+              settings.port = Number(port);
+            }
           }
           this.config = settings;
           this.platform = this.config.platform;

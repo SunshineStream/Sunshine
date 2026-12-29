@@ -60,7 +60,7 @@ describe('configuration defaults', () => {
     return { wrapper, save }
   }
 
-  it.each(['"50000"', '"0xc350"'])('allows unrelated edits with a quoted port %s', async port => {
+  it.each(['"50000"', '"0xc350"', '0xc350'])('allows unrelated edits with port %s', async port => {
     const { wrapper } = await mountConfig({ port })
     await wrapper.get('#sunshine_name').setValue('Office')
     expect(wrapper.find('#port').exists()).toBe(false)
@@ -84,7 +84,7 @@ describe('configuration defaults', () => {
     wrapper.unmount()
   })
 
-  it.each(['65515', '65534'])('blocks saving Compact port %s after switching to Standard and leaving Network', async port => {
+  it.each(['65515', '65534', '0xfffe'])('blocks saving Compact port %s after switching to Standard and leaving Network', async port => {
     const { wrapper, save } = await mountConfig({ port, port_profile: 'compact' })
     await wrapper.setData({ currentTab: 'network' })
     expect(wrapper.get('#port').element.checkValidity()).toBe(true)
@@ -96,14 +96,15 @@ describe('configuration defaults', () => {
     expect(await wrapper.vm.save()).toBe(false)
     expect(fetch).not.toHaveBeenCalled()
     expect(wrapper.vm.currentTab).toBe('network')
-    expect(wrapper.get('#port').element.value).toBe(port)
+    expect(wrapper.get('#port').element.valueAsNumber).toBe(Number(port))
+    expect(wrapper.get('#port').element.validity.rangeOverflow).toBe(true)
     await wrapper.get('#port').setValue(50000)
     expect(await save()).toEqual({ port: 50000 })
     wrapper.unmount()
   })
 
-  it('rechecks the port on Apply and reveals a field hidden by search', async () => {
-    const { wrapper, save } = await mountConfig({ port: '65534', port_profile: 'compact' }, document.body)
+  it.each(['65534', '0xfffe'])('rechecks port %s on Apply and reveals a field hidden by search', async portValue => {
+    const { wrapper, save } = await mountConfig({ port: portValue, port_profile: 'compact' }, document.body)
     try {
       await wrapper.setData({ currentTab: 'network' })
       await save()
@@ -121,10 +122,28 @@ describe('configuration defaults', () => {
       expect(fetch).not.toHaveBeenCalled()
       expect(wrapper.find('.config-actions .btn-success').exists()).toBe(false)
       expect(port.isVisible()).toBe(true)
+      expect(port.element.valueAsNumber).toBe(65534)
+      expect(port.element.validity.rangeOverflow).toBe(true)
       expect(report).toHaveBeenCalledOnce()
     } finally {
       wrapper.unmount()
     }
+  })
+
+  it.each(['0x405', '0xFFEA'])('displays and saves Standard boundary port %s in decimal', async port => {
+    const { wrapper, save } = await mountConfig({ port })
+    await wrapper.setData({ currentTab: 'network' })
+    const input = wrapper.get('#port').element
+    expect(input.valueAsNumber).toBe(Number(port))
+    expect(input.checkValidity()).toBe(true)
+    expect(await save()).toEqual({ port: Number(port) })
+    wrapper.unmount()
+  })
+
+  it('keeps a cleared port empty instead of converting it to zero', async () => {
+    const { wrapper, save } = await mountConfig({ port: '' })
+    expect(await save()).toEqual({ port: '' })
+    wrapper.unmount()
   })
 
   it.each([1028, 50000.5, 65535])('rejects invalid Compact port %s', async port => {
