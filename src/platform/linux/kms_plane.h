@@ -101,6 +101,74 @@ namespace platf::kms {
   };
 
   /**
+   * @brief Visible part of a cursor along one axis of the captured display.
+   */
+  struct cursor_span_t {
+    std::size_t source {};  ///< First visible pixel in the cursor.
+    std::size_t destination {};  ///< First pixel to blend in the frame.
+    std::size_t length {};  ///< Number of visible pixels.
+  };
+
+  /**
+   * @brief Intersect a cursor plane with the display in CRTC coordinates.
+   *
+   * @param position Cursor position relative to the display, independent of the framebuffer crop.
+   * @param extent Width or height of the cursor image.
+   * @param frame_size Width or height of the captured frame.
+   * @return Corresponding source and destination ranges, empty when the cursor is off screen.
+   */
+  constexpr cursor_span_t clip_cursor_axis(std::int32_t position, std::uint32_t extent, std::int32_t frame_size) {
+    // Widen before adding the unsigned extent so even an extreme negative origin stays signed.
+    const std::int64_t first = std::max(0, position);
+    const auto last = std::min<std::int64_t>(frame_size, static_cast<std::int64_t>(position) + extent);
+    if (last <= first) {
+      return {};
+    }
+
+    return {
+      static_cast<std::size_t>(first - position),
+      static_cast<std::size_t>(first),
+      static_cast<std::size_t>(last - first),
+    };
+  }
+
+  /**
+   * @brief Blend an unscaled KMS cursor into the cropped RAM frame.
+   *
+   * @param img Captured BGRA image, including its row stride.
+   * @param x Horizontal cursor position on the selected CRTC.
+   * @param y Vertical cursor position on the selected CRTC.
+   * @param width Source width in pixels.
+   * @param height Source height in pixels.
+   * @param pixels Packed BGRA cursor pixels with premultiplied alpha.
+   */
+  inline void blend_cursor(img_t &img, std::int32_t x, std::int32_t y, std::uint32_t width, std::uint32_t height, std::span<const std::uint8_t> pixels) {
+    const auto horizontal = clip_cursor_axis(x, width, img.width);
+    const auto vertical = clip_cursor_axis(y, height, img.height);
+    if (!horizontal.length || !vertical.length) {
+      return;
+    }
+
+    for (std::size_t row = 0; row < vertical.length; ++row) {
+      const auto offset = (vertical.source + row) * width + horizontal.source;
+      const auto *src = pixels.data() + offset * 4;
+      auto *dst = img.data + (vertical.destination + row) * img.row_pitch + horizontal.destination * img.pixel_pitch;
+      for (std::size_t col = 0; col < horizontal.length; ++col) {
+        const auto alpha = src[3];
+        if (alpha == 255) {
+          std::copy_n(src, 4, dst);
+        } else {
+          for (int channel = 0; channel < 3; ++channel) {
+            dst[channel] = src[channel] + (dst[channel] * (255 - alpha) + 127) / 255;
+          }
+        }
+        src += 4;
+        dst += img.pixel_pitch;
+      }
+    }
+  }
+
+  /**
    * @brief Origin of the captured pixels and the plane properties that selected it.
    *
    * Desktop coordinates for input are independent of this framebuffer region.

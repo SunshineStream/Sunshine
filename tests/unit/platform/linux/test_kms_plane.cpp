@@ -9,10 +9,12 @@
   #include "../../../tests_common.h"
 
   // standard includes
+  #include <algorithm>
   #include <array>
   #include <chrono>
   #include <cstddef>
   #include <cstdint>
+  #include <limits>
   #include <optional>
   #include <span>
   #include <utility>
@@ -53,6 +55,65 @@ TEST(KmsEmptyPlaneTimerTest, FramebufferReturningResetsTheDelay) {
   EXPECT_FALSE(timer.update(false, start + 300ms));
   EXPECT_FALSE(timer.update(false, start + 500ms));
   EXPECT_TRUE(timer.update(false, start + 550ms));
+}
+
+TEST(KmsCursorTest, BlendsAtDisplayRelativeCoordinatesAndPreservesRowPadding) {
+  std::array<std::uint8_t, 24> frame {};
+  frame.fill(100);
+  platf::img_t img;
+  img.data = frame.data();
+  img.width = 2;
+  img.height = 2;
+  img.pixel_pitch = 4;
+  img.row_pitch = 12;
+  const std::array<std::uint8_t, 16> cursor {1, 2, 3, 255, 4, 5, 6, 255, 10, 20, 30, 128, 0, 0, 0, 0};
+
+  auto expected = frame;
+  platf::kms::blend_cursor(img, -2, 0, 2, 2, cursor);
+  platf::kms::blend_cursor(img, 0, 2, 2, 2, cursor);
+  EXPECT_EQ(frame, expected);
+
+  // Only the right column of the cursor reaches the left edge of the display.
+  platf::kms::blend_cursor(img, -1, 0, 2, 2, cursor);
+  std::copy_n(cursor.begin() + 4, 4, expected.begin());
+  EXPECT_EQ(frame, expected);
+
+  // Clip at the right and bottom edges, without writing into either row's padding.
+  platf::kms::blend_cursor(img, 1, 1, 2, 2, cursor);
+  std::copy_n(cursor.begin(), 4, expected.begin() + 16);
+  EXPECT_EQ(frame, expected);
+
+  // The lower cursor row is half transparent on the left and fully transparent on the right.
+  platf::kms::blend_cursor(img, 0, -1, 2, 2, cursor);
+  expected[0] = 12;
+  expected[1] = 22;
+  expected[2] = 33;
+  EXPECT_EQ(frame, expected);
+}
+
+TEST(KmsCursorTest, ClipsEitherEdgeAndCursorsWiderThanTheFrame) {
+  const auto left = platf::kms::clip_cursor_axis(-5, 16, 3440);
+  EXPECT_EQ(left.source, 5u);
+  EXPECT_EQ(left.destination, 0u);
+  EXPECT_EQ(left.length, 11u);
+
+  const auto right = platf::kms::clip_cursor_axis(3433, 16, 3440);
+  EXPECT_EQ(right.source, 0u);
+  EXPECT_EQ(right.destination, 3433u);
+  EXPECT_EQ(right.length, 7u);
+
+  const auto both = platf::kms::clip_cursor_axis(-5, 16, 8);
+  EXPECT_EQ(both.source, 5u);
+  EXPECT_EQ(both.destination, 0u);
+  EXPECT_EQ(both.length, 8u);
+}
+
+TEST(KmsCursorTest, SkipsEmptyOrFullyClippedCursors) {
+  EXPECT_EQ(platf::kms::clip_cursor_axis(-16, 16, 1440).length, 0u);
+  EXPECT_EQ(platf::kms::clip_cursor_axis(1440, 16, 1440).length, 0u);
+  EXPECT_EQ(platf::kms::clip_cursor_axis(10, 0, 1440).length, 0u);
+  EXPECT_EQ(platf::kms::clip_cursor_axis(std::numeric_limits<std::int32_t>::min(), 16, 1440).length, 0u);
+  EXPECT_EQ(platf::kms::clip_cursor_axis(std::numeric_limits<std::int32_t>::max(), 16, 1440).length, 0u);
 }
 
 TEST(KmsPlaneCropTest, SelectsUltrawideNextToPortraitMonitor) {

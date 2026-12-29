@@ -1916,7 +1916,7 @@ namespace platf {
 
       int img_width;  ///< Img width.
       int img_height;  ///< Img height.
-      kms::capture_region_t region;  ///< Framebuffer origin shared by cursor, RAM and VRAM capture.
+      kms::capture_region_t region;  ///< Framebuffer origin for RAM and VRAM capture.
       kms::empty_plane_timer_t empty_plane_timer {250ms};  ///< Reinitializes capture once the captured plane stays empty.
 
       /**
@@ -2029,59 +2029,6 @@ namespace platf {
       }
 
       /**
-       * @brief Blend the captured cursor plane into a KMS frame.
-       *
-       * @param img Image or frame object to read from or populate.
-       */
-      void blend_cursor(img_t &img) {
-        // TODO: Cursor scaling is not supported in this codepath.
-        // We always draw the cursor at the source size.
-        auto pixels = (int *) img.data;
-
-        int32_t screen_height = img.height;
-        int32_t screen_width = img.width;
-
-        // This is the position in the target that we will start drawing the cursor
-        auto cursor_x = std::max<int32_t>(0, captured_cursor.x - region.x);
-        auto cursor_y = std::max<int32_t>(0, captured_cursor.y - region.y);
-
-        // If the cursor is partially off screen, the coordinates may be negative
-        // which means we will draw the top-right visible portion of the cursor only.
-        auto cursor_delta_x = cursor_x - std::max<int32_t>(-captured_cursor.src_w, captured_cursor.x - region.x);
-        auto cursor_delta_y = cursor_y - std::max<int32_t>(-captured_cursor.src_h, captured_cursor.y - region.y);
-
-        auto delta_height = std::min<uint32_t>(captured_cursor.src_h, std::max<int32_t>(0, screen_height - cursor_y)) - cursor_delta_y;
-        auto delta_width = std::min<uint32_t>(captured_cursor.src_w, std::max<int32_t>(0, screen_width - cursor_x)) - cursor_delta_x;
-        for (auto y = 0; y < delta_height; ++y) {
-          // Offset into the cursor image to skip drawing the parts of the cursor image that are off screen
-          //
-          // NB: We must access the elements via the data() function because cursor_end may point to the
-          // the first element beyond the valid range of the vector. Using vector's [] operator in that
-          // manner is undefined behavior (and triggers errors when using debug libc++), while doing the
-          // same with an array is fine.
-          auto cursor_begin = (uint32_t *) &captured_cursor.pixels.data()[((y + cursor_delta_y) * captured_cursor.src_w + cursor_delta_x) * 4];
-          auto cursor_end = (uint32_t *) &captured_cursor.pixels.data()[((y + cursor_delta_y) * captured_cursor.src_w + delta_width + cursor_delta_x) * 4];
-
-          auto pixels_begin = &pixels[(y + cursor_y) * (img.row_pitch / img.pixel_pitch) + cursor_x];
-
-          std::for_each(cursor_begin, cursor_end, [&](uint32_t cursor_pixel) {
-            auto colors_in = (uint8_t *) pixels_begin;
-
-            auto alpha = (*(uint *) &cursor_pixel) >> 24u;
-            if (alpha == 255) {
-              *pixels_begin = cursor_pixel;
-            } else {
-              auto colors_out = (uint8_t *) &cursor_pixel;
-              colors_in[0] = colors_out[0] + (colors_in[0] * (255 - alpha) + 255 / 2) / 255;
-              colors_in[1] = colors_out[1] + (colors_in[1] * (255 - alpha) + 255 / 2) / 255;
-              colors_in[2] = colors_out[2] + (colors_in[2] * (255 - alpha) + 255 / 2) / 255;
-            }
-            ++pixels_begin;
-          });
-        }
-      }
-
-      /**
        * @brief Capture a display frame into the provided image object.
        *
        * @param pull_free_image_cb Callback that provides an available image buffer.
@@ -2127,7 +2074,8 @@ namespace platf {
         img_out->frame_timestamp = frame_timestamp;
 
         if (cursor && captured_cursor.visible) {
-          blend_cursor(*img_out);
+          // The cursor plane is already in CRTC coordinates. Only the primary plane needs the framebuffer crop.
+          blend_cursor(*img_out, captured_cursor.x, captured_cursor.y, captured_cursor.src_w, captured_cursor.src_h, captured_cursor.pixels);
         }
 
         return capture_e::ok;
@@ -2298,26 +2246,27 @@ namespace platf {
        * @return 0 on success; nonzero or negative platform status on failure.
        */
       int init(const std::string &display_name, const ::video::config_t &config, const display_enumeration_t &enumeration) {
+        using enum mem_type_e;
         if (display_t::init(display_name, config, enumeration)) {
           return -1;
         }
 
 #ifdef SUNSHINE_BUILD_VAAPI
-        if (mem_type == mem_type_e::vaapi && !va::validate(card.render_fd.el)) {
+        if (mem_type == vaapi && !va::validate(card.render_fd.el)) {
           BOOST_LOG(warning) << "Monitor "sv << display_name << " doesn't support hardware encoding. Reverting back to GPU -> RAM -> GPU"sv;
           return -1;
         }
 #endif
 
 #ifndef SUNSHINE_BUILD_CUDA
-        if (mem_type == mem_type_e::cuda) {
+        if (mem_type == cuda) {
           BOOST_LOG(warning) << "Attempting to use NVENC without CUDA support. Reverting back to GPU -> RAM -> GPU"sv;
           return -1;
         }
 #endif
 
         // VAAPI and CUDA convert through egl::sws_t, which can turn the picture; Vulkan can't.
-        apply_output_transform(mem_type == mem_type_e::vaapi || mem_type == mem_type_e::cuda);
+        apply_output_transform(mem_type == vaapi || mem_type == cuda);
 
         return 0;
       }
