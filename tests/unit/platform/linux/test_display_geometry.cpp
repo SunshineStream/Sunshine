@@ -90,11 +90,11 @@ TEST(KmsDisplayEnumerationTest, KeepsPlaneAndDesktopGeometryWithTheSelectedBacke
  */
 TEST(KmsDisplayEnumerationTest, PrefersTheDesktopPrimaryAndPreservesTheOtherOutputs) {
   platf::kms::display_enumeration_t enumeration;
-  enumeration.cards.push_back({"/dev/dri/card0", {{51U, {.monitor_index = 0}}, {52U, {.monitor_index = 1}}}});
-  enumeration.cards.push_back({"/dev/dri/card1", {{51U, {.monitor_index = 2}}}});
+  enumeration.cards.push_back({"/dev/dri/card0", {{51U, {.monitor_index = 0, .viewport = {.width = 1920, .height = 1080}}}, {52U, {.monitor_index = 1}}}});
+  enumeration.cards.push_back({"/dev/dri/card1", {{51U, {.monitor_index = 2, .viewport = {.width = 1920, .height = 1080}}}}});
   enumeration.outputs = {{"DP-3", 0, 31, 51}, {"HDMI-A-1", 0, 32, 52}, {"DP-1", 1, 41, 51}};
 
-  enumeration.prefer_output("DP-1");
+  enumeration.prefer_output("DP-1", {.width = 1920, .height = 1080});
 
   const auto index = enumeration.display_index("");
   ASSERT_TRUE(index);
@@ -110,15 +110,52 @@ TEST(KmsDisplayEnumerationTest, PrefersTheDesktopPrimaryAndPreservesTheOtherOutp
 }
 
 /**
+ * @brief A connector name and CRTC ID can both repeat across cards. Capture the monitor that receives the primary's rotation.
+ */
+TEST(KmsDisplayEnumerationTest, PrefersThePrimaryModeAcrossCardsWithTheSameConnectorName) {
+  platf::kms::display_enumeration_t enumeration;
+  enumeration.cards.push_back({"/dev/dri/card0", {{51U, {.type = 10U, .index = 1U, .monitor_index = 0, .viewport = {.width = 1920, .height = 1080}}}}});
+  enumeration.cards.push_back({"/dev/dri/card1", {{51U, {.type = 10U, .index = 1U, .monitor_index = 1, .viewport = {.width = 3840, .height = 2160}}}}});
+  enumeration.outputs = {{"DP-1", 0, 31, 51}, {"DP-1", 1, 41, 51}};
+  const platf::touch_port_t primary {.width = 3840, .height = 2160, .logical_width = 2160, .logical_height = 3840, .output_name = "DP-1", .transform = 3};
+
+  enumeration.prefer_output(primary.output_name, primary);
+  const auto *monitor = platf::kms::apply_compositor_output(enumeration.cards, 10U, 1U, primary);
+
+  ASSERT_EQ(monitor, &enumeration.cards[1].crtc_to_monitor.at(51));
+  EXPECT_TRUE(monitor->transform_known);
+  EXPECT_EQ(monitor->monitor_index, 0U);
+  EXPECT_EQ(enumeration.cards[0].crtc_to_monitor.at(51).monitor_index, 1U);
+  EXPECT_EQ(enumeration.outputs.at(enumeration.display_index("").value()).card_index, 1U);
+  EXPECT_EQ(enumeration.outputs.at(enumeration.display_index("DP-1").value()).plane_id, 41U);
+}
+
+/**
+ * @brief When the primary mode is missing or ambiguous, retain the first connector of that name.
+ */
+TEST(KmsDisplayEnumerationTest, KeepsTheFirstConnectorWithoutAUniqueModeMatch) {
+  platf::kms::display_enumeration_t enumeration;
+  enumeration.cards.push_back({"/dev/dri/card0", {{51U, {.viewport = {.width = 1920, .height = 1080}}}}});
+  enumeration.cards.push_back({"/dev/dri/card1", {{51U, {.viewport = {.width = 3840, .height = 2160}}}}});
+  enumeration.cards.push_back({"/dev/dri/card2", {{51U, {.viewport = {.width = 3840, .height = 2160}}}}});
+  enumeration.outputs = {{"DP-1", 0, 31, 51}, {"DP-1", 1, 41, 51}, {"DP-1", 2, 51, 51}};
+
+  enumeration.prefer_output("DP-1", {.width = 3840, .height = 2160});
+  EXPECT_EQ(enumeration.outputs.front().card_index, 0U);
+  enumeration.prefer_output("DP-1", {.width = 2560, .height = 1440});
+  EXPECT_EQ(enumeration.outputs.front().card_index, 0U);
+}
+
+/**
  * @brief An absent primary or an already preferred connector leaves the KMS list alone.
  */
 TEST(KmsDisplayEnumerationTest, KeepsTheFirstAvailableOutputWhenThePrimaryIsMissing) {
   platf::kms::display_enumeration_t enumeration;
-  enumeration.prefer_output("DP-1");
+  enumeration.prefer_output("DP-1", {});
   EXPECT_TRUE(enumeration.outputs.empty());
   enumeration.outputs = {{"DP-3", 0, 31, 51}, {"HDMI-A-1", 0, 32, 52}};
-  enumeration.prefer_output("DP-1");
-  enumeration.prefer_output("DP-3");
+  enumeration.prefer_output("DP-1", {});
+  enumeration.prefer_output("DP-3", {});
   EXPECT_EQ(enumeration.outputs.front().name, "DP-3");
   EXPECT_EQ(enumeration.display_index("HDMI-A-1"), 1U);
 }

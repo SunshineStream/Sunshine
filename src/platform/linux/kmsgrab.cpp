@@ -2472,7 +2472,7 @@ namespace platf {
       if (config::video.output_name.empty()) {
         const auto primary = std::ranges::find(monitors, true, &wl::monitor_t::primary);
         if (primary != monitors.end()) {
-          enumeration.prefer_output((*primary)->name);
+          enumeration.prefer_output((*primary)->name, (*primary)->viewport);
         }
       }
       correlate_to_wayland(enumeration.cards, monitors);
