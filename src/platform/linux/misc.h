@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <functional>
+#include <string_view>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -156,15 +157,16 @@ namespace platf {
      * @brief Check whether all selected capture backends can release temporary startup CUDA state.
      * @param session Detected window system.
      * @param selected Capture backends available to the probe.
-     * @return True for X11 sessions using only NvFBC and/or X11 capture.
+     * @param configured_capture Capture backend requested in the configuration.
+     * @return True for supported X11 capture paths or for explicit wlr capture alone on Wayland.
      */
-    bool can_release_startup_resources(window_system_e session, const std::bitset<MAX_FLAGS> &selected);
+    bool can_release_startup_resources(window_system_e session, const std::bitset<MAX_FLAGS> &selected, std::string_view configured_capture);
 #endif
   }  // namespace source
 
 #ifdef SUNSHINE_BUILD_CUDA
   /**
-   * @brief Release temporary CUDA state after startup probing on tested X11 capture paths.
+   * @brief Release temporary CUDA state after startup probing on supported capture paths.
    * @warning Must be called before request handlers and streaming workers start.
    */
   void release_startup_capture_resources();

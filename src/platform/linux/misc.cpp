@@ -1162,7 +1162,15 @@ namespace platf {
   static std::bitset<source::MAX_FLAGS> sources;
 
 #ifdef SUNSHINE_BUILD_CUDA
-  bool source::can_release_startup_resources(window_system_e session, const std::bitset<MAX_FLAGS> &selected) {
+  bool source::can_release_startup_resources(window_system_e session, const std::bitset<MAX_FLAGS> &selected, [[maybe_unused]] std::string_view configured_capture) {
+  #ifdef SUNSHINE_BUILD_WAYLAND
+    // The wlr probe owns its CUDA and EGL interop objects for the duration of the probe.
+    // Require explicit wlr selection: a failed Portal probe can leave a worker active before falling back to wlr.
+    if (session == window_system_e::WAYLAND) {
+      return configured_capture == "wlr" && selected[source::WAYLAND] && selected.count() == 1;
+    }
+  #endif
+
     // Restrict cleanup to the capture backends whose probe resources are
     // entirely temporary. Other backends may retain interop resources.
     auto other_sources = selected;
@@ -1174,7 +1182,7 @@ namespace platf {
   }
 
   void release_startup_capture_resources() {
-    if (source::can_release_startup_resources(window_system, sources)) {
+    if (source::can_release_startup_resources(window_system, sources, config::video.capture)) {
       cuda::release_startup_context();
     }
   }

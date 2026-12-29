@@ -178,19 +178,19 @@ TEST(LinuxStartupCaptureResources, AllowsX11WithNvFbcOrX11Capture) {
   namespace source = platf::source;
   std::bitset<source::MAX_FLAGS> selected;
   selected.set(source::NVFBC);
-  EXPECT_TRUE(source::can_release_startup_resources(window_system_e::X11, selected));
+  EXPECT_TRUE(source::can_release_startup_resources(window_system_e::X11, selected, ""));
     #ifdef SUNSHINE_BUILD_X11
   selected.reset(source::NVFBC).set(source::X11);
-  EXPECT_TRUE(source::can_release_startup_resources(window_system_e::X11, selected));
+  EXPECT_TRUE(source::can_release_startup_resources(window_system_e::X11, selected, ""));
   selected.set(source::NVFBC);
-  EXPECT_TRUE(source::can_release_startup_resources(window_system_e::X11, selected));
+  EXPECT_TRUE(source::can_release_startup_resources(window_system_e::X11, selected, ""));
     #endif
 }
 
 TEST(LinuxStartupCaptureResources, RejectsMissingOrUnsupportedX11Sources) {
   namespace source = platf::source;
   std::bitset<source::MAX_FLAGS> selected;
-  EXPECT_FALSE(source::can_release_startup_resources(window_system_e::X11, selected));
+  EXPECT_FALSE(source::can_release_startup_resources(window_system_e::X11, selected, ""));
 
   // Check every compiled unsupported backend both alone and mixed with NvFBC.
   for (std::size_t backend = 0; backend < selected.size(); ++backend) {
@@ -202,9 +202,9 @@ TEST(LinuxStartupCaptureResources, RejectsMissingOrUnsupportedX11Sources) {
       continue;
     }
     selected.reset().set(backend);
-    EXPECT_FALSE(source::can_release_startup_resources(window_system_e::X11, selected)) << backend;
+    EXPECT_FALSE(source::can_release_startup_resources(window_system_e::X11, selected, "")) << backend;
     selected.set(source::NVFBC);
-    EXPECT_FALSE(source::can_release_startup_resources(window_system_e::X11, selected)) << backend;
+    EXPECT_FALSE(source::can_release_startup_resources(window_system_e::X11, selected, "")) << backend;
   }
 }
 
@@ -212,8 +212,33 @@ TEST(LinuxStartupCaptureResources, RejectsNonX11Sessions) {
   namespace source = platf::source;
   std::bitset<source::MAX_FLAGS> selected;
   selected.set(source::NVFBC);
-  EXPECT_FALSE(source::can_release_startup_resources(window_system_e::WAYLAND, selected));
-  EXPECT_FALSE(source::can_release_startup_resources(window_system_e::NONE, selected));
+  EXPECT_FALSE(source::can_release_startup_resources(window_system_e::WAYLAND, selected, "wlr"));
+  EXPECT_FALSE(source::can_release_startup_resources(window_system_e::NONE, selected, ""));
+}
+  #endif
+
+  #if defined(SUNSHINE_BUILD_CUDA) && defined(SUNSHINE_BUILD_WAYLAND)
+TEST(LinuxStartupCaptureResources, AllowsWaylandWlrOnly) {
+  namespace source = platf::source;
+  std::bitset<source::MAX_FLAGS> selected;
+  selected.set(source::WAYLAND);
+  EXPECT_TRUE(source::can_release_startup_resources(window_system_e::WAYLAND, selected, "wlr"));
+  EXPECT_FALSE(source::can_release_startup_resources(window_system_e::WAYLAND, selected, "portal"));
+  EXPECT_FALSE(source::can_release_startup_resources(window_system_e::WAYLAND, selected, ""));
+  EXPECT_FALSE(source::can_release_startup_resources(window_system_e::X11, selected, "wlr"));
+  EXPECT_FALSE(source::can_release_startup_resources(window_system_e::NONE, selected, "wlr"));
+
+  for (std::size_t backend = 0; backend < selected.size(); ++backend) {
+    if (backend != source::WAYLAND) {
+      auto mixed = selected;
+      mixed.set(backend);
+      EXPECT_FALSE(source::can_release_startup_resources(window_system_e::WAYLAND, mixed, "wlr")) << backend;
+      mixed.reset(source::WAYLAND);
+      EXPECT_FALSE(source::can_release_startup_resources(window_system_e::WAYLAND, mixed, "wlr")) << backend;
+    }
+  }
+
+  EXPECT_FALSE(source::can_release_startup_resources(window_system_e::WAYLAND, {}, "wlr"));
 }
   #endif
 
