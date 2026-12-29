@@ -70,6 +70,43 @@ TEST(KmsPlaneCropTest, SelectsUltrawideNextToPortraitMonitor) {
   EXPECT_EQ(origin->second, 159);
 }
 
+TEST(KmsPlaneCropTest, TracksOnlyTheRegionUsedForCapture) {
+  struct property_t {
+    const char *name;
+    std::uint32_t prop_id;
+  };
+
+  const property_t x {"SRC_X", 1};
+  const property_t y {"SRC_Y", 2};
+  const property_t width {"SRC_W", 3};
+  const property_t height {"SRC_H", 4};
+  const std::array source {
+    std::pair {&width, 3440ULL << 16},
+    std::pair {&height, 1440ULL << 16},
+    std::pair {&x, 1200ULL << 16},
+    std::pair {&y, 159ULL << 16},
+  };
+  platf::kms::capture_region_t region {24, 32, std::nullopt};
+
+  // Neither missing nor scaled properties should replace the CRTC origin or enable per-frame reads.
+  region.apply_crop(std::span {source}.first(3), 4640, 1920, 3440, 1440);
+  EXPECT_EQ(region.x, 24);
+  EXPECT_EQ(region.y, 32);
+  EXPECT_FALSE(region.crop);
+  region.apply_crop(source, 4640, 1920, 1720, 720);
+  EXPECT_EQ(region.x, 24);
+  EXPECT_EQ(region.y, 32);
+  EXPECT_FALSE(region.crop);
+
+  region.apply_crop(source, 4640, 1920, 3440, 1440);
+  EXPECT_EQ(region.x, 1200);
+  EXPECT_EQ(region.y, 159);
+  ASSERT_TRUE(region.crop);
+  const std::array<std::uint32_t, 4> ids {1, 2, 3, 4};
+  const std::array<std::uint64_t, 4> values {1200ULL << 16, 159ULL << 16, 3440ULL << 16, 1440ULL << 16};
+  EXPECT_TRUE(region.crop->matches(ids, values));
+}
+
 TEST(KmsPlaneCropTest, AcceptsZeroOriginAndIgnoresPageFlips) {
   const platf::kms::plane_crop_t crop {{1, 0}, {2, 0}, {3, 1200ULL << 16}, {4, 1920ULL << 16}};
   const auto origin = crop.origin(4640, 1920, 1200, 1920);

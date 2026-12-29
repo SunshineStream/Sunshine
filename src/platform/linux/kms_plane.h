@@ -101,6 +101,40 @@ namespace platf::kms {
   };
 
   /**
+   * @brief Origin of the captured pixels and the plane properties that selected it.
+   *
+   * Desktop coordinates for input are independent of this framebuffer region.
+   */
+  struct capture_region_t {
+    int x {};  ///< Horizontal pixel offset in the framebuffer.
+    int y {};  ///< Vertical pixel offset in the framebuffer.
+    std::optional<plane_crop_t> crop;  ///< Properties to monitor when the plane supplies a usable crop.
+
+    /**
+     * @brief Replace the CRTC origin only when the whole plane can be copied without scaling.
+     *
+     * @tparam Properties Range of DRM property handles paired with their current values.
+     * @param props Properties read from the selected plane.
+     * @param fb_width Framebuffer width in pixels.
+     * @param fb_height Framebuffer height in pixels.
+     * @param capture_width Width after accounting for plane rotation.
+     * @param capture_height Height after accounting for plane rotation.
+     */
+    template<class Properties>
+    void apply_crop(const Properties &props, std::uint32_t fb_width, std::uint32_t fb_height, std::uint32_t capture_width, std::uint32_t capture_height) {
+      plane_crop_t source;
+      for (const auto &[prop, value] : props) {
+        source.record(prop->name, prop->prop_id, value);
+      }
+      if (const auto origin = source.origin(fb_width, fb_height, capture_width, capture_height)) {
+        x = origin->first;
+        y = origin->second;
+        crop = source;
+      }
+    }
+  };
+
+  /**
    * @brief Decide whether the next frame can use the original capture region.
    *
    * @tparam ReadProperties Callable returning the current DRM object properties or null on failure.
@@ -111,14 +145,15 @@ namespace platf::kms {
    */
   template<class ReadProperties>
   capture_e check_plane_crop(const std::optional<plane_crop_t> &crop, bool has_fb, const ReadProperties &read_properties) {
+    using enum capture_e;
     if (!crop || !has_fb) {
-      return capture_e::ok;
+      return ok;
     }
     const auto props = read_properties();
     if (!props) {
-      return capture_e::timeout;
+      return timeout;
     }
-    return crop->matches({props->props, props->count_props}, {props->prop_values, props->count_props}) ? capture_e::ok : capture_e::reinit;
+    return crop->matches({props->props, props->count_props}, {props->prop_values, props->count_props}) ? ok : reinit;
   }
 
   /**

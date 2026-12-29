@@ -1159,8 +1159,6 @@ namespace platf {
 
         img_width = fb->width;
         img_height = fb->height;
-        img_offset_x = crtc->x;
-        img_offset_y = crtc->y;
         enumeration.desktop.apply(*this);
 
         const auto &monitor = descriptor.crtc_to_monitor.at(plane->crtc_id);
@@ -1192,27 +1190,13 @@ namespace platf {
             break;
         }
 
-        // A shared desktop framebuffer can contain several monitors. The selected plane
-        // identifies the pixels to copy, independently of the desktop coordinates for input.
-        if (img_width > width || img_height > height) {
-          kms::plane_crop_t crop;
-          for (const auto &[prop, value] : props) {
-            crop.record(prop->name, prop->prop_id, value);
-          }
-          if (const auto origin = crop.origin(img_width, img_height, width, height)) {
-            plane_crop = crop;
-            img_offset_x = origin->first;
-            img_offset_y = origin->second;
-          }
-          BOOST_LOG(debug) << "KMS capture region: "sv << width << 'x' << height << " at "sv << img_offset_x << ',' << img_offset_y
-                           << " in "sv << img_width << 'x' << img_height << " on plane "sv << plane->plane_id;
-        }
+        plane_id = plane->plane_id;
+        init_capture_region(*crtc, props);
 
         offset_x = viewport.offset_x;
         offset_y = viewport.offset_y;
         output_name = viewport.output_name;
 
-        plane_id = plane->plane_id;
         crtc_id = plane->crtc_id;
         crtc_index = card.get_crtc_index_by_id(plane->crtc_id);
 
@@ -1261,6 +1245,23 @@ namespace platf {
         }
 
         return 0;
+      }
+
+      /**
+       * @brief Select the framebuffer region after applying the plane rotation.
+       *
+       * @param crtc Provides the fallback origin when no usable plane crop is available.
+       * @param props Properties already read for the selected plane's orientation.
+       */
+      void init_capture_region(const drmModeCrtc &crtc, const std::vector<std::pair<prop_t, std::uint64_t>> &props) {
+        region = {static_cast<int>(crtc.x), static_cast<int>(crtc.y), std::nullopt};
+        if (img_width <= width && img_height <= height) {
+          return;
+        }
+
+        region.apply_crop(props, img_width, img_height, width, height);
+        BOOST_LOG(debug) << "KMS capture region: "sv << width << 'x' << height << " at "sv << region.x << ',' << region.y
+                         << " in "sv << img_width << 'x' << img_height << " on plane "sv << plane_id;
       }
 
       /**
@@ -1783,7 +1784,7 @@ namespace platf {
 
         // The plane can move to a different part of the same framebuffer. Both the
         // RAM readback and VRAM converters need to be recreated with the new origin.
-        const auto crop_status = kms::check_plane_crop(plane_crop, plane->fb_id != 0, [this] {
+        const auto crop_status = kms::check_plane_crop(region.crop, plane->fb_id != 0, [this] {
           return obj_prop_t {drmModeObjectGetProperties(card.fd.el, plane_id, DRM_MODE_OBJECT_PLANE)};
         });
         if (crop_status != capture_e::ok) {
@@ -1915,10 +1916,7 @@ namespace platf {
 
       int img_width;  ///< Img width.
       int img_height;  ///< Img height.
-      int img_offset_x;  ///< Img offset x.
-      int img_offset_y;  ///< Img offset y.
-
-      std::optional<kms::plane_crop_t> plane_crop;  ///< Source rectangle when capturing part of a shared framebuffer.
+      kms::capture_region_t region;  ///< Framebuffer origin shared by cursor, RAM and VRAM capture.
       kms::empty_plane_timer_t empty_plane_timer {250ms};  ///< Reinitializes capture once the captured plane stays empty.
 
       /**
@@ -2044,13 +2042,13 @@ namespace platf {
         int32_t screen_width = img.width;
 
         // This is the position in the target that we will start drawing the cursor
-        auto cursor_x = std::max<int32_t>(0, captured_cursor.x - img_offset_x);
-        auto cursor_y = std::max<int32_t>(0, captured_cursor.y - img_offset_y);
+        auto cursor_x = std::max<int32_t>(0, captured_cursor.x - region.x);
+        auto cursor_y = std::max<int32_t>(0, captured_cursor.y - region.y);
 
         // If the cursor is partially off screen, the coordinates may be negative
         // which means we will draw the top-right visible portion of the cursor only.
-        auto cursor_delta_x = cursor_x - std::max<int32_t>(-captured_cursor.src_w, captured_cursor.x - img_offset_x);
-        auto cursor_delta_y = cursor_y - std::max<int32_t>(-captured_cursor.src_h, captured_cursor.y - img_offset_y);
+        auto cursor_delta_x = cursor_x - std::max<int32_t>(-captured_cursor.src_w, captured_cursor.x - region.x);
+        auto cursor_delta_y = cursor_y - std::max<int32_t>(-captured_cursor.src_h, captured_cursor.y - region.y);
 
         auto delta_height = std::min<uint32_t>(captured_cursor.src_h, std::max<int32_t>(0, screen_height - cursor_y)) - cursor_delta_y;
         auto delta_width = std::min<uint32_t>(captured_cursor.src_w, std::max<int32_t>(0, screen_width - cursor_x)) - cursor_delta_x;
@@ -2124,7 +2122,7 @@ namespace platf {
           return platf::capture_e::interrupted;
         }
 
-        gl::ctx.GetTextureSubImage(rgb->tex[0], 0, img_offset_x, img_offset_y, 0, width, height, 1, GL_BGRA, GL_UNSIGNED_BYTE, img_out->height * img_out->row_pitch, img_out->data);
+        gl::ctx.GetTextureSubImage(rgb->tex[0], 0, region.x, region.y, 0, width, height, 1, GL_BGRA, GL_UNSIGNED_BYTE, img_out->height * img_out->row_pitch, img_out->data);
 
         img_out->frame_timestamp = frame_timestamp;
 
@@ -2189,19 +2187,19 @@ namespace platf {
       std::unique_ptr<avcodec_encode_device_t> make_avcodec_encode_device(pix_fmt_e pix_fmt) override {
 #ifdef SUNSHINE_BUILD_VAAPI
         if (mem_type == mem_type_e::vaapi) {
-          return va::make_avcodec_encode_device(capture_width(), capture_height(), dup(card.render_fd.el), img_offset_x, img_offset_y, true, rotation);
+          return va::make_avcodec_encode_device(capture_width(), capture_height(), dup(card.render_fd.el), region.x, region.y, true, rotation);
         }
 #endif
 
 #ifdef SUNSHINE_BUILD_VULKAN
         if (mem_type == mem_type_e::vulkan) {
-          return vk::make_avcodec_encode_device_vram(width, height, img_offset_x, img_offset_y);
+          return vk::make_avcodec_encode_device_vram(width, height, region.x, region.y);
         }
 #endif
 
 #ifdef SUNSHINE_BUILD_CUDA
         if (mem_type == mem_type_e::cuda) {
-          return cuda::make_avcodec_gl_encode_device(capture_width(), capture_height(), img_offset_x, img_offset_y, rotation);
+          return cuda::make_avcodec_gl_encode_device(capture_width(), capture_height(), region.x, region.y, rotation);
         }
 #endif
 
