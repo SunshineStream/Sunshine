@@ -7,8 +7,12 @@
 
 // standard includes
 #include <array>
+#include <chrono>
 #include <cstdint>
+#include <future>
+#include <latch>
 #include <memory>
+#include <stdexcept>
 #include <vector>
 
 // local includes
@@ -181,4 +185,151 @@ TEST(VideoCaptureGroupTest, CleansUpFailedStartupBeforeRetry) {
   retry = {};
   EXPECT_EQ(stops, 1);
   EXPECT_EQ(resource.use_count(), 1);
+}
+
+/**
+ * @brief Different capture workers can overlap, but only the last shutdown can run idle cleanup.
+ */
+TEST(VideoCaptureResourceGateTest, CleansUpOnlyAfterLastWorkerStops) {
+  video::capture_resource_gate_t gate;
+  int cleanups = 0;
+  const auto on_idle = [&cleanups] {
+    ++cleanups;
+  };
+
+  gate.acquire_worker();
+  gate.acquire_worker();
+  EXPECT_FALSE(gate.try_acquire_probe());
+  gate.release_worker(on_idle);
+  EXPECT_EQ(cleanups, 0);
+  EXPECT_FALSE(gate.try_acquire_probe());
+  gate.release_worker(on_idle);
+  EXPECT_EQ(cleanups, 1);
+  EXPECT_TRUE(gate.try_acquire_probe());
+}
+
+/**
+ * @brief A failed group start must return its gate slot before the next probe or worker can start.
+ */
+TEST(VideoCaptureResourceGateTest, RollsBackFailedWorkerStartAndAllowsRetry) {
+  video::capture_resource_gate_t gate;
+  video::encoder_t encoder {};
+  int attempts = 0;
+  int cleanups = 0;
+  const auto on_idle = [&cleanups] {
+    ++cleanups;
+  };
+  video::capture_group_pool_t<capture_context_t> groups {
+    [&gate, &attempts, &on_idle](auto &) {
+      gate.acquire_worker();
+      if (++attempts == 1) {
+        gate.release_worker(on_idle);
+        return -1;
+      }
+      return 0;
+    },
+    [&gate, &on_idle](auto &) {
+      gate.release_worker(on_idle);
+    },
+  };
+
+  EXPECT_FALSE(groups.ref(&encoder));
+  EXPECT_EQ(cleanups, 1);
+  EXPECT_TRUE(gate.try_acquire_probe());
+  auto retry = groups.ref(&encoder);
+  ASSERT_TRUE(retry);
+  EXPECT_FALSE(gate.try_acquire_probe());
+  retry = {};
+  EXPECT_EQ(cleanups, 2);
+}
+
+/**
+ * @brief Workers and probes cannot enter while cleanup runs after either kind of resource user.
+ */
+TEST(VideoCaptureResourceGateTest, BlocksWorkerAndProbeUntilCleanupCompletes) {
+  using namespace std::chrono_literals;
+
+  for (const bool after_probe : {false, true}) {
+    SCOPED_TRACE(after_probe);
+    video::capture_resource_gate_t gate;
+    std::promise<void> cleanup_entered;
+    std::promise<void> finish_cleanup;
+    auto cleanup_done = finish_cleanup.get_future();
+    std::latch contenders_started {2};
+    const auto on_idle = [&] {
+      cleanup_entered.set_value();
+      EXPECT_EQ(cleanup_done.wait_for(5s), std::future_status::ready);
+    };
+    auto release = std::async(std::launch::async, [&] {
+      if (after_probe) {
+        auto probe = gate.acquire_probe();
+        probe.release(true, on_idle);
+      } else {
+        gate.acquire_worker();
+        gate.release_worker(on_idle);
+      }
+    });
+    ASSERT_EQ(cleanup_entered.get_future().wait_for(5s), std::future_status::ready);
+    // A nonblocking attempt must be able to take the gate mutex during cleanup, but cannot enter.
+    EXPECT_FALSE(gate.try_acquire_probe());
+
+    auto worker = std::async(std::launch::async, [&] {
+      contenders_started.count_down();
+      gate.acquire_worker();
+      gate.release_worker();
+    });
+    auto probe = std::async(std::launch::async, [&] {
+      contenders_started.count_down();
+      auto guard = gate.acquire_probe();
+    });
+    contenders_started.wait();
+    EXPECT_EQ(worker.wait_for(25ms), std::future_status::timeout);
+    EXPECT_EQ(probe.wait_for(25ms), std::future_status::timeout);
+
+    finish_cleanup.set_value();
+    release.get();
+    worker.get();
+    probe.get();
+  }
+}
+
+/**
+ * @brief A cache hit or an unused guard never triggers CUDA cleanup.
+ */
+TEST(VideoCaptureResourceGateTest, CleansUpOnlyIfAProbeRan) {
+  video::capture_resource_gate_t gate;
+  int cleanups = 0;
+  const auto on_idle = [&cleanups] {
+    ++cleanups;
+  };
+
+  {
+    auto unused = gate.acquire_probe();
+    EXPECT_FALSE(gate.try_acquire_probe());
+  }
+  auto cache_hit = gate.try_acquire_probe();
+  ASSERT_TRUE(cache_hit);
+  cache_hit->release(false, on_idle);
+  EXPECT_EQ(cleanups, 0);
+  auto actual_probe = gate.acquire_probe();
+  actual_probe.release(true, on_idle);
+  EXPECT_EQ(cleanups, 1);
+  EXPECT_TRUE(gate.try_acquire_probe());
+}
+
+/**
+ * @brief A throwing cleanup still clears the gate so the next worker or probe can enter.
+ */
+TEST(VideoCaptureResourceGateTest, ClearsCleanupStateOnException) {
+  video::capture_resource_gate_t gate;
+  const auto on_idle = [] {
+    throw std::runtime_error {"cleanup failed"};
+  };
+
+  gate.acquire_worker();
+  EXPECT_THROW(gate.release_worker(on_idle), std::runtime_error);
+  auto probe = gate.try_acquire_probe();
+  ASSERT_TRUE(probe);
+  EXPECT_THROW(probe->release(true, on_idle), std::runtime_error);
+  EXPECT_TRUE(gate.try_acquire_probe());
 }

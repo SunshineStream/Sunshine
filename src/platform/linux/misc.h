@@ -161,6 +161,15 @@ namespace platf {
      * @return True for supported X11 capture paths or for explicit wlr capture alone on Wayland.
      */
     bool can_release_startup_resources(window_system_e session, const std::bitset<MAX_FLAGS> &selected, std::string_view configured_capture);
+
+    /**
+     * @brief Check whether CUDA resources can be released between probes and streams.
+     * @param session Detected window system.
+     * @param selected Capture backends available to the probe or workers.
+     * @param configured_capture Capture backend requested in the configuration.
+     * @return True only for explicit sole-source wlr capture on Wayland.
+     */
+    bool can_release_idle_resources(window_system_e session, const std::bitset<MAX_FLAGS> &selected, std::string_view configured_capture);
 #endif
   }  // namespace source
 
@@ -170,6 +179,12 @@ namespace platf {
    * @warning Must be called before request handlers and streaming workers start.
    */
   void release_startup_capture_resources();
+
+  /**
+   * @brief Release idle CUDA state when only explicit wlr capture can have used it.
+   * @warning Call only while probes and workers are stopped and new ones cannot start.
+   */
+  void release_idle_capture_resources();
 #endif
 
   /**

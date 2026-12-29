@@ -219,18 +219,18 @@ namespace cuda {
 
   /**
    * @brief Reset the bound primary context through the CUDA runtime.
-   * @return Zero on success, nonzero on failure.
+   * @return Numeric CUDA runtime status from the reset call.
    */
-  int reset_startup_runtime_context();
+  int reset_idle_runtime_context();
 
   /**
-   * @brief Reset an active primary context at the startup cleanup boundary.
+   * @brief Reset an active primary context at an idle capture boundary.
    * @param functions Loaded CUDA driver table, or null if CUDA has not been loaded.
    * @param reset CUDA runtime reset operation.
    * @return True if the context was reset and the temporary binding and retain were released.
-   * @warning Call only after all probe resources and workers have been destroyed.
+   * @warning Call only after all probe and capture resources and workers have been destroyed.
    */
-  bool release_startup_context(const CudaFunctions *functions, const std::function<int()> &reset) {
+  bool release_idle_context(const CudaFunctions *functions, const std::function<int()> &reset) {
     if (!functions) {
       return false;
     }
@@ -251,8 +251,15 @@ namespace cuda {
 
     // Balance our retain even if the context cannot be bound. Never reset a
     // different context, or let the runtime choose a context implicitly.
-    if ((current && current != primary) || functions->cuCtxPushCurrent(primary) != CUDA_SUCCESS) {
-      functions->cuDevicePrimaryCtxRelease(device);
+    if (current && current != primary) {
+      if (const auto release = functions->cuDevicePrimaryCtxRelease(device); release != CUDA_SUCCESS) {
+        BOOST_LOG(warning) << "Idle CUDA context: could not balance retain while skipping a foreign current context (release=" << release << ')';
+      }
+      return false;
+    }
+    if (const auto push = functions->cuCtxPushCurrent(primary); push != CUDA_SUCCESS) {
+      const auto release = functions->cuDevicePrimaryCtxRelease(device);
+      BOOST_LOG(warning) << "Idle CUDA context: could not bind primary context (push=" << push << ", release=" << release << ')';
       return false;
     }
 
@@ -260,17 +267,20 @@ namespace cuda {
     CUcontext popped = nullptr;
     const auto pop = functions->cuCtxPopCurrent(&popped);
     const auto release = functions->cuDevicePrimaryCtxRelease(device);
-    return status == 0 && pop == CUDA_SUCCESS && release == CUDA_SUCCESS;
+    const bool popped_primary = popped == primary;
+    const bool success = status == 0 && pop == CUDA_SUCCESS && popped_primary && release == CUDA_SUCCESS;
+    auto &severity = success ? debug : warning;
+    BOOST_LOG(severity) << "Idle CUDA context " << (success ? "released" : "cleanup failed") << " (reset=" << status << ", pop=" << pop
+                        << ", popped_primary=" << (popped_primary ? "yes" : "no") << ", release=" << release << ')';
+    return success;
   }
 
   /**
-   * @brief Release retained CUDA runtime state after startup encoder discovery.
-   * @warning Call before starting any streaming workers or request handlers.
+   * @brief Release retained CUDA runtime state after probing or streaming.
+   * @warning The caller must keep new probes and streams from starting until cleanup returns.
    */
-  void release_startup_context() {
-    if (release_startup_context(driver_table().get(), reset_startup_runtime_context)) {
-      BOOST_LOG(debug) << "Released CUDA context retained by startup probing";
-    }
+  void release_idle_context() {
+    release_idle_context(driver_table().get(), reset_idle_runtime_context);
   }
 
   /**

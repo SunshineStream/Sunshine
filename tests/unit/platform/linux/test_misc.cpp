@@ -240,6 +240,50 @@ TEST(LinuxStartupCaptureResources, AllowsWaylandWlrOnly) {
 
   EXPECT_FALSE(source::can_release_startup_resources(window_system_e::WAYLAND, {}, "wlr"));
 }
+
+/**
+ * @brief Disconnect cleanup requires both explicit wlr configuration and wlr as the only available backend.
+ */
+TEST(LinuxIdleCaptureResources, RequiresExplicitSoleSourceWlr) {
+  namespace source = platf::source;
+  std::bitset<source::MAX_FLAGS> wlr;
+  wlr.set(source::WAYLAND);
+  EXPECT_TRUE(source::can_release_idle_resources(window_system_e::WAYLAND, wlr, "wlr"));
+  EXPECT_FALSE(source::can_release_idle_resources(window_system_e::WAYLAND, wlr, ""));
+  EXPECT_FALSE(source::can_release_idle_resources(window_system_e::WAYLAND, wlr, "portal"));
+  EXPECT_FALSE(source::can_release_idle_resources(window_system_e::WAYLAND, {}, "wlr"));
+  EXPECT_FALSE(source::can_release_idle_resources(window_system_e::X11, wlr, "wlr"));
+  EXPECT_FALSE(source::can_release_idle_resources(window_system_e::NONE, wlr, "wlr"));
+
+  for (std::size_t backend = 0; backend < wlr.size(); ++backend) {
+    if (backend != source::WAYLAND) {
+      auto mixed = wlr;
+      mixed.set(backend);
+      EXPECT_FALSE(source::can_release_idle_resources(window_system_e::WAYLAND, mixed, "wlr")) << backend;
+      mixed.reset(source::WAYLAND);
+      EXPECT_FALSE(source::can_release_idle_resources(window_system_e::WAYLAND, mixed, "wlr")) << backend;
+    }
+  }
+}
+  #endif
+
+  #ifdef SUNSHINE_BUILD_CUDA
+/**
+ * @brief NvFBC and X11 remain eligible for startup cleanup, but never for disconnect cleanup.
+ */
+TEST(LinuxIdleCaptureResources, KeepsNvFbcAndX11StartupOnly) {
+  namespace source = platf::source;
+  std::bitset<source::MAX_FLAGS> selected;
+  selected.set(source::NVFBC);
+  EXPECT_FALSE(source::can_release_idle_resources(window_system_e::X11, selected, "nvfbc"));
+  EXPECT_FALSE(source::can_release_idle_resources(window_system_e::X11, selected, "wlr"));
+    #ifdef SUNSHINE_BUILD_X11
+  selected.reset().set(source::X11);
+  EXPECT_FALSE(source::can_release_idle_resources(window_system_e::X11, selected, "x11"));
+  selected.set(source::NVFBC);
+  EXPECT_FALSE(source::can_release_idle_resources(window_system_e::X11, selected, ""));
+    #endif
+}
   #endif
 
   #ifdef SUNSHINE_BUILD_DRM

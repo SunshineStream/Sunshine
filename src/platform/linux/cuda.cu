@@ -110,11 +110,11 @@ namespace cuda {
   }
 
   /**
-   * @brief Reset the current device's CUDA runtime state at the startup cleanup boundary.
-   * @return 0 on success, or -1 on failure.
+   * @brief Reset the current device's CUDA runtime state while capture is idle.
+   * @return Numeric CUDA runtime status from the reset call.
    */
-  int reset_startup_runtime_context() {
-    return CU_CHECK_IGNORE(cudaDeviceReset(), "Couldn't release startup CUDA context");
+  int reset_idle_runtime_context() {
+    return static_cast<int>(cudaDeviceReset());
   }
 
   void freeCudaPtr_t::operator()(void *ptr) {

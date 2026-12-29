@@ -1162,14 +1162,20 @@ namespace platf {
   static std::bitset<source::MAX_FLAGS> sources;
 
 #ifdef SUNSHINE_BUILD_CUDA
-  bool source::can_release_startup_resources(window_system_e session, const std::bitset<MAX_FLAGS> &selected, [[maybe_unused]] std::string_view configured_capture) {
+  bool source::can_release_idle_resources([[maybe_unused]] window_system_e session, [[maybe_unused]] const std::bitset<MAX_FLAGS> &selected, [[maybe_unused]] std::string_view configured_capture) {
   #ifdef SUNSHINE_BUILD_WAYLAND
     // The wlr probe owns its CUDA and EGL interop objects for the duration of the probe.
     // Require explicit wlr selection: a failed Portal probe can leave a worker active before falling back to wlr.
-    if (session == window_system_e::WAYLAND) {
-      return configured_capture == "wlr" && selected[source::WAYLAND] && selected.count() == 1;
-    }
+    return session == window_system_e::WAYLAND && configured_capture == "wlr" && selected[source::WAYLAND] && selected.count() == 1;
+  #else
+    return false;
   #endif
+  }
+
+  bool source::can_release_startup_resources(window_system_e session, const std::bitset<MAX_FLAGS> &selected, std::string_view configured_capture) {
+    if (session != window_system_e::X11) {
+      return can_release_idle_resources(session, selected, configured_capture);
+    }
 
     // Restrict cleanup to the capture backends whose probe resources are
     // entirely temporary. Other backends may retain interop resources.
@@ -1178,12 +1184,18 @@ namespace platf {
   #ifdef SUNSHINE_BUILD_X11
     other_sources.reset(source::X11);
   #endif
-    return session == window_system_e::X11 && selected.any() && other_sources.none();
+    return selected.any() && other_sources.none();
   }
 
   void release_startup_capture_resources() {
     if (source::can_release_startup_resources(window_system, sources, config::video.capture)) {
-      cuda::release_startup_context();
+      cuda::release_idle_context();
+    }
+  }
+
+  void release_idle_capture_resources() {
+    if (source::can_release_idle_resources(window_system, sources, config::video.capture)) {
+      cuda::release_idle_context();
     }
   }
 #endif

@@ -63,10 +63,10 @@ namespace platf {
 namespace cuda {
 
   /**
-   * @brief Release a CUDA primary context retained by startup probing.
-   * @warning Call only during startup after probe resources are destroyed and before streaming workers start.
+   * @brief Release a CUDA primary context retained by probing or streaming.
+   * @warning Call only after probe or stream resources are destroyed and while new users are excluded.
    */
-  void release_startup_context();
+  void release_idle_context();
 
   /**
    * @brief Release a retained primary context using an injected CUDA driver table.
@@ -75,7 +75,7 @@ namespace cuda {
    * @return True when reset and balanced cleanup succeeded; false when skipped or failed.
    * @warning The caller must ensure no CUDA resources or workers remain live.
    */
-  bool release_startup_context(const CudaFunctions *functions, const std::function<int()> &reset);
+  bool release_idle_context(const CudaFunctions *functions, const std::function<int()> &reset);
 
   namespace nvfbc {
     std::vector<std::string> display_names();
