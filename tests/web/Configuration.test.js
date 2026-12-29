@@ -32,10 +32,10 @@ const globalOptions = {
   },
 }
 
-describe('package update defaults', () => {
+describe('configuration defaults', () => {
   afterEach(() => vi.unstubAllGlobals())
 
-  async function mountConfig(settings = {}) {
+  async function mountConfig(settings = {}, attachTo) {
     const fetch = vi.fn(async () => ({
       status: 200,
       json: async () => ({
@@ -46,6 +46,7 @@ describe('package update defaults', () => {
     }))
     vi.stubGlobal('fetch', fetch)
     const wrapper = mount(Config, {
+      attachTo,
       global: {
         mocks: globalOptions.mocks,
         stubs: { ContainerEncoders: true },
@@ -58,6 +59,180 @@ describe('package update defaults', () => {
     }
     return { wrapper, save }
   }
+
+  it.each(['"50000"', '"0xc350"', '0xc350'])('allows unrelated edits with port %s', async port => {
+    const { wrapper } = await mountConfig({ port })
+    await wrapper.get('#sunshine_name').setValue('Office')
+    expect(wrapper.find('#port').exists()).toBe(false)
+    expect(await wrapper.vm.save()).toBe(true)
+    expect(JSON.parse(fetch.mock.lastCall[1].body)).toEqual({ port: 50000, sunshine_name: 'Office' })
+
+    await wrapper.setData({ currentTab: 'network' })
+    expect(wrapper.get('#port').element.value).toBe('50000')
+    expect(wrapper.get('tbody tr:nth-child(2) td:nth-child(2)').text()).toBe('50000')
+    wrapper.unmount()
+  })
+
+  it('shows a quoted port outside the selected profile when validation fails', async () => {
+    const { wrapper } = await mountConfig({ port: '"65529"' })
+    fetch.mockClear()
+    expect(await wrapper.vm.save()).toBe(false)
+    expect(fetch).not.toHaveBeenCalled()
+    const port = wrapper.get('#port').element
+    expect(port.value).toBe('65529')
+    expect(port.validity.rangeOverflow).toBe(true)
+    wrapper.unmount()
+  })
+
+  it.each(['65515', '65534', '0xfffe'])('blocks saving Compact port %s after switching to Standard and leaving Network', async port => {
+    const { wrapper, save } = await mountConfig({ port, port_profile: 'compact' })
+    await wrapper.setData({ currentTab: 'network' })
+    expect(wrapper.get('#port').element.checkValidity()).toBe(true)
+    await wrapper.get('#port_profile').setValue('standard')
+    expect(wrapper.get('#port').element.checkValidity()).toBe(false)
+    await wrapper.setData({ currentTab: 'general' })
+    fetch.mockClear()
+
+    expect(await wrapper.vm.save()).toBe(false)
+    expect(fetch).not.toHaveBeenCalled()
+    expect(wrapper.vm.currentTab).toBe('network')
+    expect(wrapper.get('#port').element.valueAsNumber).toBe(Number(port))
+    expect(wrapper.get('#port').element.validity.rangeOverflow).toBe(true)
+    await wrapper.get('#port').setValue(50000)
+    expect(await save()).toEqual({ port: 50000 })
+    wrapper.unmount()
+  })
+
+  it.each(['65534', '0xfffe'])('rechecks port %s on Apply and reveals a field hidden by search', async portValue => {
+    const { wrapper, save } = await mountConfig({ port: portValue, port_profile: 'compact' }, document.body)
+    try {
+      await wrapper.setData({ currentTab: 'network' })
+      await save()
+      await wrapper.get('#port_profile').setValue('standard')
+      // jsdom does not implement the search result's scroll behavior.
+      wrapper.get('#port_profile').element.closest('.mb-3').scrollIntoView = vi.fn()
+      await wrapper.get('#config-search').setValue('port profile')
+      const port = wrapper.get('#port')
+      expect(port.isVisible()).toBe(false)
+      const report = vi.spyOn(port.element, 'reportValidity')
+      fetch.mockClear()
+      await wrapper.get('.config-actions .btn-success').trigger('click')
+      await flushPromises()
+
+      expect(fetch).not.toHaveBeenCalled()
+      expect(wrapper.find('.config-actions .btn-success').exists()).toBe(false)
+      expect(port.isVisible()).toBe(true)
+      expect(port.element.valueAsNumber).toBe(65534)
+      expect(port.element.validity.rangeOverflow).toBe(true)
+      expect(report).toHaveBeenCalledOnce()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it.each(['0x405', '0xFFEA'])('displays and saves Standard boundary port %s in decimal', async port => {
+    const { wrapper, save } = await mountConfig({ port })
+    await wrapper.setData({ currentTab: 'network' })
+    const input = wrapper.get('#port').element
+    expect(input.valueAsNumber).toBe(Number(port))
+    expect(input.checkValidity()).toBe(true)
+    expect(await save()).toEqual({ port: Number(port) })
+    wrapper.unmount()
+  })
+
+  it('keeps a cleared port empty instead of converting it to zero', async () => {
+    const { wrapper, save } = await mountConfig({ port: '' })
+    expect(await save()).toEqual({ port: '' })
+    wrapper.unmount()
+  })
+
+  it.each([1028, 50000.5, 65535])('rejects invalid Compact port %s', async port => {
+    const { wrapper } = await mountConfig({ port, port_profile: 'compact' })
+    fetch.mockClear()
+    expect(await wrapper.vm.save()).toBe(false)
+    expect(fetch).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('saves the compact port profile and drops the default on reset', async () => {
+    const { wrapper, save } = await mountConfig()
+    await wrapper.setData({ currentTab: 'network' })
+    const profile = wrapper.get('#port_profile')
+    expect(profile.element.value).toBe('standard')
+    await profile.setValue('compact')
+    expect(await save()).toEqual({ port_profile: 'compact' })
+    await profile.setValue('standard')
+    expect(await save()).toEqual({})
+    wrapper.unmount()
+  })
+
+  it('uses the saved Compact port for Moonlight after reopening Network', async () => {
+    const { wrapper, save } = await mountConfig()
+    await wrapper.setData({ currentTab: 'network' })
+    await wrapper.get('#port_profile').setValue('compact')
+    await wrapper.get('#port').setValue(50000)
+    const saved = await save()
+    expect(saved).toEqual({ port_profile: 'compact', port: 50000 })
+    wrapper.unmount()
+
+    const { wrapper: reopened } = await mountConfig(saved)
+    await reopened.setData({ currentTab: 'network' })
+    expect(reopened.get('#port').element.value).toBe('50000')
+    const http = reopened.findAll('tbody tr').find(row => row.text().includes('config.port_http_port_note'))
+    expect(http.get('td:nth-child(2)').text()).toBe('50000')
+    reopened.unmount()
+  })
+
+  it('keeps the same service rows and only shows the Moonlight hint for a custom port', async () => {
+    const { wrapper } = await mountConfig({ port: '"47989"', port_profile: 'compact' })
+    await wrapper.setData({ currentTab: 'network' })
+    const rows = () => wrapper.findAll('tbody tr').map(row => row.findAll('td').map(cell => cell.text()))
+    const compact = [
+      ['config.port_tcp', '47988', 'config.port_https'],
+      ['config.port_tcp', '47989', ''],
+      ['config.port_tcp', '47990', 'config.port_web_ui'],
+      ['config.port_tcp', '47987', 'config.port_rtsp'],
+      ['config.port_udp', '47984', 'config.port_video'],
+      ['config.port_udp', '47985', 'config.port_control'],
+      ['config.port_udp', '47986', 'config.port_audio'],
+    ]
+    expect(rows()).toEqual(compact)
+    const profile = wrapper.get('#port_profile')
+    await profile.setValue('standard')
+    const standard = ['47984', '47989', '47990', '48010', '47998', '47999', '48000']
+    expect(rows()).toEqual(compact.map(([protocol, , note], i) => [protocol, standard[i], note]))
+    await wrapper.get('#port').setValue(50005)
+    expect(rows()[1]).toEqual(['config.port_tcp', '50005', 'config.port_http_port_note'])
+    await profile.setValue('compact')
+    expect(rows()[1]).toEqual(['config.port_tcp', '50005', 'config.port_http_port_note'])
+    expect(rows().map(row => row[1])).toEqual(['50004', '50005', '50006', '50003', '50000', '50001', '50002'])
+    await wrapper.get('#port').setValue(47989)
+    expect(rows()).toEqual(compact)
+    wrapper.unmount()
+  })
+
+  it('validates both ends of the Compact forwarding block and the private Web UI port', async () => {
+    const { wrapper } = await mountConfig({ port: 1029, port_profile: 'compact' })
+    await wrapper.setData({ currentTab: 'network' })
+    const port = wrapper.get('#port')
+    expect(port.attributes('min')).toBe('1029')
+    expect(port.attributes('max')).toBe('65534')
+    expect(wrapper.find('.alert-danger').exists()).toBe(false)
+    expect(wrapper.get('tbody tr:nth-child(5) td:nth-child(2)').text()).toBe('1024')
+    await port.setValue(1028)
+    expect(wrapper.get('.alert-danger').text()).toContain('config.port_alert_1')
+    await port.setValue(65534)
+    expect(wrapper.get('tbody tr:nth-child(3) td:nth-child(2)').text()).toBe('65535')
+    expect(wrapper.find('.alert-danger').exists()).toBe(false)
+    await port.setValue(65535)
+    expect(wrapper.get('.alert-danger').text()).toContain('config.port_alert_2')
+    await port.setValue(65515)
+    await wrapper.get('#port_profile').setValue('standard')
+    expect(port.attributes('min')).toBe('1029')
+    expect(port.attributes('max')).toBe('65514')
+    expect(wrapper.get('.alert-danger').text()).toContain('config.port_alert_2')
+    wrapper.unmount()
+  })
 
   it('shows the package defaults without saving or enabling them', async () => {
     const { wrapper, save } = await mountConfig()

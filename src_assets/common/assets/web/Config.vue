@@ -144,6 +144,7 @@
   import Navbar from './Navbar.vue'
   import { apiFetch } from './fetch_utils'
   import configTabs from './configs/config_tabs.json'
+  import { portLimits } from './configs/port_limits'
   import General from './configs/tabs/General.vue'
   import Inputs from './configs/tabs/Inputs.vue'
   import Network from './configs/tabs/Network.vue'
@@ -266,6 +267,9 @@
         );
       }
     },
+    /**
+     * @brief Load the host configuration and normalize values for the form controls.
+     */
     created() {
       fetch("./api/config")
         .then((r) => r.json())
@@ -281,6 +285,13 @@
           for (const key of ['update_command_enabled', 'notify_pre_releases']) {
             if (typeof settings[key] === 'string') {
               settings[key] = settings[key].trim().toLowerCase();
+            }
+          }
+          // The number input needs a decimal value even when parse_config_integer() accepts quotes or hex.
+          if (typeof settings.port === 'string') {
+            const port = settings.port.replace(/^"(.+)"$/, '$1');
+            if (/^(?:\d+|0x[\da-fA-F]+)$/.test(port)) {
+              settings.port = Number(port);
             }
           }
           this.config = settings;
@@ -351,9 +362,28 @@
       serialize() {
         return structuredClone(toRaw(this.config));
       },
+      /**
+       * @brief Validate the selected port profile before saving or applying changes.
+       * @return {Promise<boolean>} Whether the configuration was saved and can be applied.
+       */
       save() {
         this.saved = false;
         this.restarted = false;
+
+        // The port input is unmounted when the user leaves Network.
+        const port = Number(this.config.port);
+        const { min, max } = portLimits(this.config.port_profile);
+        if (this.config.port !== '' && (!Number.isInteger(port) || port < min || port > max)) {
+          this.currentTab = 'network';
+          if (this.searchQuery) {
+            this.searchQuery = '';
+            this.handleSearch();
+          }
+          return this.$nextTick(() => {
+            document.getElementById('port')?.reportValidity();
+            return false;
+          });
+        }
 
         // create a temp copy of this.config to use for the post request
         let config = this.serialize();
