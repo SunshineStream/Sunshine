@@ -29,7 +29,7 @@ jobs:
       matrix:
         include:
           # renovate: freebsd-version
-          - FREEBSD_VERSION: '15.1'
+          - FREEBSD_VERSION: '15.2'
             # renovate: python-version
             PYTHON_VERSION: '3.14'
             arch: x86_64
