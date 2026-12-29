@@ -91,6 +91,13 @@ TEST(KmsCursorTest, BlendsAtDisplayRelativeCoordinatesAndPreservesRowPadding) {
   EXPECT_EQ(frame, expected);
 }
 
+TEST(KmsCursorTest, RoundsTranslucentChannelsAndPreservesFrameAlpha) {
+  std::array<std::uint8_t, 4> frame {1, 2, 255, 70};
+  const std::array<std::uint8_t, 4> cursor {10, 20, 30, 127};
+  platf::kms::blend_cursor_pixel(cursor, frame);
+  EXPECT_EQ(frame, (std::array<std::uint8_t, 4> {11, 21, 158, 70}));
+}
+
 TEST(KmsCursorTest, ClipsEitherEdgeAndCursorsWiderThanTheFrame) {
   const auto left = platf::kms::clip_cursor_axis(-5, 16, 3440);
   EXPECT_EQ(left.source, 5u);

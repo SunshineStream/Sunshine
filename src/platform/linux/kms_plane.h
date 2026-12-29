@@ -133,6 +133,22 @@ namespace platf::kms {
   }
 
   /**
+   * @brief Composite one premultiplied BGRA cursor pixel over the captured pixel.
+   *
+   * @param src Cursor pixel.
+   * @param dst Frame pixel. A translucent cursor preserves its alpha byte.
+   */
+  inline void blend_cursor_pixel(std::span<const std::uint8_t, 4> src, std::span<std::uint8_t, 4> dst) {
+    if (const auto alpha = src[3]; alpha == 255) {
+      std::ranges::copy(src, dst.begin());
+    } else {
+      for (std::size_t channel = 0; channel < 3; ++channel) {
+        dst[channel] = src[channel] + (dst[channel] * (255 - alpha) + 127) / 255;
+      }
+    }
+  }
+
+  /**
    * @brief Blend an unscaled KMS cursor into the cropped RAM frame.
    *
    * @param img Captured BGRA image, including its row stride.
@@ -154,14 +170,7 @@ namespace platf::kms {
       const auto *src = pixels.data() + offset * 4;
       auto *dst = img.data + (vertical.destination + row) * img.row_pitch + horizontal.destination * img.pixel_pitch;
       for (std::size_t col = 0; col < horizontal.length; ++col) {
-        const auto alpha = src[3];
-        if (alpha == 255) {
-          std::copy_n(src, 4, dst);
-        } else {
-          for (int channel = 0; channel < 3; ++channel) {
-            dst[channel] = src[channel] + (dst[channel] * (255 - alpha) + 127) / 255;
-          }
-        }
+        blend_cursor_pixel(std::span<const std::uint8_t, 4> {src, 4}, std::span<std::uint8_t, 4> {dst, 4});
         src += 4;
         dst += img.pixel_pitch;
       }
