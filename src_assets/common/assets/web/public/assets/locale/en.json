@@ -412,7 +412,7 @@
     "port_port": "Port",
     "port_profile": "Port Profile",
     "port_profile_compact": "Compact (7 ports)",
-    "port_profile_desc": "Use the same port in Sunshine and Moonlight. Compact uses seven consecutive ports starting at that port. Forward the first three over TCP and the next three over UDP. Keep the seventh port private for the Web UI. Use Standard if your client requires fixed offsets.",
+    "port_profile_desc": "Use the same port in Sunshine and Moonlight. In Compact mode, forward three TCP ports starting at the configured port, then the next three over UDP. Keep the port immediately below the configured port private for the Web UI. Use Standard if your client requires fixed offsets.",
     "port_profile_standard": "Standard",
     "port_protocol": "Protocol",
     "port_rtsp": "Stream setup (RTSP)",

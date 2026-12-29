@@ -1964,7 +1964,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
         <td>Description</td>
         <td colspan="2">
             Enter the same HTTP port in Sunshine and Moonlight for either profile.
-            For the compact profile, choose the first of seven consecutive ports in your assigned block.
+            For the compact profile, choose the first of six consecutive ports in your assigned block.
             The Network tab shows the resulting ports for each service.
         </td>
     </tr>
@@ -1976,7 +1976,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
     <tr>
         <td>Range</td>
-        <td colspan="2">1029-65514 (standard) or 1024-65529 (compact)</td>
+        <td colspan="2">1029-65514 (standard) or 1025-65530 (compact)</td>
     </tr>
     <tr>
         <td>Example</td>
@@ -2020,7 +2020,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>compact</td>
         <td>
-            Use seven consecutive ports within a single 16-port block assigned by a MAP-E provider.
+            Fit the six forwarded ports within a single 16-port block assigned by a MAP-E provider.
             Moonlight connects to the first port. The client must read the HTTPS port from
             @c HttpsPort in @c /serverinfo, the RTSP port from the launch or resume URL,
             and the UDP ports from the RTSP SETUP responses.
@@ -2029,10 +2029,11 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>Port forwarding</td>
         <td colspan="2">
-            Forward the ports in the table below to the same ports on the Sunshine host.
-            In the compact example, forward TCP 50000-50002 and UDP 50003-50005.
-            Allow those ranges through the host firewall. Keep the Web UI private on the seventh
-            port (TCP 50006 in this example). It uses port +6 in compact and port +1 in standard.
+            Use the Network tab to check the ports for your settings.
+            In the compact example, forward TCP 50000-50002 and UDP 50003-50005 to the same
+            ports on the Sunshine host. Allow those ranges through the host firewall.
+            Keep the Web UI private. It listens one port below the configured port in compact
+            mode (TCP 49999 in this example) and one port above it in standard mode.
         </td>
     </tr>
     <tr>
@@ -2041,58 +2042,6 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
             Pair from another network and start a stream. Check video, audio and input, then
             disconnect and resume. If you switch profiles, update your forwarding rules.
         </td>
-    </tr>
-</table>
-
-<table>
-    <tr>
-        <th>Service</th>
-        <th>Protocol</th>
-        <th>Standard offset from port</th>
-        <th>Compact offset from port</th>
-        <th>Compact example</th>
-    </tr>
-    <tr>
-        <td>GameStream HTTP</td>
-        <td>TCP</td>
-        <td>0</td>
-        <td>0</td>
-        <td>50000</td>
-    </tr>
-    <tr>
-        <td>Pairing HTTPS</td>
-        <td>TCP</td>
-        <td>-5</td>
-        <td>+1</td>
-        <td>50001</td>
-    </tr>
-    <tr>
-        <td>RTSP setup</td>
-        <td>TCP</td>
-        <td>+21</td>
-        <td>+2</td>
-        <td>50002</td>
-    </tr>
-    <tr>
-        <td>Audio</td>
-        <td>UDP</td>
-        <td>+11</td>
-        <td>+3</td>
-        <td>50003</td>
-    </tr>
-    <tr>
-        <td>Video</td>
-        <td>UDP</td>
-        <td>+9</td>
-        <td>+4</td>
-        <td>50004</td>
-    </tr>
-    <tr>
-        <td>Control</td>
-        <td>UDP</td>
-        <td>+10</td>
-        <td>+5</td>
-        <td>50005</td>
     </tr>
 </table>
 

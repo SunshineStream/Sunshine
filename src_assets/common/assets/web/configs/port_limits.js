@@ -9,5 +9,5 @@
  * @return {{min: number, max: number}} Inclusive bounds for the Port setting.
  */
 export function portLimits(profile) {
-  return profile === 'compact' ? { min: 1024, max: 65529 } : { min: 1029, max: 65514 }
+  return profile === 'compact' ? { min: 1025, max: 65530 } : { min: 1029, max: 65514 }
 }

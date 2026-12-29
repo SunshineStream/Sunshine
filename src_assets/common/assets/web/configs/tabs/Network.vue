@@ -23,7 +23,7 @@ const services = computed(() => {
   const http = { port: httpPort.value, note: 'config.port_http_port_note' }
   const https = { port: httpPort.value + (compact.value ? 1 : -5), note: 'config.port_https' }
   const rtsp = { port: httpPort.value + (compact.value ? 2 : 21), note: 'config.port_rtsp' }
-  const web = { port: httpPort.value + (compact.value ? 6 : 1), note: 'config.port_web_ui' }
+  const web = { port: httpPort.value + (compact.value ? -1 : 1), note: 'config.port_web_ui' }
   const firstUdp = httpPort.value + (compact.value ? 3 : 9)
   const streams = { port: `${firstUdp} - ${firstUdp + 2}`, note: 'config.port_streams', udp: true }
   return compact.value ? [http, https, rtsp, streams, web] : [https, http, web, rtsp, streams]
