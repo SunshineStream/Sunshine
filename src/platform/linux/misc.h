@@ -5,6 +5,7 @@
 #pragma once
 
 // standard includes
+#include <bitset>
 #include <chrono>
 #include <fcntl.h>
 #include <filesystem>
@@ -124,6 +125,51 @@ namespace portal {
 #endif
 
 namespace platf {
+  namespace source {
+    /**
+     * @brief Enumerates supported source options.
+     */
+    enum source_e : std::size_t {
+#ifdef SUNSHINE_BUILD_CUDA
+      NVFBC,  ///< NvFBC
+#endif
+#ifdef SUNSHINE_BUILD_WAYLAND
+      WAYLAND,  ///< Wayland
+#endif
+#ifdef SUNSHINE_BUILD_DRM
+      KMS,  ///< KMS
+#endif
+#ifdef SUNSHINE_BUILD_X11
+      X11,  ///< X11
+#endif
+#ifdef SUNSHINE_BUILD_KWIN
+      KWIN,  ///< KWin ScreenCast
+#endif
+#ifdef SUNSHINE_BUILD_PORTAL
+      PORTAL,  ///< XDG PORTAL
+#endif
+      MAX_FLAGS  ///< The maximum number of flags
+    };
+
+#ifdef SUNSHINE_BUILD_CUDA
+    /**
+     * @brief Check whether all selected capture backends can release temporary startup CUDA state.
+     * @param session Detected window system.
+     * @param selected Capture backends available to the probe.
+     * @return True for X11 sessions using only NvFBC and/or X11 capture.
+     */
+    bool can_release_startup_resources(window_system_e session, const std::bitset<MAX_FLAGS> &selected);
+#endif
+  }  // namespace source
+
+#ifdef SUNSHINE_BUILD_CUDA
+  /**
+   * @brief Release temporary CUDA state after startup probing on tested X11 capture paths.
+   * @warning Must be called before request handlers and streaming workers start.
+   */
+  void release_startup_capture_resources();
+#endif
+
   /**
    * @brief Remove environment variables that can load untrusted GUI modules.
    *

@@ -109,6 +109,14 @@ namespace cuda {
     return ptr;
   }
 
+  /**
+   * @brief Reset the current device's CUDA runtime state at the startup cleanup boundary.
+   * @return 0 on success, or -1 on failure.
+   */
+  int reset_startup_runtime_context() {
+    return CU_CHECK_IGNORE(cudaDeviceReset(), "Couldn't release startup CUDA context");
+  }
+
   void freeCudaPtr_t::operator()(void *ptr) {
     CU_CHECK_IGNORE(cudaFree(ptr), "Couldn't free cuda device pointer");
   }

@@ -11,6 +11,7 @@
 
   // standard includes
   #include <array>
+  #include <bitset>
   #include <cstdlib>
   #include <optional>
   #include <string>
@@ -171,6 +172,50 @@ TEST(LinuxCaptureSessionHint, LogsOnlyWithoutSessionVariablesAndWithoutKms) {
   ASSERT_EQ(setenv("DISPLAY", ":1", 1), 0);
   EXPECT_FALSE(platf::log_missing_graphical_session_hint());
 }
+
+  #ifdef SUNSHINE_BUILD_CUDA
+TEST(LinuxStartupCaptureResources, AllowsX11WithNvFbcOrX11Capture) {
+  namespace source = platf::source;
+  std::bitset<source::MAX_FLAGS> selected;
+  selected.set(source::NVFBC);
+  EXPECT_TRUE(source::can_release_startup_resources(window_system_e::X11, selected));
+    #ifdef SUNSHINE_BUILD_X11
+  selected.reset(source::NVFBC).set(source::X11);
+  EXPECT_TRUE(source::can_release_startup_resources(window_system_e::X11, selected));
+  selected.set(source::NVFBC);
+  EXPECT_TRUE(source::can_release_startup_resources(window_system_e::X11, selected));
+    #endif
+}
+
+TEST(LinuxStartupCaptureResources, RejectsMissingOrUnsupportedX11Sources) {
+  namespace source = platf::source;
+  std::bitset<source::MAX_FLAGS> selected;
+  EXPECT_FALSE(source::can_release_startup_resources(window_system_e::X11, selected));
+
+  // Check every compiled unsupported backend both alone and mixed with NvFBC.
+  for (std::size_t backend = 0; backend < selected.size(); ++backend) {
+    if (backend == source::NVFBC
+    #ifdef SUNSHINE_BUILD_X11
+        || backend == source::X11
+    #endif
+    ) {
+      continue;
+    }
+    selected.reset().set(backend);
+    EXPECT_FALSE(source::can_release_startup_resources(window_system_e::X11, selected)) << backend;
+    selected.set(source::NVFBC);
+    EXPECT_FALSE(source::can_release_startup_resources(window_system_e::X11, selected)) << backend;
+  }
+}
+
+TEST(LinuxStartupCaptureResources, RejectsNonX11Sessions) {
+  namespace source = platf::source;
+  std::bitset<source::MAX_FLAGS> selected;
+  selected.set(source::NVFBC);
+  EXPECT_FALSE(source::can_release_startup_resources(window_system_e::WAYLAND, selected));
+  EXPECT_FALSE(source::can_release_startup_resources(window_system_e::NONE, selected));
+}
+  #endif
 
   #ifdef SUNSHINE_BUILD_DRM
 // No display lit when the capture method is chosen at startup (every screen blanked by power saving): once a display
