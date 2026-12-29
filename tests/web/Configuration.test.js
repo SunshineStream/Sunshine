@@ -363,6 +363,28 @@ describe('FEC configuration', () => {
   })
 })
 
+describe('relative mouse movement across displays', () => {
+  it.each([
+    ['macos', 'enabled', true],
+    ['macos', 'disabled', false],
+    ['linux', 'enabled', false],
+    ['windows', 'enabled', false],
+  ])('checks visibility on %s with mouse input %s', async (platform, mouse, visible) => {
+    const config = { ...configTabs.find(tab => tab.id === 'input').options, mouse, keyboard: 'disabled', controller: 'disabled' }
+    expect(config.macos_allow_mouse_across_displays).toBe('disabled')
+    const wrapper = mount(Inputs, {
+      props: { platform, config },
+      global: { mocks: { $t: key => key } },
+    })
+    const toggle = wrapper.find('#macos_allow_mouse_across_displays')
+    expect(toggle.exists()).toBe(visible)
+    if (visible) {
+      await toggle.setValue(true)
+      expect(config.macos_allow_mouse_across_displays).toBe('enabled')
+    }
+  })
+})
+
 describe('gamepad input configuration', () => {
   function mountInputs(platform, gamepadDriver = '', gamepad = 'auto', controller = 'enabled') {
     return mount(Inputs, {

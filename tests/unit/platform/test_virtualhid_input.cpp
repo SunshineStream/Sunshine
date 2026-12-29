@@ -979,6 +979,48 @@ TEST_F(VirtualHidDeviceTest, RetargetsAbsoluteMouseWhenStreamedViewportChanges) 
   EXPECT_FLOAT_EQ(mouse_event.absolute_y, 540.0F);
 }
 
+TEST_F(VirtualHidDeviceTest, AllowsDesktopWideRelativeMotionWithoutChangingAbsoluteMapping) {
+  const platf::touch_port_t display {
+    .offset_x = 0,
+    .offset_y = 0,
+    .width = 3840,
+    .height = 1200,
+    .logical_width = 1920,
+    .logical_height = 1080,
+    .env_offset_x = -1920,
+    .env_offset_y = -120,
+  };
+
+  config::input.macos_allow_mouse_across_displays = false;
+  platf::virtualhid::move_mouse(*context(), display, -5, 2);
+  EXPECT_EQ(context()->mouse_viewport.width, 1920);
+  EXPECT_EQ(context()->mouse_viewport.offset_x, 0);
+
+  config::input.macos_allow_mouse_across_displays = true;
+  platf::virtualhid::move_mouse(*context(), display, -5, 2);
+  EXPECT_EQ(context()->mouse_viewport.offset_x, -1920);
+  EXPECT_EQ(context()->mouse_viewport.offset_y, -120);
+  EXPECT_EQ(context()->mouse_viewport.width, 3840);
+  EXPECT_EQ(context()->mouse_viewport.height, 1200);
+  ASSERT_NE(context()->mouse, nullptr);
+  const auto desktop_mouse = context()->mouse->device_id();
+  platf::virtualhid::move_mouse(*context(), display, 3, 4);
+  EXPECT_EQ(context()->mouse->device_id(), desktop_mouse);
+
+  platf::virtualhid::abs_mouse(*context(), display, 100.0F, 200.0F);
+  ASSERT_NE(context()->mouse, nullptr);
+  const auto event = context()->mouse->last_submitted_event();
+  EXPECT_FLOAT_EQ(event.absolute_x, 100.0F);
+  EXPECT_FLOAT_EQ(event.absolute_y, 200.0F);
+  EXPECT_EQ(event.width, 1920);
+  EXPECT_EQ(event.height, 1080);
+
+  auto incomplete = display;
+  incomplete.width = 0;
+  platf::virtualhid::move_mouse(*context(), incomplete, 1, 2);
+  EXPECT_EQ(context()->mouse_viewport.width, 1920);
+}
+
 TEST_F(VirtualHidDeviceTest, RetargetsRelativeMouseWhenStreamedViewportChanges) {
   const platf::touch_port_t left_viewport {
     .offset_x = -1920,

@@ -34,6 +34,7 @@
       "always_send_scancodes": "enabled",
       "key_rightalt_to_key_win": "disabled",
       "mouse": "enabled",
+      "macos_allow_mouse_across_displays": "disabled",
       "high_resolution_scrolling": "enabled",
       "native_pen_touch": "enabled",
       "keybindings": "[0x10,0xA0,0x11,0xA2,0x12,0xA4]"

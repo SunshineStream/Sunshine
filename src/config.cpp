@@ -867,6 +867,7 @@ namespace config {
     true,  // always send scancodes
     true,  // high resolution scrolling
     true,  // native pen/touch support
+    false,  // allow relative mouse input across macOS displays
   };
 
   sunshine_t::updates_t::updates_t():
@@ -2001,6 +2002,9 @@ namespace config {
 
     bool_f(vars, "high_resolution_scrolling", input.high_resolution_scrolling);
     bool_f(vars, "native_pen_touch", input.native_pen_touch);
+#ifdef __APPLE__
+    bool_f(vars, "macos_allow_mouse_across_displays", input.macos_allow_mouse_across_displays);
+#endif
 
     // Both flags can affect which release gets installed. Keep legacy numeric shorthand out of update decisions.
     const auto update_flag = [](std::string &value) {

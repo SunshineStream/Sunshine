@@ -331,6 +331,14 @@ watch(
               default="true"
     ></Checkbox>
 
+    <Checkbox v-if="platform === 'macos' && config.mouse === 'enabled'"
+              class="mb-3"
+              id="macos_allow_mouse_across_displays"
+              locale-prefix="config"
+              v-model="config.macos_allow_mouse_across_displays"
+              default="false"
+    ></Checkbox>
+
     <!-- High resolution scrolling support -->
     <Checkbox v-if="config.mouse === 'enabled'"
               class="mb-3"

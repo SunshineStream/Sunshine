@@ -569,8 +569,9 @@ namespace platf::virtualhid {
     }
   }
 
-  void input_context_t::update_mouse_viewport(const touch_port_t &touch_port) {
-    const auto [desktop, viewport] = pointer_viewports(touch_port);
+  void input_context_t::update_mouse_viewport(const touch_port_t &touch_port, bool use_desktop) {
+    const auto [desktop, display] = pointer_viewports(touch_port);
+    const auto &viewport = use_desktop && desktop.width > 0 && desktop.height > 0 ? desktop : display;
     if (mouse && pointer_viewports_equal(mouse_desktop, desktop) && pointer_viewports_equal(mouse_viewport, viewport)) {
       return;
     }
@@ -940,7 +941,7 @@ namespace platf::virtualhid {
       return;
     }
 
-    context.update_mouse_viewport(touch_port);
+    context.update_mouse_viewport(touch_port, config::input.macos_allow_mouse_across_displays);
     move_mouse(context, delta_x, delta_y);
   }
 
