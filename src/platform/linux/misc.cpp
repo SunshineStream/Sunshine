@@ -1159,16 +1159,16 @@ namespace platf {
     }
   }
 
-  static std::bitset<std::to_underlying(source::source_e::MAX_FLAGS)> sources;
+  static std::bitset<source::MAX_FLAGS> sources;
 
 #ifdef SUNSHINE_BUILD_CUDA
-  bool source::can_release_startup_resources(window_system_e session, const std::bitset<std::to_underlying(source_e::MAX_FLAGS)> &selected) {
+  bool source::can_release_startup_resources(window_system_e session, const std::bitset<MAX_FLAGS> &selected) {
     // Restrict cleanup to the capture backends whose probe resources are
     // entirely temporary. Other backends may retain interop resources.
     auto other_sources = selected;
-    other_sources.reset(std::to_underlying(source::source_e::NVFBC));
+    other_sources.reset(source::NVFBC);
   #ifdef SUNSHINE_BUILD_X11
-    other_sources.reset(std::to_underlying(source::source_e::X11));
+    other_sources.reset(source::X11);
   #endif
     return session == window_system_e::X11 && selected.any() && other_sources.none();
   }
@@ -1398,7 +1398,7 @@ namespace platf {
 #ifdef SUNSHINE_BUILD_DRM
     if (kms_retry_allowed() && (kms_verifier_for_testing() ? kms_verifier_for_testing()() : verify_kms())) {
       BOOST_LOG(info) << "A display is lit now: screencasting with KMS"sv;
-      sources[std::to_underlying(source::source_e::KMS)] = true;
+      sources[source::KMS] = true;
     }
 #endif
     return sources.any();
@@ -1406,7 +1406,7 @@ namespace platf {
 
 #ifdef SUNSHINE_BUILD_DRM
   bool kms_waiting_for_display() {
-    if (!sources[std::to_underlying(source::source_e::KMS)] && (sources.any() || !kms_retry_allowed())) {
+    if (!sources[source::KMS] && (sources.any() || !kms_retry_allowed())) {
       return false;
     }
     if (kms_verifier_for_testing()) {
@@ -1428,11 +1428,11 @@ namespace platf {
     // The first capture method built in that is not KMS.
     std::size_t index = 0;
 #ifdef SUNSHINE_BUILD_DRM
-    if (index == std::to_underlying(source::source_e::KMS)) {
+    if (index == source::KMS) {
       ++index;
     }
 #endif
-    if (index >= std::to_underlying(source::source_e::MAX_FLAGS)) {
+    if (index >= source::MAX_FLAGS) {
       return false;
     }
     sources[index] = true;
@@ -1441,7 +1441,7 @@ namespace platf {
 
   bool kms_capture_chosen_for_testing() {
 #ifdef SUNSHINE_BUILD_DRM
-    return sources[std::to_underlying(source::source_e::KMS)];
+    return sources[source::KMS];
 #else
     return false;
 #endif
@@ -1461,32 +1461,32 @@ namespace platf {
     choose_kms_capture_if_none();
 #ifdef SUNSHINE_BUILD_CUDA
     // display using NvFBC only supports mem_type_e::cuda
-    if (sources[std::to_underlying(source::source_e::NVFBC)] && hwdevice_type == mem_type_e::cuda) {
+    if (sources[source::NVFBC] && hwdevice_type == mem_type_e::cuda) {
       return cache_outputs(nvfbc_display_names());
     }
 #endif
 #ifdef SUNSHINE_BUILD_WAYLAND
-    if (sources[std::to_underlying(source::source_e::WAYLAND)]) {
+    if (sources[source::WAYLAND]) {
       return cache_outputs(wl_display_names());
     }
 #endif
 #ifdef SUNSHINE_BUILD_DRM
-    if (sources[std::to_underlying(source::source_e::KMS)]) {
+    if (sources[source::KMS]) {
       return cache_outputs(kms_display_names(hwdevice_type));
     }
 #endif
 #ifdef SUNSHINE_BUILD_X11
-    if (sources[std::to_underlying(source::source_e::X11)]) {
+    if (sources[source::X11]) {
       return x11::query_outputs().take_names(true);
     }
 #endif
 #ifdef SUNSHINE_BUILD_PORTAL
-    if (sources[std::to_underlying(source::source_e::PORTAL)]) {
+    if (sources[source::PORTAL]) {
       return cache_outputs(portal_display_names(true));
     }
 #endif
 #ifdef SUNSHINE_BUILD_KWIN
-    if (sources[std::to_underlying(source::source_e::KWIN)]) {
+    if (sources[source::KWIN]) {
       return cache_outputs(kwin_display_names());
     }
 #endif
@@ -1521,14 +1521,14 @@ namespace platf {
     // drop DRM worker privileges once neither backend requires it.
 
 #ifdef SUNSHINE_BUILD_DRM
-    if (sources[std::to_underlying(source::source_e::KMS)]) {
+    if (sources[source::KMS]) {
       BOOST_LOG(info) << "Screencasting with KMS"sv;
       return kms_display(hwdevice_type, display_name, config);
     }
 #endif
 
 #ifdef SUNSHINE_BUILD_CUDA
-    if (sources[std::to_underlying(source::source_e::NVFBC)] && hwdevice_type == mem_type_e::cuda) {
+    if (sources[source::NVFBC] && hwdevice_type == mem_type_e::cuda) {
       BOOST_LOG(info) << "Screencasting with NvFBC"sv;
       return nvfbc_display(hwdevice_type, display_name, config);
     }
@@ -1540,25 +1540,25 @@ namespace platf {
 #endif
 
 #ifdef SUNSHINE_BUILD_WAYLAND
-    if (sources[std::to_underlying(source::source_e::WAYLAND)]) {
+    if (sources[source::WAYLAND]) {
       BOOST_LOG(info) << "Screencasting with Wayland's protocol"sv;
       return wl_display(hwdevice_type, display_name, config);
     }
 #endif
 #ifdef SUNSHINE_BUILD_X11
-    if (sources[std::to_underlying(source::source_e::X11)]) {
+    if (sources[source::X11]) {
       BOOST_LOG(info) << "Screencasting with X11"sv;
       return x11_display(hwdevice_type, display_name, config);
     }
 #endif
 #ifdef SUNSHINE_BUILD_PORTAL
-    if (sources[std::to_underlying(source::source_e::PORTAL)]) {
+    if (sources[source::PORTAL]) {
       BOOST_LOG(info) << "Screencasting with XDG portal"sv;
       return portal_display(hwdevice_type, display_name, config);
     }
 #endif
 #ifdef SUNSHINE_BUILD_KWIN
-    if (sources[std::to_underlying(source::source_e::KWIN)]) {
+    if (sources[source::KWIN]) {
       BOOST_LOG(info) << "Screencasting with KWin ScreenCast"sv;
       return kwin_display(hwdevice_type, display_name, config);
     }
@@ -1621,34 +1621,34 @@ namespace platf {
 #endif
 #ifdef SUNSHINE_BUILD_CUDA
     if (((selected_capture.empty() && sources.none()) || selected_capture == "nvfbc") && verify_nvfbc()) {
-      sources[std::to_underlying(source::source_e::NVFBC)] = true;
+      sources[source::NVFBC] = true;
     }
 #endif
 #ifdef SUNSHINE_BUILD_WAYLAND
     if (((selected_capture.empty() && sources.none()) || selected_capture == "wlr") && verify_wl()) {
-      sources[std::to_underlying(source::source_e::WAYLAND)] = true;
+      sources[source::WAYLAND] = true;
     }
 #endif
 #ifdef SUNSHINE_BUILD_DRM
     if (((selected_capture.empty() && sources.none()) || selected_capture == "kms") && verify_kms()) {
-      sources[std::to_underlying(source::source_e::KMS)] = true;
+      sources[source::KMS] = true;
     }
 #endif
 #ifdef SUNSHINE_BUILD_X11
     // We enumerate this capture backend regardless of other suitable sources,
     // since it may be needed as a NvFBC fallback for software encoding on X11.
     if ((selected_capture.empty() || selected_capture == "x11") && verify_x11()) {
-      sources[std::to_underlying(source::source_e::X11)] = true;
+      sources[source::X11] = true;
     }
 #endif
 #ifdef SUNSHINE_BUILD_KWIN
     if (((selected_capture.empty() && sources.none()) || selected_capture == "kwin") && verify_kwin()) {
-      sources[std::to_underlying(source::source_e::KWIN)] = true;
+      sources[source::KWIN] = true;
     }
 #endif
 #ifdef SUNSHINE_BUILD_PORTAL
     if (portal_available || (config::video.capture.empty() && sources.none() && verify_portal())) {
-      sources[std::to_underlying(source::source_e::PORTAL)] = true;
+      sources[source::PORTAL] = true;
     }
 #endif
 
