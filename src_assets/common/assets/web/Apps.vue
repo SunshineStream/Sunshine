@@ -410,6 +410,7 @@
             <h5 class="modal-title" id="coverFinderModalLabel">
               <span v-if="activeCoverSearch">{{ $t('apps.searching_covers') }}</span>
               <span v-else-if="coverCandidates.length > 0">{{ $t('apps.covers_found') }} ({{ coverCandidates.length }})</span>
+              <span v-else-if="remainingCoverIds.length">{{ $t('apps.find_cover') }}</span>
               <span v-else>{{ $t('apps.no_covers_found') }}</span>
             </h5>
             <button type="button" class="btn-close" data-bs-dismiss="modal" :aria-label="$t('_common.close')"></button>
@@ -438,14 +439,7 @@
             </div>
             <div class="cover-results" :class="{ busy: coverFinderBusy }">
               <div class="row">
-                <div v-if="activeCoverSearch" class="col-12 col-sm-6 col-lg-4 mb-3">
-                  <div class="cover-container">
-                    <output class="spinner-border">
-                      <span class="visually-hidden">{{ $t('apps.loading') }}</span>
-                    </output>
-                  </div>
-                </div>
-                <button type="button" v-for="cover in coverCandidates" :key="cover.url" class="cover-choice col-12 col-sm-6 col-lg-3 mb-3"
+                <button type="button" v-for="cover in coverCandidates" :key="cover.key" class="cover-choice col-12 col-sm-6 col-lg-3 mb-3"
                   @click="useCover(cover)">
                   <div class="cover-container result">
                     <img class="rounded" :src="cover.url" :alt="cover.name" />
@@ -453,6 +447,19 @@
                   <span class="d-block text-nowrap text-center text-truncate">
                     {{cover.name}}
                   </span>
+                </button>
+                <div v-if="activeCoverSearch" class="col-12 col-sm-6 col-lg-4 mb-3">
+                  <div class="cover-container">
+                    <output class="spinner-border">
+                      <span class="visually-hidden">{{ $t('apps.loading') }}</span>
+                    </output>
+                  </div>
+                </div>
+              </div>
+              <div v-if="remainingCoverIds.length" class="text-center">
+                <button type="button" class="btn btn-outline-secondary" :disabled="activeCoverSearch !== null || coverFinderBusy"
+                        @click="loadCoverBatch()">
+                  {{ $t('_common.see_more') }}
                 </button>
               </div>
             </div>
@@ -608,49 +615,58 @@
     return bucket || '@';
   }
 
-  /**
-   * Search the published GameDB site for cover candidates matching an application name.
-   *
-   * @param {string} name Application name to search for.
-   * @returns {Promise<object[]>} Matching cover candidates.
-   */
-  function searchCovers(name) {
-    if (!name) {
-      return Promise.resolve([]);
-    }
-    let searchName = name.replaceAll(/\s+/g, '.').toLowerCase();
+  const gameDbUrl = "https://app.lizardbyte.dev/GameDB"; ///< Published GameDB data.
+  const coverBatchSize = 24; ///< Match GameDB's page size for game detail requests.
 
-    const dbUrl = "https://app.lizardbyte.dev/GameDB";
-    let bucket = getSearchBucket(name);
-    return fetch(`${dbUrl}/buckets/${bucket}.json`).then(function (r) {
-      if (!r.ok) throw new Error("Failed to search covers");
-      return r.json();
-    }).then(maps => Promise.all(Object.keys(maps).map(id => {
-      let item = maps[id];
-      if (item.name.replaceAll(/\s+/g, '.').toLowerCase().startsWith(searchName)) {
-        return fetch(`${dbUrl}/games/${id}.json`).then(function (r) {
-          return r.json();
-        }).catch(() => null);
-      }
+  /**
+   * @brief Find matching IDs in one GameDB bucket, ranking exact titles ahead of prefixes.
+   * @param {string} name Application name or search query.
+   * @param {AbortSignal} signal Cancels a superseded lookup.
+   * @return {Promise<string[]>} Matching game IDs in display order.
+   */
+  async function searchCoverIds(name, signal) {
+    const response = await fetch(`${gameDbUrl}/buckets/${getSearchBucket(name)}.json`, { signal });
+    if (!response.ok) throw new Error("Failed to search covers");
+    const games = await response.json();
+    const normalize = title => title.replaceAll(/\s+/g, '.').toLowerCase();
+    const query = normalize(name);
+    const exact = [];
+    const prefixes = [];
+    for (const id of Object.keys(games)) {
+      const title = normalize(games[id].name);
+      if (title === query) exact.push(id);
+      else if (title.startsWith(query)) prefixes.push(id);
+    }
+    return exact.concat(prefixes);
+  }
+
+  /**
+   * @brief Read the preview and download URLs for one GameDB record.
+   * @param {string} id GameDB game ID.
+   * @param {AbortSignal} signal Cancels the request along with its batch.
+   * @return {Promise<object|null>} Cover candidate, or null for an unavailable record or cover.
+   */
+  async function fetchCover(id, signal) {
+    try {
+      const response = await fetch(`${gameDbUrl}/games/${id}.json`, { signal });
+      if (!response.ok) return null;
+      const game = await response.json();
+      const thumb = game?.cover?.url;
+      if (!thumb) return null;
+      const slash = thumb.lastIndexOf('/');
+      const dot = thumb.lastIndexOf('.');
+      if (slash < 0 || dot <= slash + 1) return null;
+      const slug = thumb.slice(slash + 1, dot);
+      return {
+        name: game.name,
+        key: `igdb_${game.id}`,
+        url: `https://images.igdb.com/igdb/image/upload/t_cover_big/${slug}.jpg`,
+        saveUrl: `https://images.igdb.com/igdb/image/upload/t_cover_big_2x/${slug}.png`,
+      };
+    } catch {
+      // A missing or invalid record must not hide other covers in this batch.
       return null;
-    }).filter(Boolean)))
-      .then(results => results
-        .filter(item => item && item.cover && item.cover.url)
-        .map(game => {
-          const thumb = game.cover.url;
-          const dotIndex = thumb.lastIndexOf('.');
-          const slashIndex = thumb.lastIndexOf('/');
-          if (dotIndex < 0 || slashIndex < 0) {
-            return null;
-          }
-          const slug = thumb.substring(slashIndex + 1, dotIndex);
-          return {
-            name: game.name,
-            key: `igdb_${game.id}`,
-            url: `https://images.igdb.com/igdb/image/upload/t_cover_big/${slug}.jpg`,
-            saveUrl: `https://images.igdb.com/igdb/image/upload/t_cover_big_2x/${slug}.png`,
-          }
-        }).filter(Boolean));
+    }
   }
 
   export default {
@@ -688,6 +704,7 @@
         activeCoverSearch: null,
         coverFinderBusy: false,
         coverCandidates: [],
+        remainingCoverIds: [],
         coverSearchQuery: "",
         platform: "",
         fileBrowserType: "any",
@@ -789,6 +806,10 @@
         .then((r) => this.githubVersion = new SunshineVersion(r, null))
         .catch((e) => console.error(e));
     },
+    /** @brief Cancel the finder if navigation removes the application editor. */
+    beforeUnmount() {
+      this.cancelCoverSearch();
+    },
     methods: {
       newApp() {
         this.editForm = {
@@ -880,34 +901,51 @@
       addDetached() {
         this.editForm.detached.push("");
       },
+      /**
+       * @brief Open the finder and search for the application name.
+       * @return {Promise<void>} Resolves when the initial search finishes.
+       */
       showCoverFinder() {
-        // Reset search state
-        this.coverCandidates = [];
         this.coverSearchQuery = "";
-
+        this.$refs.coverFinderModal.addEventListener('hidden.bs.modal', this.cancelCoverSearch, { once: true });
         this.showStacked(this.$refs.coverFinderModal);
-
-        // Perform initial search with app name
-        this.performCoverSearch();
+        return this.performCoverSearch();
+      },
+      /** @brief Stop outstanding requests and discard the previous search. */
+      cancelCoverSearch() {
+        this.activeCoverSearch?.abort();
+        this.activeCoverSearch = null;
+        this.remainingCoverIds = [];
+        this.coverCandidates = [];
       },
       /**
-       * @brief Show results only for the latest search in the cover finder.
-       * @return {Promise<void>} Resolves when this lookup finishes.
+       * @brief Replace the previous search with the first batch for the submitted query.
+       * @return {Promise<void>} Resolves when the batch finishes.
        */
-      async performCoverSearch() {
-        this.coverCandidates = [];
-
-        // The automatic lookup by app name can finish after a manual search.
-        const searchTerm = this.coverSearchQuery.trim() || this.editForm["name"].toString();
-        const search = searchCovers(searchTerm);
+      performCoverSearch() {
+        this.cancelCoverSearch();
+        return this.loadCoverBatch(this.coverSearchQuery.trim() || this.editForm.name.toString());
+      },
+      /**
+       * @brief Fetch only the next batch of game details, reusing the bucket for See More.
+       * @param {string} [name] Title for a new search. Omit to continue the current search.
+       * @return {Promise<void>} Resolves when results are displayed or the search is cancelled.
+       */
+      async loadCoverBatch(name) {
+        const search = new AbortController();
+        const { signal } = search;
         this.activeCoverSearch = search;
-        const candidates = await search.catch(error => {
-          console.error("Failed to search covers", error);
-          return [];
-        });
-        if (this.activeCoverSearch === search) {
-          this.coverCandidates = candidates;
-          this.activeCoverSearch = null;
+        try {
+          const ids = name ? await searchCoverIds(name, signal) : this.remainingCoverIds;
+          if (signal.aborted) return;
+          const covers = await Promise.all(ids.slice(0, coverBatchSize).map(id => fetchCover(id, signal)));
+          if (signal.aborted) return;
+          this.coverCandidates.push(...covers.filter(Boolean));
+          this.remainingCoverIds = ids.slice(coverBatchSize);
+        } catch (error) {
+          if (!signal.aborted) console.error("Failed to search covers", error);
+        } finally {
+          if (!signal.aborted) this.activeCoverSearch = null;
         }
       },
       useCover(cover) {
