@@ -130,6 +130,7 @@ describe('performCoverSearch', () => {
    */
   function mountFinder(name = '') {
     const wrapper = mount({ ...Apps, created: undefined }, {
+      attachTo: document.body,
       global: { mocks: { $t: key => key }, stubs: { 'i18n-t': true } },
     })
     wrapper.vm.openEditModal = vi.fn()
@@ -176,8 +177,11 @@ describe('performCoverSearch', () => {
     expect(request).toHaveBeenCalledTimes(25)
     expect(wrapper.findAll('.cover-choice')).toHaveLength(24)
     expect(wrapper.vm.coverCandidates[0]).toMatchObject({ key: 'igdb_71', name: 'Portal' })
-    await wrapper.get('.cover-results .btn').trigger('click')
+    const more = wrapper.get('.cover-results .btn')
+    more.element.focus()
+    await more.trigger('click')
     await flushPromises()
+    expect(document.activeElement).toBe(wrapper.findAll('.cover-choice')[24].element)
     expect(request).toHaveBeenCalledTimes(27)
     expect(wrapper.vm.coverCandidates.map(cover => cover.key))
       .toEqual(['igdb_71', ...Array.from({ length: 25 }, (_, i) => `igdb_${i + 1}`)])
@@ -197,6 +201,43 @@ describe('performCoverSearch', () => {
     await flushPromises()
     expect(wrapper.vm.coverCandidates).toMatchObject([{ key: 'igdb_25' }])
     expect(wrapper.find('.cover-results .btn').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps focus on See More for an empty batch and returns to Search when exhausted', async () => {
+    const bucket = Object.fromEntries(Array.from({ length: 49 }, (_, i) => [i + 1, { name: 'Portal' }]))
+    const request = vi.fn().mockResolvedValueOnce(jsonResponse(bucket)).mockResolvedValue(jsonResponse({}))
+    vi.stubGlobal('fetch', request)
+    const wrapper = mountFinder('Portal')
+    await wrapper.vm.showCoverFinder()
+    const more = wrapper.get('.cover-results .btn')
+    more.element.focus()
+    await more.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(more.element)
+    await more.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(wrapper.get('#cover-search-query').element)
+    wrapper.unmount()
+  })
+
+  it('does not steal focus when the user moves back to Search while loading more covers', async () => {
+    const bucket = Object.fromEntries(Array.from({ length: 25 }, (_, i) => [i + 1, { name: 'Portal' }]))
+    const pending = Promise.withResolvers()
+    const request = vi.fn(url => url.endsWith('/25.json') ? pending.promise : Promise.resolve(jsonResponse({})))
+      .mockResolvedValueOnce(jsonResponse(bucket))
+    vi.stubGlobal('fetch', request)
+    const wrapper = mountFinder('Portal')
+    await wrapper.vm.showCoverFinder()
+    const more = wrapper.get('.cover-results .btn')
+    more.element.focus()
+    await more.trigger('click')
+    const query = wrapper.get('#cover-search-query').element
+    query.focus()
+    pending.resolve(gameRecord(25, 'Portal'))
+    await flushPromises()
+    expect(wrapper.findAll('.cover-choice')).toHaveLength(1)
+    expect(document.activeElement).toBe(query)
     wrapper.unmount()
   })
 

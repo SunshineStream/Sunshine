@@ -935,6 +935,7 @@
         const search = new AbortController();
         const { signal } = search;
         this.activeCoverSearch = search;
+        const firstNew = this.coverCandidates.length;
         try {
           const ids = name ? await searchCoverIds(name, signal) : this.remainingCoverIds;
           if (signal.aborted) return;
@@ -947,6 +948,23 @@
         } finally {
           if (!signal.aborted) this.activeCoverSearch = null;
         }
+        if (name === undefined && !signal.aborted) {
+          await this.$nextTick();
+          this.focusNextCover(firstNew);
+        }
+      },
+      /**
+       * @brief Restore keyboard focus after See More without interrupting a user who moved away.
+       * @param {number} index Number of covers displayed before this batch.
+       */
+      focusNextCover(index) {
+        const modal = this.$refs.coverFinderModal;
+        if (!modal || (document.activeElement !== document.body && document.activeElement !== modal.querySelector('.cover-results .btn'))) {
+          return;
+        }
+        // The next button is the first new cover, or See More if the batch had no artwork.
+        const buttons = modal.querySelectorAll('.cover-results button');
+        (buttons[index] ?? modal.querySelector('#cover-search-query')).focus();
       },
       useCover(cover) {
         this.coverFinderBusy = true;
