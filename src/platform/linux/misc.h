@@ -12,6 +12,7 @@
 #include <functional>
 #include <thread>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 // local includes
@@ -129,7 +130,7 @@ namespace platf {
     /**
      * @brief Enumerates supported source options.
      */
-    enum source_e : std::size_t {
+    enum class source_e : std::size_t {
 #ifdef SUNSHINE_BUILD_CUDA
       NVFBC,  ///< NvFBC
 #endif
@@ -158,7 +159,7 @@ namespace platf {
      * @param selected Capture backends available to the probe.
      * @return True for X11 sessions using only NvFBC and/or X11 capture.
      */
-    bool can_release_startup_resources(window_system_e session, const std::bitset<MAX_FLAGS> &selected);
+    bool can_release_startup_resources(window_system_e session, const std::bitset<std::to_underlying(source_e::MAX_FLAGS)> &selected);
 #endif
   }  // namespace source
 

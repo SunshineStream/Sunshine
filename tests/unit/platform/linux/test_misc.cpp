@@ -176,37 +176,37 @@ TEST(LinuxCaptureSessionHint, LogsOnlyWithoutSessionVariablesAndWithoutKms) {
   #ifdef SUNSHINE_BUILD_CUDA
 TEST(LinuxStartupCaptureResources, AllowsX11WithNvFbcOrX11Capture) {
   namespace source = platf::source;
-  std::bitset<source::MAX_FLAGS> selected;
-  selected.set(source::NVFBC);
+  std::bitset<std::to_underlying(source::source_e::MAX_FLAGS)> selected;
+  selected.set(std::to_underlying(source::source_e::NVFBC));
   EXPECT_TRUE(source::can_release_startup_resources(window_system_e::X11, selected));
     #ifdef SUNSHINE_BUILD_X11
-  selected.reset(source::NVFBC).set(source::X11);
+  selected.reset(std::to_underlying(source::source_e::NVFBC)).set(std::to_underlying(source::source_e::X11));
   EXPECT_TRUE(source::can_release_startup_resources(window_system_e::X11, selected));
-  selected.set(source::NVFBC);
+  selected.set(std::to_underlying(source::source_e::NVFBC));
   EXPECT_TRUE(source::can_release_startup_resources(window_system_e::X11, selected));
     #endif
 }
 
 TEST(LinuxStartupCaptureResources, RejectsMissingOrUnsupportedX11Sources) {
   namespace source = platf::source;
-  std::bitset<source::MAX_FLAGS> selected;
+  std::bitset<std::to_underlying(source::source_e::MAX_FLAGS)> selected;
   EXPECT_FALSE(source::can_release_startup_resources(window_system_e::X11, selected));
 
   // Check each unsupported backend alone, with NvFBC, and with X11.
   for (std::size_t backend = 0; backend < selected.size(); ++backend) {
-    if (backend == source::NVFBC
+    if (backend == std::to_underlying(source::source_e::NVFBC)
     #ifdef SUNSHINE_BUILD_X11
-        || backend == source::X11
+        || backend == std::to_underlying(source::source_e::X11)
     #endif
     ) {
       continue;
     }
     selected.reset().set(backend);
     EXPECT_FALSE(source::can_release_startup_resources(window_system_e::X11, selected)) << backend;
-    selected.set(source::NVFBC);
+    selected.set(std::to_underlying(source::source_e::NVFBC));
     EXPECT_FALSE(source::can_release_startup_resources(window_system_e::X11, selected)) << backend;
     #ifdef SUNSHINE_BUILD_X11
-    selected.reset(source::NVFBC).set(source::X11);
+    selected.reset(std::to_underlying(source::source_e::NVFBC)).set(std::to_underlying(source::source_e::X11));
     EXPECT_FALSE(source::can_release_startup_resources(window_system_e::X11, selected)) << backend;
     #endif
   }
@@ -214,8 +214,8 @@ TEST(LinuxStartupCaptureResources, RejectsMissingOrUnsupportedX11Sources) {
 
 TEST(LinuxStartupCaptureResources, RejectsNonX11Sessions) {
   namespace source = platf::source;
-  std::bitset<source::MAX_FLAGS> selected;
-  selected.set(source::NVFBC);
+  std::bitset<std::to_underlying(source::source_e::MAX_FLAGS)> selected;
+  selected.set(std::to_underlying(source::source_e::NVFBC));
   EXPECT_FALSE(source::can_release_startup_resources(window_system_e::WAYLAND, selected));
   EXPECT_FALSE(source::can_release_startup_resources(window_system_e::NONE, selected));
 }
