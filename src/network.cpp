@@ -10,6 +10,9 @@
 #include "config.h"
 #include "logging.h"
 #include "network.h"
+#include "nvhttp.h"
+#include "rtsp.h"
+#include "stream.h"
 #include "utility.h"
 
 using namespace std::literals;
@@ -261,15 +264,36 @@ namespace net {
   }
 
   std::uint16_t map_port(int port) {
-    // calculate the port from the config port
-    auto mapped_port = (std::uint16_t) ((int) config::sunshine.port + port);
+    // Keep listeners, UPnP, launch/resume URLs and RTSP SETUP replies on the same ports.
+    // Compact puts UDP and TCP in adjacent groups, leaving HTTP and the private Web UI unchanged.
+    if (config::sunshine.port_profile == "compact"sv) {
+      switch (port) {
+        case stream::VIDEO_STREAM_PORT:
+          port = COMPACT_VIDEO_OFFSET;
+          break;
+        case stream::CONTROL_PORT:
+          port = -4;
+          break;
+        case stream::AUDIO_STREAM_PORT:
+          port = -3;
+          break;
+        case rtsp_stream::RTSP_SETUP_PORT:
+          port = -2;
+          break;
+        case nvhttp::PORT_HTTPS:
+          port = -1;
+          break;
+        default:
+          break;
+      }
+    }
 
-    // Ensure port is in the range of 1024-65535
+    const int mapped_port = config::sunshine.port + port;
     if (mapped_port < 1024 || mapped_port > 65535) {
       BOOST_LOG(warning) << "Port out of range: "sv << mapped_port;
     }
 
-    return mapped_port;
+    return static_cast<std::uint16_t>(mapped_port);
   }
 
   /**

@@ -5,8 +5,9 @@ runtime-version: "6.11"
 sdk: org.kde.Sdk
 add-build-extensions:
   org.freedesktop.Sdk.Extension.node20:
-    directory: lib/sdk/node20
+    # renovate: freedesktop-sdk-version
     version: "25.08"
+    directory: lib/sdk/node20
     no-autodownload: true
     autodelete: false
 command: sunshine
@@ -82,11 +83,23 @@ modules:
       - -DBUILD_WERROR=ON
       - -DCMAKE_BUILD_TYPE=Release
       - -DCMAKE_CUDA_COMPILER=/app/cuda/bin/nvcc
+      # Run npm in its own process group so cleanup also stops the HTTP server it spawns.
+      - >-
+        -DCMAKE_TEST_LAUNCHER=xvfb-run;-a;bash;-c;
+        NO_UPDATE_CHECK=1 setsid npm run serve --prefix /run/build/sunshine -- --listen tcp://127.0.0.1:3000 >&2 &
+        server=$! &&
+        trap 'kill -- "-$server" && wait "$server"' EXIT &&
+        curl -fs --retry-connrefused --retry 5 --retry-delay 1 http://127.0.0.1:3000/hello.txt -o /dev/null &&
+        "$@";--
       - -DFFMPEG_PREPARED_BINARIES=/app/ffmpeg
       - -DSUNSHINE_TEST_FFMPEG_EXECUTABLE=/app/ffmpeg-tools/bin/ffmpeg
       - -DGLAD_SKIP_PIP_INSTALL=ON
       - -DSUNSHINE_ASSETS_DIR=share/sunshine
       - -DSUNSHINE_BUILD_FLATPAK=ON
+      - -DSUNSHINE_DEFAULT_UPDATE_SOURCE=flathub
+      - >-
+        -DSUNSHINE_DEFAULT_UPDATE_COMMAND=/usr/bin/flatpak-spawn --host
+        flatpak update --noninteractive -y @PROJECT_FQDN@
       - -DSUNSHINE_ENABLE_CUDA=ON
       - -DSUNSHINE_ENABLE_DRM=ON
       - -DSUNSHINE_ENABLE_KWIN=ON
@@ -114,7 +127,7 @@ modules:
     run-tests: true
     test-rule: ""  # empty to disable
     test-commands:
-      - npm run serve & xvfb-run tests/test_sunshine --gtest_color=yes
+      - ctest --output-on-failure --no-tests=error
     sources:
       - generated-sources.json
       - type: git

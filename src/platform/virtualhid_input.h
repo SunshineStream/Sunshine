@@ -5,6 +5,7 @@
 #pragma once
 
 // standard includes
+#include <cstddef>
 #include <memory>
 #include <optional>
 #include <set>
@@ -37,12 +38,22 @@ namespace platf::virtualhid {
     explicit input_context_t(lvh::BackendKind backend);
 
     /**
-     * @brief Recreate the shared keyboard using the runtime's current driver and license state.
+     * @brief Create enabled keyboard and mouse devices when the first stream starts.
+     */
+    void start_stream();
+
+    /**
+     * @brief Release the shared keyboard and mouse when the last stream stops.
+     */
+    void stop_stream();
+
+    /**
+     * @brief Recreate the enabled keyboard for active streams after a driver or license change.
      */
     void refresh_keyboard();
 
     /**
-     * @brief Recreate the shared mouse using the runtime's current driver and license state.
+     * @brief Recreate the enabled mouse for active streams after a driver or license change.
      */
     void refresh_mouse();
 
@@ -67,6 +78,9 @@ namespace platf::virtualhid {
     lvh::PointerViewport mouse_desktop;  ///< Virtual-desktop bounds used to create the shared mouse.
     lvh::PointerViewport mouse_viewport;  ///< Streamed display bounds used to create the shared mouse.
     std::vector<std::shared_ptr<struct gamepad_context_t>> gamepads {static_cast<std::size_t>(MAX_GAMEPADS)};  ///< Virtual gamepad slots.
+
+  private:
+    std::size_t active_streams = 0;  ///< Streams sharing input devices, counted on the input worker independently of retained gamepads.
   };
 
   /**
@@ -79,6 +93,13 @@ namespace platf::virtualhid {
      * @param input Global input context.
      */
     explicit client_context_t(input_context_t &input);
+
+    /**
+     * @brief Cancel active touchscreen contacts and pen input before retaining the client for resume.
+     *
+     * @param touch_port Last pointer geometry for this client.
+     */
+    void cancel_pointers(const touch_port_t &touch_port);
 
     input_context_t *global = nullptr;  ///< Shared global input context.
     std::unique_ptr<lvh::Touchscreen> touch;  ///< Per-client touchscreen.

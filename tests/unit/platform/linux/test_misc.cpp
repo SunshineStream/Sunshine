@@ -11,6 +11,7 @@
 
   // standard includes
   #include <array>
+  #include <bitset>
   #include <cstdlib>
   #include <optional>
   #include <string>
@@ -172,6 +173,50 @@ TEST(LinuxCaptureSessionHint, LogsOnlyWithoutSessionVariablesAndWithoutKms) {
   EXPECT_FALSE(platf::log_missing_graphical_session_hint());
 }
 
+  #ifdef SUNSHINE_BUILD_CUDA
+TEST(LinuxStartupCaptureResources, AllowsX11WithNvFbcOrX11Capture) {
+  namespace source = platf::source;
+  std::bitset<source::MAX_FLAGS> selected;
+  selected.set(source::NVFBC);
+  EXPECT_TRUE(source::can_release_startup_resources(window_system_e::X11, selected));
+    #ifdef SUNSHINE_BUILD_X11
+  selected.reset(source::NVFBC).set(source::X11);
+  EXPECT_TRUE(source::can_release_startup_resources(window_system_e::X11, selected));
+  selected.set(source::NVFBC);
+  EXPECT_TRUE(source::can_release_startup_resources(window_system_e::X11, selected));
+    #endif
+}
+
+TEST(LinuxStartupCaptureResources, RejectsMissingOrUnsupportedX11Sources) {
+  namespace source = platf::source;
+  std::bitset<source::MAX_FLAGS> selected;
+  EXPECT_FALSE(source::can_release_startup_resources(window_system_e::X11, selected));
+
+  // Check every compiled unsupported backend both alone and mixed with NvFBC.
+  for (std::size_t backend = 0; backend < selected.size(); ++backend) {
+    if (backend == source::NVFBC
+    #ifdef SUNSHINE_BUILD_X11
+        || backend == source::X11
+    #endif
+    ) {
+      continue;
+    }
+    selected.reset().set(backend);
+    EXPECT_FALSE(source::can_release_startup_resources(window_system_e::X11, selected)) << backend;
+    selected.set(source::NVFBC);
+    EXPECT_FALSE(source::can_release_startup_resources(window_system_e::X11, selected)) << backend;
+  }
+}
+
+TEST(LinuxStartupCaptureResources, RejectsNonX11Sessions) {
+  namespace source = platf::source;
+  std::bitset<source::MAX_FLAGS> selected;
+  selected.set(source::NVFBC);
+  EXPECT_FALSE(source::can_release_startup_resources(window_system_e::WAYLAND, selected));
+  EXPECT_FALSE(source::can_release_startup_resources(window_system_e::NONE, selected));
+}
+  #endif
+
   #ifdef SUNSHINE_BUILD_DRM
 // No display lit when the capture method is chosen at startup (every screen blanked by power saving): once a display
 // is lit, KMS is chosen instead of keeping no capture method for the life of the process.
@@ -234,6 +279,50 @@ TEST_F(CaptureSources, DisplayRetriesKmsInAutomaticMode) {
 
   EXPECT_EQ(platf::display(platf::mem_type_e::unknown, {}, video::config_t {}), nullptr);
   EXPECT_EQ(checks, 1);
+}
+
+// Every screen blanked: KMS, chosen or still to be chosen, has no display until one is lit.
+TEST_F(CaptureSources, KmsWaitsForADisplayUntilOneIsLit) {
+  bool lit = false;
+  platf::set_kms_verifier_for_testing([&lit] {
+    return lit;
+  });
+  EXPECT_TRUE(platf::kms_waiting_for_display());
+
+  lit = true;
+  EXPECT_FALSE(platf::kms_waiting_for_display());
+  EXPECT_TRUE(platf::choose_kms_capture_if_none());
+  EXPECT_FALSE(platf::kms_waiting_for_display());
+
+  lit = false;
+  EXPECT_TRUE(platf::kms_waiting_for_display());
+}
+
+// Another capture method already chosen: KMS isn't waiting for anything, and its displays aren't enumerated.
+TEST_F(CaptureSources, AnotherChosenCaptureMethodSkipsTheKmsCheck) {
+  config::video.capture.clear();
+  if (!platf::choose_other_capture_for_testing()) {
+    GTEST_SKIP() << "KMS is the only capture method built";
+  }
+  int checks = 0;
+  platf::set_kms_verifier_for_testing([&checks] {
+    ++checks;
+    return false;
+  });
+  EXPECT_FALSE(platf::kms_waiting_for_display());
+  EXPECT_EQ(checks, 0);
+}
+
+// Another capture method configured and none chosen: KMS can't be chosen later, so it isn't enumerated either.
+TEST_F(CaptureSources, AnotherConfiguredCaptureMethodSkipsTheKmsCheck) {
+  config::video.capture = "x11";
+  int checks = 0;
+  platf::set_kms_verifier_for_testing([&checks] {
+    ++checks;
+    return false;
+  });
+  EXPECT_FALSE(platf::kms_waiting_for_display());
+  EXPECT_EQ(checks, 0);
 }
   #endif
 

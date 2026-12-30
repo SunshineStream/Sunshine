@@ -12,14 +12,13 @@ on:
         required: true
         type: string
 
-env:
-  PYTHON_VERSION: '3.14'
-
 jobs:
   build_linux_flatpak:
     name: ${{ matrix.arch }}
     env:
       APP_ID: dev.lizardbyte.app.Sunshine
+      # Generate offline dependencies from the same revision that the Flatpak manifest builds.
+      COMMIT: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || inputs.release_commit }}
       MATRIX_ARCH: ${{ matrix.arch }}
     permissions:
       contents: read
@@ -35,7 +34,7 @@ jobs:
     steps:
       - name: More space
         if: matrix.arch == 'x86_64'
-        uses: LizardByte/actions/actions/more_space@81873587bacc6842098865a35bbb32f2f21cee3b  # v2026.1123.33249
+        uses: LizardByte/actions/actions/more_space@7132daf65066fbdeac666008a3b3ae87c8311d86  # v2026.1213.30823
         with:
           analyze-space-savings: true
           clean-all: true
@@ -43,13 +42,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          ref: ${{ env.COMMIT }}
           submodules: recursive
 
       - name: Setup python
         id: python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
-          python-version: ${{ env.PYTHON_VERSION }}
+          python-version: '3.15'
 
       - name: Setup uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
@@ -57,11 +57,12 @@ jobs:
           enable-cache: true
 
       - name: Sync Python tools
+        env:
+          UV_PYTHON: ${{ steps.python.outputs.python-path }}
         run: |
           uv_sync_args=(
             --locked
             --only-group flatpak
-            --python "${PYTHON_VERSION}"
             --no-python-downloads
             --no-install-project
           )
@@ -174,23 +175,20 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ./build/.flatpak-builder
-          key: flatpak-${{ matrix.arch }}-${{ github.sha }}
+          key: flatpak-${{ matrix.arch }}-${{ env.COMMIT }}
           restore-keys: |
             flatpak-${{ matrix.arch }}-
 
       - name: Configure Flatpak Manifest
         env:
           INPUT_RELEASE_VERSION: ${{ inputs.release_version }}
-          INPUT_RELEASE_COMMIT: ${{ inputs.release_commit }}
           PR_CLONE_URL: ${{ github.event.pull_request.head.repo.clone_url }}
           PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           REPOSITORY_CLONE_URL: ${{ github.event.repository.clone_url }}
         run: |
           # variables for manifest
           branch="${GITHUB_REF}"
           build_version="${INPUT_RELEASE_VERSION}"
-          commit="${INPUT_RELEASE_COMMIT}"
           clone_url="${REPOSITORY_CLONE_URL}"
 
           if [ "${GITHUB_EVENT_NAME}" == "push" ]; then
@@ -199,18 +197,16 @@ jobs:
           elif [ "${GITHUB_EVENT_NAME}" == "pull_request" ]; then
             echo "This is a PR event"
             branch="${PR_HEAD_REF}"
-            commit="${PR_HEAD_SHA}"
             clone_url="${PR_CLONE_URL}"
           fi
 
           echo "Branch: ${branch}"
-          echo "Commit: ${commit}"
+          echo "Commit: ${COMMIT}"
           echo "Clone URL: ${clone_url}"
 
           export BRANCH=${branch}
           export BUILD_VERSION=${build_version}
           export CLONE_URL=${clone_url}
-          export COMMIT=${commit}
 
           mkdir -p build
           mkdir -p artifacts

@@ -1298,7 +1298,7 @@ namespace cuda {
       sw_format = hw_frames_ctx->sw_format;
       is_yuv444 = (sw_format == AV_PIX_FMT_YUV444P || sw_format == AV_PIX_FMT_YUV444P16LE);
 
-      auto sws_opt = egl::sws_t::make(width, height, new_frame->width, new_frame->height, sw_format, is_yuv444);
+      auto sws_opt = egl::sws_t::make(width, height, new_frame->width, new_frame->height, sw_format, is_yuv444, rotation);
       if (!sws_opt) {
         return -1;
       }
@@ -1392,6 +1392,7 @@ namespace cuda {
 
     egl::sws_t sws;  ///< Software scaler used for CUDA frame conversion fallback paths.
     gl_cuda_textures_t textures;  ///< GL textures that the color conversion renders into.
+    int rotation {0};  ///< Quarter turns, counter-clockwise, that turn the capture upright.
     AVPixelFormat sw_format;  ///< FFmpeg software pixel format produced by conversion.
 
     int height;  ///< Frame or display height in pixels.
@@ -1409,7 +1410,31 @@ namespace cuda {
   };
 
   /**
-   * @brief Create AVCodec encode device.
+   * @brief Check whether RAM frames need CPU conversion before upload to NVENC.
+   * @param functions Initialized CUDA driver table.
+   * @param vram Whether capture supplies GPU-only textures.
+   * @param min_arch Lowest compiled kernel architecture, e.g. 75 for compute capability 7.5.
+   * @return True only for host frames on a device known to be below the build's minimum.
+   */
+  bool needs_cpu_conversion(const CudaFunctions &functions, bool vram, int min_arch) {
+    // NvFBC supplies CUDA textures, which the software converter cannot read.
+    if (vram) {
+      return false;
+    }
+
+    // FFmpeg opens device 0 for NVENC. Keep the normal probe on a driver query failure.
+    CUdevice device {};
+    int major {};
+    int minor {};
+    if (functions.cuDeviceGet(&device, 0) != CUDA_SUCCESS || functions.cuDeviceComputeCapability(&major, &minor, device) != CUDA_SUCCESS) {
+      return false;
+    }
+
+    return major * 10 + minor < min_arch;
+  }
+
+  /**
+   * @brief Choose frame conversion for NVENC without requiring a CUDA kernel for host frames.
    *
    * @param width Frame or display width in pixels.
    * @param height Frame or display height in pixels.
@@ -1419,6 +1444,26 @@ namespace cuda {
   std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_encode_device(int width, int height, bool vram) {
     if (init()) {
       return nullptr;
+    }
+
+    return make_avcodec_encode_device(width, height, vram, *driver_table(), SUNSHINE_CUDA_MIN_ARCH);
+  }
+
+  /**
+   * @brief Select the NVENC converter after CUDA initialization.
+   *
+   * @param width Capture width in pixels.
+   * @param height Capture height in pixels.
+   * @param vram Whether capture supplies GPU-only textures.
+   * @param functions Initialized CUDA driver table for querying the device.
+   * @param min_arch Lowest compiled kernel architecture.
+   * @return The selected conversion device, or null on initialization failure.
+   */
+  std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_encode_device(int width, int height, bool vram, const CudaFunctions &functions, int min_arch) {
+    if (needs_cpu_conversion(functions, vram, min_arch)) {
+      BOOST_LOG(warning) << "GPU is below this build's minimum CUDA kernel architecture (sm_"
+                         << min_arch << "). Using CPU color conversion and upload for NVENC.";
+      return std::make_unique<platf::avcodec_encode_device_t>();
     }
 
     std::unique_ptr<cuda_t> cuda;
@@ -1442,9 +1487,10 @@ namespace cuda {
    * @param height Height of captured frames.
    * @param offset_x Offset of content in captured frame.
    * @param offset_y Offset of content in captured frame.
+   * @param rotation Quarter turns, counter-clockwise, that turn the capture upright (0-3).
    * @return FFmpeg encoding device context.
    */
-  std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_gl_encode_device(int width, int height, int offset_x, int offset_y) {
+  std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_gl_encode_device(int width, int height, int offset_x, int offset_y, int rotation) {
     if (init()) {
       return nullptr;
     }
@@ -1454,6 +1500,7 @@ namespace cuda {
     if (cuda->init(width, height, offset_x, offset_y)) {
       return nullptr;
     }
+    cuda->rotation = rotation;
 
     return cuda;
   }

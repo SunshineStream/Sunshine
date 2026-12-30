@@ -17,6 +17,8 @@
 #include "utility.h"
 
 namespace net {
+  constexpr int COMPACT_VIDEO_OFFSET = -5;  ///< First of the six Compact ports forwarded to Moonlight.
+
   /**
    * @brief Destroy an ENet host allocated by host_create().
    *
@@ -25,8 +27,8 @@ namespace net {
   void free_host(ENetHost *host);
 
   /**
-   * @brief Map a specified port based on the base port.
-   * @param port The port to map as a difference from the base port.
+   * @brief Resolve a standard service offset using the configured port profile and base.
+   * @param port Standard service offset relative to the GameStream HTTP port.
    * @return The mapped port number.
    * @examples
    * std::uint16_t mapped_port = net::map_port(1);

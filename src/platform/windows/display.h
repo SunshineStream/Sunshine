@@ -4,6 +4,12 @@
  */
 #pragma once
 
+// standard includes
+#include <functional>
+#include <string>
+#include <string_view>
+#include <vector>
+
 // platform includes
 #include <d3d11.h>
 #include <d3d11_4.h>
@@ -209,6 +215,32 @@ namespace platf::dxgi {
    * @return Transfer handling for the FP16 conversion shaders.
    */
   fp16_transfer_e select_fp16_transfer(DXGI_FORMAT format, bool hdr, bool gamma_encoded_sdr);
+
+  /**
+   * @brief Report the SDR transfer once the encoder receives a real FP16 texture.
+   */
+  class fp16_sdr_diagnostic_t {
+  public:
+    fp16_sdr_diagnostic_t() = default;
+
+    /**
+     * @brief Prepare the message for a newly configured encoder output.
+     * @param hdr Whether the captured display is in HDR mode.
+     * @param transfer Shader selected for FP16 input.
+     */
+    fp16_sdr_diagnostic_t(bool hdr, fp16_transfer_e transfer);
+
+    /**
+     * @brief Consume the diagnostic on the first matching capture.
+     * @param format Input texture format, independent of the encoder output format.
+     * @param dummy Whether the texture is a placeholder before desktop capture starts.
+     * @return The transfer message, or an empty view when there is nothing to report.
+     */
+    std::string_view take(DXGI_FORMAT format, bool dummy);
+
+  private:
+    std::string_view message;  ///< Pending message for this encoder output.
+  };
 
   class hwdevice_t;
 
@@ -870,4 +902,21 @@ namespace platf::dxgi {
      */
     capture_e release_snapshot() override;
   };
+
+  /**
+   * @brief Check whether Desktop Duplication can capture an output of an adapter.
+   */
+  using output_probe_t = std::function<bool(adapter_t &adapter, output_t &output)>;
+
+  /**
+   * @brief List the displays that can be captured.
+   *
+   * The list is empty if any adapter or output can't be enumerated, since a partial list would make the caller
+   * switch away from the displays it misses.
+   *
+   * @param factory Factory whose adapters and outputs to enumerate.
+   * @param can_capture Checks whether an output attached to the desktop can be captured.
+   * @return Device names of the capturable outputs.
+   */
+  std::vector<std::string> enum_display_names(IDXGIFactory1 *factory, const output_probe_t &can_capture);
 }  // namespace platf::dxgi

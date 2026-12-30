@@ -92,6 +92,7 @@
   #include "string_hash.h"
   #include "system_tray.h"
   #include "thread_safe.h"
+  #include "updates.h"
   #ifdef _WIN32
     #include "platform/windows/utf_utils.h"
   #endif
@@ -119,6 +120,15 @@ namespace system_tray {
     std::mutex &tray_state_mutex() {
       static std::mutex mutex;
       return mutex;
+    }
+
+    /**
+     * @brief Store the latest notice until the desktop is ready.
+     * @return Pending notification protected by tray_state_mutex().
+     */
+    std::optional<updates::result_t> &pending_update() {
+      static std::optional<updates::result_t> result;
+      return result;
     }
 
     /**
@@ -329,6 +339,9 @@ namespace system_tray {
   #ifdef _WIN32
         {.text = "Reset Display Device Config", .cb = tray_reset_display_device_config_cb},
   #endif
+        {.text = "Check for Updates", .cb = [](struct tray_menu *) {
+           updates::request_check();
+         }},
         {.text = "Restart", .cb = tray_restart_cb},
         {.text = "Quit", .cb = tray_quit_cb},
         {.text = nullptr}
@@ -565,7 +578,7 @@ namespace system_tray {
     const bool version_compatible,
     const std::string_view supported_versions
   ) {
-    if (config::input.gamepad_driver == config::GAMEPAD_DRIVER_NONE || !installed || version_compatible) {
+    if (!config::input.controller || config::input.gamepad_driver == config::GAMEPAD_DRIVER_NONE || !installed || version_compatible) {
       return;
     }
     #ifdef _WIN32
@@ -742,6 +755,12 @@ namespace system_tray {
   #endif
 
   /**
+   * @brief Deliver one update notification while holding the tray state mutex.
+   * @param result Update check to display without changing the streaming state.
+   */
+  static void display_update_notification(const updates::result_t &result);
+
+  /**
    * @brief Initialize the tray, optionally observing an owning thread's stop request.
    *
    * @param stop_token Stop token supplied by the managed tray worker, or an empty token for direct initialization.
@@ -834,6 +853,11 @@ namespace system_tray {
         return 1;
       }
 
+      // Publish readiness only after the pending notice so a newer result cannot overtake it.
+      if (auto &notice = pending_update(); notice) {
+        display_update_notification(*notice);
+        notice.reset();
+      }
       tray_initialized_state().store(true);
     }
 
@@ -872,6 +896,7 @@ namespace system_tray {
 
     {
       const std::scoped_lock lock(tray_state_mutex());
+      pending_update().reset();
       if (tray_initialized_state().exchange(false)) {
         tray_exit();
       }
@@ -881,6 +906,51 @@ namespace system_tray {
       worker.join();
     }
     return 0;
+  }
+
+  void show_update_result(const updates::result_t &result) {
+    // A repeated manual check opens the release notes without another update notification.
+    using enum updates::status_e;
+    if (result.status == reported && result.upstream.empty()) {
+      launch_ui();
+      return;
+    }
+
+    const std::scoped_lock lock(tray_state_mutex());
+    if (!tray_initialized_state().load()) {
+      pending_update() = result;
+      return;
+    }
+    display_update_notification(result);
+  }
+
+  static void display_update_notification(const updates::result_t &result) {
+    using enum updates::status_e;
+    static std::string message;
+    tray.notification_title = "Sunshine Updates";
+    tray.notification_cb = nullptr;
+    if (!result.upstream.empty()) {
+      message = std::format("Sunshine {} is on GitHub. ", result.upstream);
+      if (result.status == failed) {
+        message += "Could not verify your package source.";
+      } else if (result.status == available) {
+        message += std::format("Your package source has {} so far.", result.tag);
+      } else {
+        message += "Not yet available from your package source.";
+      }
+    } else if (result.status == available) {
+      message = std::format("Sunshine {} is available. Click to view release notes.", result.tag);
+    } else {
+      message = result.status == current ? "Sunshine is up to date." : "Could not check for updates. Try again later.";
+    }
+    if (result.status == available || !result.upstream.empty()) {
+      tray.notification_cb = []() {
+        launch_ui();
+      };
+    }
+    tray.notification_text = message.c_str();
+    tray.notification_icon = notification_icon_path(0);
+    tray_update(&tray);
   }
 
   void update_tray_playing(std::string app_name) {

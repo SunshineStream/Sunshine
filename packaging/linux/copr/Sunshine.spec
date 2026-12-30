@@ -24,7 +24,8 @@ URL: https://github.com/SunshineStream/Sunshine
 Source0: tarball.tar.gz
 
 # Common BuildRequires
-BuildRequires: cmake >= 3.25.0
+# CMAKE_TEST_LAUNCHER runs the test binary under Xvfb.
+BuildRequires: cmake >= 3.29.0
 BuildRequires: desktop-file-utils
 BuildRequires: git
 BuildRequires: libcap-devel
@@ -204,14 +205,15 @@ cuda_supported_architectures=("x86_64" "aarch64")
 
 # prepare CMAKE args
 cmake_args=(
-  "-B=%{_builddir}/Sunshine/build"
-  "-G=Unix Makefiles"
-  "-S=."
   "-DBUILD_DOCS=OFF"
+  # The RPM macros default to shared libraries. Bundled dependencies like
+  # libdisplaydevice are linked into Sunshine and are not packaged separately.
+  "-DBUILD_SHARED_LIBS=OFF"
   "-DBUILD_WERROR=ON"
   "-DCMAKE_BUILD_TYPE=Release"
-  "-DCMAKE_INSTALL_PREFIX=%{_prefix}"
+  "-DCMAKE_TEST_LAUNCHER=xvfb-run;-a"
   "-DSUNSHINE_ASSETS_DIR=%{_datadir}/sunshine"
+  "-DSUNSHINE_DEFAULT_UPDATE_SOURCE=cloudsmith"
   "-DSUNSHINE_EXECUTABLE_PATH=%{_bindir}/sunshine"
   "-DSUNSHINE_ENABLE_DRM=ON"
   "-DSUNSHINE_ENABLE_KWIN=ON"
@@ -224,12 +226,20 @@ cmake_args=(
 )
 
 %if 0%{?fedora}
+cmake_args+=("-DSUNSHINE_CLOUDSMITH_TARGET=fedora/%{fedora}/${architecture}")
+cmake_args+=("-DSUNSHINE_DEFAULT_UPDATE_COMMAND=%{_bindir}/dnf --refresh -y upgrade %{name}")
 # uv installs Python and glad's Python dependencies into .venv before CMake runs.
 cmake_args+=("-DGLAD_SKIP_PIP_INSTALL=ON")
 cmake_args+=("-DPython_EXECUTABLE=%{_builddir}/Sunshine/.venv/bin/python")
 %endif
 
 %if 0%{?suse_version}
+source /etc/os-release
+if [ "$ID" = opensuse-tumbleweed ]; then
+  VERSION_ID=tumbleweed
+fi
+cmake_args+=("-DSUNSHINE_CLOUDSMITH_TARGET=opensuse/${VERSION_ID}/${architecture}")
+cmake_args+=("-DSUNSHINE_DEFAULT_UPDATE_COMMAND=%{_bindir}/zypper --non-interactive update %{name}")
 # Use the Python interpreter that owns the python313-Jinja2 BuildRequires.
 cmake_args+=("-DGLAD_SKIP_PIP_INSTALL=ON")
 cmake_args+=("-DPython_EXECUTABLE=/usr/bin/python3.13")
@@ -418,7 +428,7 @@ NPM_PATH=$(which npm)
 NODE_PATH=$(which node)
 cmake_args+=("-DNPM=${NPM_PATH}")
 
-# Add node bin directory to PATH for make
+# Add node bin directory to PATH for the build
 export PATH="$(dirname ${NODE_PATH}):${PATH}"
 %endif
 
@@ -439,8 +449,8 @@ uv sync \
 %endif
 echo "cmake args:"
 echo "${cmake_args[@]}"
-cmake "${cmake_args[@]}"
-make -j$(nproc) -C "%{_builddir}/Sunshine/build"
+%cmake "${cmake_args[@]}"
+%cmake_build
 
 %check
 # validate the metainfo file
@@ -449,18 +459,18 @@ appstream-util validate --nonet %{buildroot}%{_metainfodir}/*.metainfo.xml
 desktop-file-validate %{buildroot}%{_datadir}/applications/*.desktop
 
 # run tests
-cd %{_builddir}/Sunshine/build
-xvfb-run ./tests/test_sunshine
+cd %{_builddir}/Sunshine
+%ctest --no-tests=error
 
 %install
-# Load NVM for Fedora 44+ so npm is available during make install
+# Load NVM for Fedora 44+ so npm is available during installation
 %if 0%{?fedora} > 43
 export HOME=${HOME:-/builddir}
 export NVM_DIR="$HOME/.nvm"
 [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"
 nvm use node
 
-# Add node bin directory to PATH for make install
+# Add node bin directory to PATH for installation
 NODE_PATH=$(which node)
 export PATH="$(dirname ${NODE_PATH}):${PATH}"
 
@@ -468,8 +478,8 @@ echo "Node.js version: $(node --version)"
 echo "npm version: $(npm --version)"
 %endif
 
-cd %{_builddir}/Sunshine/build
-%make_install
+cd %{_builddir}/Sunshine
+%cmake_install
 
 %post
 # Note: this is copied from the postinst script

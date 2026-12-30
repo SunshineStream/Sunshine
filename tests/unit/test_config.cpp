@@ -7,6 +7,7 @@
 #include "../tests_common.h"
 
 // standard includes
+#include <algorithm>
 #include <array>
 #include <filesystem>
 #include <format>
@@ -15,8 +16,14 @@
 
 // local includes
 #include <src/config.h>
+#include <src/confighttp.h>
 #include <src/file_handler.h>
+#include <src/network.h>
+#include <src/nvhttp.h>
+#include <src/rtsp.h>
+#include <src/stream.h>
 #include <src/utility.h>
+#include <sunshine/update_defaults.h>
 
 using namespace std::literals;
 
@@ -162,6 +169,79 @@ namespace {
   };
 
 }  // namespace
+
+/**
+ * @brief Keep the private Web UI above the six ports forwarded to Moonlight in Compact mode.
+ */
+TEST_F(ConfigPersistenceTest, FitsCompactPortsInOneForwardingBlock) {
+  const auto original = config::sunshine;
+  const auto restore = util::fail_guard([&original]() {
+    config::sunshine = original;
+  });
+  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
+  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
+  config::stream.file_apps = apps_file.string();
+
+  config::apply_config_for_test("port = \"50005\"\nport_profile = compact\n");
+  EXPECT_EQ(net::map_port(stream::VIDEO_STREAM_PORT), 50000);
+  EXPECT_EQ(net::map_port(stream::CONTROL_PORT), 50001);
+  EXPECT_EQ(net::map_port(stream::AUDIO_STREAM_PORT), 50002);
+  EXPECT_EQ(net::map_port(rtsp_stream::RTSP_SETUP_PORT), 50003);
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTPS), 50004);
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 50005);
+  EXPECT_EQ(net::map_port(confighttp::PORT_HTTPS), 50006);
+  const auto &origins = config::sunshine.csrf_allowed_origins;
+  EXPECT_NE(std::ranges::find(origins, "https://localhost:50006"), origins.end());
+  EXPECT_NE(std::ranges::find(origins, "https://127.0.0.1:50006"), origins.end());
+  EXPECT_NE(std::ranges::find(origins, "https://[::1]:50006"), origins.end());
+  EXPECT_EQ(std::ranges::find(origins, "https://localhost:50004"), origins.end());
+
+  config::apply_config_for_test("port_profile = standard\n");
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 50005);
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTPS), 50000);
+  EXPECT_EQ(net::map_port(confighttp::PORT_HTTPS), 50006);
+  EXPECT_EQ(net::map_port(rtsp_stream::RTSP_SETUP_PORT), 50026);
+  EXPECT_EQ(net::map_port(stream::VIDEO_STREAM_PORT), 50014);
+  EXPECT_EQ(net::map_port(stream::CONTROL_PORT), 50015);
+  EXPECT_EQ(net::map_port(stream::AUDIO_STREAM_PORT), 50016);
+}
+
+/**
+ * @brief Check both port limits and the fallback when Standard cannot retain a Compact port.
+ */
+TEST_F(ConfigPersistenceTest, ChecksPortBoundsForTheSelectedProfile) {
+  const auto original = config::sunshine;
+  const auto restore = util::fail_guard([&original]() {
+    config::sunshine = original;
+  });
+  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
+  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
+  config::stream.file_apps = apps_file.string();
+
+  config::apply_config_for_test("port = 65514\nport_profile = unknown\n");
+  EXPECT_EQ(net::map_port(rtsp_stream::RTSP_SETUP_PORT), 65535);
+  config::apply_config_for_test("port = 65515\n");
+  EXPECT_EQ(config::sunshine.port, 65514);
+  config::apply_config_for_test("port = 1029\n");
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTPS), 1024);
+  config::apply_config_for_test("port = 1028\n");
+  EXPECT_EQ(config::sunshine.port, 1029);
+
+  config::apply_config_for_test("port = 65534\nport_profile = compact\n");
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 65534);
+  EXPECT_EQ(net::map_port(confighttp::PORT_HTTPS), 65535);
+  config::apply_config_for_test("port = 65535\n");
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 65534);
+  config::apply_config_for_test("port_profile = standard\n");
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 47989);
+
+  config::apply_config_for_test("port = 1029\nport_profile = compact\n");
+  EXPECT_EQ(net::map_port(stream::VIDEO_STREAM_PORT), 1024);
+  config::apply_config_for_test("port = 1028\n");
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 1029);
+  config::apply_config_for_test("port_profile = standard\n");
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 1029);
+}
 
 TEST_F(ConfigPersistenceTest, AppendsMissingOptionWithoutReplacingExistingText) {
   ASSERT_EQ(file_handler::write_file(config_file().string().c_str(), "# retained comment"), 0);
@@ -451,3 +531,151 @@ INSTANTIATE_TEST_SUITE_P(
     StreamResolutionCapCase {100, 100, 10000, 2, true, 100, 2}
   )
 );
+
+/**
+ * @brief Verify accepted Web UI base paths are normalized without a trailing slash.
+ */
+TEST(ConfigWebUiBasePathTest, NormalizesAcceptedPaths) {
+  constexpr std::array cases {
+    std::pair {""sv, ""sv},
+    std::pair {"/"sv, ""sv},
+    std::pair {"/sunshine"sv, "/sunshine"sv},
+    std::pair {"/sunshine/"sv, "/sunshine"sv},
+    std::pair {"/apps/"sv, "/apps"sv},
+    std::pair {"/proxy/config/"sv, "/proxy/config"sv},
+    std::pair {"/a/b/sunshine"sv, "/a/b/sunshine"sv},
+    std::pair {"/my-host_1.0~x/"sv, "/my-host_1.0~x"sv},
+    std::pair {"/apis"sv, "/apis"sv},
+    std::pair {"/x/api"sv, "/x/api"sv},
+    std::pair {"/logout/proxy"sv, "/logout/proxy"sv},
+  };
+  for (const auto &[value, expected] : cases) {
+    const auto normalized = config::normalize_web_ui_base_path(value);
+    ASSERT_TRUE(normalized.has_value()) << value;
+    EXPECT_EQ(*normalized, expected) << value;
+  }
+}
+
+/**
+ * @brief Verify Web UI base paths that are not plain same-origin absolute paths are rejected.
+ */
+TEST(ConfigWebUiBasePathTest, RejectsUnsafePaths) {
+  constexpr std::array values {
+    "sunshine"sv,
+    "https://example.com/sunshine"sv,
+    "//example.com/"sv,
+    "///example.com"sv,
+    "/a//b"sv,
+    "//"sv,
+    "/sunshine?x=1"sv,
+    "/sunshine#fragment"sv,
+    "/sun shine"sv,
+    "/sun\\shine"sv,
+    "/\\example.com"sv,
+    "/sun\tshine"sv,
+    "/sun\nshine"sv,
+    "/\"><script>alert(1)</script>"sv,
+    "/a'b"sv,
+    "/a&b"sv,
+    "/a%2Fb"sv,
+    "/."sv,
+    "/.."sv,
+    "/a/../b"sv,
+    "/a/./b"sv,
+    "/api"sv,
+    "/assets/"sv,
+    "/images/x"sv,
+    "/a:b"sv,
+    "/logout"sv,
+    "/logout/"sv,
+  };
+  for (const auto value : values) {
+    EXPECT_FALSE(config::normalize_web_ui_base_path(value).has_value()) << value;
+  }
+  EXPECT_FALSE(config::normalize_web_ui_base_path("/" + std::string(256, 'a')).has_value());
+  EXPECT_TRUE(config::normalize_web_ui_base_path("/" + std::string(255, 'a')).has_value());
+}
+
+/**
+ * @brief Verify the configured Web UI base path is applied, and an invalid value falls back to the root.
+ */
+TEST_F(ConfigPersistenceTest, ParsesWebUiBasePathOption) {
+  const auto original_base_path = config::sunshine.web_ui_base_path;
+  const auto restore_base_path = util::fail_guard([original_base_path]() {
+    config::sunshine.web_ui_base_path = original_base_path;
+  });
+  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
+  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
+  config::stream.file_apps = apps_file.string();
+
+  config::apply_config_for_test("web_ui_base_path = /proxy/config/\n");
+  EXPECT_EQ(config::sunshine.web_ui_base_path, "/proxy/config");
+
+  config::apply_config_for_test("web_ui_base_path = //example.com/\n");
+  EXPECT_TRUE(config::sunshine.web_ui_base_path.empty());
+
+  config::sunshine.web_ui_base_path = "/sunshine";
+  config::apply_config_for_test("dscp_tagging = enabled\n");
+  EXPECT_TRUE(config::sunshine.web_ui_base_path.empty());
+}
+
+/**
+ * @brief Package defaults can select a probe but cannot enable polling or upgrades.
+ */
+TEST(UpdateSettings, RequiresOptInForThePackageCommand) {
+  config::sunshine_t::updates_t settings;
+  EXPECT_EQ(settings.source, config::update_defaults::source);
+  EXPECT_EQ(settings.check_command, config::update_defaults::check_command);
+  EXPECT_EQ(settings.interval, 0);
+  EXPECT_FALSE(settings.command_enabled);
+  EXPECT_TRUE(settings.command.empty());
+  EXPECT_TRUE(settings.enabled_command().empty());
+
+  settings.command_enabled = true;
+  EXPECT_EQ(settings.enabled_command(), config::update_defaults::command);
+  settings.source = settings.source == "github" ? "homebrew" : "github";
+  EXPECT_TRUE(settings.enabled_command().empty());
+  settings.command = "local-notifier";
+  EXPECT_EQ(settings.enabled_command(), "local-notifier");
+  settings.command_enabled = false;
+  EXPECT_TRUE(settings.enabled_command().empty());
+}
+
+/**
+ * @brief Require explicit opt-in for pre-releases and upgrade commands, and reject invalid intervals.
+ */
+TEST_F(ConfigPersistenceTest, ReadsUpdateCheckSettings) {
+  const auto restore = util::fail_guard([original = config::sunshine.updates, preview = config::sunshine.notify_pre_releases]() {
+    config::sunshine.notify_pre_releases = preview;
+    config::sunshine.updates = original;
+  });
+  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
+  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
+  config::stream.file_apps = apps_file.string();
+
+  config::apply_config_for_test("update_source = custom\nupdate_check_command = probe --version\n");
+  EXPECT_EQ(config::sunshine.updates.source, "custom");
+  EXPECT_EQ(config::sunshine.updates.check_command, "probe --version");
+  config::apply_config_for_test("update_check_interval = 24\nupdate_command = notify --channel sunshine\n");
+  EXPECT_EQ(config::sunshine.updates.interval, 24);
+  EXPECT_EQ(config::sunshine.updates.command, "notify --channel sunshine");
+  EXPECT_TRUE(config::sunshine.updates.enabled_command().empty());
+  for (const auto *value : {"1", "TRUE", "yes", "ON", "enable", "Enabled \t", "true  # opt in"}) {
+    config::sunshine.notify_pre_releases = false;
+    config::sunshine.updates.command_enabled = false;
+    config::apply_config_for_test(std::format("notify_pre_releases = {0}\nupdate_command_enabled = {0}\n", value));
+    EXPECT_TRUE(config::sunshine.notify_pre_releases) << value;
+    EXPECT_EQ(config::sunshine.updates.enabled_command(), "notify --channel sunshine") << value;
+  }
+  for (const auto *value : {"-1", "10", "off1", "disabled", "true1", "01"}) {
+    config::sunshine.notify_pre_releases = true;
+    config::sunshine.updates.command_enabled = true;
+    config::apply_config_for_test(std::format("notify_pre_releases = {0}\nupdate_command_enabled = {0}\n", value));
+    EXPECT_FALSE(config::sunshine.notify_pre_releases) << value;
+    EXPECT_TRUE(config::sunshine.updates.enabled_command().empty()) << value;
+  }
+  config::apply_config_for_test("update_check_interval = 8761\n");
+  EXPECT_EQ(config::sunshine.updates.interval, 24);
+  config::apply_config_for_test("update_check_interval = 0\n");
+  EXPECT_EQ(config::sunshine.updates.interval, 0);
+}

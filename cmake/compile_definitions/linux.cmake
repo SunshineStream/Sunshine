@@ -59,6 +59,8 @@ if(${SUNSHINE_ENABLE_CUDA})
 
         # sort the architectures
         list(SORT CMAKE_CUDA_ARCHITECTURES COMPARE NATURAL)
+        list(GET CMAKE_CUDA_ARCHITECTURES 0 SUNSHINE_CUDA_MIN_ARCH)
+        add_compile_definitions(SUNSHINE_CUDA_MIN_ARCH=${SUNSHINE_CUDA_MIN_ARCH})
 
         # message(STATUS "CUDA NVCC Flags: ${CUDA_NVCC_FLAGS}")
         message(STATUS "CUDA Architectures: ${CMAKE_CUDA_ARCHITECTURES}")

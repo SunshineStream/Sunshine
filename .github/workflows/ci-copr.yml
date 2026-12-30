@@ -61,7 +61,7 @@ jobs:
         run: ls -l artifacts
 
       - name: Update GitHub Release
-        uses: LizardByte/actions/actions/release_create@81873587bacc6842098865a35bbb32f2f21cee3b  # v2026.1123.33249
+        uses: LizardByte/actions/actions/release_create@7132daf65066fbdeac666008a3b3ae87c8311d86  # v2026.1213.30823
         with:
           allowUpdates: true
           body: ${{ github.event.release.body }}

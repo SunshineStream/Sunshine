@@ -119,8 +119,12 @@ build() {
 		-DBUILD_WERROR=ON \
 		-DCMAKE_INSTALL_LIBDIR=lib \
 		-DCMAKE_INSTALL_PREFIX=/usr \
+		-DCMAKE_TEST_LAUNCHER="xvfb-run;-a" \
 		-DFFMPEG_RELEASE_ASSET_NAME="Alpine-$CARCH-ffmpeg-encode.tar.gz" \
 		-DSUNSHINE_ASSETS_DIR=share/sunshine \
+		-DSUNSHINE_DEFAULT_UPDATE_SOURCE=cloudsmith \
+		-DSUNSHINE_CLOUDSMITH_TARGET="alpine/v$(cut -d. -f1,2 /etc/alpine-release)/$CARCH" \
+		"-DSUNSHINE_DEFAULT_UPDATE_COMMAND=/sbin/apk upgrade --update-cache sunshine" \
 		-DSUNSHINE_ENABLE_CUDA=OFF \
 		-DCUDA_FAIL_ON_MISSING=OFF \
 		-DSUNSHINE_EXECUTABLE_PATH=/usr/bin/sunshine \
@@ -137,12 +141,9 @@ build() {
 }
 
 check() {
-	cd "$_build_dir/tests"
-	GCOV_EXIT_AT_ERROR=1 xvfb-run -a ./test_sunshine \
-		--gtest_color=yes \
-		--gtest_output=xml:test_results.xml
-
 	cd "$_build_dir"
+	GCOV_EXIT_AT_ERROR=1 ctest --output-on-failure --no-tests=error
+
 	gcovr --gcov-executable gcov . -r "$builddir/src" \
 		--exclude-noncode-lines \
 		--exclude-throw-branches \

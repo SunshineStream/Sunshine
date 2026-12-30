@@ -202,9 +202,10 @@ namespace proc {
    * @brief Prepare a configured command for execution.
    *
    * @param command Configured command line.
+   * @param env Launch environment containing the client display settings for Flatpak host commands.
    * @return Command line with any package-specific launcher prefix applied.
    */
-  std::string prepare_command(const std::string &command);
+  std::string prepare_command(const std::string &command, const boost::process::v1::environment &env);
 
   bool check_valid_png(const std::filesystem::path &path);
   /**

@@ -349,7 +349,6 @@ namespace {
       auto &context = platf::virtualhid::get_input_context(platform_input);
       context = platf::virtualhid::input_context_t {lvh::BackendKind::fake};
       context_ = &context;
-      ASSERT_NE(context_->keyboard, nullptr);
       input::testing::set_platform_input(std::move(platform_input));
       input::testing::reset_keyboard_state();
 
@@ -360,6 +359,7 @@ namespace {
       static int session = 0;
       stream_ = input::alloc(std::make_shared<safe::mail_raw_t>(), std::format("keyboard-test-{}", ++session));
       ASSERT_NE(stream_, nullptr);
+      ASSERT_NE(context_->keyboard, nullptr);
     }
 
     /**

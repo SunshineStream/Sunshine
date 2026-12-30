@@ -5,6 +5,7 @@
 #pragma once
 
 // standard includes
+#include <bitset>
 #include <chrono>
 #include <fcntl.h>
 #include <filesystem>
@@ -124,6 +125,43 @@ namespace portal {
 #endif
 
 namespace platf {
+  namespace source {
+    /**
+     * @brief Enumerates supported source options.
+     */
+    enum source_e : std::size_t {
+#ifdef SUNSHINE_BUILD_CUDA
+      NVFBC,  ///< NvFBC
+#endif
+#ifdef SUNSHINE_BUILD_WAYLAND
+      WAYLAND,  ///< Wayland
+#endif
+#ifdef SUNSHINE_BUILD_DRM
+      KMS,  ///< KMS
+#endif
+#ifdef SUNSHINE_BUILD_X11
+      X11,  ///< X11
+#endif
+#ifdef SUNSHINE_BUILD_KWIN
+      KWIN,  ///< KWin ScreenCast
+#endif
+#ifdef SUNSHINE_BUILD_PORTAL
+      PORTAL,  ///< XDG PORTAL
+#endif
+      MAX_FLAGS  ///< The maximum number of flags
+    };
+
+#ifdef SUNSHINE_BUILD_CUDA
+    /**
+     * @brief Check whether all selected capture backends can release temporary startup CUDA state.
+     * @param session Detected window system.
+     * @param selected Capture backends available to the probe.
+     * @return True for X11 sessions using only NvFBC and/or X11 capture.
+     */
+    bool can_release_startup_resources(window_system_e session, const std::bitset<MAX_FLAGS> &selected);
+#endif
+  }  // namespace source
+
 #ifdef SUNSHINE_BUILD_CUDA
   /**
    * @brief Release temporary CUDA state after startup probing on tested X11 capture paths.
@@ -165,7 +203,7 @@ namespace platf {
   bool choose_kms_capture_if_none();
 
   /**
-   * @brief Replace the KMS display check used by choose_kms_capture_if_none(), for tests.
+   * @brief Replace the KMS display check of choose_kms_capture_if_none() and kms_waiting_for_display(), for tests.
    *
    * @param verifier Returns whether KMS has a display to capture; an empty function restores the real check.
    */
@@ -175,6 +213,13 @@ namespace platf {
    * @brief Forget the chosen capture method, for tests.
    */
   void reset_capture_sources_for_testing();
+
+  /**
+   * @brief Choose a capture method other than KMS, for tests.
+   *
+   * @return `true` when one is built in and now chosen.
+   */
+  bool choose_other_capture_for_testing();
 
   /**
    * @brief Report whether KMS is the chosen capture method, for tests.

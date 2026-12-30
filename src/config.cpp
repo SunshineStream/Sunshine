@@ -24,12 +24,15 @@
 
 // local includes
 #include "config.h"
+#include "confighttp.h"
 #include "entry_handler.h"
 #include "file_handler.h"
 #include "logging.h"
+#include "network.h"
 #include "nvhttp.h"
 #include "platform/common.h"
 #include "rtsp.h"
+#include "sunshine/update_defaults.h"
 #include "utility.h"
 
 #ifdef _WIN32
@@ -868,6 +871,23 @@ namespace config {
     true,  // native pen/touch support
   };
 
+  sunshine_t::updates_t::updates_t():
+      source(update_defaults::source),
+      check_command(update_defaults::check_command) {
+  }
+
+  std::string sunshine_t::updates_t::enabled_command() const {
+    if (!command_enabled) {
+      return {};
+    }
+    if (!command.empty()) {
+      return command;
+    }
+    return source == update_defaults::source ? update_defaults::command : std::string {};
+  }
+
+  constexpr int DEFAULT_PORT = 47989;  ///< Default Port setting before applying the port profile.
+
   /**
    * @brief Default top-level Sunshine configuration values used before file and CLI overrides.
    */
@@ -881,14 +901,17 @@ namespace config {
     {},  // Password Salt
     platf::appdata().string() + "/sunshine.conf",  // config file
     {},  // cmd args
-    47989,  // Base port number
+    DEFAULT_PORT,  // Base port number
+    "standard",  // Port profile
     "ipv4",  // Address family
     {},  // Bind address
     platf::appdata().string() + "/sunshine.log",  // log file
     false,  // notify_pre_releases
+    {},  // updates
     true,  // system_tray
     {},  // prep commands
     {},  // csrf_allowed_origins
+    {},  // web_ui_base_path
   };
 
   /**
@@ -1306,12 +1329,12 @@ namespace config {
   }
 
   /**
-   * @brief Convert common textual boolean forms to a boolean value.
+   * @brief Accept only a complete affirmative word or the single digit 1, ignoring case.
    *
    * @param boolean Configuration string to classify as enabled or disabled.
    * @return True when the tested parser condition is met.
    */
-  bool to_bool(std::string &boolean) {
+  bool is_explicitly_enabled(std::string &boolean) {
     std::transform(std::begin(boolean), std::end(boolean), std::begin(boolean), [](unsigned char ch) {
       return (char) std::tolower(ch);
     });
@@ -1321,7 +1344,7 @@ namespace config {
            boolean == "enable"sv ||
            boolean == "enabled"sv ||
            boolean == "on"sv ||
-           (std::find(std::begin(boolean), std::end(boolean), '1') != std::end(boolean));
+           boolean == "1"sv;
   }
 
   /**
@@ -1339,7 +1362,8 @@ namespace config {
       return;
     }
 
-    destination = to_bool(tmp);
+    // Preserve the legacy numeric shorthand for existing settings.
+    destination = tmp.contains('1') || is_explicitly_enabled(tmp);
   }
 
   /**
@@ -1597,6 +1621,50 @@ namespace config {
     }
   }
 
+  std::optional<std::string> normalize_web_ui_base_path(const std::string_view value) {
+    constexpr std::size_t max_length = 256;
+    constexpr std::array server_prefixes {"api"sv, "assets"sv, "images"sv};
+
+    if (value.empty() || value == "/"sv) {
+      return std::string {};
+    }
+    if (value.size() > max_length || value.front() != '/') {
+      return std::nullopt;
+    }
+
+    auto path = value.substr(1);
+    if (path.ends_with('/')) {
+      path.remove_suffix(1);
+    }
+
+    const auto is_allowed = [](const char ch) {
+      return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '.' || ch == '_' || ch == '~';
+    };
+
+    std::string normalized;
+    std::size_t start = 0;
+    while (start <= path.size()) {
+      const auto end = std::min(path.find('/', start), path.size());
+      const auto segment = path.substr(start, end - start);
+      if (segment.empty() || segment == "."sv || segment == ".."sv || !std::ranges::all_of(segment, is_allowed)) {
+        return std::nullopt;
+      }
+      if (normalized.empty() && std::ranges::find(server_prefixes, segment) != server_prefixes.end()) {
+        return std::nullopt;
+      }
+
+      normalized += '/';
+      normalized += segment;
+      start = end + 1;
+    }
+
+    // The direct Web UI's Logout action navigates to "/logout", which a mount at that exact path would take over
+    if (normalized == "/logout"sv) {
+      return std::nullopt;
+    }
+    return normalized;
+  }
+
   bool cap_stream_resolution(int &width, int &height) {
     if (video.max_stream_width <= 0 || video.max_stream_height <= 0 || width <= 0 || height <= 0 || (width <= video.max_stream_width && height <= video.max_stream_height)) {
       return false;
@@ -1651,6 +1719,24 @@ namespace config {
     width = parsed_width;
     height = parsed_height;
     return true;
+  }
+
+  /**
+   * @brief Keep every listener in range when the HTTP port or port profile changes.
+   *
+   * @param vars Parsed configuration entries for the port and profile.
+   */
+  void apply_port_config(config_map_t &vars) {
+    int port = sunshine.port;
+    string_restricted_f(vars, "port_profile", sunshine.port_profile, {"standard"sv, "compact"sv});
+    const bool compact = sunshine.port_profile == "compact"sv;
+    const int min_port = 1024 - (compact ? net::COMPACT_VIDEO_OFFSET : nvhttp::PORT_HTTPS);
+    const int max_port = 65535 - (compact ? confighttp::PORT_HTTPS : rtsp_stream::RTSP_SETUP_PORT);
+    if (port < min_port || port > max_port) {
+      port = DEFAULT_PORT;
+    }
+    int_between_f(vars, "port"s, port, {min_port, max_port});
+    sunshine.port = static_cast<std::uint16_t>(port);
   }
 
   /**
@@ -1845,6 +1931,16 @@ namespace config {
       BOOST_LOG(warning) << "Please refer to: https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2configuration.html#csrf_allowed_origins"sv;
     }
 
+    std::string web_ui_base_path;
+    string_f(vars, "web_ui_base_path", web_ui_base_path);
+    if (auto normalized = normalize_web_ui_base_path(web_ui_base_path)) {
+      sunshine.web_ui_base_path = std::move(*normalized);
+    } else {
+      sunshine.web_ui_base_path.clear();
+      BOOST_LOG(warning) << "Invalid 'web_ui_base_path' rejected, serving the Web UI from the root: "sv << web_ui_base_path;
+      BOOST_LOG(warning) << "Please refer to: https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2configuration.html#web_ui_base_path"sv;
+    }
+
     int to = -1;
     int_between_f(vars, "ping_timeout", to, {-1, std::numeric_limits<int>::max()});
     if (to != -1) {
@@ -1929,16 +2025,23 @@ namespace config {
     bool_f(vars, "high_resolution_scrolling", input.high_resolution_scrolling);
     bool_f(vars, "native_pen_touch", input.native_pen_touch);
 
-    bool_f(vars, "notify_pre_releases", sunshine.notify_pre_releases);
+    // Both flags can affect which release gets installed. Keep legacy numeric shorthand out of update decisions.
+    const auto update_flag = [](std::string &value) {
+      value.erase(value.find_last_not_of(" \t") + 1);
+      return is_explicitly_enabled(value);
+    };
+    generic_f(vars, "notify_pre_releases", sunshine.notify_pre_releases, update_flag);
+    string_f(vars, "update_source", sunshine.updates.source);
+    string_f(vars, "update_check_command", sunshine.updates.check_command);
+    int_between_f(vars, "update_check_interval", sunshine.updates.interval, {0, 8760});
+    generic_f(vars, "update_command_enabled", sunshine.updates.command_enabled, update_flag);
+    string_f(vars, "update_command", sunshine.updates.command);
     bool_f(vars, "system_tray", sunshine.system_tray);
 
-    int port = sunshine.port;
-    int_between_f(vars, "port"s, port, {1024 + nvhttp::PORT_HTTPS, 65535 - rtsp_stream::RTSP_SETUP_PORT});
-    sunshine.port = (std::uint16_t) port;
+    apply_port_config(vars);
 
-    // Now that we have the port, add web UI port-specific origins to CSRF allowed list
-    // Web UI runs on port + 1 (PORT_HTTPS offset is 1 for confighttp)
-    const unsigned short web_ui_port = sunshine.port + 1;
+    // Allow the Web UI origins on the actual listener port.
+    const auto web_ui_port = net::map_port(confighttp::PORT_HTTPS);
     sunshine.csrf_allowed_origins.push_back(std::format("https://localhost:{}", web_ui_port));
     sunshine.csrf_allowed_origins.push_back(std::format("https://127.0.0.1:{}", web_ui_port));
     sunshine.csrf_allowed_origins.push_back(std::format("https://[::1]:{}", web_ui_port));
