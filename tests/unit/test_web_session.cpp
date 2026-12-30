@@ -105,6 +105,8 @@ TEST(WebSession, RequiresAnUnambiguousExactCookieName) {
   EXPECT_EQ(session_cookie("__Host-Sunshine=abc"), "abc");
   EXPECT_EQ(session_cookie("a=1;  __Host-Sunshine=a.b.c; b=two"), "a.b.c");
   EXPECT_EQ(session_cookie("a=1;\t__Host-Sunshine=last"), "last");
+  EXPECT_EQ(session_cookie("__Host-Sunshine-old=no; __Host-Sunshine=yes=ok"), "yes=ok");
+  EXPECT_TRUE(session_cookie("__Host-Sunshine =abc").empty());
   EXPECT_TRUE(session_cookie("").empty());
   EXPECT_TRUE(session_cookie("other=__Host-Sunshine=abc; __Host-Sunshine-x=bad;  ").empty());
   EXPECT_TRUE(session_cookie("__Host-Sunshine").empty());
