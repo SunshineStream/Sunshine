@@ -5,6 +5,7 @@ import {
   TriangleAlert,
 } from '@lucide/vue'
 import Checkbox from "../../Checkbox.vue";
+import { portLimits } from '../port_limits'
 
 const props = defineProps({
   platform: String,
@@ -14,7 +15,19 @@ const props = defineProps({
 const defaultMoonlightPort = 47989
 
 const config = ref(props.config)
-const effectivePort = computed(() => Number(config.value?.port ?? defaultMoonlightPort))
+const httpPort = computed(() => Number(config.value?.port ?? defaultMoonlightPort))
+const compact = computed(() => config.value?.port_profile === 'compact')
+const limits = computed(() => portLimits(config.value.port_profile))
+// Keep the same service order when switching profiles.
+const services = computed(() => [
+  { port: httpPort.value + (compact.value ? -1 : -5), note: 'config.port_https' },
+  { port: httpPort.value, note: 'config.port_http_port_note' },
+  { port: httpPort.value + 1, note: 'config.port_web_ui' },
+  { port: httpPort.value + (compact.value ? -2 : 21), note: 'config.port_rtsp' },
+  { port: httpPort.value + (compact.value ? -5 : 9), note: 'config.port_video', udp: true },
+  { port: httpPort.value + (compact.value ? -4 : 10), note: 'config.port_control', udp: true },
+  { port: httpPort.value + (compact.value ? -3 : 11), note: 'config.port_audio', udp: true },
+])
 </script>
 
 <template>
@@ -44,18 +57,27 @@ const effectivePort = computed(() => Number(config.value?.port ?? defaultMoonlig
       <div class="form-text">{{ $t('config.bind_address_desc') }}</div>
     </div>
 
+    <div class="mb-3">
+      <label for="port_profile" class="form-label">{{ $t('config.port_profile') }}</label>
+      <select id="port_profile" class="form-select" v-model="config.port_profile" aria-describedby="port_profile_desc">
+        <option value="standard">{{ $t('config.port_profile_standard') }}</option>
+        <option value="compact">{{ $t('config.port_profile_compact') }}</option>
+      </select>
+      <div id="port_profile_desc" class="form-text">{{ $t('config.port_profile_desc') }}</div>
+    </div>
+
     <!-- Port family -->
     <div class="mb-3">
       <label for="port" class="form-label">{{ $t('config.port') }}</label>
-      <input type="number" min="1029" max="65514" class="form-control" id="port" :placeholder="defaultMoonlightPort"
+      <input type="number" :min="limits.min" :max="limits.max" class="form-control" id="port" :placeholder="defaultMoonlightPort"
              v-model="config.port" />
       <div class="form-text">{{ $t('config.port_desc') }}</div>
       <!-- Add warning if any port is less than 1024 -->
-      <div class="alert alert-danger" v-if="(+effectivePort - 5) < 1024">
+      <div class="alert alert-danger" v-if="httpPort < limits.min">
         <TriangleAlert :size="20" /> {{ $t('config.port_alert_1') }}
       </div>
       <!-- Add warning if any port is above 65535 -->
-      <div class="alert alert-danger" v-if="(+effectivePort + 21) > 65535">
+      <div class="alert alert-danger" v-if="httpPort > limits.max">
         <TriangleAlert :size="20" /> {{ $t('config.port_alert_2') }}
       </div>
       <!-- Create a port table for the various ports needed by Sunshine -->
@@ -68,39 +90,17 @@ const effectivePort = computed(() => Number(config.value?.port ?? defaultMoonlig
         </tr>
         </thead>
         <tbody>
-        <tr>
-          <!-- HTTPS -->
-          <td>{{ $t('config.port_tcp') }}</td>
-          <td>{{+effectivePort - 5}}</td>
-          <td></td>
-        </tr>
-        <tr>
-          <!-- HTTP -->
-          <td>{{ $t('config.port_tcp') }}</td>
-          <td>{{+effectivePort}}</td>
+        <tr v-for="service in services" :key="service.note">
+          <td>{{ $t(service.udp ? 'config.port_udp' : 'config.port_tcp') }}</td>
+          <td>{{ service.port }}</td>
           <td>
-            <div class="alert alert-primary" role="alert" v-if="+effectivePort !== defaultMoonlightPort">
-              <Info :size="20" /> {{ $t('config.port_http_port_note') }}
-            </div>
+            <template v-if="service.note === 'config.port_http_port_note'">
+              <div class="alert alert-primary" role="alert" v-if="httpPort !== defaultMoonlightPort">
+                <Info :size="20" /> {{ $t(service.note) }}
+              </div>
+            </template>
+            <template v-else>{{ $t(service.note) }}</template>
           </td>
-        </tr>
-        <tr>
-          <!-- Web UI -->
-          <td>{{ $t('config.port_tcp') }}</td>
-          <td>{{+effectivePort + 1}}</td>
-          <td>{{ $t('config.port_web_ui') }}</td>
-        </tr>
-        <tr>
-          <!-- RTSP -->
-          <td>{{ $t('config.port_tcp') }}</td>
-          <td>{{+effectivePort + 21}}</td>
-          <td></td>
-        </tr>
-        <tr>
-          <!-- Video, Control, Audio -->
-          <td>{{ $t('config.port_udp') }}</td>
-          <td>{{+effectivePort + 9}} - {{+effectivePort + 11}}</td>
-          <td></td>
         </tr>
         </tbody>
       </table>

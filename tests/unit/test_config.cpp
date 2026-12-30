@@ -7,6 +7,7 @@
 #include "../tests_common.h"
 
 // standard includes
+#include <algorithm>
 #include <array>
 #include <filesystem>
 #include <format>
@@ -15,7 +16,12 @@
 
 // local includes
 #include <src/config.h>
+#include <src/confighttp.h>
 #include <src/file_handler.h>
+#include <src/network.h>
+#include <src/nvhttp.h>
+#include <src/rtsp.h>
+#include <src/stream.h>
 #include <src/utility.h>
 #include <sunshine/update_defaults.h>
 
@@ -163,6 +169,79 @@ namespace {
   };
 
 }  // namespace
+
+/**
+ * @brief Keep the private Web UI above the six ports forwarded to Moonlight in Compact mode.
+ */
+TEST_F(ConfigPersistenceTest, FitsCompactPortsInOneForwardingBlock) {
+  const auto original = config::sunshine;
+  const auto restore = util::fail_guard([&original]() {
+    config::sunshine = original;
+  });
+  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
+  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
+  config::stream.file_apps = apps_file.string();
+
+  config::apply_config_for_test("port = \"50005\"\nport_profile = compact\n");
+  EXPECT_EQ(net::map_port(stream::VIDEO_STREAM_PORT), 50000);
+  EXPECT_EQ(net::map_port(stream::CONTROL_PORT), 50001);
+  EXPECT_EQ(net::map_port(stream::AUDIO_STREAM_PORT), 50002);
+  EXPECT_EQ(net::map_port(rtsp_stream::RTSP_SETUP_PORT), 50003);
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTPS), 50004);
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 50005);
+  EXPECT_EQ(net::map_port(confighttp::PORT_HTTPS), 50006);
+  const auto &origins = config::sunshine.csrf_allowed_origins;
+  EXPECT_NE(std::ranges::find(origins, "https://localhost:50006"), origins.end());
+  EXPECT_NE(std::ranges::find(origins, "https://127.0.0.1:50006"), origins.end());
+  EXPECT_NE(std::ranges::find(origins, "https://[::1]:50006"), origins.end());
+  EXPECT_EQ(std::ranges::find(origins, "https://localhost:50004"), origins.end());
+
+  config::apply_config_for_test("port_profile = standard\n");
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 50005);
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTPS), 50000);
+  EXPECT_EQ(net::map_port(confighttp::PORT_HTTPS), 50006);
+  EXPECT_EQ(net::map_port(rtsp_stream::RTSP_SETUP_PORT), 50026);
+  EXPECT_EQ(net::map_port(stream::VIDEO_STREAM_PORT), 50014);
+  EXPECT_EQ(net::map_port(stream::CONTROL_PORT), 50015);
+  EXPECT_EQ(net::map_port(stream::AUDIO_STREAM_PORT), 50016);
+}
+
+/**
+ * @brief Check both port limits and the fallback when Standard cannot retain a Compact port.
+ */
+TEST_F(ConfigPersistenceTest, ChecksPortBoundsForTheSelectedProfile) {
+  const auto original = config::sunshine;
+  const auto restore = util::fail_guard([&original]() {
+    config::sunshine = original;
+  });
+  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
+  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
+  config::stream.file_apps = apps_file.string();
+
+  config::apply_config_for_test("port = 65514\nport_profile = unknown\n");
+  EXPECT_EQ(net::map_port(rtsp_stream::RTSP_SETUP_PORT), 65535);
+  config::apply_config_for_test("port = 65515\n");
+  EXPECT_EQ(config::sunshine.port, 65514);
+  config::apply_config_for_test("port = 1029\n");
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTPS), 1024);
+  config::apply_config_for_test("port = 1028\n");
+  EXPECT_EQ(config::sunshine.port, 1029);
+
+  config::apply_config_for_test("port = 65534\nport_profile = compact\n");
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 65534);
+  EXPECT_EQ(net::map_port(confighttp::PORT_HTTPS), 65535);
+  config::apply_config_for_test("port = 65535\n");
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 65534);
+  config::apply_config_for_test("port_profile = standard\n");
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 47989);
+
+  config::apply_config_for_test("port = 1029\nport_profile = compact\n");
+  EXPECT_EQ(net::map_port(stream::VIDEO_STREAM_PORT), 1024);
+  config::apply_config_for_test("port = 1028\n");
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 1029);
+  config::apply_config_for_test("port_profile = standard\n");
+  EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 1029);
+}
 
 TEST_F(ConfigPersistenceTest, AppendsMissingOptionWithoutReplacingExistingText) {
   ASSERT_EQ(file_handler::write_file(config_file().string().c_str(), "# retained comment"), 0);

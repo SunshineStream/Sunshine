@@ -89,6 +89,42 @@ namespace {
   };
 
   /**
+   * @brief A client that keeps its socket open after a response must not delay the next client.
+   */
+  TEST_F(NvhttpHttpsTest, ServesNextClientWhileFirstHasNotRepliedToTlsShutdown) {
+    server->resource["^/ping$"]["GET"] = [](auto response, auto) {
+      response->write("ok");
+    };
+    std::jthread server_thread {[this]() {
+      server->io_service->run();
+    }};
+    auto stop_io = util::fail_guard([this]() {
+      server->io_service->stop();
+    });
+
+    // Keep both clients alive until the second response arrives. Each requests a server-side
+    // close, then stops processing TLS as soon as it has read the complete HTTP response.
+    const auto address = std::format("127.0.0.1:{}", port);
+    SimpleWeb::Client<SimpleWeb::HTTPS> first {address, false};
+    SimpleWeb::Client<SimpleWeb::HTTPS> second {address, false};
+    for (auto *client : {&first, &second}) {
+      client->io_service = std::make_shared<boost::asio::io_context>();
+      std::shared_ptr<SimpleWeb::Client<SimpleWeb::HTTPS>::Response> response;
+      SimpleWeb::error_code request_error;
+      client->request("GET", "/ping", "", {{"Connection", "close"}}, [&](auto result, const auto &ec) {
+        response = std::move(result);
+        request_error = ec;
+        client->io_service->stop();
+      });
+      client->io_service->run_for(5s);
+
+      ASSERT_TRUE(response) << "Timed out waiting for the " << (client == &first ? "first" : "second") << " client";
+      ASSERT_FALSE(request_error) << request_error.message();
+      EXPECT_EQ(response->content.string(), "ok");
+    }
+  }
+
+  /**
    * @brief Check that HTTPS callbacks retain the server's lifetime guard.
    */
   struct HttpsHandlerLifetimeTest: NvhttpHttpsTest {
@@ -262,7 +298,6 @@ namespace {
         server->io_service->run();
       }};
       auto stop_io = util::fail_guard([&]() {
-        // The server waits for its peer during TLS shutdown. Close the client before joining.
         client.stop();
         server->io_service->stop();
       });

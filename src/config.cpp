@@ -24,9 +24,11 @@
 
 // local includes
 #include "config.h"
+#include "confighttp.h"
 #include "entry_handler.h"
 #include "file_handler.h"
 #include "logging.h"
+#include "network.h"
 #include "nvhttp.h"
 #include "platform/common.h"
 #include "rtsp.h"
@@ -884,6 +886,8 @@ namespace config {
     return source == update_defaults::source ? update_defaults::command : std::string {};
   }
 
+  constexpr int DEFAULT_PORT = 47989;  ///< Default Port setting before applying the port profile.
+
   /**
    * @brief Default top-level Sunshine configuration values used before file and CLI overrides.
    */
@@ -897,7 +901,8 @@ namespace config {
     {},  // Password Salt
     platf::appdata().string() + "/sunshine.conf",  // config file
     {},  // cmd args
-    47989,  // Base port number
+    DEFAULT_PORT,  // Base port number
+    "standard",  // Port profile
     "ipv4",  // Address family
     {},  // Bind address
     platf::appdata().string() + "/sunshine.log",  // log file
@@ -1717,6 +1722,24 @@ namespace config {
   }
 
   /**
+   * @brief Keep every listener in range when the HTTP port or port profile changes.
+   *
+   * @param vars Parsed configuration entries for the port and profile.
+   */
+  void apply_port_config(config_map_t &vars) {
+    int port = sunshine.port;
+    string_restricted_f(vars, "port_profile", sunshine.port_profile, {"standard"sv, "compact"sv});
+    const bool compact = sunshine.port_profile == "compact"sv;
+    const int min_port = 1024 - (compact ? net::COMPACT_VIDEO_OFFSET : nvhttp::PORT_HTTPS);
+    const int max_port = 65535 - (compact ? confighttp::PORT_HTTPS : rtsp_stream::RTSP_SETUP_PORT);
+    if (port < min_port || port > max_port) {
+      port = DEFAULT_PORT;
+    }
+    int_between_f(vars, "port"s, port, {min_port, max_port});
+    sunshine.port = static_cast<std::uint16_t>(port);
+  }
+
+  /**
    * @brief Apply parsed configuration entries to the global runtime configuration.
    *
    * @param vars Parsed configuration entries; consumed keys are erased.
@@ -2016,13 +2039,10 @@ namespace config {
     string_f(vars, "update_command", sunshine.updates.command);
     bool_f(vars, "system_tray", sunshine.system_tray);
 
-    int port = sunshine.port;
-    int_between_f(vars, "port"s, port, {1024 + nvhttp::PORT_HTTPS, 65535 - rtsp_stream::RTSP_SETUP_PORT});
-    sunshine.port = (std::uint16_t) port;
+    apply_port_config(vars);
 
-    // Now that we have the port, add web UI port-specific origins to CSRF allowed list
-    // Web UI runs on port + 1 (PORT_HTTPS offset is 1 for confighttp)
-    const unsigned short web_ui_port = sunshine.port + 1;
+    // Allow the Web UI origins on the actual listener port.
+    const auto web_ui_port = net::map_port(confighttp::PORT_HTTPS);
     sunshine.csrf_allowed_origins.push_back(std::format("https://localhost:{}", web_ui_port));
     sunshine.csrf_allowed_origins.push_back(std::format("https://127.0.0.1:{}", web_ui_port));
     sunshine.csrf_allowed_origins.push_back(std::format("https://[::1]:{}", web_ui_port));

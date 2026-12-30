@@ -169,10 +169,17 @@ namespace nvhttp {
         SimpleWeb::HTTPS(io_context, ctx) {
     }
 
+    /**
+     * @brief Send a best-effort TLS close notification without waiting for the peer.
+     * @details The server releases connections on its I/O thread. Waiting for a reply
+     * from a disconnected client would prevent other clients from making progress.
+     */
     virtual ~SunshineHTTPS() {
-      // Gracefully shutdown the TLS connection
       SimpleWeb::error_code ec;
-      shutdown(ec);
+      lowest_layer().non_blocking(true, ec);
+      if (!ec) {
+        shutdown(ec);
+      }
     }
   };
 

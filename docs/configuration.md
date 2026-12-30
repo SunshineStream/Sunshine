@@ -2004,8 +2004,9 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>Description</td>
         <td colspan="2">
-            Set the family of ports used by Sunshine.
-            Changing this value will offset other ports as shown in config UI.
+            Enter the same HTTP port in Sunshine and Moonlight for either profile.
+            For the compact profile, choose the sixth port in your assigned block.
+            The Network tab shows the resulting ports for each service.
         </td>
     </tr>
     <tr>
@@ -2016,13 +2017,72 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
     <tr>
         <td>Range</td>
-        <td colspan="2">1029-65514</td>
+        <td colspan="2">1029-65514 (standard) or 1029-65534 (compact)</td>
     </tr>
     <tr>
         <td>Example</td>
         <td colspan="2">@code{}
             port = 47989
             @endcode</td>
+    </tr>
+</table>
+
+### port_profile
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Choose how Sunshine assigns ports for pairing and streaming.
+            Restart Sunshine after changing the profile or port.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            standard
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">
+            For an assigned block of 50000-50015, use these settings and add the host in
+            Moonlight with its public address and port 50005.
+            @code{}
+            port_profile = compact
+            port = 50005
+            @endcode</td>
+    </tr>
+    <tr>
+        <td rowspan="2">Choices</td>
+        <td>standard</td>
+        <td>Keep the usual GameStream offsets. Use this profile if your client requires fixed ports.</td>
+    </tr>
+    <tr>
+        <td>compact</td>
+        <td>
+            Fit the six forwarded ports within a single 16-port block assigned by a MAP-E provider.
+            Moonlight connects to the sixth port. The client must read the HTTPS port from
+            @c HttpsPort in @c /serverinfo, the RTSP port from the launch or resume URL,
+            and the UDP ports from the RTSP SETUP responses.
+        </td>
+    </tr>
+    <tr>
+        <td>Port forwarding</td>
+        <td colspan="2">
+            Use the Network tab to check the ports for your settings.
+            In the compact example, forward UDP 50000-50002 (video, control, audio) and
+            TCP 50003-50005 (RTSP, HTTPS, HTTP) to the same ports on the Sunshine host.
+            Allow those ranges through the host firewall. Keep the Web UI private.
+            Both profiles place it one port above HTTP (TCP 50006 in this example).
+        </td>
+    </tr>
+    <tr>
+        <td>Testing</td>
+        <td colspan="2">
+            Pair from another network and start a stream. Check video, audio and input, then
+            disconnect and resume. If you switch profiles, update your forwarding rules.
+        </td>
     </tr>
 </table>
 
