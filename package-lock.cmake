@@ -83,7 +83,7 @@ CPMDeclarePackage(libvirtualhid
 # moonlight-common-c
 # renovate: datasource=git-refs depName=moonlight-stream/moonlight-common-c
 # ref=master
-set(MOONLIGHT_COMMON_C_COMMIT b9260364ceec3cdf41cd617aab11a7a0bdbdbc6c)
+set(MOONLIGHT_COMMON_C_COMMIT 44e770af3c04c440bca21856785bde3e936bf163)
 CPMDeclarePackage(moonlight-common-c
         NAME moonlight-common-c
         GIT_REPOSITORY https://github.com/moonlight-stream/moonlight-common-c.git
