@@ -408,7 +408,7 @@
         <div class="modal-content">
           <div class="modal-header">
             <h5 class="modal-title" id="coverFinderModalLabel">
-              <span v-if="coverSearching">{{ $t('apps.searching_covers') }}</span>
+              <span v-if="activeCoverSearch">{{ $t('apps.searching_covers') }}</span>
               <span v-else-if="coverCandidates.length > 0">{{ $t('apps.covers_found') }} ({{ coverCandidates.length }})</span>
               <span v-else>{{ $t('apps.no_covers_found') }}</span>
             </h5>
@@ -438,7 +438,7 @@
             </div>
             <div class="cover-results" :class="{ busy: coverFinderBusy }">
               <div class="row">
-                <div v-if="coverSearching" class="col-12 col-sm-6 col-lg-4 mb-3">
+                <div v-if="activeCoverSearch" class="col-12 col-sm-6 col-lg-4 mb-3">
                   <div class="cover-container">
                     <output class="spinner-border">
                       <span class="visually-hidden">{{ $t('apps.loading') }}</span>
@@ -685,7 +685,7 @@
         editForm: null,
         editFormError: "",
         detachedCmd: "",
-        coverSearching: false,
+        activeCoverSearch: null,
         coverFinderBusy: false,
         coverCandidates: [],
         coverSearchQuery: "",
@@ -890,16 +890,25 @@
         // Perform initial search with app name
         this.performCoverSearch();
       },
-      performCoverSearch() {
-        this.coverSearching = true;
+      /**
+       * @brief Show results only for the latest search in the cover finder.
+       * @return {Promise<void>} Resolves when this lookup finishes.
+       */
+      async performCoverSearch() {
         this.coverCandidates = [];
 
-        // Use search query if provided, otherwise fall back to app name
+        // The automatic lookup by app name can finish after a manual search.
         const searchTerm = this.coverSearchQuery.trim() || this.editForm["name"].toString();
-
-        searchCovers(searchTerm)
-          .then(list => this.coverCandidates = list)
-          .finally(() => this.coverSearching = false);
+        const search = searchCovers(searchTerm);
+        this.activeCoverSearch = search;
+        const candidates = await search.catch(error => {
+          console.error("Failed to search covers", error);
+          return [];
+        });
+        if (this.activeCoverSearch === search) {
+          this.coverCandidates = candidates;
+          this.activeCoverSearch = null;
+        }
       },
       useCover(cover) {
         this.coverFinderBusy = true;

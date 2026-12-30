@@ -1,4 +1,4 @@
-import { flushPromises } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../../src_assets/common/assets/web/Navbar.vue', () => ({
@@ -123,9 +123,12 @@ describe('fileBrowserConfirm – extension validation', () => {
 })
 
 describe('performCoverSearch', () => {
-  it('loads the search bucket and game record from the published GameDB site', async () => {
+  it.each(['first', 'last'])('shows the latest GameDB cover when the initial search finishes %s', async order => {
+    const initial = Promise.withResolvers()
+    const latest = Promise.withResolvers()
     const request = vi.fn()
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ 72: { name: 'Portal 2' } }) })
+      .mockReturnValueOnce(initial.promise)
+      .mockReturnValueOnce(latest.promise)
       .mockResolvedValueOnce({
         ok: true,
         json: async () => ({
@@ -135,14 +138,51 @@ describe('performCoverSearch', () => {
         }),
       })
     vi.stubGlobal('fetch', request)
-    const ctx = { coverSearchQuery: 'Portal 2' }
+    // Skip the unrelated application list, configuration and release requests.
+    const wrapper = mount({ ...Apps, created: undefined }, {
+      global: { mocks: { $t: key => key }, stubs: { 'i18n-t': true } },
+    })
+    const query = wrapper.get('#cover-search-query')
+    await query.setValue('Desktop')
+    await query.trigger('keyup.enter')
+    await query.setValue('Portal 2')
+    await query.trigger('keyup.enter')
 
-    Apps.methods.performCoverSearch.call(ctx)
+    const empty = { ok: true, json: async () => ({}) }
+    if (order === 'first') {
+      initial.resolve(empty)
+      await flushPromises()
+      expect(wrapper.find('.cover-results output').exists()).toBe(true)
+    }
+    latest.resolve({ ok: true, json: async () => ({ 72: { name: 'Portal 2' } }) })
     await flushPromises()
+    if (order === 'last') {
+      initial.resolve(empty)
+      await flushPromises()
+    }
 
-    expect(request).toHaveBeenNthCalledWith(1, 'https://app.lizardbyte.dev/GameDB/buckets/po.json')
-    expect(request).toHaveBeenNthCalledWith(2, 'https://app.lizardbyte.dev/GameDB/games/72.json')
-    expect(ctx.coverCandidates).toMatchObject([{ name: 'Portal 2', key: 'igdb_72' }])
+    expect(request).toHaveBeenNthCalledWith(1, 'https://app.lizardbyte.dev/GameDB/buckets/de.json')
+    expect(request).toHaveBeenNthCalledWith(2, 'https://app.lizardbyte.dev/GameDB/buckets/po.json')
+    expect(request).toHaveBeenNthCalledWith(3, 'https://app.lizardbyte.dev/GameDB/games/72.json')
+    expect(wrapper.find('.cover-results output').exists()).toBe(false)
+    expect(wrapper.vm.coverCandidates).toMatchObject([{ name: 'Portal 2', key: 'igdb_72' }])
+    expect(wrapper.get('.cover-choice img[alt="Portal 2"]').attributes('src'))
+      .toBe('https://images.igdb.com/igdb/image/upload/t_cover_big/portal.jpg')
+    wrapper.unmount()
+  })
+
+  it('clears the loading state when GameDB cannot return a bucket', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }))
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const ctx = { coverSearchQuery: '', editForm: { name: 'Portal 2' } }
+    try {
+      await Apps.methods.performCoverSearch.call(ctx)
+      expect(ctx.activeCoverSearch).toBeNull()
+      expect(ctx.coverCandidates).toEqual([])
+      expect(log).toHaveBeenCalledWith('Failed to search covers', expect.any(Error))
+    } finally {
+      log.mockRestore()
+    }
   })
 })
 
