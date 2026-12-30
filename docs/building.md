@@ -239,7 +239,6 @@ dependencies=(
   "mingw-w64-${TOOLCHAIN}-doxygen"  # Optional, for docs
   "mingw-w64-${TOOLCHAIN}-graphviz"  # Optional, for docs
   "mingw-w64-${TOOLCHAIN}-miniupnpc"
-  "mingw-w64-${TOOLCHAIN}-onevpl"
   "mingw-w64-${TOOLCHAIN}-openssl"
   "mingw-w64-${TOOLCHAIN}-opus"
   "mingw-w64-${TOOLCHAIN}-toolchain"
@@ -253,6 +252,9 @@ if [[ "${MSYSTEM}" == "UCRT64" ]]; then
 fi
 pacman -S "${dependencies[@]}"
 ```
+
+Sunshine's Windows FFmpeg packages include the static Intel Video Processing Library (`libvpl`) for Quick Sync.
+If you supply a custom FFmpeg build that requires an external copy, install `mingw-w64-${TOOLCHAIN}-libvpl`.
 
 Static Qt is enabled by default on Windows. Sunshine automatically adds the MSYS2 static Qt prefix at
 `${MINGW_PREFIX}/qt6-static` when that package is installed. If an IDE does not inherit `MINGW_PREFIX`, Sunshine
