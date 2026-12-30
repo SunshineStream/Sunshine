@@ -146,13 +146,44 @@ describe('PIN pairing', () => {
     }
   })
 
-  it('reports a failure from the current poll', async () => {
+  it('clears the load error when polling recovers', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       fetch.mockResolvedValueOnce(Response.error())
+        .mockResolvedValueOnce(Response.json({ pairings: [tablet] }))
       vi.advanceTimersByTime(2000)
       await flushPromises()
       expect(wrapper.get('[role="alert"]').text()).toBe('pin.load_failure')
+
+      vi.advanceTimersByTime(2000)
+      await flushPromises()
+      expect(wrapper.get('#pairing-input').element.value).toBe(tablet.id)
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    } finally {
+      log.mockRestore()
+    }
+  })
+
+  it('keeps the latest load error when an older poll succeeds', async () => {
+    const olderPoll = Promise.withResolvers()
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      fetch.mockResolvedValueOnce(Response.error())
+        .mockReturnValueOnce(olderPoll.promise)
+        .mockResolvedValueOnce(Response.error())
+      for (let i = 0; i < 3; i++) {
+        vi.advanceTimersByTime(2000)
+        await flushPromises()
+      }
+      expect(wrapper.get('[role="alert"]').text()).toBe('pin.load_failure')
+
+      olderPoll.resolve(Response.json({ pairings: [tablet] }))
+      await flushPromises()
+      expect(wrapper.get('[role="alert"]').text()).toBe('pin.load_failure')
+
+      vi.advanceTimersByTime(2000)
+      await flushPromises()
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
     } finally {
       log.mockRestore()
     }
