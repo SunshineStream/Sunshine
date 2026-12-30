@@ -2,6 +2,7 @@ import vue from '@vitejs/plugin-vue'
 import { defineConfig } from 'vitest/config'
 
 export default defineConfig({
+  publicDir: 'src_assets/common/assets/web/public',
   plugins: [vue()],
   resolve: {
     alias: {

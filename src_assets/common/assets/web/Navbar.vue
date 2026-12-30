@@ -26,7 +26,7 @@
             <li class="nav-item">
               <RouterLink class="nav-link" to="/apps">
                 <Layers :size="18" class="icon"></Layers>
-                {{ $t('navbar.applications') }}
+                {{ $t('apps.applications_title') }}
               </RouterLink>
             </li>
             <li class="nav-item">
