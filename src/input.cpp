@@ -19,6 +19,7 @@ extern "C" {
 #include <list>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -268,6 +269,7 @@ namespace input {
 
     thread_pool_util::ThreadPool::task_id_t back_timeout_id {};  ///< Back timeout ID.
 
+    bool check_profile = false;  ///< Check the device profile on the first arrival after a handoff.
     int id {-1};  ///< Global gamepad slot assigned to this client controller, or -1 when unassigned.
 
     // When emulating the HOME button, we may need to artificially release the back button.
@@ -331,6 +333,7 @@ namespace input {
     modifier_state_t control_keys;  ///< Client Control keys contributing to the aggregate Control flag.
     modifier_state_t alt_keys;  ///< Client Alt keys contributing to the aggregate Alt flag.
 
+    std::bitset<MAX_GAMEPADS> transferred;  ///< Inherited slots awaiting the first full controller mask.
     std::vector<gamepad_t> gamepads {MAX_GAMEPADS};  ///< Virtual gamepad slots tracked for the stream.
     std::unique_ptr<platf::client_input_t> client_context {platf::allocate_client_input_context(platf_input)};  ///< Client context.
 
@@ -424,22 +427,60 @@ namespace input {
   }
 
   /**
+   * @brief Release one gamepad, including any delayed button emulation.
+   * @param gamepad Client slot to clear.
+   */
+  void destroy_gamepad(gamepad_t &gamepad) {
+    if (gamepad.back_timeout_id) {
+      task_pool.cancel(gamepad.back_timeout_id);
+      gamepad.back_timeout_id = nullptr;
+    }
+    if (gamepad.id >= 0) {
+      ::input::free_gamepad(platf_input, gamepad.id);
+      gamepad.id = -1;
+    }
+    gamepad.gamepad_state = {};
+    gamepad.back_button_state = button_state_e::NONE;
+    gamepad.check_profile = false;
+  }
+
+  /**
+   * @brief Transfer only controllers after the outgoing transport's queued reset.
+   * @param input New client taking ownership of the paused controllers.
+   * @param previous Paused client relinquishing its devices.
+   */
+  void transfer_gamepads(input_t &input, input_t &previous) {
+    input.gamepads.swap(previous.gamepads);
+    for (std::size_t i = 0; i < input.gamepads.size(); ++i) {
+      auto &gamepad = input.gamepads[i];
+      gamepad.check_profile = gamepad.id >= 0;
+      input.transferred[i] = gamepad.check_profile;
+    }
+  }
+
+  /**
+   * @brief Drop only inherited slots missing from the new client's controller map.
+   * @param input Session receiving the controllers on the input worker.
+   * @param mask Active controller indices advertised by the new client.
+   */
+  void reconcile_transferred_gamepads(input_t &input, std::uint16_t mask) {
+    for (std::size_t i = 0; i < input.gamepads.size(); ++i) {
+      if (input.transferred[i] && !(mask & (1U << i))) {
+        destroy_gamepad(input.gamepads[i]);
+      }
+    }
+    input.transferred.reset();
+  }
+
+  /**
    * @brief Destroy the virtual gamepads owned by retained input sessions.
    *
    * @param input Retained input session whose gamepads should be destroyed.
    */
   void destroy_gamepads(const std::shared_ptr<input_t> &input) {
+    input->transferred.reset();
     for (auto &gamepad : input->gamepads) {
-      if (gamepad.back_timeout_id) {
-        task_pool.cancel(gamepad.back_timeout_id);
-        gamepad.back_timeout_id = nullptr;
-      }
-      if (gamepad.id >= 0) {
-        ::input::free_gamepad(platf_input, gamepad.id);
-        gamepad.id = -1;
-      }
-      gamepad.gamepad_state = {};
-      gamepad.back_button_state = button_state_e::NONE;
+      destroy_gamepad(gamepad);
     }
   }
 
@@ -474,6 +515,8 @@ namespace input {
       if (platf::rebind_gamepad(platf_input, {gamepad.id, static_cast<std::uint8_t>(client_index)}, input->feedback_queue) != 0) {
         free_id(gamepadMask, gamepad.id);
         gamepad.id = -1;
+        gamepad.check_profile = false;
+        input->transferred.reset(client_index);
       }
     }
   }
@@ -1432,6 +1475,13 @@ namespace input {
     }
 
     auto &gamepad = input->gamepads[client_index];
+    if (gamepad.id >= 0 && gamepad.check_profile) {
+      gamepad.check_profile = false;
+      if (!platf::gamepad_profile_matches(platf_input, gamepad.id, arrival)) {
+        destroy_gamepad(gamepad);
+        input->transferred.reset(client_index);
+      }
+    }
     if (gamepad.id >= 0) {
       // Resume-time motion requests can arrive before the client assigns this
       // controller slot. Replay them after its arrival, without recreating the
@@ -1724,14 +1774,14 @@ namespace input {
       return;
     }
 
-    auto &gamepad = input->gamepads[packet->controllerNumber];
+    const auto mask = util::endian::little<std::uint16_t>(packet->activeGamepadMask);
+    if (input->transferred.any()) {
+      reconcile_transferred_gamepads(*input, mask);
+    }
 
-    if (!(packet->activeGamepadMask & (1 << packet->controllerNumber))) {
-      // A new connection can clear an unused slot to remove a retained gamepad.
-      if (gamepad.id >= 0) {
-        ::input::free_gamepad(platf_input, gamepad.id);
-        gamepad.id = -1;
-      }
+    auto &gamepad = input->gamepads[packet->controllerNumber];
+    if (!(mask & (1U << packet->controllerNumber))) {
+      destroy_gamepad(gamepad);
       return;
     }
 
@@ -2572,7 +2622,7 @@ namespace input {
   /**
    * @brief Allocate and initialize platform input state for a stream.
    */
-  std::shared_ptr<input_t> alloc(safe::mail_t mail, std::string session_id, bool first_session) {
+  std::shared_ptr<input_t> alloc(safe::mail_t mail, std::string session_id, bool first_session, std::optional<int> gcmap) {
     std::shared_ptr<input_t> input;
     std::shared_ptr<input_t> previous;
     {
@@ -2597,7 +2647,7 @@ namespace input {
       // The previous transport can time out after the replacement has already started typing.
       const bool replacing = switch_input_connection(*input, mail);
       ++input->active_connections;
-      dispatch_input_task([input, mail = std::move(mail), previous = std::move(previous), replacing]() {
+      dispatch_input_task([input, mail = std::move(mail), previous = std::move(previous), replacing, gcmap]() {
         if (replacing) {
           reset_input_state(input);
         }
@@ -2605,9 +2655,11 @@ namespace input {
           platf::virtualhid::get_input_context(platf_input).start_stream();
         }
         if (previous) {
-          // Transfer only controllers, after the outgoing transport's queued reset.
           if (previous != input) {
-            input->gamepads.swap(previous->gamepads);
+            transfer_gamepads(*input, *previous);
+          }
+          if (gcmap && input->transferred.any()) {
+            reconcile_transferred_gamepads(*input, static_cast<std::uint16_t>(*gcmap));
           }
           rebind_input(input, mail);
         }

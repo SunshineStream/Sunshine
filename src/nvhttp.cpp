@@ -8,13 +8,16 @@
 // standard includes
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <functional>
 #include <mutex>
 #include <string>
+#include <system_error>
 #include <utility>
 
 // lib includes
@@ -606,7 +609,16 @@ namespace nvhttp {
     launch_session->surround_info = (int) util::from_view(get_arg(args, "surroundAudioInfo", "196610"));
     launch_session->surround_params = (get_arg(args, "surroundParams", ""));
     launch_session->continuous_audio = util::from_view(get_arg(args, "continuousAudio", "0"));
-    launch_session->gcmap = (int) util::from_view(get_arg(args, "gcmap", "0"));
+    // A missing mask must not be treated as an explicit controller-free resume.
+    const auto mapping = get_arg(args, "gcmap", "");
+    if (!mapping.empty()) {
+      std::uint16_t mask {};
+      const auto end = mapping.data() + mapping.size();
+      const auto [ptr, ec] = std::from_chars(mapping.data(), end, mask);
+      if (ec == std::errc {} && ptr == end) {
+        launch_session->gcmap = mask;
+      }
+    }
     launch_session->enable_hdr = util::from_view(get_arg(args, "hdrMode", "0"));
 
     // Encrypted RTSP is enabled with client reported corever >= 1

@@ -787,6 +787,15 @@ namespace platf::virtualhid {
     return 0;
   }
 
+  bool gamepad_profile_matches(const input_context_t &context, int nr, const gamepad_arrival_t &metadata) {
+    if (!has_gamepad(context, nr)) {
+      return false;
+    }
+    const auto *device = context.gamepads[nr]->adapter->gamepad();
+    const auto selected = select_gamepad_profile(metadata, config::input.gamepad, config::input.motion_as_ds4, config::input.touchpad_as_ds4);
+    return device && device->profile().gamepad_kind == profile_for_name(selected).kind;
+  }
+
   int rebind_gamepad(input_context_t &context, const gamepad_id_t &id, feedback_queue_t feedback_queue) {
     if (!has_gamepad(context, id.globalIndex)) {
       return -1;
@@ -1264,6 +1273,10 @@ namespace platf {
 #ifndef _WIN32
   int alloc_gamepad(input_t &input, const gamepad_id_t &id, const gamepad_arrival_t &metadata, feedback_queue_t feedback_queue) {
     return virtualhid::alloc_gamepad(virtualhid::get_input_context(input), id, metadata, std::move(feedback_queue));
+  }
+
+  bool gamepad_profile_matches(input_t &input, int nr, const gamepad_arrival_t &metadata) {
+    return virtualhid::gamepad_profile_matches(virtualhid::get_input_context(input), nr, metadata);
   }
 
   int rebind_gamepad(input_t &input, const gamepad_id_t &id, feedback_queue_t feedback_queue) {
