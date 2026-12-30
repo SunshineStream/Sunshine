@@ -39,8 +39,10 @@ namespace platf::kms {
    * @return True if the complete image was copied, false to use the GL path.
    */
   inline bool read_linear_frame(const egl::surface_descriptor_t &surface, int x, int y, img_t &img, const auto &drm_ioctl) {
-    const bool bgr = surface.fourcc == DRM_FORMAT_XRGB8888 || surface.fourcc == DRM_FORMAT_ARGB8888;
-    if (!bgr || surface.modifier != DRM_FORMAT_MOD_LINEAR || std::ranges::any_of(std::span {surface.fds}.subspan(1), [](int fd) {
+    if (surface.fourcc != DRM_FORMAT_XRGB8888 && surface.fourcc != DRM_FORMAT_ARGB8888) {
+      return false;
+    }
+    if (surface.modifier != DRM_FORMAT_MOD_LINEAR || std::ranges::any_of(std::span {surface.fds}.subspan(1), [](int fd) {
           return fd >= 0;
         })) {
       return false;
@@ -63,8 +65,7 @@ namespace platf::kms {
     const auto start = surface.offsets[0] + y * pitch + static_cast<std::uint64_t>(x) * 4;
     const auto end = start + (img.height - 1) * pitch + row_bytes;
     const int fd = surface.fds[0];
-    struct stat info {};
-    if (fstat(fd, &info) != 0 || std::cmp_less(info.st_size, end) || !std::in_range<std::size_t>(end)) {
+    if (struct stat buffer_stat {}; fstat(fd, &buffer_stat) != 0 || std::cmp_less(buffer_stat.st_size, end) || !std::in_range<std::size_t>(end)) {
       return false;
     }
 
