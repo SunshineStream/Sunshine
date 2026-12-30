@@ -321,7 +321,7 @@ namespace platf {
     }
 
     /**
-     * @brief Module index of each of Sunshine's virtual sinks, in `null_sinks` order.
+     * @brief Modules loaded by this controller, in `null_sinks` order, or PA_INVALID_INDEX.
      */
     using null_modules_t = std::array<std::uint32_t, 3>;
 
@@ -357,18 +357,15 @@ namespace platf {
     /**
      * @brief Record a listed sink if it is one of Sunshine's virtual sinks.
      *
-     * A sink defined natively in PipeWire (e.g. a `support.null-audio-sink` in pipewire.conf.d)
-     * has no owner module, so it is listed with PA_INVALID_INDEX as its module. `found` is what
-     * tells that it exists.
+     * Native PipeWire sinks have no owner module. A PulseAudio sink may belong to another
+     * application. In both cases reuse the sink without taking ownership of its module.
      *
      * @param listed Sink from the server's sink list.
-     * @param modules Set to the sink's owner module when it matches.
      * @param found Set when the sink matches.
      */
-    void match_null_sink(const pa_sink_info &listed, null_modules_t &modules, null_found_t &found) {
+    void match_null_sink(const pa_sink_info &listed, null_found_t &found) {
       for (std::size_t i = 0; i < null_sinks.size(); ++i) {
         if (!std::strcmp(listed.name, null_sinks[i].name)) {
-          modules[i] = listed.owner_module;
           found[i] = true;
           return;
         }
@@ -417,7 +414,7 @@ namespace platf {
       ctx_t ctx;  ///< PulseAudio threaded mainloop context.
       std::string requested_sink;  ///< Requested sink.
 
-      null_modules_t index {PA_INVALID_INDEX, PA_INVALID_INDEX, PA_INVALID_INDEX};  ///< PulseAudio module indexes for Sunshine-created null sinks.
+      null_modules_t owned_modules {PA_INVALID_INDEX, PA_INVALID_INDEX, PA_INVALID_INDEX};  ///< Only modules loaded by this controller are unloaded on shutdown.
 
       std::unique_ptr<safe::event_t<ctx_event_e>> events;  ///< Event queue receiving PulseAudio context state changes.
       std::unique_ptr<std::function<void(ctx_t::pointer)>> events_cb;  ///< Callback that translates PulseAudio context updates into events.
@@ -548,7 +545,6 @@ namespace platf {
 
         sink_t sink;
 
-        // The owner module alone can't tell whether a sink exists: native PipeWire sinks have none
         null_found_t found {};
 
         cb_t<pa_sink_info *> f = [&](ctx_t::pointer callback_ctx, const pa_sink_info *sink_info, int eol) {
@@ -564,7 +560,7 @@ namespace platf {
           }
 
           // Ensure Sunshine won't create a sink that already exists.
-          match_null_sink(*sink_info, index, found);
+          match_null_sink(*sink_info, found);
         };
 
         op_t op {pa_context_get_sink_info_list(ctx.get(), cb<pa_sink_info *>, &f)};
@@ -584,7 +580,7 @@ namespace platf {
         auto sink_name = get_default_sink_name();
         sink.host = sink_name;
 
-        sink.null = ensure_null_sinks(found, index, [this](const char *name, std::span<const std::uint8_t> channel_mapping) {
+        sink.null = ensure_null_sinks(found, owned_modules, [this](const char *name, std::span<const std::uint8_t> channel_mapping) {
           auto module_index = static_cast<std::uint32_t>(load_null(name, channel_mapping.data(), static_cast<int>(channel_mapping.size())));
           if (module_index == PA_INVALID_INDEX) {
             BOOST_LOG(warning) << "Couldn't create virtual sink "sv << name << ": "sv << pa_strerror(pa_context_errno(ctx.get()));
@@ -735,7 +731,7 @@ namespace platf {
       }
 
       ~server_t() override {
-        for (auto module_index : index) {
+        for (auto module_index : owned_modules) {
           unload_null(module_index);  // NOSONAR(cpp:S1048): unload_null logs failures instead of throwing.
         }
 
