@@ -3,7 +3,8 @@ function generateExamples(endpoint, method, body = null) {
   const url = 'https://localhost:47990' + path;
   const verb = method.trim();
   const json = JSON.stringify(body);
-  const curlBody = body ? ` --json '${json.replaceAll("'", String.raw`'\''`)}'` : '';
+  const shellQuote = String.raw`'\''`;
+  const curlBody = body ? ` --json '${json.replaceAll("'", shellQuote)}'` : '';
   const pythonBody = body ? `, json=json.loads(${JSON.stringify(json)})` : '';
   const jsBody = body ? `,
   headers: { 'Content-Type': 'application/json' },
