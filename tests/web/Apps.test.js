@@ -1,4 +1,4 @@
-import { flushPromises } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../../src_assets/common/assets/web/Navbar.vue', () => ({
@@ -123,26 +123,255 @@ describe('fileBrowserConfirm – extension validation', () => {
 })
 
 describe('performCoverSearch', () => {
-  it('loads the search bucket and game record from the published GameDB site', async () => {
-    const request = vi.fn()
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ 72: { name: 'Portal 2' } }) })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          id: 72,
-          name: 'Portal 2',
-          cover: { url: '//images.igdb.com/igdb/image/upload/t_thumb/portal.jpg' },
-        }),
-      })
-    vi.stubGlobal('fetch', request)
-    const ctx = { coverSearchQuery: 'Portal 2' }
+  /**
+   * @brief Mount the finder without unrelated requests or Bootstrap transitions.
+   * @param {string} name Application name for the automatic lookup.
+   * @return {object} Mounted editor with a new application.
+   */
+  function mountFinder(name = '') {
+    const wrapper = mount({ ...Apps, created: undefined }, {
+      attachTo: document.body,
+      global: { mocks: { $t: key => key }, stubs: { 'i18n-t': true } },
+    })
+    wrapper.vm.openEditModal = vi.fn()
+    wrapper.vm.showStacked = vi.fn()
+    wrapper.vm.newApp()
+    wrapper.vm.editForm.name = name
+    return wrapper
+  }
 
-    Apps.methods.performCoverSearch.call(ctx)
+  /**
+   * @brief Simulate a successful GameDB fetch.
+   * @param {object} data Bucket or game record.
+   * @return {object} Response with an asynchronous JSON reader.
+   */
+  function jsonResponse(data) {
+    return { ok: true, json: async () => data }
+  }
+
+  /**
+   * @brief Build a game record whose artwork identifies the selected game.
+   * @param {number} id GameDB ID.
+   * @param {string} name Game title.
+   * @return {object} Mock response with a cover.
+   */
+  function gameRecord(id, name) {
+    return jsonResponse({ id, name, cover: { url: `//images.igdb.com/igdb/image/upload/t_thumb/${id}.jpg` } })
+  }
+
+  it('prioritizes exact titles and loads at most 24 records before See More', async () => {
+    const bucket = Object.fromEntries(Array.from({ length: 25 }, (_, i) => [i + 1, { name: `Portal ${i + 1}` }]))
+    bucket[71] = { name: 'Portal' }
+    bucket[72] = { name: 'Postal' }
+    const request = vi.fn(async url => {
+      const id = Number(url.split('/').at(-1).split('.')[0])
+      return gameRecord(id, bucket[id].name)
+    }).mockResolvedValueOnce(jsonResponse(bucket))
+    vi.stubGlobal('fetch', request)
+    const wrapper = mountFinder()
+    const query = wrapper.get('#cover-search-query')
+    await query.setValue('portal')
+    await query.trigger('keyup.enter')
     await flushPromises()
 
-    expect(request).toHaveBeenNthCalledWith(1, 'https://app.lizardbyte.dev/GameDB/buckets/po.json')
-    expect(request).toHaveBeenNthCalledWith(2, 'https://app.lizardbyte.dev/GameDB/games/72.json')
-    expect(ctx.coverCandidates).toMatchObject([{ name: 'Portal 2', key: 'igdb_72' }])
+    expect(request).toHaveBeenCalledTimes(25)
+    expect(wrapper.findAll('.cover-choice')).toHaveLength(24)
+    expect(wrapper.vm.coverCandidates[0]).toMatchObject({ key: 'igdb_71', name: 'Portal' })
+    const more = wrapper.get('.cover-results .btn')
+    more.element.focus()
+    await more.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(wrapper.findAll('.cover-choice')[24].element)
+    expect(request).toHaveBeenCalledTimes(27)
+    expect(wrapper.vm.coverCandidates.map(cover => cover.key))
+      .toEqual(['igdb_71', ...Array.from({ length: 25 }, (_, i) => `igdb_${i + 1}`)])
+    expect(wrapper.find('.cover-results .btn').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps See More available when none of the first 24 games have artwork', async () => {
+    const bucket = Object.fromEntries(Array.from({ length: 25 }, (_, i) => [i + 1, { name: 'Portal' }]))
+    const request = vi.fn(async url => url.endsWith('/25.json') ? gameRecord(25, 'Portal') : jsonResponse({}))
+      .mockResolvedValueOnce(jsonResponse(bucket))
+    vi.stubGlobal('fetch', request)
+    const wrapper = mountFinder('Portal')
+    await wrapper.vm.showCoverFinder()
+    expect(wrapper.get('#coverFinderModalLabel').text()).toBe('apps.find_cover')
+    await wrapper.get('.cover-results .btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.vm.coverCandidates).toMatchObject([{ key: 'igdb_25' }])
+    expect(wrapper.find('.cover-results .btn').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps focus on See More for an empty batch and returns to Search when exhausted', async () => {
+    const bucket = Object.fromEntries(Array.from({ length: 49 }, (_, i) => [i + 1, { name: 'Portal' }]))
+    const request = vi.fn().mockResolvedValueOnce(jsonResponse(bucket)).mockResolvedValue(jsonResponse({}))
+    vi.stubGlobal('fetch', request)
+    const wrapper = mountFinder('Portal')
+    await wrapper.vm.showCoverFinder()
+    const more = wrapper.get('.cover-results .btn')
+    more.element.focus()
+    await more.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(more.element)
+    await more.trigger('click')
+    await flushPromises()
+    expect(document.activeElement).toBe(wrapper.get('#cover-search-query').element)
+    wrapper.unmount()
+  })
+
+  it('does not steal focus when the user moves back to Search while loading more covers', async () => {
+    const bucket = Object.fromEntries(Array.from({ length: 25 }, (_, i) => [i + 1, { name: 'Portal' }]))
+    const pending = Promise.withResolvers()
+    const request = vi.fn(url => url.endsWith('/25.json') ? pending.promise : Promise.resolve(jsonResponse({})))
+      .mockResolvedValueOnce(jsonResponse(bucket))
+    vi.stubGlobal('fetch', request)
+    const wrapper = mountFinder('Portal')
+    await wrapper.vm.showCoverFinder()
+    const more = wrapper.get('.cover-results .btn')
+    more.element.focus()
+    await more.trigger('click')
+    const query = wrapper.get('#cover-search-query').element
+    query.focus()
+    pending.resolve(gameRecord(25, 'Portal'))
+    await flushPromises()
+    expect(wrapper.findAll('.cover-choice')).toHaveLength(1)
+    expect(document.activeElement).toBe(query)
+    wrapper.unmount()
+  })
+
+  it('skips unavailable records and invalid artwork without losing valid covers', async () => {
+    const bucket = Object.fromEntries([1, 2, 3, 4, 5, 72].map(id => [id, { name: 'Portal 2' }]))
+    const request = vi.fn()
+      .mockResolvedValueOnce(jsonResponse(bucket))
+      .mockRejectedValueOnce(new Error('unavailable'))
+      .mockResolvedValueOnce({ ok: false })
+      .mockResolvedValueOnce(jsonResponse({}))
+      .mockResolvedValueOnce(jsonResponse({ cover: { url: 'invalid.jpg' } }))
+      .mockResolvedValueOnce(jsonResponse({ cover: { url: '/.jpg' } }))
+      .mockResolvedValueOnce(gameRecord(72, 'Portal 2'))
+    vi.stubGlobal('fetch', request)
+    const wrapper = mountFinder('Portal 2')
+    await wrapper.vm.showCoverFinder()
+    expect(wrapper.vm.coverCandidates).toEqual([{
+      name: 'Portal 2',
+      key: 'igdb_72',
+      url: 'https://images.igdb.com/igdb/image/upload/t_cover_big/72.jpg',
+      saveUrl: 'https://images.igdb.com/igdb/image/upload/t_cover_big_2x/72.png',
+    }])
+    wrapper.unmount()
+  })
+
+  it('discards an outstanding detail request when the finder closes and reopens', async () => {
+    const detail = Promise.withResolvers()
+    const next = Promise.withResolvers()
+    const request = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ 71: { name: 'Portal' } }))
+      .mockReturnValueOnce(detail.promise)
+      .mockReturnValueOnce(next.promise)
+    vi.stubGlobal('fetch', request)
+    const wrapper = mountFinder('Portal')
+    const first = wrapper.vm.showCoverFinder()
+    await flushPromises()
+    wrapper.get('#coverFinderModal').element.dispatchEvent(new Event('hidden.bs.modal'))
+    expect(request.mock.calls[1][1].signal.aborted).toBe(true)
+    const second = wrapper.vm.showCoverFinder()
+    detail.resolve(gameRecord(71, 'Portal'))
+    await first
+    expect(wrapper.vm.coverCandidates).toEqual([])
+    expect(wrapper.find('.cover-results output').exists()).toBe(true)
+    next.resolve(jsonResponse({}))
+    await second
+    expect(wrapper.vm.activeCoverSearch).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('silently cancels the bucket request on unmount', async () => {
+    const pending = Promise.withResolvers()
+    const request = vi.fn().mockReturnValueOnce(pending.promise)
+    vi.stubGlobal('fetch', request)
+    const wrapper = mountFinder('Desktop')
+    const log = vi.spyOn(console, 'error')
+    try {
+      const search = wrapper.vm.showCoverFinder()
+      wrapper.unmount()
+      const { signal } = request.mock.calls[0][1]
+      expect(signal.aborted).toBe(true)
+      pending.reject(signal.reason)
+      await search
+      expect(log).not.toHaveBeenCalled()
+    } finally {
+      log.mockRestore()
+    }
+  })
+
+  it('makes no request for a new app with no name', async () => {
+    const request = vi.fn()
+    vi.stubGlobal('fetch', request)
+    const wrapper = mountFinder()
+    await wrapper.vm.showCoverFinder()
+    expect(request).not.toHaveBeenCalled()
+    expect(wrapper.vm.activeCoverSearch).toBeNull()
+    wrapper.unmount()
+  })
+
+  it.each(['first', 'last'])('shows the latest GameDB cover when the initial search finishes %s', async order => {
+    const initial = Promise.withResolvers()
+    const latest = Promise.withResolvers()
+    const request = vi.fn()
+      .mockReturnValueOnce(initial.promise)
+      .mockReturnValueOnce(latest.promise)
+      .mockResolvedValueOnce(gameRecord(72, 'Portal 2'))
+    vi.stubGlobal('fetch', request)
+    const wrapper = mountFinder('Desktop')
+    const opening = wrapper.vm.showCoverFinder()
+    const query = wrapper.get('#cover-search-query')
+    await query.setValue('Portal 2')
+    await query.trigger('keyup.enter')
+
+    const stale = jsonResponse({ 8998: { name: 'Desktop Dungeons' } })
+    if (order === 'first') {
+      initial.resolve(stale)
+      await flushPromises()
+      expect(wrapper.find('.cover-results output').exists()).toBe(true)
+    }
+    latest.resolve(jsonResponse({ 72: { name: 'Portal 2' } }))
+    await flushPromises()
+    if (order === 'last') {
+      initial.resolve(stale)
+      await flushPromises()
+    }
+
+    await opening
+    expect(request.mock.calls.map(([url]) => url)).toEqual([
+      'https://app.lizardbyte.dev/GameDB/buckets/de.json',
+      'https://app.lizardbyte.dev/GameDB/buckets/po.json',
+      'https://app.lizardbyte.dev/GameDB/games/72.json',
+    ])
+    expect(request.mock.calls[0][1].signal.aborted).toBe(true)
+    expect(request.mock.calls[1][1].signal.aborted).toBe(false)
+    expect(request.mock.calls[2][1].signal).toBe(request.mock.calls[1][1].signal)
+    expect(wrapper.find('.cover-results output').exists()).toBe(false)
+    expect(wrapper.vm.coverCandidates).toMatchObject([{ name: 'Portal 2', key: 'igdb_72' }])
+    expect(wrapper.get('.cover-choice img[alt="Portal 2"]').attributes('src'))
+      .toBe('https://images.igdb.com/igdb/image/upload/t_cover_big/72.jpg')
+    wrapper.unmount()
+  })
+
+  it('clears the loading state when GameDB cannot return a bucket', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }))
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const wrapper = mountFinder('Portal 2')
+    try {
+      await wrapper.vm.performCoverSearch()
+      expect(wrapper.vm.activeCoverSearch).toBeNull()
+      expect(wrapper.vm.coverCandidates).toEqual([])
+      expect(log).toHaveBeenCalledWith('Failed to search covers', expect.any(Error))
+    } finally {
+      log.mockRestore()
+      wrapper.unmount()
+    }
   })
 })
 

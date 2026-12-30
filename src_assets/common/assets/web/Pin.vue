@@ -133,7 +133,7 @@
     },
     methods: {
       /**
-       * @brief Refresh pending requests while preserving newer lists and pairing action feedback.
+       * @brief Refresh pending requests and clear recovered load errors without losing pairing action feedback.
        */
       async loadPendingPairings() {
         const refreshId = ++this.refreshId;
@@ -152,12 +152,17 @@
             this.selectedPairingId = this.pendingPairings.length === 1 ? this.pendingPairings[0].id : '';
           }
           this.appliedRefreshId = refreshId;
+          if (this.status?.source === 'poll' && refreshId > this.status.refreshId) {
+            this.status = null;
+          }
         } catch (error) {
           if (refreshId <= this.appliedRefreshId) {
             return;
           }
           console.error('Failed to load pending pairing requests', error);
-          this.status ??= {type: 'danger', message: this.i18n.t('pin.load_failure')};
+          if (!this.status || (this.status.source === 'poll' && refreshId > this.status.refreshId)) {
+            this.status = {source: 'poll', refreshId, type: 'danger', message: this.i18n.t('pin.load_failure')};
+          }
         }
       },
 
