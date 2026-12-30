@@ -8,7 +8,7 @@
       "ref": "master"
     },
     "url": "https://github.com/moonlight-stream/moonlight-common-c.git",
-    "commit": "b9260364ceec3cdf41cd617aab11a7a0bdbdbc6c",
+    "commit": "44e770af3c04c440bca21856785bde3e936bf163",
     "dest": "flatpak-cpm/moonlight-common-c"
   }
 ]
