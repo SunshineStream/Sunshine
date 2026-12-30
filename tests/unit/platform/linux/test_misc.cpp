@@ -192,7 +192,7 @@ TEST(LinuxStartupCaptureResources, RejectsMissingOrUnsupportedX11Sources) {
   std::bitset<source::MAX_FLAGS> selected;
   EXPECT_FALSE(source::can_release_startup_resources(window_system_e::X11, selected));
 
-  // Check every compiled unsupported backend both alone and mixed with NvFBC.
+  // Check each unsupported backend alone, with NvFBC, and with X11.
   for (std::size_t backend = 0; backend < selected.size(); ++backend) {
     if (backend == source::NVFBC
     #ifdef SUNSHINE_BUILD_X11
@@ -205,6 +205,10 @@ TEST(LinuxStartupCaptureResources, RejectsMissingOrUnsupportedX11Sources) {
     EXPECT_FALSE(source::can_release_startup_resources(window_system_e::X11, selected)) << backend;
     selected.set(source::NVFBC);
     EXPECT_FALSE(source::can_release_startup_resources(window_system_e::X11, selected)) << backend;
+    #ifdef SUNSHINE_BUILD_X11
+    selected.reset(source::NVFBC).set(source::X11);
+    EXPECT_FALSE(source::can_release_startup_resources(window_system_e::X11, selected)) << backend;
+    #endif
   }
 }
 
