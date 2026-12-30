@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 
+import { loginRequired } from '../../src_assets/common/assets/web/fetch_utils'
 import DisplayOutputSelector from '../../src_assets/common/assets/web/configs/tabs/audiovideo/DisplayOutputSelector.vue'
 
 function mountSelector(platform, output = '') {
@@ -16,9 +17,22 @@ function mountSelector(platform, output = '') {
   return { wrapper, config }
 }
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  loginRequired.value = false
+})
 
 describe('display output selection', () => {
+  it('requests login when the session expires during display discovery', async () => {
+    const request = vi.fn().mockResolvedValue(new Response(null, { status: 401 }))
+    vi.stubGlobal('fetch', request)
+    const { wrapper } = mountSelector('linux')
+    await flushPromises()
+    expect(loginRequired.value).toBe(true)
+    expect(request).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
   it('shows friendly labels but saves the device ID, including when two displays have the same name', async () => {
     const displays = { '{one}': 'Studio', '{two}': 'Studio' }
     const request = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ displays }) })

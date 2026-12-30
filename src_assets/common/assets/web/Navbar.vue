@@ -84,7 +84,8 @@
 <script>
 import { CircleUserRound, Home, Info, Layers, Lock, LogOut, Settings, Shield, Star } from '@lucide/vue'
 import ThemeToggle from './ThemeToggle.vue'
-import Notification from './Notification.vue'
+import Notification, { notifyKey } from './Notification.vue'
+import { apiFetch } from './fetch_utils'
 
 export default {
   components: {
@@ -101,21 +102,21 @@ export default {
     LogOut
   },
   methods: {
-    logout() {
-      const cacheBuster = Date.now().toString()
-      const logoutPageUrl = new URL('logout', document.baseURI)
-      const request = new XMLHttpRequest()
-      const finish = () => {
-        globalThis.location.replace(logoutPageUrl.toString())
+    /**
+     * @brief End the server session before showing the signed-out page.
+     * @return {Promise<void>} Completion of the logout request.
+     */
+    async logout() {
+      try {
+        const response = await apiFetch('./api/logout', { method: 'POST' })
+        if (response.ok && (await response.json()).status === true) {
+          globalThis.location.replace(new URL('logout', document.baseURI).toString())
+          return
+        }
+      } catch {
+        // Keep the current page visible if the server did not confirm logout.
       }
-
-      request.open('GET', './', true, 'sunshine-logout', cacheBuster)
-      request.setRequestHeader('Cache-Control', 'no-store')
-      request.onload = finish
-      request.onerror = finish
-      request.ontimeout = finish
-      request.timeout = 5000
-      request.send()
+      notifyKey.error('logout.failed', '_common.error')
     }
   }
 }

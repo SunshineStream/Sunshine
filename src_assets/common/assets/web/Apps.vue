@@ -777,7 +777,7 @@
     created() {
       this.loadApps();
 
-      fetch("./api/config")
+      apiFetch("./api/config")
         .then(r => r.json())
         .then(r => {
           this.platform = r.platform;
@@ -846,7 +846,7 @@
         if (modal) modal.hide();
       },
       loadApps() {
-        return fetch("./api/apps")
+        return apiFetch("./api/apps")
           .then((r) => r.json())
           .then((r) => {
             this.apps = r.apps;
@@ -973,7 +973,7 @@
         const params = new URLSearchParams({ type: this.fileBrowserType });
         if (path) params.set('path', path);
         try {
-          const response = await fetch(`./api/browse?${params.toString()}`);
+          const response = await apiFetch(`./api/browse?${params.toString()}`);
           const data = await response.json();
           if (!response.ok) {
             throw new Error(data.error || 'Browse failed');

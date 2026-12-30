@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
+import { apiFetch } from '../../../fetch_utils'
 import { $tp } from '../../../platform-i18n'
 import PlatformLayout from '../../../PlatformLayout.vue'
 
@@ -38,7 +39,7 @@ const selection = computed({
 
 onMounted(async () => {
   try {
-    const response = await fetch('./api/displays')
+    const response = await apiFetch('./api/displays')
     if (response.ok) {
       displays.value = (await response.json()).displays ?? {}
     }

@@ -1,9 +1,51 @@
 # API
 
-Sunshine has a RESTful API which can be used to interact with the service.
+Sunshine's Web UI and scripts use the same HTTPS API. Existing scripts that send HTTP Basic credentials
+must switch to a session cookie. First create the administrator account on the Web UI welcome page.
 
-Unless otherwise specified, authentication is required for all API calls. You can authenticate using
-basic authentication with the admin username and password.
+## POST /api/login
+
+Send a JSON object with `username` and `password`. A successful response returns `{"status":true}` and sets
+an HttpOnly, Secure, SameSite=Strict cookie named `__Host-Sunshine`. Keep this cookie private. Browsers send
+it automatically on same-origin requests. Use a dedicated HTTPS hostname for Sunshine because services on
+the same host share cookies across paths and ports.
+
+A session expires after eight hours or when Sunshine restarts. Changing credentials invalidates all sessions.
+Signing in opens a new session. After 64 active sessions Sunshine removes the oldest one. A protected API
+request with a missing, expired or invalid session returns HTTP 401. Sign in again before retrying.
+
+The examples below use a trusted server certificate and the default URL. Substitute the HTTPS URL of
+your server, including any configured Web UI base path. For a private CA, configure your client to trust it.
+
+```bash
+# Use a private temporary file for the session and remove it when the shell exits.
+cookies=$(mktemp)
+trap 'rm -f "$cookies"' EXIT
+curl --fail --cookie-jar "$cookies" --json @- https://localhost:47990/api/login <<'JSON'
+{"username":"user","password":"pass"}
+JSON
+curl --fail --cookie "$cookies" https://localhost:47990/api/apps
+```
+
+The Python examples use a signed-in Requests session. The PowerShell examples use a web session.
+Run JavaScript examples on the signed-in Sunshine page.
+
+```python
+import requests
+
+session = requests.Session()
+session.post('https://localhost:47990/api/login', json={'username': 'user', 'password': 'pass'}).raise_for_status()
+```
+
+```powershell
+Invoke-RestMethod -Uri 'https://localhost:47990/api/login' -Method Post -SessionVariable sunshineSession `
+  -ContentType 'application/json' -Body (@{ username = 'user'; password = 'pass' } | ConvertTo-Json)
+```
+
+## POST /api/logout
+
+End the current session on the server and clear its cookie. Other signed-in clients stay connected.
+For example, run `curl --fail --cookie "$cookies" -X POST https://localhost:47990/api/logout` after your last call.
 
 ## CSRF Protection
 
@@ -11,22 +53,22 @@ State-changing API endpoints (POST, DELETE) are protected against Cross-Site Req
 
 **For Web Browsers:**
 - Requests from same-origin (configured via `csrf_allowed_origins`) are automatically allowed
-- Cross-origin requests require a CSRF token
+- Other origins require a CSRF token from the same signed-in session. A token does not override browser cookie policies.
 
 **For Non-Browser Applications:**
 - Non-browser clients (e.g. `curl`, scripts, custom apps) are **exempt** from CSRF protection
 - CSRF attacks require a browser to silently attach credentials to a cross-origin request — this threat
-  does not apply to non-browser clients that explicitly provide credentials with every request
+  does not apply to non-browser clients that explicitly supply the session cookie
 - Requests with no `Origin` or `Referer` header (as is typical for non-browser clients) are automatically
   allowed without a CSRF token
 
 **Example (browser-equivalent cross-origin request):**
 ```bash
 # Get CSRF token
-curl -u user:pass https://localhost:47990/api/csrf-token
+curl --cookie "$cookies" https://localhost:47990/api/csrf-token
 
 # Use token in request
-curl -u user:pass -H "X-CSRF-Token: your_token_here" \
+curl --cookie "$cookies" -H "X-CSRF-Token: your_token_here" \
   -X POST https://localhost:47990/api/restart
 ```
 
