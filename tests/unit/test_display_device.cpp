@@ -22,6 +22,7 @@
 #include <src/config.h>
 #include <src/display_device.h>
 #include <src/rtsp.h>
+#include <src/utility.h>
 
 namespace {
   using config_option_e = config::video_t::dd_t::config_option_e;
@@ -94,6 +95,19 @@ INSTANTIATE_TEST_SUITE_P(
     std::make_pair(config_option_e::ensure_only_display, device_prep_t::EnsureOnlyDisplay)
   )
 );
+
+/** @brief Preparing the default monitor must preserve candidates for subsequent SETUP. */
+TEST(DisplayOutputOptions, KeepsOtherDisplaysActiveUntilSelection) {
+  const auto count = config::sunshine.monitor_count;
+  auto restore = util::fail_guard([&] {
+    config::sunshine.monitor_count = count;
+  });
+  config::sunshine.monitor_count = 2;
+  config::video_t video_config {};
+  video_config.dd.configuration_option = config_option_e::ensure_only_display;
+  const auto result = display_device::parse_configuration(video_config, {});
+  EXPECT_EQ(std::get<display_device::SingleDisplayConfiguration>(result).m_device_prep, device_prep_t::EnsurePrimary);
+}
 
 TEST_P(ParseConfigOption, IntegrationTest) {
   const auto &[input_value, expected_value] = GetParam();
@@ -703,6 +717,51 @@ TEST(DisplayOutputOptions, UsesDeviceIdsAndLabelsWithoutChangingDisplaySettings)
   EXPECT_EQ(options.at("same"), "4");
   EXPECT_EQ(options.at("id-only"), "id-only");
   EXPECT_EQ(manager_ptr->progress().revert_calls, 0);
+}
+
+/**
+ * @brief Preserve indices across hotplug and avoid capturing a cloned output twice.
+ */
+TEST(DisplayOutputOptions, KeepsMonitorIdsWhenAnIntermediateDisplayIsOffline) {
+  [[maybe_unused]] const display_device_revert_guard_t guard;
+  const auto persistence = display_device::test_make_watched_persistence();
+  auto manager = std::make_unique<redock_settings_manager_t>(persistence);
+  using info_t = display_device::EnumeratedDevice::Info;
+  display_device::EnumeratedDeviceList devices {
+    {.m_device_id = "third", .m_display_name = "DISPLAY3", .m_info = info_t {}},
+    {.m_device_id = "second"},
+    {.m_device_id = "panel", .m_display_name = "DISPLAY1", .m_info = info_t {.m_primary = true}},
+    {.m_device_id = "mirror", .m_display_name = "DISPLAY1", .m_info = info_t {}},
+  };
+  manager->set_devices(devices);
+  auto *manager_ptr = manager.get();
+  display_device::test_install_settings_manager(std::move(manager), persistence);
+  config::video_t settings {};
+  settings.monitor_outputs = {"second", "third", "mirror"};
+  const auto catalog = display_device::output_catalog();
+  EXPECT_TRUE(catalog.labels.contains("second"));
+  EXPECT_FALSE(catalog.active.contains("second"));
+  const auto first = catalog.layout(settings, 4);
+  ASSERT_EQ(first.device_ids.size(), 4);
+  EXPECT_EQ(first.device_ids[0], "panel");
+  EXPECT_EQ(first.device_ids[1], "second");
+  EXPECT_EQ(first.device_ids[2], "third");
+  EXPECT_EQ(first.mask, 0b0101u);
+  EXPECT_EQ(catalog.layout(settings, 1).mask, 1u);
+  EXPECT_TRUE(catalog.layout(settings, 0).device_ids.empty());
+  EXPECT_TRUE(catalog.layout(settings, 9).device_ids.empty());
+
+  devices[1].m_info = info_t {};
+  devices[1].m_display_name = "DISPLAY2";
+  manager_ptr->set_devices(devices);
+  const auto online = display_device::output_catalog().layout(settings, 4);
+  EXPECT_EQ(online.device_ids, first.device_ids);
+  EXPECT_EQ(online.mask, 0b0111u);
+  EXPECT_EQ(first.mask, 0b0101u);
+  settings.output_name = "unplugged";
+  EXPECT_EQ(catalog.layout(settings, 3).mask, 0b0100u);
+  manager_ptr->set_devices({});
+  EXPECT_EQ(display_device::output_catalog().layout(settings, 3).mask, 0u);
 }
 
 TEST(DisplayOutputOptions, UsesOnlyTheLatestCaptureNamesWithoutASettingsManager) {

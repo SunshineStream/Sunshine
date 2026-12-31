@@ -13,6 +13,7 @@
 #include <mutex>
 #include <optional>
 #include <regex>
+#include <set>
 #include <string_view>
 #include <vector>
 
@@ -26,6 +27,7 @@
 
 // local includes
 #include "audio.h"
+#include "network.h"
 #include "platform/common.h"
 #include "rtsp.h"
 
@@ -396,7 +398,8 @@ namespace display_device {
         case ensure_primary:
           return EnsurePrimary;
         case ensure_only_display:
-          return EnsureOnlyDisplay;
+          // Display preparation precedes RTSP selection. Keep other candidates online.
+          return config::sunshine.monitor_count > 1 ? EnsurePrimary : EnsureOnlyDisplay;
         case disabled:
           break;
       }
@@ -1040,25 +1043,60 @@ namespace display_device {
     return std::format("{} ({})", device.m_friendly_name, device.m_display_name);
   }
 
-  std::map<std::string, std::string, std::less<>> output_options() {
-    std::map<std::string, std::string, std::less<>> options;
-    const auto devices {enumerate_devices()};
-    if (devices.empty()) {
-      std::lock_guard lock {DD_DATA.mutex};
+  monitor_layout_t output_catalog_t::layout(const config::video_t &video, int count) const {
+    monitor_layout_t result;
+    if (count < 1 || count > net::MAX_VIDEO_STREAMS) {
+      return result;
+    }
+    result.device_ids.resize(count);
+    result.device_ids[0] = video.output_name.empty() ? primary : video.output_name;
+    std::copy_n(video.monitor_outputs.begin(), std::min(video.monitor_outputs.size(), result.device_ids.size() - 1), result.device_ids.begin() + 1);
+    std::set<std::string> targets;
+    for (int index = 0; index < count; ++index) {
+      const auto it = active.find(result.device_ids[index]);
+      // Mirrored displays may have distinct IDs but the same capture name.
+      if (it != active.end() && targets.insert(it->second).second) {
+        result.mask |= 1u << index;
+      }
+    }
+    return result;
+  }
+
+  output_catalog_t output_catalog() {
+    output_catalog_t catalog;
+    std::lock_guard lock {DD_DATA.mutex};
+    if (!DD_DATA.sm_instance) {
       for (const auto &name : DD_DATA.capture_outputs) {
         if (!name.empty()) {
-          options.emplace(name, name);
+          if (catalog.primary.empty()) {
+            catalog.primary = name;
+          }
+          catalog.labels.emplace(name, name);
+          catalog.active.emplace(name, name);
         }
       }
-      return options;
+      return catalog;
     }
 
+    const auto devices = DD_DATA.sm_instance->execute([](auto &settings_iface) {
+      return settings_iface.enumAvailableDevices();
+    });
     for (const auto &device : devices) {
       if (!device.m_device_id.empty()) {
-        options.emplace(device.m_device_id, output_label(device));
+        catalog.labels.emplace(device.m_device_id, output_label(device));
+        if (device.m_info && !device.m_display_name.empty()) {
+          catalog.active.emplace(device.m_device_id, device.m_display_name);
+          if (device.m_info->m_primary && catalog.primary.empty()) {
+            catalog.primary = device.m_device_id;
+          }
+        }
       }
     }
-    return options;
+    return catalog;
+  }
+
+  std::map<std::string, std::string, std::less<>> output_options() {
+    return output_catalog().labels;
   }
 
   EnumeratedDeviceList enumerate_devices() {

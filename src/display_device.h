@@ -6,6 +6,7 @@
 
 // standard includes
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -158,6 +159,37 @@ namespace display_device {
    * @param names Output selectors from the latest capture probe.
    */
   void set_capture_outputs(const std::vector<std::string> &names);
+
+  /**
+   * @brief Stable monitor indices for one handshake, including unavailable devices.
+   */
+  struct monitor_layout_t {
+    std::vector<std::string> device_ids;  ///< Device IDs indexed by monitor number.
+    std::uint32_t mask {};  ///< Set bits correspond to distinct active capture targets.
+  };
+
+  /**
+   * @brief Display selectors and capture targets from a single enumeration.
+   */
+  struct output_catalog_t {
+    std::map<std::string, std::string, std::less<>> labels;  ///< Device IDs and labels including inactive devices.
+    std::map<std::string, std::string, std::less<>> active;  ///< Device IDs and their current capture names.
+    std::string primary;  ///< Default device ID when the user selected automatic output.
+
+    /**
+     * @brief Resolve the configured display order without compressing holes left by offline displays.
+     * @param video Display selection settings.
+     * @param count Configured video port capacity.
+     * @return Stable monitor identities and current availability.
+     */
+    [[nodiscard]] monitor_layout_t layout(const config::video_t &video, int count) const;
+  };
+
+  /**
+   * @brief Obtain labels and active device mappings without changing display settings.
+   * @return Display catalog for this instant.
+   */
+  [[nodiscard]] output_catalog_t output_catalog();
 
   /**
    * @brief List output_name suggestions without starting capture or changing display settings.

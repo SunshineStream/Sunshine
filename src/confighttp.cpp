@@ -2170,7 +2170,7 @@ namespace confighttp {
    * @param response The HTTP response object.
    * @param request The HTTP request object.
    *
-   * Returns a `displays` object mapping each suggested `output_name` value to a label.
+   * Returns display labels, active capture names and the primary ID from one enumeration.
    * An empty object means no outputs were detected. If a name cannot be encoded as JSON, `status` is false.
    *
    * @api_examples{/api/displays|:| GET|:| null}
@@ -2182,7 +2182,8 @@ namespace confighttp {
 
     print_req(request);
     try {
-      send_response(response, {{"status", true}, {"displays", display_device::output_options()}});
+      const auto catalog = display_device::output_catalog();
+      send_response(response, {{"status", true}, {"displays", catalog.labels}, {"active", catalog.active}, {"primary", catalog.primary}});
     } catch (const nlohmann::json::type_error &e) {
       BOOST_LOG(warning) << "Could not encode display names: "sv << e.what();
       send_response(response, {{"status", false}});

@@ -1523,6 +1523,8 @@ TEST_F(WebUiProductionRoutesTest, DisplayOptionsRespectAuthenticationAndBasePath
   const auto body = nlohmann::json::parse(response->content.string());
   EXPECT_EQ(body.at("status"), true);
   EXPECT_EQ(body.at("displays").at("DP-1"), "DP-1");
+  EXPECT_EQ(body.at("active").at("DP-1"), "DP-1");
+  EXPECT_EQ(body.at("primary"), "DP-1");
 
   // A backend can supply a name that is not valid UTF-8.
   display_device::set_capture_outputs({"\x{FF}"});
