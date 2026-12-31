@@ -17,6 +17,9 @@
 #include "logging.h"
 #include "network.h"
 #include "platform/common.h"
+#ifdef _WIN32
+  #include "platform/windows/service_control.h"
+#endif
 
 extern "C" {
 #ifdef _WIN32
@@ -133,17 +136,19 @@ namespace service_ctrl {
     /**
      * @brief Explicitly open the Windows service manager and Sunshine service handle.
      *
+     * @param calls Service operations for this launch.
      * @param service_desired_access SERVICE_* desired access flags.
      */
-    explicit service_controller(DWORD service_desired_access) {
-      scm_handle = OpenSCManagerA(nullptr, nullptr, SC_MANAGER_CONNECT);
+    service_controller(const service_api_t &calls, DWORD service_desired_access):
+        api {calls} {
+      scm_handle = api.open_manager(nullptr, nullptr, SC_MANAGER_CONNECT);
       if (!scm_handle) {
         open_error = GetLastError();
         BOOST_LOG(error) << "OpenSCManager() failed: "sv << open_error;
         return;
       }
 
-      service_handle = OpenServiceA(scm_handle, "SunshineService", service_desired_access);
+      service_handle = api.open_service(scm_handle, "SunshineService", service_desired_access);
       if (!service_handle) {
         open_error = GetLastError();
         BOOST_LOG(error) << "OpenService() failed: "sv << open_error;
@@ -153,11 +158,11 @@ namespace service_ctrl {
 
     ~service_controller() {
       if (service_handle) {
-        CloseServiceHandle(service_handle);
+        api.close_handle(service_handle);
       }
 
       if (scm_handle) {
-        CloseServiceHandle(scm_handle);
+        api.close_handle(scm_handle);
       }
     }
 
@@ -171,7 +176,7 @@ namespace service_ctrl {
         return false;
       }
 
-      if (!StartServiceA(service_handle, 0, nullptr)) {
+      if (!api.start(service_handle, 0, nullptr)) {
         auto winerr = GetLastError();
         if (winerr != ERROR_SERVICE_ALREADY_RUNNING) {
           BOOST_LOG(error) << "StartService() failed: "sv << winerr;
@@ -193,7 +198,7 @@ namespace service_ctrl {
         return open_error;
       }
 
-      if (!QueryServiceStatus(service_handle, &status)) {
+      if (!api.query(service_handle, &status)) {
         auto winerr = GetLastError();
         BOOST_LOG(error) << "QueryServiceStatus() failed: "sv << winerr;
         return winerr;
@@ -203,28 +208,39 @@ namespace service_ctrl {
     }
 
   private:
+    const service_api_t &api;  ///< Operations used to open and close these handles.
     SC_HANDLE scm_handle = nullptr;
     SC_HANDLE service_handle = nullptr;
     DWORD open_error = ERROR_SUCCESS;  ///< Preserve the error across logging and cleanup.
   };
 
   shortcut_action_e shortcut_action_for_status(std::uint32_t query_error, std::uint32_t state) {
+    using enum shortcut_action_e;
+
     if (query_error == ERROR_SERVICE_DOES_NOT_EXIST) {
-      return shortcut_action_e::report_missing;
+      return report_missing;
     }
     // A standard user may be unable to query a service that an administrator can start.
-    return query_error == ERROR_SUCCESS && state == SERVICE_RUNNING ? shortcut_action_e::done : shortcut_action_e::start;
+    return query_error == ERROR_SUCCESS && state == SERVICE_RUNNING ? done : start;
   }
 
   shortcut_action_e get_shortcut_action() {
-    service_controller sc {SERVICE_QUERY_STATUS};
+    return service_api_t {}.get_shortcut_action();
+  }
+
+  shortcut_action_e service_api_t::get_shortcut_action() const {
+    service_controller sc {*this, SERVICE_QUERY_STATUS};
     SERVICE_STATUS status {};
     const auto result = sc.query_service_status(status);
     return shortcut_action_for_status(result, status.dwCurrentState);
   }
 
   bool start_service() {
-    service_controller sc {SERVICE_QUERY_STATUS | SERVICE_START};
+    return service_api_t {}.start_service();
+  }
+
+  bool service_api_t::start_service() const {
+    service_controller sc {*this, SERVICE_QUERY_STATUS | SERVICE_START};
 
     std::cout << "Starting Sunshine..."sv;
 
@@ -235,7 +251,7 @@ namespace service_ctrl {
 
     SERVICE_STATUS status {};
     do {
-      Sleep(1000);
+      wait(1000);
       std::cout << '.';
       if (sc.query_service_status(status) != ERROR_SUCCESS) {
         return false;

@@ -11,6 +11,7 @@
 #include <array>
 #include <filesystem>
 #include <string>
+#include <type_traits>
 
 // lib includes
 #include <boost/filesystem/operations.hpp>
@@ -20,7 +21,131 @@
 
 #ifdef _WIN32
   // lib includes
-  #include <windows.h>
+  #include <Windows.h>
+
+  // local includes
+  #include "src/platform/windows/service_control.h"
+
+namespace {
+  /**
+   * @brief Simulate a running service without touching Windows or waiting between polls.
+   * @return Service operations that an individual test can override.
+   */
+  service_ctrl::service_api_t running_service() {
+    static std::remove_pointer_t<SC_HANDLE> manager {};
+    static std::remove_pointer_t<SC_HANDLE> service {};
+    return {
+      .open_manager = [](LPCSTR, LPCSTR, DWORD access) {
+        EXPECT_EQ(access, SC_MANAGER_CONNECT);
+        return &manager;
+      },
+      .open_service = [](SC_HANDLE handle, LPCSTR name, DWORD access) {
+        EXPECT_EQ(handle, &manager);
+        EXPECT_STREQ(name, "SunshineService");
+        EXPECT_NE(access & SERVICE_QUERY_STATUS, 0U);
+        return &service;
+      },
+      .close_handle = [](SC_HANDLE handle) {
+        EXPECT_TRUE(handle == &service || handle == &manager);
+        return TRUE;
+      },
+      .query = [](SC_HANDLE handle, LPSERVICE_STATUS status) {
+        EXPECT_EQ(handle, &service);
+        status->dwCurrentState = SERVICE_RUNNING;
+        return TRUE;
+      },
+      .start = [](SC_HANDLE handle, DWORD, LPCSTR *) {
+        EXPECT_EQ(handle, &service);
+        return TRUE;
+      },
+      .wait = [](DWORD) {
+      },
+    };
+  }
+}  // namespace
+
+/**
+ * @brief Preserve error 1060 through logging and closing the service manager.
+ */
+TEST(EntryHandlerTests, DetectsMissingServiceWhenOpeningRegistrationFails) {
+  auto api = running_service();
+  api.open_service = [](SC_HANDLE, LPCSTR, DWORD) -> SC_HANDLE {
+    SetLastError(ERROR_SERVICE_DOES_NOT_EXIST);
+    return nullptr;
+  };
+  api.close_handle = [](SC_HANDLE) {
+    SetLastError(ERROR_SUCCESS);
+    return TRUE;
+  };
+  EXPECT_EQ(api.get_shortcut_action(), service_ctrl::shortcut_action_e::report_missing);
+  EXPECT_FALSE(api.start_service());
+}
+
+/**
+ * @brief A manager permission failure leaves the administrator launch available.
+ */
+TEST(EntryHandlerTests, AllowsElevationWhenServiceManagerIsInaccessible) {
+  auto api = running_service();
+  api.open_manager = [](LPCSTR, LPCSTR, DWORD) -> SC_HANDLE {
+    SetLastError(ERROR_ACCESS_DENIED);
+    return nullptr;
+  };
+  EXPECT_EQ(api.get_shortcut_action(), service_ctrl::shortcut_action_e::start);
+}
+
+/**
+ * @brief Ignore any status written by a failed query, including during startup.
+ */
+TEST(EntryHandlerTests, RejectsRunningStateFromFailedQuery) {
+  auto api = running_service();
+  api.query = [](SC_HANDLE, LPSERVICE_STATUS status) {
+    status->dwCurrentState = SERVICE_RUNNING;
+    SetLastError(ERROR_ACCESS_DENIED);
+    return FALSE;
+  };
+  EXPECT_EQ(api.get_shortcut_action(), service_ctrl::shortcut_action_e::start);
+  EXPECT_FALSE(api.start_service());
+}
+
+/**
+ * @brief The elevated shortcut succeeds only when the service reaches the running state.
+ */
+TEST(EntryHandlerTests, ChecksFinalStateAfterServiceStart) {
+  auto api = running_service();
+  EXPECT_EQ(api.get_shortcut_action(), service_ctrl::shortcut_action_e::done);
+  EXPECT_TRUE(api.start_service());
+  api.query = [](SC_HANDLE, LPSERVICE_STATUS status) {
+    status->dwCurrentState = SERVICE_STOPPED;
+    return TRUE;
+  };
+  EXPECT_EQ(api.get_shortcut_action(), service_ctrl::shortcut_action_e::start);
+  EXPECT_FALSE(api.start_service());
+}
+
+/**
+ * @brief Poll again after a pending state and tolerate a concurrent service start.
+ */
+TEST(EntryHandlerTests, PollsPendingServiceAfterConcurrentStart) {
+  auto api = running_service();
+  api.start = [](SC_HANDLE, DWORD, LPCSTR *) {
+    SetLastError(ERROR_SERVICE_ALREADY_RUNNING);
+    return FALSE;
+  };
+  static int queries;
+  queries = 0;
+  api.query = [](SC_HANDLE, LPSERVICE_STATUS status) {
+    status->dwCurrentState = ++queries == 1 ? SERVICE_START_PENDING : SERVICE_RUNNING;
+    return TRUE;
+  };
+  EXPECT_TRUE(api.start_service());
+  EXPECT_EQ(queries, 2);
+  api.start = [](SC_HANDLE, DWORD, LPCSTR *) {
+    SetLastError(ERROR_SERVICE_DISABLED);
+    return FALSE;
+  };
+  EXPECT_FALSE(api.start_service());
+  EXPECT_EQ(queries, 2);
+}
 
 /**
  * @brief A missing service cannot be started, even by the elevated shortcut.
