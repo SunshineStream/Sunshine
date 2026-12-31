@@ -427,6 +427,36 @@ TEST_F(InputGamepadSessionTest, YieldsAfterBoundedPacketBatch) {
   EXPECT_EQ(scheduled.size(), 2);
 }
 
+TEST_F(InputGamepadSessionTest, KeepsAbsoluteInputOnItsOwnVideo) {
+  ASSERT_FALSE(task_pool.running());
+  config::input.mouse = false;
+  input::testing::set_input_task_sink([](auto) {
+  });
+  const auto mail = std::make_shared<safe::mail_raw_t>();
+  auto client = input::alloc(mail, "video-input");
+  const auto a = std::make_shared<input::viewport_t>();
+  const auto b = std::make_shared<input::viewport_t>();
+  auto secondary = std::make_shared<safe::mail_raw_t>();
+  b->updates = secondary->event<input::touch_port_t>("secondary");
+  auto absolute = [] {
+    return make_input_packet(MOUSE_MOVE_ABS_MAGIC, sizeof(NV_ABS_MOUSE_MOVE_PACKET) - 4, sizeof(NV_ABS_MOUSE_MOVE_PACKET));
+  };
+  input::passthrough_multivideo(client, absolute(), mail, {});
+  input::passthrough_multivideo(client, make_input_packet(MOUSE_MOVE_REL_MAGIC, sizeof(NV_REL_MOUSE_MOVE_PACKET) - 4, sizeof(NV_REL_MOUSE_MOVE_PACKET)), mail, b);
+  EXPECT_EQ(input::testing::queued_input_packet_count(client), 0);
+  int count = 0;
+  input::testing::set_input_packet_hook([&](auto) {
+    ++count;
+  });
+  for (const auto &viewport : {a, a, b, a}) {
+    input::passthrough_multivideo(client, absolute(), mail, viewport);
+  }
+  input::testing::process_queued_messages(client);
+  input::testing::set_input_packet_hook({});
+  EXPECT_EQ(count, 3);
+  EXPECT_TRUE(b->updates);
+}
+
 TEST_F(InputGamepadSessionTest, BatchesContinuousPacketsWithoutCrossingStateChanges) {
   ASSERT_FALSE(task_pool.running());
   config::input.mouse = false;

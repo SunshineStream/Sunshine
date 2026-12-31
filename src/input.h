@@ -264,6 +264,15 @@ namespace input {
     }
   };
 
+  /** @brief Per-stream geometry cached by the shared input worker. */
+  struct viewport_t {
+    safe::mail_raw_t::event_t<touch_port_t> updates;  ///< Empty for the primary viewport already owned by input_t.
+    touch_port_t geometry {};  ///< Last geometry received from this capture.
+  };
+
+  /** @brief Queue v1 input, requiring a viewport exactly for absolute mouse, touch and pen packets. */
+  void passthrough_multivideo(const std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&data, const safe::mail_t &source, const std::shared_ptr<viewport_t> &viewport);
+
   /**
    * @brief Scale the ellipse axes according to the provided size.
    * @param val The major and minor axis pair.

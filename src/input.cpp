@@ -339,7 +339,14 @@ namespace input {
 
     std::size_t active_connections = 0;  ///< Transports sharing this client, guarded by the retained input mutex.
     safe::mail_t active_mail;  ///< Current transport, changed under both the retained input and queue locks.
-    std::list<std::vector<uint8_t>> input_queue;  ///< Validated input packets waiting for processing.
+
+    /** @brief Keep the originating monitor with a queued pointer event. */
+    struct packet_t {
+      std::vector<uint8_t> data;  ///< Validated input packet.
+      std::shared_ptr<viewport_t> viewport;  ///< Optional absolute coordinate space.
+    };
+
+    std::list<packet_t> input_queue;  ///< Validated input packets waiting for processing.
     std::mutex input_queue_lock;  ///< Input queue lock.
     std::size_t pending_resets = 0;  ///< Disconnects queued ahead of the next stream's packets, guarded by input_queue_lock.
     bool input_task_scheduled {};  ///< Whether one worker task owns packet dispatch for this stream; guarded by input_queue_lock.
@@ -2208,7 +2215,7 @@ namespace input {
    */
   bool passthrough_next_message(std::shared_ptr<input_t> &input) {
     // 'entry' backs the 'payload' pointer, so they must remain in scope together
-    std::vector<uint8_t> entry;
+    input_t::packet_t entry;
     PNV_INPUT_HEADER payload;
 
     // Lock the input queue while batching, but release it before sending
@@ -2222,15 +2229,17 @@ namespace input {
       }
 
       // Pop off the first entry, which we will send
-      entry = input->input_queue.front();
-      payload = (PNV_INPUT_HEADER) entry.data();
+      entry = std::move(input->input_queue.front());
+      payload = (PNV_INPUT_HEADER) entry.data.data();
       input->input_queue.pop_front();
 
       // Try to batch with remaining items on the queue
       auto i = input->input_queue.begin();
       while (i != input->input_queue.end()) {
-        auto batchable_entry = *i;
-        auto batchable_payload = (PNV_INPUT_HEADER) batchable_entry.data();
+        if (entry.viewport != i->viewport) {
+          break;
+        }
+        auto batchable_payload = (PNV_INPUT_HEADER) i->data.data();
 
         auto batch_result = batch(payload, batchable_payload);
         if (batch_result == batch_result_e::terminate_batch) {
@@ -2245,6 +2254,16 @@ namespace input {
         }
       }
     }
+
+    // Only the serial input worker accesses the cached geometry.
+    auto swap_viewport = [&] {
+      if (entry.viewport && entry.viewport->updates) {
+        std::swap(input->touch_port_event, entry.viewport->updates);
+        std::swap(input->touch_port, entry.viewport->geometry);
+      }
+    };
+    swap_viewport();
+    auto restore_viewport = util::fail_guard(swap_viewport);
 
     // Print the final input packet
     input::print(payload);
@@ -2327,7 +2346,7 @@ namespace input {
    * @param input_data The input message.
    * @param source Mailbox identifying the sending transport.
    */
-  void passthrough(const std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&input_data, const safe::mail_t &source) {
+  static void queue_input(const std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&input_data, const safe::mail_t &source, bool multi, const std::shared_ptr<viewport_t> &viewport) {
     NV_INPUT_HEADER header {};
     if (!validate_input_packet(input_data, &header)) {
       if (input_data.size() >= sizeof(header)) {
@@ -2342,16 +2361,31 @@ namespace input {
       return;
     }
 
+    if (multi) {
+      const auto magic = util::endian::little(header.magic);
+      const bool absolute = magic == MOUSE_MOVE_ABS_MAGIC || magic == SS_TOUCH_MAGIC || magic == SS_PEN_MAGIC;
+      if (absolute != static_cast<bool>(viewport) || util::endian::big(header.size) != input_data.size() - sizeof(header.size)) {
+        return;
+      }
+    }
     std::lock_guard lock {input->input_queue_lock};
     if (source && source != input->active_mail) {
       // An older transport can still deliver packets until its timeout expires.
       return;
     }
-    input->input_queue.push_back(std::move(input_data));
+    input->input_queue.emplace_back(std::move(input_data), viewport);
     if (!input->input_task_scheduled) {
       input->input_task_scheduled = true;
       schedule_input_packet_task(input);
     }
+  }
+
+  void passthrough(const std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&data, const safe::mail_t &source) {
+    queue_input(input, std::move(data), source, false, {});
+  }
+
+  void passthrough_multivideo(const std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&data, const safe::mail_t &source, const std::shared_ptr<viewport_t> &viewport) {
+    queue_input(input, std::move(data), source, true, viewport);
   }
 
   /**
