@@ -18,16 +18,21 @@
 #include <vector>
 
 // lib includes
+#include <boost/asio/ip/udp.hpp>
 #include <rs.h>
 
 // local includes
 #include <src/config.h>
 #include <src/network.h>
+#include <src/stream.h>
 #include <src/utility.h>
 
 namespace stream {
   std::vector<uint8_t> concat_and_insert(uint64_t insert_size, uint64_t slice_size, const std::string_view &data1, const std::string_view &data2);
   std::optional<std::pair<std::uint16_t, std::string_view>> parse_control_packet(const ENetPacket &packet);
+  bool test_video_senders(bool encrypted);
+  bool test_video_control_routes();
+  bool test_video_ping_routes();
   bool test_receive_ping_endpoints(bool session_id_pings);
   std::optional<std::pair<std::uint32_t, std::uint32_t>> test_accepted_peer_timeout();
 
@@ -67,6 +72,62 @@ TEST(StreamFecTests, FitsDataAndRoundedParityWithinEncoderLimit) {
     const auto next_parity_shards = (next_data_shards * percentage + 99) / 100;
     EXPECT_GT(next_data_shards + next_parity_shards, RS8_DATA_SHARDS_MAX);
   }
+}
+
+/**
+ * @brief An occupied secondary port must neither move the sender nor disrupt the primary stream.
+ */
+TEST(VideoPortTest, RejectsBusySecondPortAndRetriesOnTheSamePort) {
+  using boost::asio::ip::udp;
+  const auto original = config::sunshine;
+  const auto restore = util::fail_guard([&original] {
+    config::sunshine = original;
+  });
+  config::sunshine.port_profile = "standard";
+  config::sunshine.monitor_count = 2;
+  boost::asio::io_context io;
+  const auto loopback = boost::asio::ip::address_v4::loopback();
+  udp::socket primary {io};
+  udp::socket secondary {io};
+  EXPECT_EQ(stream::bind_video_socket(secondary, loopback, 2), -1);
+  EXPECT_FALSE(secondary.is_open());
+
+  // Let the OS pick a free port and retry if its adjacent port is already in use.
+  for (int attempt = 0; attempt < 16; ++attempt) {
+    udp::socket blocker {io, {loopback, 0}};
+    const auto port = blocker.local_endpoint().port();
+    if (port < 1037 || port > 65522) {
+      continue;
+    }
+    config::sunshine.port = port - 8;
+    if (stream::bind_video_socket(primary, loopback, 0) != 0) {
+      continue;
+    }
+    ASSERT_EQ(primary.local_endpoint().port(), port + 1);
+    EXPECT_EQ(stream::bind_video_socket(primary, loopback, 1), -1);
+    EXPECT_EQ(stream::bind_video_socket(secondary, loopback, 1), -1);
+    EXPECT_FALSE(secondary.is_open());
+    EXPECT_EQ(primary.local_endpoint().port(), port + 1);
+    blocker.close();
+    ASSERT_EQ(stream::bind_video_socket(secondary, loopback, 1), 0);
+    EXPECT_EQ(secondary.local_endpoint().port(), port);
+    EXPECT_EQ(primary.local_endpoint().port(), port + 1);
+    return;
+  }
+  FAIL() << "Could not find adjacent UDP ports on loopback";
+}
+
+TEST(StreamPingTests, PacketizesIndependentFramesFromBothReservedPorts) {
+  EXPECT_TRUE(stream::test_video_senders(false));
+  EXPECT_TRUE(stream::test_video_senders(true));
+}
+
+TEST(StreamControlTests, RoutesRecoveryToOnlyTheRequestedVideo) {
+  EXPECT_TRUE(stream::test_video_control_routes());
+}
+
+TEST(StreamPingTests, RoutesOnlyExactTokensOnTheirReservedSocket) {
+  EXPECT_TRUE(stream::test_video_ping_routes());
 }
 
 TEST(StreamPingTests, KeepsLegacyAudioAndVideoSenderEndpointsSeparate) {

@@ -75,7 +75,7 @@ namespace {
 }  // namespace
 
 static_assert(std::is_same_v<audio::packet_t::first_type, stream::session_t *>);
-static_assert(std::is_same_v<decltype(video::packet_raw_t::channel_data), stream::session_t *>);
+static_assert(std::is_same_v<decltype(video::packet_raw_t::channel_data), std::weak_ptr<stream::video_channel_t>>);
 
 TEST(EncodeDeviceStateTest, SoftwareDeviceDoesNotAdvertiseHardwareResources) {
   platf::avcodec_encode_device_t device;

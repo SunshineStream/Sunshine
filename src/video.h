@@ -8,8 +8,10 @@
 #include <chrono>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -32,7 +34,7 @@ namespace display_device {
 }
 
 namespace stream {
-  struct session_t;
+  struct video_channel_t;
 }
 
 namespace video {
@@ -60,6 +62,7 @@ namespace video {
     int dynamicRange;  ///< Encoding color depth: 0 = 8-bit, 1 = 10-bit.
     int chromaSamplingType;  ///< Chroma sampling type: 0 = 4:2:0, 1 = 4:4:4.
     int enableIntraRefresh;  ///< Intra refresh setting: 0 = disabled, 1 = enabled.
+    std::string device_id {};  ///< Fixed capture device for multi-video sessions, empty for legacy switching.
   };
 
   /**
@@ -655,7 +658,7 @@ namespace video {
     };
 
     std::vector<replace_t> *replacements = nullptr;  ///< Optional encoded-byte substitutions applied before packetization.
-    stream::session_t *channel_data = nullptr;  ///< Stream session that receives this packet.
+    std::weak_ptr<stream::video_channel_t> channel_data;  ///< Destination channel, expired when its stream stops.
     bool after_ref_frame_invalidation = false;  ///< Whether the frame follows reference-frame invalidation.
     std::optional<std::chrono::steady_clock::time_point> frame_timestamp;  ///< Capture timestamp associated with the frame.
   };
@@ -884,7 +887,7 @@ namespace video {
   void capture(
     safe::mail_t mail,
     config_t config,
-    stream::session_t *channel_data
+    const std::shared_ptr<stream::video_channel_t> &channel_data
   );
 
   /**

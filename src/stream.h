@@ -6,6 +6,7 @@
 
 // standard includes
 #include <utility>
+#include <vector>
 
 // lib includes
 #include <boost/asio.hpp>
@@ -15,6 +16,10 @@
 #include "crypto.h"
 #include "video.h"
 
+namespace rtsp_stream {
+  struct launch_session_t;
+}
+
 namespace stream {
   constexpr auto VIDEO_STREAM_PORT = 9;  ///< GameStream base-port offset used for the video UDP stream.
   constexpr auto CONTROL_PORT = 10;  ///< GameStream base-port offset used for the control channel.
@@ -23,11 +28,47 @@ namespace stream {
   struct session_t;
 
   /**
+   * @brief Open a video sender on the fixed UDP port assigned to a stream.
+   * @param socket Closed socket that receives the bound socket on success.
+   * @param address Local listening address.
+   * @param stream_index Zero-based video stream index.
+   * @return Zero on success or -1 if the slot is invalid or unavailable.
+   */
+  int bind_video_socket(boost::asio::ip::udp::socket &socket, const boost::asio::ip::address &address, int stream_index);
+
+  struct video_listener_t;
+
+  /**
+   * @brief Hold the fixed video listener for a SETUP or the legacy broadcast.
+   * @param stream_index Zero-based video stream index.
+   * @return Shared listener, or an empty pointer when binding failed.
+   */
+  [[nodiscard]] std::shared_ptr<video_listener_t> acquire_video_listener(int stream_index);
+
+  /**
+   * @brief Video port, identity and selection held across SETUP and streaming.
+   */
+  struct video_setup_t {
+    int monitor;  ///< Display index in the launch snapshot.
+    std::shared_ptr<video_listener_t> listener;  ///< Keeps the assigned port bound.
+    std::string token;  ///< Independent ASCII PING token.
+  };
+
+  /**
+   * @brief One validated entry of a multi-video ANNOUNCE.
+   */
+  struct video_track_t {
+    std::shared_ptr<video_setup_t> setup;  ///< Reservation retained until the stream ends.
+    video::config_t config;  ///< Encoding limits and pinned capture device.
+  };
+
+  /**
    * @brief Stream configuration shared by capture and network senders.
    */
   struct config_t {
     audio::config_t audio;  ///< Audio capture configuration for the stream.
     video::config_t monitor;  ///< Video capture and encoder configuration for the selected monitor.
+    std::vector<video_track_t> tracks;  ///< Ordered multi-video tracks, empty for legacy streaming.
 
     int packetsize;  ///< Maximum payload size for network packets.
     int minRequiredFecPackets;  ///< Minimum recovery packets required before FEC is emitted.

@@ -65,7 +65,7 @@ namespace video {
    * @param frame_timestamp Optional capture timestamp.
    * @return Zero on successful encoding.
    */
-  int encode(int64_t frame_nr, encode_session_t &session, safe::mail_raw_t::queue_t<packet_t> &packets, stream::session_t *channel_data, std::optional<std::chrono::steady_clock::time_point> frame_timestamp);
+  int encode(int64_t frame_nr, encode_session_t &session, safe::mail_raw_t::queue_t<packet_t> &packets, const std::shared_ptr<stream::video_channel_t> &channel_data, std::optional<std::chrono::steady_clock::time_point> frame_timestamp);
 }  // namespace video
 
 namespace {

@@ -9,8 +9,10 @@
 #include <cstring>
 #include <fstream>
 #include <future>
+#include <mutex>
 #include <optional>
 #include <queue>
+#include <set>
 #include <utility>
 
 // lib includes
@@ -483,6 +485,70 @@ namespace stream {
   };
 
   /**
+   * @brief A bound video socket that can outlive a pending handshake or a broadcast.
+   */
+  struct video_listener_t {
+    asio::io_context io;  ///< Executor kept alive by the socket's owners.
+    udp::socket socket {io};  ///< Fixed UDP port shared by all sessions using this stream index.
+    std::mutex mutex;  ///< Protects pending PINGs across concurrent launches.
+    std::map<std::string, std::shared_ptr<safe::event_t<udp::endpoint>>> pending;  ///< One-shot endpoint registrations.
+    std::array<char, sizeof(SS_PING) + 1> buffer;  ///< Extra byte distinguishes oversized packets.
+    udp::endpoint source;  ///< Source of the pending receive.
+    std::jthread receiver;  ///< Only secondary sockets need a dedicated executor.
+
+    /** @brief Stop the secondary receiver before its buffers are destroyed. */
+    ~video_listener_t() {
+      io.stop();
+    }
+
+    /** @brief Deliver only exact session-ID pings to this socket's registered stream. */
+    bool dispatch(const char *data, size_t size, const udp::endpoint &peer) {
+      if (size != sizeof(SS_PING)) {
+        return false;
+      }
+      SS_PING ping;
+      std::memcpy(&ping, data, sizeof(ping));
+      std::lock_guard lock(mutex);
+      auto node = pending.extract(std::string(ping.payload, sizeof(ping.payload)));
+      if (node.empty()) {
+        return false;
+      }
+      node.mapped()->raise(peer);
+      return true;
+    }
+
+    /** @brief Keep receiving while secondary streams share this port. */
+    void receive() {
+      socket.async_receive_from(asio::buffer(buffer), source, [this](auto ec, size_t size) {
+        if (!ec) {
+          dispatch(buffer.data(), size, source);
+        }
+        if (!io.stopped()) {
+          receive();
+        }
+      });
+    }
+
+    /** @brief Register before ANNOUNCE responds so early client PINGs are retained. */
+    void expect(const std::string &token, const std::shared_ptr<safe::event_t<udp::endpoint>> &event, bool secondary) {
+      std::lock_guard lock(mutex);
+      pending.emplace(token, event);
+      if (secondary && !receiver.joinable()) {
+        receive();
+        receiver = std::jthread([this] {
+          io.run();
+        });
+      }
+    }
+
+    /** @brief Cancel a registration after timeout or session shutdown. */
+    void cancel(const std::string &token) {
+      std::lock_guard lock(mutex);
+      pending.erase(token);
+    }
+  };
+
+  /**
    * @brief UDP broadcast socket and target address state.
    */
   struct broadcast_ctx_t {
@@ -493,12 +559,51 @@ namespace stream {
     std::jthread audio_thread;  ///< Thread that sends encoded audio packets.
     std::jthread control_thread;  ///< Thread that runs the ENet control server.
 
-    asio::io_context io_context;  ///< Asio context used by the UDP broadcast sockets.
-
-    udp::socket video_sock {io_context};  ///< UDP socket bound for video packet transmission.
-    udp::socket audio_sock {io_context};  ///< UDP socket bound for audio packet transmission.
+    std::shared_ptr<video_listener_t> primary;  ///< Stream zero, shared with pending SETUP requests.
+    std::optional<udp::socket> audio_sock;  ///< Audio receiver on the primary listener's executor.
 
     control_server_t control_server;  ///< ENet server for GameStream control packets.
+  };
+
+  /** @brief Independent packetizer and capture state retained during a frame send. */
+  struct video_channel_t {
+    std::size_t index {};  ///< Position in the negotiated stream list.
+    video::config_t config;  ///< Per-output encoder configuration.
+    int packetsize;  ///< Negotiated packet size.
+    int minRequiredFecPackets;  ///< Minimum parity shard count.
+    safe::mail_t mail;  ///< Capture mailbox for this output.
+    safe::mail_raw_t::event_t<bool> shutdown_event;  ///< Stop this capture.
+    std::shared_ptr<input::viewport_t> viewport;  ///< Coordinate space for absolute input.
+    safe::mail_raw_t::event_t<video::hdr_info_t> hdr_queue;  ///< HDR metadata for this output.
+    std::shared_ptr<video_listener_t> listener;  ///< Source port for every datagram.
+    std::shared_ptr<safe::event_t<udp::endpoint>> ping;  ///< Initial v1 endpoint discovery.
+    sync_util::sync_t<asio::ip::address> localAddress;  ///< Address chosen by the control connection.
+    std::string ping_payload;  ///< Payload expected from video-channel ping packets.
+
+    std::uint32_t lowseq {};  ///< Next base sequence number for video RTP packets.
+    udp::endpoint peer;  ///< Client UDP endpoint for the video channel.
+
+    std::optional<crypto::cipher::gcm_t> cipher;  ///< Optional AES-GCM cipher for encrypted video packets.
+    std::shared_ptr<std::atomic_uint64_t> gcm_iv_counter;  ///< Counter incorporated into video AES-GCM initialization vectors.
+
+    safe::mail_raw_t::event_t<bool> idr_events;  ///< Event requesting an instantaneous decoder refresh frame.
+    safe::mail_raw_t::event_t<std::pair<int64_t, int64_t>> invalidate_ref_frames_events;  ///< Event carrying the reference-frame range to invalidate.
+
+    std::unique_ptr<platf::deinit_t> qos;  ///< Lifetime guard for video-socket QoS configuration.
+  };
+
+  /** @brief Reserve small batches on the session's shared 800 Mbps pacing clock. */
+  struct video_pacer_t {
+    std::mutex mutex;  ///< Protects the next transmission deadline.
+    std::chrono::steady_clock::time_point next {};  ///< Earliest start of the next batch.
+
+    /** @brief Allocate a slot without holding the mutex while sleeping or transmitting. */
+    auto reserve(std::size_t bytes, std::chrono::steady_clock::time_point now) {
+      std::lock_guard lock(mutex);
+      auto due = std::max(now, next);
+      next = due + std::chrono::nanoseconds(bytes * 10);
+      return due;
+    }
   };
 
   /**
@@ -511,8 +616,10 @@ namespace stream {
 
     std::shared_ptr<input::input_t> input;  ///< Platform input device state for this stream.
 
+    video_pacer_t pacer;  ///< Aggregate pacing for this session's independent senders.
+    message_queue_t audio_pings;  ///< Wake audio discovery when a selected video fails.
     std::jthread audioThread;  ///< Audio thread.
-    std::jthread videoThread;  ///< Video thread.
+    std::vector<std::jthread> video_threads;  ///< One capture worker per selected output.
 
     std::chrono::steady_clock::time_point pingTimeout;  ///< Deadline for receiving the next client ping.
 
@@ -520,20 +627,21 @@ namespace stream {
 
     boost::asio::ip::address localAddress;  ///< Local address.
 
-    struct {
-      std::string ping_payload;  ///< Payload expected from video-channel ping packets.
+    std::vector<std::shared_ptr<video_channel_t>> videos;  ///< In client selection order.
 
-      int lowseq;  ///< Next base sequence number for video RTP packets.
-      udp::endpoint peer;  ///< Client UDP endpoint for the video channel.
-
-      std::optional<crypto::cipher::gcm_t> cipher;  ///< Optional AES-GCM cipher for encrypted video packets.
-      std::uint64_t gcm_iv_counter;  ///< Counter incorporated into video AES-GCM initialization vectors.
-
-      safe::mail_raw_t::event_t<bool> idr_events;  ///< Event requesting an instantaneous decoder refresh frame.
-      safe::mail_raw_t::event_t<std::pair<int64_t, int64_t>> invalidate_ref_frames_events;  ///< Event carrying the reference-frame range to invalidate.
-
-      std::unique_ptr<platf::deinit_t> qos;  ///< Lifetime guard for video-socket QoS configuration.
-    } video;  ///< Video worker thread state for the active stream.
+    /** @brief Wake all workers, including streams still waiting for their first packet. */
+    void stop_workers() {
+      shutdown_event->raise(true);
+      if (audio_pings) {
+        audio_pings->stop();
+      }
+      for (auto &channel : videos) {
+        channel->shutdown_event->raise(true);
+        if (channel->ping) {
+          channel->ping->stop();
+        }
+      }
+    }
 
     struct {
       crypto::cipher::cbc_t cipher;  ///< AES-CBC cipher used for audio-packet encryption.
@@ -564,7 +672,7 @@ namespace stream {
       std::uint32_t seq;  ///< Sequence number for the next encrypted control message.
 
       platf::feedback_queue_t feedback_queue;  ///< Queue of controller feedback awaiting control-channel delivery.
-      safe::mail_raw_t::event_t<video::hdr_info_t> hdr_queue;  ///< Queue of HDR metadata awaiting control-channel delivery.
+
     } control;  ///< Runtime state for the encrypted GameStream control channel.
 
     std::uint32_t launch_session_id;  ///< RTSP launch-session ID associated with this stream.
@@ -576,6 +684,57 @@ namespace stream {
 
     std::atomic<session::state_e> state;  ///< Current lifecycle state observed by stream workers.
   };
+
+  constexpr std::uint16_t video_control = 0x5600;  ///< Private multi-video control envelope.
+
+  /** @brief Route only client-to-host video messages after control stream authentication. */
+  static void route_video_control(session_t &session, std::string_view payload, bool decrypted) {
+    if (session.config.tracks.empty() || payload.size() < 4 || payload[1] != 0) {
+      return;
+    }
+    const auto index = static_cast<std::uint8_t>(payload[0]);
+    if (index >= session.videos.size()) {
+      return;
+    }
+    auto &channel = *session.videos[index];
+    std::uint16_t type;
+    std::memcpy(&type, payload.data() + 2, sizeof(type));
+    payload.remove_prefix(4);
+    switch (util::endian::little(type)) {
+      case 0x0302:
+        if (payload.size() == 2) {
+          channel.idr_events->raise(true);
+        }
+        break;
+      case SS_RFI_REQUEST_PTYPE:
+        if (payload.size() == sizeof(SS_RFI_REQUEST)) {
+          SS_RFI_REQUEST request;
+          std::memcpy(&request, payload.data(), sizeof(request));
+          channel.invalidate_ref_frames_events->raise(std::make_pair<std::int64_t, std::int64_t>(util::endian::little(request.firstFrameIndex), util::endian::little(request.lastFrameIndex)));
+        }
+        break;
+      case 0x0206:
+        if (decrypted) {
+          input::passthrough_multivideo(session.input, {payload.begin(), payload.end()}, session.mail, channel.viewport);
+        }
+        break;
+      case SS_LTR_FRAME_ACK_PTYPE:
+        if (payload.size() == sizeof(SS_LTR_FRAME_ACK)) {
+          BOOST_LOG(verbose) << "LTR acknowledgement for stream " << channel.index;
+        }
+        break;
+      case SS_FRAME_FEC_PTYPE:
+        if (payload.size() == sizeof(SS_FRAME_FEC_STATUS)) {
+          BOOST_LOG(verbose) << "Frame FEC status for stream " << channel.index;
+        }
+        break;
+      case 0x0201:
+        if (payload.size() == 32) {
+          BOOST_LOG(verbose) << "Loss statistics for stream " << channel.index;
+        }
+        break;
+    }
+  }
 
   /**
    * First part of cipher must be struct of type control_encrypted_t
@@ -721,6 +880,10 @@ namespace stream {
       auto local_address = platf::from_sockaddr((sockaddr *) &peer->localAddress.address);
       try {
         session_p->localAddress = boost::asio::ip::make_address(local_address);
+        for (auto &channel : session_p->videos) {
+          auto lock = channel->localAddress.lock();
+          *channel->localAddress = session_p->localAddress;
+        }
       } catch (const boost::system::system_error &e) {
         BOOST_LOG(error) << "boost::system::system_error in address parsing: " << e.what() << " (code: " << e.code() << ")"sv;
         throw;
@@ -752,6 +915,13 @@ namespace stream {
       return;
     }
 
+    if (type == video_control) {
+      route_video_control(*session, payload, reinjected);
+      return;
+    }
+    if (!session->config.tracks.empty() && (type == packetTypes[IDX_REQUEST_IDR_FRAME] || type == packetTypes[IDX_INVALIDATE_REF_FRAMES] || type == packetTypes[IDX_LOSS_STATS])) {
+      return;
+    }
     auto cb = _map_type_cb.find(type);
     if (cb == std::end(_map_type_cb)) {
       BOOST_LOG(debug)
@@ -1174,7 +1344,7 @@ namespace stream {
    * @param hdr_info HDR info.
    * @return 0 when the control message is queued; nonzero when no control peer is ready.
    */
-  int send_hdr_mode(session_t *session, video::hdr_info_t hdr_info) {
+  int send_hdr_mode(session_t *session, std::uint8_t index, video::hdr_info_t hdr_info) {
     if (!session->control.peer) {
       BOOST_LOG(warning) << "Couldn't send HDR mode, still waiting for PING from Moonlight"sv;
       // Still waiting for PING from Moonlight
@@ -1188,10 +1358,20 @@ namespace stream {
     plaintext.enabled = hdr_info->enabled;
     plaintext.metadata = hdr_info->metadata;
 
-    std::array<std::uint8_t, sizeof(control_encrypted_t) + crypto::cipher::round_to_pkcs7_padded(sizeof(plaintext)) + crypto::cipher::tag_size>
+    std::array<char, sizeof(plaintext) + 4> wrapped {};
+    auto message = util::view(plaintext);
+    if (!session->config.tracks.empty()) {
+      control_header_v2 header {util::endian::little(video_control), util::endian::little<std::uint16_t>(sizeof(plaintext))};
+      std::memcpy(wrapped.data(), &header, sizeof(header));
+      wrapped[4] = static_cast<char>(index);
+      const auto type = util::endian::little(plaintext.header.type);
+      std::memcpy(wrapped.data() + 6, &type, sizeof(type));
+      std::memcpy(wrapped.data() + 8, plaintext.header.payload(), plaintext.header.payloadLength);
+      message = std::string_view {wrapped.data(), wrapped.size()};
+    }
+    std::array<std::uint8_t, sizeof(control_encrypted_t) + crypto::cipher::round_to_pkcs7_padded(sizeof(wrapped)) + crypto::cipher::tag_size>
       encrypted_payload;
-
-    auto payload = encode_control(session, util::view(plaintext), encrypted_payload);
+    auto payload = encode_control(session, message, encrypted_payload);
     if (session->broadcast_ref->control_server.send(payload, session->control.peer)) {
       TUPLE_2D(port, addr, platf::from_sockaddr_ex((sockaddr *) &session->control.peer->address.address));
       BOOST_LOG(warning) << "Couldn't send HDR mode to ["sv << addr << ':' << port << ']';
@@ -1240,7 +1420,7 @@ namespace stream {
     server->map(packetTypes[IDX_REQUEST_IDR_FRAME], [&](session_t *session, const std::string_view &payload) {
       BOOST_LOG(debug) << "type [IDX_REQUEST_IDR_FRAME]"sv;
 
-      session->video.idr_events->raise(true);
+      session->videos.front()->idr_events->raise(true);
     });
 
     server->map(packetTypes[IDX_INVALIDATE_REF_FRAMES], [&](session_t *session, const std::string_view &payload) {
@@ -1253,7 +1433,7 @@ namespace stream {
         << "firstFrame [" << firstFrame << ']' << std::endl
         << "lastFrame [" << lastFrame << ']';
 
-      session->video.invalidate_ref_frames_events->raise(std::make_pair(firstFrame, lastFrame));
+      session->videos.front()->invalidate_ref_frames_events->raise(std::make_pair(firstFrame, lastFrame));
     });
 
     server->map(packetTypes[IDX_INPUT_DATA], [&](session_t *session, const std::string_view &payload) {
@@ -1279,7 +1459,11 @@ namespace stream {
         std::copy(payload.end() - 16, payload.end(), std::begin(iv));
       }
 
-      input::passthrough(session->input, std::move(plaintext), session->mail);
+      if (session->config.tracks.empty()) {
+        input::passthrough(session->input, std::move(plaintext), session->mail);
+      } else {
+        input::passthrough_multivideo(session->input, std::move(plaintext), session->mail, {});
+      }
     });
 
     server->map(packetTypes[IDX_ENCRYPTED], [server](session_t *session, const std::string_view &payload) {
@@ -1330,7 +1514,15 @@ namespace stream {
         return;
       }
 
-      auto type = *(std::uint16_t *) plaintext.data();
+      if (plaintext.size() < sizeof(control_header_v2)) {
+        return;
+      }
+      control_header_v2 inner;
+      std::memcpy(&inner, plaintext.data(), sizeof(inner));
+      const auto type = util::endian::little(inner.type);
+      if (type == video_control && util::endian::little(inner.payloadLength) != plaintext.size() - sizeof(inner)) {
+        return;
+      }
       std::string_view next_payload {(char *) plaintext.data() + 4, plaintext.size() - 4};
 
       if (type == packetTypes[IDX_ENCRYPTED]) {
@@ -1342,7 +1534,11 @@ namespace stream {
       // IDX_INPUT_DATA callback will attempt to decrypt unencrypted data, therefore we need pass it directly
       if (type == packetTypes[IDX_INPUT_DATA]) {
         plaintext.erase(std::begin(plaintext), std::begin(plaintext) + 4);
-        input::passthrough(session->input, std::move(plaintext), session->mail);
+        if (session->config.tracks.empty()) {
+          input::passthrough(session->input, std::move(plaintext), session->mail);
+        } else {
+          input::passthrough_multivideo(session->input, std::move(plaintext), session->mail, {});
+        }
       } else {
         server->call(type, session, next_payload, true);
       }
@@ -1408,11 +1604,11 @@ namespace stream {
               send_feedback_msg(session, *feedback_msg);
             }
 
-            auto &hdr_queue = session->control.hdr_queue;
-            while (session->control.peer && hdr_queue->peek()) {
-              auto hdr_info = hdr_queue->pop();
-
-              send_hdr_mode(session, std::move(hdr_info));
+            for (size_t index = 0; index < session->videos.size(); ++index) {
+              auto &hdr_queue = session->videos[index]->hdr_queue;
+              if (auto hdr_info = hdr_queue->try_pop()) {
+                send_hdr_mode(session, static_cast<std::uint8_t>(index), std::move(hdr_info));
+              }
             }
           }
 
@@ -1455,7 +1651,7 @@ namespace stream {
         }
       }
 
-      session->shutdown_event->raise(true);
+      session->stop_workers();
       session->controlEnd.raise(true);
     }
 
@@ -1471,13 +1667,16 @@ namespace stream {
     std::map<av_session_id_t, message_queue_t> peer_to_video_session;
     std::map<av_session_id_t, message_queue_t> peer_to_audio_session;
 
-    auto &video_sock = ctx.video_sock;
-    auto &audio_sock = ctx.audio_sock;
+    auto &video_sock = ctx.primary->socket;
+    auto &audio_sock = *ctx.audio_sock;
 
     auto &message_queue_queue = ctx.message_queue_queue;
     auto broadcast_shutdown_event = mail::man->event<bool>(mail::broadcast_shutdown);
 
-    auto &io = ctx.io_context;
+    auto &io = ctx.primary->io;
+    if (io.stopped()) {
+      io.restart();
+    }
 
     // Pending audio and video receives must not write into the same endpoint.
     std::array<udp::endpoint, 2> peers;
@@ -1513,6 +1712,9 @@ namespace stream {
 
     auto recv_func_init = [&](udp::socket &sock, int buf_elem, std::map<av_session_id_t, message_queue_t> &peer_to_session) {
       recv_func[buf_elem] = [&, buf_elem](const boost::system::error_code &ec, size_t bytes) {
+        if (broadcast_shutdown_event->peek()) {
+          return;
+        }
         auto &peer = peers[buf_elem];
         auto fg = util::fail_guard([&sock, &buf, &peer, &recv_func, &buf_elem]() {
           sock.async_receive_from(asio::buffer(buf[buf_elem]), peer, 0, recv_func[buf_elem]);
@@ -1533,6 +1735,9 @@ namespace stream {
           return;
         }
 
+        if (!buf_elem && ctx.primary->dispatch(buf[buf_elem].data(), bytes, peer)) {
+          return;
+        }
         if (bytes == 4) {
           // For legacy PING packets, find the matching session by address.
           auto it = peer_to_session.find(peer.address());
@@ -1562,25 +1767,112 @@ namespace stream {
     while (!broadcast_shutdown_event->peek()) {
       io.run();
     }
+
+    // A pending SETUP may retain this listener. Drain callbacks before their buffers leave scope.
+    boost::system::error_code ignored;
+    video_sock.cancel(ignored);
+    audio_sock.cancel(ignored);
+    io.restart();
+    io.run();
   }
 
 #ifdef SUNSHINE_TESTS
+  /** @brief Exercise encrypted control dispatch without creating capture workers. */
+  bool test_video_control_routes() {
+    session_t session {};
+    session.config.tracks.resize(2);
+    session.config.controlProtocolType = 13;
+    for (int i = 0; i < 2; ++i) {
+      auto channel = std::make_shared<video_channel_t>();
+      channel->mail = std::make_shared<safe::mail_raw_t>();
+      channel->idr_events = channel->mail->event<bool>(mail::idr);
+      channel->invalidate_ref_frames_events = channel->mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
+      session.videos.push_back(channel);
+    }
+    control_server_t server;
+    const auto request = "\x01\x00\x02\x03\x00\x00"sv;
+    server.call(video_control, &session, request, false);
+    for (auto invalid : {request.substr(0, 3), request.substr(0, 5), "\x02\x00\x02\x03\x00\x00"sv, "\x01\x01\x02\x03\x00\x00"sv, "\x01\x00\x00\x56\x00\x00"sv}) {
+      server.call(video_control, &session, invalid, true);
+    }
+    auto &first = *session.videos.front();
+    auto &second = *session.videos.back();
+    if (first.idr_events->peek() || second.idr_events->peek()) {
+      return false;
+    }
+    server.call(video_control, &session, request, true);
+    SS_RFI_REQUEST frames {};
+    frames.firstFrameIndex = util::endian::little<std::uint32_t>(7);
+    frames.lastFrameIndex = util::endian::little<std::uint32_t>(11);
+    auto rfi = "\x00\x00\x01\x03"s;
+    rfi.append(util::view(frames));
+    server.call(video_control, &session, rfi, true);
+    const auto range = first.invalidate_ref_frames_events->try_pop();
+    return !first.idr_events->peek() && second.idr_events->peek() && range && range->first == 7 &&
+           range->second == 11 && !second.invalidate_ref_frames_events->peek();
+  }
+
+  /** @brief Check token isolation, one-shot delivery and UDP reply ports over loopback. */
+  bool test_video_ping_routes() {
+    const auto host = asio::ip::address_v4::loopback();
+    asio::io_context io;
+    udp::socket client {io, udp::endpoint {host, 0}};
+    udp::socket other {io, udp::endpoint {host, 0}};
+    video_listener_t a, b;
+    const std::string first = "0123456789ABCDEF";
+    const std::string second = "FEDCBA9876543210";
+    const auto packet = first + std::string(4, '\0');
+    auto one = std::make_shared<safe::event_t<udp::endpoint>>();
+    auto two = std::make_shared<safe::event_t<udp::endpoint>>();
+    a.socket = udp::socket {a.io, udp::endpoint {host, 0}};
+    b.socket = udp::socket {b.io, udp::endpoint {host, 0}};
+    a.expect(first, one, true);
+    b.expect(second, two, true);
+    other.send_to(asio::buffer(packet), b.socket.local_endpoint());
+    other.send_to(asio::buffer("PING", 4), a.socket.local_endpoint());
+    other.send_to(asio::buffer(packet + "x"), a.socket.local_endpoint());
+    client.send_to(asio::buffer(packet), a.socket.local_endpoint());
+    client.send_to(asio::buffer(second + std::string(4, '\0')), b.socket.local_endpoint());
+    if (one->pop(1s) != client.local_endpoint() || two->pop(1s) != client.local_endpoint() || a.dispatch(packet.data(), packet.size(), other.local_endpoint())) {
+      return false;
+    }
+    a.expect(first, one, true);
+    a.cancel(first);
+    if (a.dispatch(packet.data(), packet.size(), other.local_endpoint())) {
+      return false;
+    }
+    for (auto *listener : {&a, &b}) {
+      listener->socket.send_to(asio::buffer("RTP", 3), client.local_endpoint());
+      udp::endpoint source;
+      std::array<char, 3> reply {};
+      client.non_blocking(true);
+      boost::system::error_code ec;
+      const auto deadline = std::chrono::steady_clock::now() + 1s;
+      do {
+        client.receive_from(asio::buffer(reply), source, 0, ec);
+      } while (ec == asio::error::would_block && std::chrono::steady_clock::now() < deadline);
+      if (ec || source != listener->socket.local_endpoint()) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /**
-   * @brief Exercise production ping routing with concurrent loopback audio and video receives.
+   * @brief Exercise one round of concurrent loopback audio and video receives.
+   * @param listener Video listener retained by a second launch.
    * @param session_id_pings Use session-ID pings instead of legacy address-based pings.
    * @return True when every ping retains its sending channel's endpoint and payload.
    */
-  bool test_receive_ping_endpoints(bool session_id_pings) {
+  static bool test_receive_ping_round(const std::shared_ptr<video_listener_t> &listener, bool session_id_pings) {
     broadcast_ctx_t ctx;
     const auto loopback = asio::ip::address_v4::loopback();
-    ctx.video_sock.open(udp::v4());
-    ctx.audio_sock.open(udp::v4());
-    ctx.video_sock.bind(udp::endpoint {loopback, 0});
-    ctx.audio_sock.bind(udp::endpoint {loopback, 0});
+    ctx.primary = listener;
+    ctx.audio_sock.emplace(ctx.primary->io, udp::endpoint {loopback, 0});
     ctx.message_queue_queue = std::make_shared<message_queue_queue_t::element_type>(4);
 
-    udp::socket video_sender {ctx.io_context, udp::endpoint {loopback, 0}};
-    udp::socket audio_sender {ctx.io_context, udp::endpoint {loopback, 0}};
+    udp::socket video_sender {ctx.primary->io, udp::endpoint {loopback, 0}};
+    udp::socket audio_sender {ctx.primary->io, udp::endpoint {loopback, 0}};
     const std::array expected {video_sender.local_endpoint(), audio_sender.local_endpoint()};
     const std::string token {"abcdefghijklmnop"};
     const auto packet = session_id_pings ? token + std::string(4, '\0') : "PING"s;
@@ -1593,8 +1885,8 @@ namespace stream {
 
     // Queued packets exercise both initial receives and callback rearming before the next handler runs.
     for (int packet_index = 0; packet_index < 2; ++packet_index) {
-      video_sender.send_to(asio::buffer(packet), ctx.video_sock.local_endpoint());
-      audio_sender.send_to(asio::buffer(packet), ctx.audio_sock.local_endpoint());
+      video_sender.send_to(asio::buffer(packet), ctx.primary->socket.local_endpoint());
+      audio_sender.send_to(asio::buffer(packet), ctx.audio_sock->local_endpoint());
     }
 
     auto shutdown = mail::man->event<bool>(mail::broadcast_shutdown);
@@ -1613,11 +1905,23 @@ namespace stream {
         }
       }
       shutdown->raise(true);
-      ctx.io_context.stop();
+      ctx.primary->io.stop();
     }};
     recvThread(ctx);
     observer.join();
     return matched;
+  }
+
+  /**
+   * @brief Reuse one bound listener across consecutive receive workers.
+   * @param session_id_pings Use token-based rather than address-based PING routing.
+   * @return True if each worker received only its own audio and video messages.
+   */
+  bool test_receive_ping_endpoints(bool session_id_pings) {
+    auto listener = std::make_shared<video_listener_t>();
+    listener->socket.open(udp::v4());
+    listener->socket.bind(udp::endpoint {asio::ip::address_v4::loopback(), 0});
+    return test_receive_ping_round(listener, session_id_pings) && test_receive_ping_round(listener, session_id_pings);
   }
 
   /**
@@ -1675,12 +1979,10 @@ namespace stream {
 
   /**
    * @brief Run the broadcast video sender thread.
-   *
-   * @param sock Socket used to read or write the protocol message.
    */
-  void videoBroadcastThread(udp::socket &sock) {
-    auto shutdown_event = mail::man->event<bool>(mail::broadcast_shutdown);
-    auto packets = mail::man->queue<video::packet_t>(mail::video_packets);
+  void videoBroadcastThread(safe::mail_t source, video_pacer_t *pacer) {
+    auto shutdown_event = source->event<bool>(pacer ? mail::shutdown : mail::broadcast_shutdown);
+    auto packets = source->queue<video::packet_t>(mail::video_packets);
     auto video_epoch = std::chrono::steady_clock::now();
 
     // Video traffic is sent on this thread
@@ -1698,6 +2000,7 @@ namespace stream {
     auto timer = platf::create_high_precision_timer();
     if (!timer || !*timer) {
       BOOST_LOG(error) << "Failed to create timer, aborting video broadcast thread";
+      shutdown_event->raise(true);
       return;
     }
 
@@ -1710,8 +2013,17 @@ namespace stream {
 
       frame_network_latency_logger.first_point_now();
 
-      auto *session = packet->channel_data;
-      auto lowseq = session->video.lowseq;
+      auto channel = packet->channel_data.lock();
+      if (!channel || channel->shutdown_event->peek()) {
+        continue;
+      }
+      auto &sock = channel->listener->socket;
+      asio::ip::address local_address;
+      {
+        auto lock = channel->localAddress.lock();
+        local_address = *channel->localAddress;
+      }
+      auto lowseq = channel->lowseq;
 
       std::string_view payload {(char *) packet->data(), packet->data_size()};
       std::vector<uint8_t> payload_with_replacements;
@@ -1735,9 +2047,9 @@ namespace stream {
       frame_header.frameType = packet->is_idr()                     ? 2 :
                                packet->after_ref_frame_invalidation ? 5 :
                                                                       1;
-      frame_header.lastPayloadLen = (payload.size() + sizeof(frame_header)) % (session->config.packetsize - sizeof(NV_VIDEO_PACKET));
+      frame_header.lastPayloadLen = (payload.size() + sizeof(frame_header)) % (channel->packetsize - sizeof(NV_VIDEO_PACKET));
       if (frame_header.lastPayloadLen == 0) {
-        frame_header.lastPayloadLen = session->config.packetsize - sizeof(NV_VIDEO_PACKET);
+        frame_header.lastPayloadLen = channel->packetsize - sizeof(NV_VIDEO_PACKET);
       }
 
       if (packet->frame_timestamp) {
@@ -1756,7 +2068,7 @@ namespace stream {
       auto fecPercentage = config::stream.fec_percentage;
 
       // Insert space for packet headers
-      auto blocksize = session->config.packetsize + MAX_RTP_HEADER_SIZE;
+      auto blocksize = channel->packetsize + MAX_RTP_HEADER_SIZE;
       auto payload_blocksize = blocksize - sizeof(video_packet_raw_t);
       auto payload_new = concat_and_insert(sizeof(video_packet_raw_t), payload_blocksize, std::string_view {(char *) &frame_header, sizeof(frame_header)}, payload);
 
@@ -1818,7 +2130,7 @@ namespace stream {
         // Also don't exceed 64 packets, which can happen when Moonlight requests
         // unusually small packet size.
         // Generic Segmentation Offload on Linux can't do more than 64.
-        send_batch_size = std::min<size_t>(64, send_batch_size);
+        send_batch_size = std::min<size_t>(pacer ? 8 : 64, send_batch_size);
 
         // Don't ignore the last ratecontrol group of the previous frame
         auto ratecontrol_frame_start = std::max(ratecontrol_next_frame_start, std::chrono::steady_clock::now());
@@ -1851,10 +2163,10 @@ namespace stream {
 
           frame_fec_latency_logger.first_point_now();
           // If video encryption is enabled, we allocate space for the encryption header before each shard
-          auto shards = fec::encode(current_payload, blocksize, fecPercentage, session->config.minRequiredFecPackets, session->video.cipher ? sizeof(video_packet_enc_prefix_t) : 0);
+          auto shards = fec::encode(current_payload, blocksize, fecPercentage, channel->minRequiredFecPackets, channel->cipher ? sizeof(video_packet_enc_prefix_t) : 0);
           frame_fec_latency_logger.second_point_now_and_log();
 
-          auto peer_address = session->video.peer.address();
+          auto peer_address = channel->peer.address();
           auto batch_info = platf::batched_send_info_t {
             shards.headers.begin(),
             shards.prefixsize,
@@ -1864,8 +2176,8 @@ namespace stream {
             0,
             (uintptr_t) sock.native_handle(),
             peer_address,
-            session->video.peer.port(),
-            session->localAddress,
+            channel->peer.port(),
+            local_address,
           };
 
           size_t next_shard_to_send = 0;
@@ -1897,7 +2209,7 @@ namespace stream {
             inspect->packet.frameIndex = (uint32_t) packet->frame_index();
 
             // Encrypt this shard if video encryption is enabled
-            if (session->video.cipher) {
+            if (channel->cipher) {
               // We use the deterministic IV construction algorithm specified in NIST SP 800-38D
               // Section 8.2.1. The sequence number is our "invocation" field and the 'V' in the
               // high bytes is the "fixed" field. Because each client provides their own unique
@@ -1906,22 +2218,32 @@ namespace stream {
               //
               // The IV counter is 64 bits long which allows for 2^64 encrypted video packets
               // to be sent to each client before the IV repeats.
-              std::copy_n((uint8_t *) &session->video.gcm_iv_counter, sizeof(session->video.gcm_iv_counter), std::begin(iv));
+              const auto counter = channel->gcm_iv_counter->fetch_add(1, std::memory_order_relaxed);
+              std::memcpy(std::data(iv), &counter, sizeof(counter));
               iv[11] = 'V';  // Video stream
-              session->video.gcm_iv_counter++;
 
               // Encrypt the target buffer in place
               auto *prefix = (video_packet_enc_prefix_t *) shards.prefix(x);
               prefix->frameNumber = (std::uint32_t) packet->frame_index();
               std::copy(std::begin(iv), std::end(iv), prefix->iv.begin());
-              session->video.cipher->encrypt(std::string_view {(char *) inspect, (size_t) blocksize}, prefix->tag.data(), (uint8_t *) inspect, &iv);
+              channel->cipher->encrypt(std::string_view {(char *) inspect, (size_t) blocksize}, prefix->tag.data(), (uint8_t *) inspect, &iv);
             }
 
             if (x - next_shard_to_send + 1 >= send_batch_size || x + 1 == shards.size()) {
               // Do pacing within the frame.
               // Also trigger pacing before the first send_batch() of the frame
               // to account for the last send_batch() of the previous frame.
-              if (ratecontrol_group_packets_sent >= ratecontrol_packets_in_1ms || ratecontrol_frame_packets_sent == 0) {
+              if (pacer) {
+                if (shutdown_event->peek()) {
+                  return;
+                }
+                const auto bytes = (x - next_shard_to_send + 1) * (shards.blocksize + shards.prefixsize);
+                const auto due = pacer->reserve(bytes, std::chrono::steady_clock::now());
+                const auto now = std::chrono::steady_clock::now();
+                if (now < due) {
+                  timer->sleep_for(due - now);
+                }
+              } else if (ratecontrol_group_packets_sent >= ratecontrol_packets_in_1ms || ratecontrol_frame_packets_sent == 0) {
                 auto due = ratecontrol_frame_start +
                            std::chrono::duration_cast<std::chrono::nanoseconds>(1ms) *
                              ratecontrol_frame_packets_sent / ratecontrol_packets_in_1ms;
@@ -1951,8 +2273,8 @@ namespace stream {
                     shards.blocksize,
                     (uintptr_t) sock.native_handle(),
                     peer_address,
-                    session->video.peer.port(),
-                    session->localAddress,
+                    channel->peer.port(),
+                    local_address,
                   };
 
                   platf::send(send_info);
@@ -1983,7 +2305,7 @@ namespace stream {
           lowseq += shards.size();
         });
 
-        session->video.lowseq = lowseq;
+        channel->lowseq = lowseq;
       } catch (const std::exception &e) {
         BOOST_LOG(error) << "Broadcast video failed "sv << e.what();
         std::this_thread::sleep_for(100ms);
@@ -1992,6 +2314,83 @@ namespace stream {
 
     shutdown_event->raise(true);
   }
+
+#ifdef SUNSHINE_TESTS
+  /** @brief Run two real packetizers with synthetic frames and verify their wire headers. */
+  bool test_video_senders(bool encrypted) {
+    const auto loopback = asio::ip::address_v4::loopback();
+    asio::io_context io;
+    udp::socket client {io, udp::endpoint {loopback, 0}};
+    client.non_blocking(true);
+    rtsp_stream::launch_session_t launch {};
+    launch.iv.resize(16);
+    launch.gcm_key.resize(16);
+    config_t settings {};
+    settings.packetsize = 1024;
+    settings.encryptionFlagsEnabled = encrypted ? SS_ENC_VIDEO : 0;
+    for (int i = 0; i < 2; ++i) {
+      auto listener = std::make_shared<video_listener_t>();
+      listener->socket = udp::socket {listener->io, udp::endpoint {loopback, 0}};
+      settings.tracks.push_back({std::make_shared<video_setup_t>(i, listener, std::string(16, 'A' + i)), {}});
+    }
+    auto runtime = session::alloc(settings, launch);
+    std::vector<std::jthread> senders;
+    std::vector<safe::mail_raw_t::queue_t<video::packet_t>> queues;
+    auto cleanup = util::fail_guard([&] {
+      runtime->stop_workers();
+      for (auto &queue : queues) {
+        queue->stop();
+      }
+      senders.clear();
+    });
+    for (auto &channel : runtime->videos) {
+      channel->peer = client.local_endpoint();
+      *channel->localAddress = loopback;
+      queues.push_back(channel->mail->queue<video::packet_t>(mail::video_packets));
+      senders.emplace_back(videoBroadcastThread, channel->mail, &runtime->pacer);
+    }
+    for (int index = 0; index < 2; ++index) {
+      auto frame = std::make_unique<video::packet_raw_generic>(std::vector<std::uint8_t>(100, 1), 10 + index, true);
+      frame->channel_data = runtime->videos[index];
+      queues[index]->raise(std::move(frame));
+    }
+    unsigned received = 0;
+    std::set<std::array<std::uint8_t, 12>> ivs;
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (received != 3 && std::chrono::steady_clock::now() < deadline) {
+      std::array<char, 2048> bytes {};
+      udp::endpoint source;
+      boost::system::error_code ec;
+      auto size = client.receive_from(asio::buffer(bytes), source, 0, ec);
+      if (ec == asio::error::would_block) {
+        std::this_thread::sleep_for(1ms);
+        continue;
+      }
+      if (ec || size < sizeof(video_packet_raw_t)) {
+        return false;
+      }
+      const int index = source == runtime->videos[0]->listener->socket.local_endpoint() ? 0 : 1;
+      if (source != runtime->videos[index]->listener->socket.local_endpoint()) {
+        return false;
+      }
+      if (encrypted) {
+        video_packet_enc_prefix_t prefix;
+        std::memcpy(&prefix, bytes.data(), sizeof(prefix));
+        if (prefix.frameNumber != 10 + index || !ivs.insert(prefix.iv).second) {
+          return false;
+        }
+      } else {
+        video_packet_raw_t header;
+        std::memcpy(&header, bytes.data(), sizeof(header));
+        if (!(received & (1u << index)) && (header.rtp.sequenceNumber != 0 || header.packet.frameIndex != 10 + index)) {
+          return false;
+        }
+      }
+      received |= 1u << index;
+    }
+    return received == 3;
+  }
+#endif
 
   /**
    * @brief Run the broadcast audio sender thread.
@@ -2103,6 +2502,61 @@ namespace stream {
     shutdown_event->raise(true);
   }
 
+  int bind_video_socket(udp::socket &socket, const asio::ip::address &address, int stream_index) {
+    const auto port = net::map_port_video(stream_index);
+    if (!port || socket.is_open()) {
+      BOOST_LOG(error) << "Invalid video socket or stream index ["sv << stream_index << ']';
+      return -1;
+    }
+
+    const udp::endpoint endpoint {address, *port};
+    udp::socket sender {socket.get_executor()};
+    boost::system::error_code ec;
+    sender.open(endpoint.protocol(), ec);
+    if (ec) {
+      BOOST_LOG(error) << "Couldn't open video socket for stream ["sv << stream_index << "]: "sv << ec.message();
+      return -1;
+    }
+
+    sender.set_option(asio::socket_base::send_buffer_size(1024 * 1024), ec);
+    if (ec) {
+      BOOST_LOG(error) << "Failed to set video socket send buffer size (SO_SNDBUF): "sv << ec.message();
+    }
+    sender.bind(endpoint, ec);
+    if (ec) {
+      BOOST_LOG(error) << "Couldn't bind video stream ["sv << stream_index << "] to port ["sv << *port << "]: "sv << ec.message();
+      return -1;
+    }
+    socket = std::move(sender);
+    return 0;
+  }
+
+  std::shared_ptr<video_listener_t> acquire_video_listener(int stream_index) {
+    static std::mutex mutex;
+    static std::array<std::weak_ptr<video_listener_t>, net::MAX_VIDEO_STREAMS> listeners;
+    if (!net::map_port_video(stream_index)) {
+      return {};
+    }
+    std::lock_guard lock {mutex};
+    auto &slot = listeners[stream_index];
+    if (auto existing = slot.lock()) {
+      return existing;
+    }
+    const auto family = net::get_effective_address_family(net::af_from_enum_string(config::sunshine.address_family));
+    boost::system::error_code ec;
+    const auto address = asio::ip::make_address(net::get_bind_address(family), ec);
+    if (ec) {
+      BOOST_LOG(error) << "Invalid video bind address: "sv << ec.message();
+      return {};
+    }
+    auto listener = std::make_shared<video_listener_t>();
+    if (bind_video_socket(listener->socket, address, stream_index)) {
+      return {};
+    }
+    slot = listener;
+    return listener;
+  }
+
   /**
    * @brief Bind the GameStream UDP and control sockets used for a streaming session.
    */
@@ -2110,7 +2564,6 @@ namespace stream {
     auto address_family = net::get_effective_address_family(net::af_from_enum_string(config::sunshine.address_family));
     auto protocol = address_family == net::IPV4 ? udp::v4() : udp::v6();
     auto control_port = net::map_port(CONTROL_PORT);
-    auto video_port = net::map_port(VIDEO_STREAM_PORT);
     auto audio_port = net::map_port(AUDIO_STREAM_PORT);
 
     if (ctx.control_server.bind(address_family, control_port)) {
@@ -2120,20 +2573,6 @@ namespace stream {
     }
 
     boost::system::error_code ec;
-    ctx.video_sock.open(protocol, ec);
-    if (ec) {
-      BOOST_LOG(fatal) << "Couldn't open socket for Video server: "sv << ec.message();
-
-      return -1;
-    }
-
-    // Set video socket send buffer size (SO_SENDBUF) to 1MB
-    try {
-      ctx.video_sock.set_option(boost::asio::socket_base::send_buffer_size(1024 * 1024));
-    } catch (...) {
-      BOOST_LOG(error) << "Failed to set video socket send buffer size (SO_SENDBUF)";
-    }
-
     auto bind_addr_str = net::get_bind_address(address_family);
     const auto bind_addr = boost::asio::ip::make_address(bind_addr_str, ec);
     if (ec) {
@@ -2141,21 +2580,20 @@ namespace stream {
       return -1;
     }
 
-    ctx.video_sock.bind(udp::endpoint(bind_addr, video_port), ec);
-    if (ec) {
-      BOOST_LOG(fatal) << "Couldn't bind Video server to port ["sv << video_port << "]: "sv << ec.message();
-
+    ctx.primary = acquire_video_listener(0);
+    if (!ctx.primary) {
       return -1;
     }
 
-    ctx.audio_sock.open(protocol, ec);
+    ctx.audio_sock.emplace(ctx.primary->io);
+    ctx.audio_sock->open(protocol, ec);
     if (ec) {
       BOOST_LOG(fatal) << "Couldn't open socket for Audio server: "sv << ec.message();
 
       return -1;
     }
 
-    ctx.audio_sock.bind(udp::endpoint(bind_addr, audio_port), ec);
+    ctx.audio_sock->bind(udp::endpoint(bind_addr, audio_port), ec);
     if (ec) {
       BOOST_LOG(fatal) << "Couldn't bind Audio server to port ["sv << audio_port << "]: "sv << ec.message();
 
@@ -2164,8 +2602,8 @@ namespace stream {
 
     ctx.message_queue_queue = std::make_shared<message_queue_queue_t::element_type>(30);
 
-    ctx.video_thread = std::jthread {videoBroadcastThread, std::ref(ctx.video_sock)};
-    ctx.audio_thread = std::jthread {audioBroadcastThread, std::ref(ctx.audio_sock)};
+    ctx.video_thread = std::jthread {videoBroadcastThread, mail::man, nullptr};
+    ctx.audio_thread = std::jthread {audioBroadcastThread, std::ref(*ctx.audio_sock)};
     ctx.control_thread = std::jthread {controlBroadcastThread, &ctx.control_server};
 
     ctx.recv_thread = std::jthread {recvThread, std::ref(ctx)};
@@ -2189,10 +2627,7 @@ namespace stream {
     audio_packets->stop();
 
     ctx.message_queue_queue->stop();
-    ctx.io_context.stop();
-
-    ctx.video_sock.close();
-    ctx.audio_sock.close();
+    ctx.primary->io.stop();
 
     video_packets.reset();
     audio_packets.reset();
@@ -2222,7 +2657,7 @@ namespace stream {
    * @return Network operation status.
    */
   int recv_ping(session_t *session, decltype(broadcast)::ptr_t ref, socket_e type, std::string_view expected_payload, udp::endpoint &peer, std::chrono::milliseconds timeout) {
-    auto messages = std::make_shared<message_queue_t::element_type>(30);
+    auto messages = type == socket_e::audio ? session->audio_pings : std::make_shared<message_queue_t::element_type>(30);
     av_session_id_t session_id = std::string {expected_payload};
 
     // Only allow matches on the peer address for legacy clients
@@ -2279,7 +2714,7 @@ namespace stream {
    *
    * @param session Active streaming or pairing session for the request.
    */
-  void videoThread(session_t *session) {
+  void videoThread(session_t *session, std::shared_ptr<video_channel_t> channel) {
     platf::set_thread_name("session::video");
     auto fg = util::fail_guard([&]() {
       session::stop(*session);
@@ -2287,18 +2722,43 @@ namespace stream {
 
     while_starting_do_nothing(session->state);
 
-    auto ref = broadcast.ref();
-    auto error = recv_ping(session, ref, socket_e::video, session->video.ping_payload, session->video.peer, config::stream.ping_timeout);
-    if (error < 0) {
+    if (channel->ping) {
+      auto peer = channel->ping->pop(config::stream.ping_timeout);
+      channel->listener->cancel(channel->ping_payload);
+      if (!peer) {
+        if (!channel->shutdown_event->peek()) {
+          BOOST_LOG(error) << "Initial PING timeout for video stream " << channel->index;
+        }
+        return;
+      }
+      channel->peer = *peer;
+    } else if (recv_ping(session, broadcast.ref(), socket_e::video, channel->ping_payload, channel->peer, config::stream.ping_timeout) < 0) {
+      return;
+    }
+    if (channel->shutdown_event->peek()) {
       return;
     }
 
     // Enable local prioritization and QoS tagging on video traffic if requested by the client
-    auto address = session->video.peer.address();
-    session->video.qos = platf::enable_socket_qos(ref->video_sock.native_handle(), address, session->video.peer.port(), platf::qos_data_type_e::video, config::stream.dscp_tagging && session->config.videoQosType != 0);
+    auto address = channel->peer.address();
+    channel->qos = platf::enable_socket_qos(channel->listener->socket.native_handle(), address, channel->peer.port(), platf::qos_data_type_e::video, config::stream.dscp_tagging && session->config.videoQosType != 0);
 
     BOOST_LOG(debug) << "Start capturing Video"sv;
-    video::capture(session->mail, session->config.monitor, session);
+    std::jthread sender;
+    safe::mail_raw_t::queue_t<video::packet_t> packets;
+    if (channel->ping) {
+      packets = channel->mail->queue<video::packet_t>(mail::video_packets);
+      sender = std::jthread {videoBroadcastThread, channel->mail, &session->pacer};
+    }
+    auto stop_sender = util::fail_guard([&] {
+      if (packets) {
+        packets->stop();
+      }
+    });
+    video::capture(channel->mail, channel->config, channel);
+    if (channel->ping && session->state.load() == session::state_e::RUNNING) {
+      BOOST_LOG(error) << "Capture ended for video stream " << channel->index << ", closing the session";
+    }
   }
 
   /**
@@ -2322,7 +2782,7 @@ namespace stream {
 
     // Enable local prioritization and QoS tagging on audio traffic if requested by the client
     auto address = session->audio.peer.address();
-    session->audio.qos = platf::enable_socket_qos(ref->audio_sock.native_handle(), address, session->audio.peer.port(), platf::qos_data_type_e::audio, config::stream.dscp_tagging && session->config.audioQosType != 0);
+    session->audio.qos = platf::enable_socket_qos(ref->audio_sock->native_handle(), address, session->audio.peer.port(), platf::qos_data_type_e::audio, config::stream.dscp_tagging && session->config.audioQosType != 0);
 
     BOOST_LOG(debug) << "Start capturing Audio"sv;
     audio::capture(session->mail, session->config.audio, session);
@@ -2356,7 +2816,7 @@ namespace stream {
         return;
       }
 
-      session.shutdown_event->raise(true);
+      session.stop_workers();
     }
 
     /**
@@ -2378,7 +2838,9 @@ namespace stream {
       });
 
       BOOST_LOG(debug) << "Waiting for video to end..."sv;
-      session.videoThread.join();
+      for (auto &worker : session.video_threads) {
+        worker.join();
+      }
       BOOST_LOG(debug) << "Waiting for audio to end..."sv;
       session.audioThread.join();
       BOOST_LOG(debug) << "Waiting for control to end..."sv;
@@ -2420,9 +2882,24 @@ namespace stream {
       }
 
       const auto addr = boost::asio::ip::make_address(addr_string);
+      session.state.store(state_e::STARTING, std::memory_order_release);
       session.input = input::alloc(session.mail, session.input_session_id);
       session.control.expected_peer_address = addr_string;
       BOOST_LOG(debug) << "Expecting incoming session connections from "sv << addr_string;
+
+      for (auto &channel : session.videos) {
+        channel->peer.address(addr);
+        if (channel->ping) {
+          channel->listener->expect(channel->ping_payload, channel->ping, channel->listener != session.broadcast_ref->primary);
+        } else {
+          channel->listener = session.broadcast_ref->primary;
+        }
+      }
+
+      session.audio.peer.address(addr);
+      session.audio.peer.port(0);
+
+      session.pingTimeout = std::chrono::steady_clock::now() + config::stream.ping_timeout;
 
       // Insert this session into the session list
       {
@@ -2430,18 +2907,10 @@ namespace stream {
         session.broadcast_ref->control_server._sessions->push_back(&session);
       }
 
-      session.video.peer.address(addr);
-      session.video.peer.port(0);
-
-      session.audio.peer.address(addr);
-      session.audio.peer.port(0);
-
-      session.pingTimeout = std::chrono::steady_clock::now() + config::stream.ping_timeout;
-
       session.audioThread = std::jthread {audioThread, &session};
-      session.videoThread = std::jthread {videoThread, &session};
-
-      session.state.store(state_e::RUNNING, std::memory_order_relaxed);
+      for (auto &channel : session.videos) {
+        session.video_threads.emplace_back(videoThread, &session, channel);
+      }
 
       // If this is the first session, invoke the platform callbacks
       if (++running_sessions == 1) {
@@ -2451,6 +2920,7 @@ namespace stream {
 #endif
       }
 
+      session.state.store(state_e::RUNNING, std::memory_order_release);
       return 0;
     }
 
@@ -2463,6 +2933,7 @@ namespace stream {
       auto mail = std::make_shared<safe::mail_raw_t>();
 
       session->shutdown_event = mail->event<bool>(mail::shutdown);
+      session->audio_pings = std::make_shared<message_queue_t::element_type>(30);
       session->launch_session_id = launch_session.id;
       session->client_cert = launch_session.client_cert;
       session->input_session_id = launch_session.client_cert.empty() ? launch_session.unique_id : launch_session.client_cert;
@@ -2471,24 +2942,48 @@ namespace stream {
 
       session->control.connect_data = launch_session.control_connect_data;
       session->control.feedback_queue = mail->queue<platf::gamepad_feedback_msg_t>(mail::gamepad_feedback);
-      session->control.hdr_queue = mail->event<video::hdr_info_t>(mail::hdr);
+
       session->control.legacy_input_enc_iv = launch_session.iv;
       session->control.cipher = crypto::cipher::gcm_t {
         launch_session.gcm_key,
         false
       };
 
-      session->video.idr_events = mail->event<bool>(mail::idr);
-      session->video.invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
-      session->video.lowseq = 0;
-      session->video.ping_payload = launch_session.av_ping_payload;
-      if (config.encryptionFlagsEnabled & SS_ENC_VIDEO) {
-        BOOST_LOG(info) << "Video encryption enabled"sv;
-        session->video.cipher = crypto::cipher::gcm_t {
-          launch_session.gcm_key,
-          false
-        };
-        session->video.gcm_iv_counter = 0;
+      auto counter = std::make_shared<std::atomic_uint64_t>(0);
+      auto add_video = [&](const video::config_t &monitor, const std::shared_ptr<video_setup_t> &setup) {
+        auto channel = std::make_shared<video_channel_t>();
+        channel->index = session->videos.size();
+        channel->config = monitor;
+        channel->packetsize = config.packetsize;
+        channel->minRequiredFecPackets = config.minRequiredFecPackets;
+        channel->mail = session->videos.empty() ? mail : std::make_shared<safe::mail_raw_t>();
+        channel->shutdown_event = channel->mail->event<bool>(mail::shutdown);
+        channel->hdr_queue = channel->mail->event<video::hdr_info_t>(mail::hdr);
+        if (setup) {
+          channel->viewport = std::make_shared<input::viewport_t>();
+          if (!session->videos.empty()) {
+            channel->viewport->updates = channel->mail->event<input::touch_port_t>(mail::touch_port);
+          }
+        }
+        channel->idr_events = channel->mail->event<bool>(mail::idr);
+        channel->invalidate_ref_frames_events = channel->mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
+        channel->ping_payload = setup ? setup->token : launch_session.av_ping_payload;
+        if (setup) {
+          channel->listener = setup->listener;
+          channel->ping = std::make_shared<safe::event_t<udp::endpoint>>();
+        }
+        if (config.encryptionFlagsEnabled & SS_ENC_VIDEO) {
+          channel->cipher.emplace(launch_session.gcm_key, false);
+          channel->gcm_iv_counter = counter;
+        }
+        session->videos.emplace_back(std::move(channel));
+      };
+      if (config.tracks.empty()) {
+        add_video(config.monitor, nullptr);
+      } else {
+        for (const auto &track : config.tracks) {
+          add_video(track.config, track.setup);
+        }
       }
 
       constexpr auto max_block_size = crypto::cipher::round_to_pkcs7_padded(2048);
