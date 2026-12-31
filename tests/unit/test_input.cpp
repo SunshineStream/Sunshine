@@ -535,6 +535,286 @@ TEST_F(InputGamepadSessionTest, ReusesGamepadsAcrossPauseAndDestroysThemOnTermin
 }
 
 /**
+ * @brief Switching paired clients should preserve the host controller but redirect feedback.
+ */
+TEST_F(InputGamepadSessionTest, HandsOffTheOnlyPausedGamepadToAnotherClient) {
+  const platf::gamepad_arrival_t metadata {LI_CTYPE_XBOX, LI_CCAP_RUMBLE, 0};
+  auto first_mail = std::make_shared<safe::mail_raw_t>();
+  const auto old_feedback = first_mail->queue<platf::gamepad_feedback_msg_t>(mail::gamepad_feedback);
+  auto first = input::alloc(first_mail, "first");
+  const auto id = input::testing::alloc_gamepad(first, 0, metadata);
+  ASSERT_GE(id, 0);
+  auto *adapter = platf::virtualhid::gamepad_adapter_for_testing(context(), id);
+  ASSERT_NE(adapter, nullptr);
+  const auto device_count = runtime().active_device_count();
+  const auto stale_id = input::testing::alloc_gamepad(first, 1, metadata);
+  ASSERT_GE(stale_id, 0);
+  const std::weak_ptr<input::input_t> paused = first;
+  input::reset(first, first_mail);
+  first.reset();
+
+  auto second_mail = std::make_shared<safe::mail_raw_t>();
+  auto second = input::alloc(second_mail, "second", true);
+  EXPECT_TRUE(paused.expired());
+  EXPECT_EQ(input::testing::gamepad_id(second, 0), id);
+  ASSERT_EQ(input::testing::alloc_gamepad(second, 0, metadata), id);
+  input::testing::set_input_task_sink([](auto) {
+  });
+  NV_MULTI_CONTROLLER_PACKET state {};
+  state.activeGamepadMask = util::endian::little<std::uint16_t>(1);
+  queue_input_packet(second, state, MULTI_CONTROLLER_MAGIC, second_mail);
+  input::testing::process_queued_messages(second);
+  EXPECT_EQ(input::testing::gamepad_id(second, 1), -1);
+  EXPECT_EQ(platf::virtualhid::gamepad_adapter_for_testing(context(), stale_id), nullptr);
+  EXPECT_EQ(runtime().active_device_count(), device_count);
+  input::terminate_gamepads("first");
+  ASSERT_EQ(platf::virtualhid::gamepad_adapter_for_testing(context(), id), adapter);
+
+  lvh::GamepadOutput output;
+  output.kind = lvh::GamepadOutputKind::rumble;
+  output.low_frequency_rumble = 1234;
+  ASSERT_TRUE(adapter->dispatch_output(output).ok());
+  EXPECT_FALSE(old_feedback->pop(std::chrono::milliseconds {0}));
+  const auto feedback = second_mail->queue<platf::gamepad_feedback_msg_t>(mail::gamepad_feedback);
+  const auto rumble = feedback->pop(std::chrono::milliseconds {0});
+  ASSERT_TRUE(rumble);
+  EXPECT_EQ(rumble->type, platf::gamepad_feedback_e::rumble);
+  EXPECT_EQ(rumble->data.rumble.lowfreq, 1234);
+
+  input::reset(second, second_mail);
+  input::terminate_gamepads("second");
+  EXPECT_EQ(input::testing::gamepad_id(second, 0), -1);
+  EXPECT_EQ(platf::virtualhid::gamepad_adapter_for_testing(context(), id), nullptr);
+}
+
+/**
+ * @brief An explicit resume map drops missing controllers even before a state packet arrives.
+ */
+TEST_F(InputGamepadSessionTest, ReconcilesResumeMapBeforeControllerArrival) {
+  const platf::gamepad_arrival_t metadata {LI_CTYPE_XBOX, LI_CCAP_RUMBLE, 0};
+  auto first_mail = std::make_shared<safe::mail_raw_t>();
+  auto first = input::alloc(first_mail, "first");
+  const auto stale = input::testing::alloc_gamepad(first, 0, metadata);
+  const auto keep = input::testing::alloc_gamepad(first, 1, metadata);
+  ASSERT_GE(stale, 0);
+  ASSERT_GE(keep, 0);
+  auto *adapter = platf::virtualhid::gamepad_adapter_for_testing(context(), keep);
+  ASSERT_NE(adapter, nullptr);
+  input::reset(first, first_mail);
+  first.reset();
+
+  auto second_mail = std::make_shared<safe::mail_raw_t>();
+  auto second = input::alloc(second_mail, "second", true, 2);
+  EXPECT_EQ(input::testing::gamepad_id(second, 0), -1);
+  EXPECT_EQ(platf::virtualhid::gamepad_adapter_for_testing(context(), stale), nullptr);
+  EXPECT_EQ(input::testing::alloc_gamepad(second, 1, {LI_CTYPE_PS, LI_CCAP_TOUCHPAD, 0}), keep);
+  EXPECT_EQ(platf::virtualhid::gamepad_adapter_for_testing(context(), keep), adapter);
+  input::reset(second, second_mail);
+  second.reset();
+
+  auto third = input::alloc(std::make_shared<safe::mail_raw_t>(), "third", true, 0);
+  EXPECT_EQ(input::testing::gamepad_id(third, 1), -1);
+  EXPECT_EQ(platf::virtualhid::gamepad_adapter_for_testing(context(), keep), nullptr);
+}
+
+/**
+ * @brief A state packet before arrival preserves matching devices and leaves new slots alone.
+ */
+TEST_F(InputGamepadSessionTest, MatchesLateArrivalAfterHandoffOnlyOnce) {
+  config::input.gamepad = "auto";
+  config::input.gamepad_driver = config::GAMEPAD_DRIVER_VIRTUALHID;
+  const platf::gamepad_arrival_t metadata {LI_CTYPE_PS, LI_CCAP_GYRO, 0};
+  auto first_mail = std::make_shared<safe::mail_raw_t>();
+  auto first = input::alloc(first_mail, "first");
+  const auto keep = input::testing::alloc_gamepad(first, 1, metadata);
+  ASSERT_GE(keep, 0);
+  auto *adapter = platf::virtualhid::gamepad_adapter_for_testing(context(), keep);
+  ASSERT_NE(adapter, nullptr);
+  input::reset(first, first_mail);
+  first.reset();
+
+  auto second_mail = std::make_shared<safe::mail_raw_t>();
+  auto second = input::alloc(second_mail, "second", true);
+  const auto added = input::testing::alloc_gamepad(second, 2, metadata);
+  ASSERT_GE(added, 0);
+  input::testing::set_input_task_sink([](auto) {
+  });
+  NV_MULTI_CONTROLLER_PACKET state {};
+  state.controllerNumber = 1;
+  state.activeGamepadMask = util::endian::little<std::uint16_t>(2);
+  queue_input_packet(second, state, MULTI_CONTROLLER_MAGIC, second_mail);
+  input::testing::process_queued_messages(second);
+  EXPECT_EQ(input::testing::gamepad_id(second, 2), added);
+  EXPECT_EQ(input::testing::alloc_gamepad(second, 1, metadata), keep);
+  EXPECT_EQ(platf::virtualhid::gamepad_adapter_for_testing(context(), keep), adapter);
+
+  state.controllerNumber = 2;
+  state.activeGamepadMask = util::endian::little<std::uint16_t>(4);
+  queue_input_packet(second, state, MULTI_CONTROLLER_MAGIC, second_mail);
+  input::testing::process_queued_messages(second);
+  EXPECT_EQ(input::testing::gamepad_id(second, 1), keep);
+}
+
+/**
+ * @brief The first live mask can drop a controller still present in the HTTP resume map.
+ */
+TEST_F(InputGamepadSessionTest, DropsStaleResumeSlotOnFirstState) {
+  auto first_mail = std::make_shared<safe::mail_raw_t>();
+  auto first = input::alloc(first_mail, "first");
+  const auto keep = input::testing::alloc_gamepad(first, 0, {});
+  const auto stale = input::testing::alloc_gamepad(first, 1, {});
+  ASSERT_GE(keep, 0);
+  ASSERT_GE(stale, 0);
+  input::reset(first, first_mail);
+  first.reset();
+
+  auto second_mail = std::make_shared<safe::mail_raw_t>();
+  auto second = input::alloc(second_mail, "second", true, 3);
+  ASSERT_EQ(input::testing::gamepad_id(second, 1), stale);
+  input::testing::set_input_task_sink([](auto) {
+  });
+  NV_MULTI_CONTROLLER_PACKET state {};
+  state.activeGamepadMask = util::endian::little<std::uint16_t>(1);
+  queue_input_packet(second, state, MULTI_CONTROLLER_MAGIC, second_mail);
+  input::testing::process_queued_messages(second);
+  EXPECT_EQ(input::testing::gamepad_id(second, 0), keep);
+  EXPECT_EQ(input::testing::gamepad_id(second, 1), -1);
+  EXPECT_EQ(platf::virtualhid::gamepad_adapter_for_testing(context(), stale), nullptr);
+}
+
+/**
+ * @brief Keep a working family fallback when the next client requests the same model.
+ */
+TEST_F(InputGamepadSessionTest, KeepsFamilyFallbackOnMatchingHandoff) {
+  config::input.gamepad = "auto";
+  config::input.gamepad_driver = config::GAMEPAD_DRIVER_VIRTUALHID;
+  const platf::gamepad_arrival_t model {LI_CTYPE_XBOX, LI_CCAP_RUMBLE, 0, platf::gamepad_model_t::xbox_one};
+  auto first_mail = std::make_shared<safe::mail_raw_t>();
+  auto first = input::alloc(first_mail, "first");
+  const auto id = input::testing::alloc_gamepad(first, 0, model);
+  ASSERT_GE(id, 0);
+  auto *adapter = platf::virtualhid::gamepad_adapter_for_testing(context(), id);
+  ASSERT_NE(adapter, nullptr);
+  // The fake backend accepts every model. Substitute the device a successful family retry returns.
+  lvh::CreateGamepadOptions options;
+  options.profile = lvh::profiles::xbox_series();
+  auto fallback = lvh::GamepadStateAdapter::create(runtime(), options);
+  ASSERT_NE(fallback.adapter, nullptr);
+  *adapter = std::move(*fallback.adapter);
+  const auto device = adapter->gamepad()->device_id();
+  EXPECT_TRUE(platf::virtualhid::gamepad_profile_matches(context(), id, {LI_CTYPE_XBOX, 0, 0}));
+  EXPECT_FALSE(platf::virtualhid::gamepad_profile_matches(context(), id, {LI_CTYPE_PS, 0, 0}));
+  input::reset(first, first_mail);
+  first.reset();
+
+  auto second = input::alloc(std::make_shared<safe::mail_raw_t>(), "second", true);
+  ASSERT_EQ(input::testing::alloc_gamepad(second, 0, model), id);
+  const auto *retained = platf::virtualhid::gamepad_adapter_for_testing(context(), id);
+  ASSERT_NE(retained, nullptr);
+  ASSERT_NE(retained->gamepad(), nullptr);
+  EXPECT_EQ(retained->gamepad()->device_id(), device);
+}
+
+/**
+ * @brief A late PlayStation arrival replaces the automatic Xbox profile without losing held input.
+ */
+TEST_F(InputGamepadSessionTest, ChangesAutomaticProfileOnHandoff) {
+  config::input.gamepad = "auto";
+  config::input.gamepad_driver = config::GAMEPAD_DRIVER_VIRTUALHID;
+  auto first_mail = std::make_shared<safe::mail_raw_t>();
+  auto first = input::alloc(first_mail, "first");
+  ASSERT_GE(input::testing::alloc_gamepad(first, 0, {LI_CTYPE_XBOX, LI_CCAP_RUMBLE, 0}), 0);
+  const auto count = runtime().active_device_count();
+  input::reset(first, first_mail);
+  first.reset();
+
+  auto second_mail = std::make_shared<safe::mail_raw_t>();
+  auto second = input::alloc(second_mail, "second", true);
+  input::testing::set_input_task_sink([](auto) {
+  });
+  NV_MULTI_CONTROLLER_PACKET state {};
+  state.activeGamepadMask = util::endian::little<std::uint16_t>(1);
+  state.leftTrigger = 255;
+  queue_input_packet(second, state, MULTI_CONTROLLER_MAGIC, second_mail);
+  input::testing::process_queued_messages(second);
+  const auto id = input::testing::alloc_gamepad(second, 0, {LI_CTYPE_PS, LI_CCAP_GYRO | LI_CCAP_TOUCHPAD, 0});
+  ASSERT_GE(id, 0);
+  const auto *adapter = platf::virtualhid::gamepad_adapter_for_testing(context(), id);
+  ASSERT_NE(adapter, nullptr);
+  ASSERT_NE(adapter->gamepad(), nullptr);
+  EXPECT_EQ(adapter->gamepad()->profile().gamepad_kind, lvh::GamepadProfileKind::dualsense);
+  EXPECT_FLOAT_EQ(adapter->gamepad()->last_submitted_state().left_trigger, 1.0F);
+  EXPECT_EQ(runtime().active_device_count(), count);
+}
+
+/**
+ * @brief A failed profile replacement releases the slot for a later controller.
+ */
+TEST_F(InputGamepadSessionTest, ReleasesSlotAfterFailedProfileReplacement) {
+  config::input.gamepad = "auto";
+  config::input.gamepad_driver = config::GAMEPAD_DRIVER_VIRTUALHID;
+  auto first_mail = std::make_shared<safe::mail_raw_t>();
+  auto first = input::alloc(first_mail, "first");
+  const auto id = input::testing::alloc_gamepad(first, 0, {LI_CTYPE_XBOX, 0, 0});
+  ASSERT_GE(id, 0);
+  input::reset(first, first_mail);
+  first.reset();
+
+  auto second = input::alloc(std::make_shared<safe::mail_raw_t>(), "second", true);
+  const platf::gamepad_arrival_t incoming {LI_CTYPE_PS, LI_CCAP_GYRO, 0};
+  auto backend = std::move(context().runtime);
+  EXPECT_EQ(input::testing::alloc_gamepad(second, 0, incoming), -1);
+  context().runtime = std::move(backend);
+  EXPECT_EQ(input::testing::gamepad_id(second, 0), -1);
+  EXPECT_EQ(platf::virtualhid::gamepad_adapter_for_testing(context(), id), nullptr);
+  EXPECT_EQ(input::testing::alloc_gamepad(second, 0, incoming), id);
+}
+
+/**
+ * @brief A stream starting before the session counter increments still owns its controller.
+ */
+TEST_F(InputGamepadSessionTest, KeepsGamepadWithAStartingClient) {
+  const platf::gamepad_arrival_t metadata {LI_CTYPE_XBOX, 0, 0};
+  auto first = input::alloc(std::make_shared<safe::mail_raw_t>(), "first", true);
+  const auto id = input::testing::alloc_gamepad(first, 0, metadata);
+  ASSERT_GE(id, 0);
+  auto second = input::alloc(std::make_shared<safe::mail_raw_t>(), "second", true);
+  EXPECT_EQ(input::testing::gamepad_id(first, 0), id);
+  EXPECT_EQ(input::testing::gamepad_id(second, 0), -1);
+  input::reset(second);
+  input::reset(first);
+}
+
+/**
+ * @brief Concurrent clients keep separate controllers and an ambiguous resume cannot take either.
+ */
+TEST_F(InputGamepadSessionTest, KeepsConcurrentAndMultipleRetainedClientsSeparate) {
+  const platf::gamepad_arrival_t metadata {LI_CTYPE_XBOX, 0, 0};
+  auto first = input::alloc(std::make_shared<safe::mail_raw_t>(), "first");
+  const auto first_id = input::testing::alloc_gamepad(first, 0, metadata);
+  ASSERT_GE(first_id, 0);
+  auto second = input::alloc(std::make_shared<safe::mail_raw_t>(), "second");
+  const auto second_id = input::testing::alloc_gamepad(second, 0, metadata);
+  ASSERT_GE(second_id, 0);
+  EXPECT_NE(first_id, second_id);
+  EXPECT_EQ(input::testing::gamepad_id(first, 0), first_id);
+  input::reset(first);
+  input::reset(second);
+  first.reset();
+  second.reset();
+
+  auto third = input::alloc(std::make_shared<safe::mail_raw_t>(), "third", true);
+  EXPECT_EQ(input::testing::gamepad_id(third, 0), -1);
+  auto resumed_first = input::alloc(std::make_shared<safe::mail_raw_t>(), "first");
+  auto resumed_second = input::alloc(std::make_shared<safe::mail_raw_t>(), "second");
+  EXPECT_EQ(input::testing::gamepad_id(resumed_first, 0), first_id);
+  EXPECT_EQ(input::testing::gamepad_id(resumed_second, 0), second_id);
+  input::reset(resumed_second);
+  input::reset(resumed_first);
+  input::reset(third);
+}
+
+/**
  * @brief One negotiated arrival creates one matching device even when the client clears other slots.
  */
 TEST_F(InputGamepadSessionTest, AllocatesOnlyTheNegotiatedController) {

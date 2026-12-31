@@ -34,6 +34,7 @@ namespace platf::virtualhid {
    */
   struct gamepad_context_t {
     std::unique_ptr<lvh::GamepadStateAdapter> adapter;  ///< State adapter for the virtual gamepad.
+    lvh::GamepadProfileKind requested_profile {};  ///< Selected model before any family fallback.
     std::mutex feedback_mutex;  ///< Synchronizes feedback routing with session rebinding.
     feedback_queue_t feedback_queue;  ///< Feedback queue for client output events.
     std::array<std::optional<std::uint32_t>, 2> touch_ids;  ///< Client touch IDs assigned to libvirtualhid slots.
@@ -766,6 +767,7 @@ namespace platf::virtualhid {
     }
 
     auto gamepad = std::make_shared<gamepad_context_t>();
+    gamepad->requested_profile = profile_for_name(selected).kind;
     gamepad->adapter = std::move(created.adapter);
     gamepad->feedback_queue = std::move(feedback_queue);
     gamepad->client_relative_index = id.clientRelativeIndex;
@@ -785,6 +787,17 @@ namespace platf::virtualhid {
 
     context.gamepads[id.globalIndex] = std::move(gamepad);
     return 0;
+  }
+
+  bool gamepad_profile_matches(const input_context_t &context, int nr, const gamepad_arrival_t &metadata) {
+    if (!has_gamepad(context, nr)) {
+      return false;
+    }
+    const auto &gamepad = *context.gamepads[nr];
+    const auto *device = gamepad.adapter->gamepad();
+    const auto selected = select_gamepad_profile(metadata, config::input.gamepad, config::input.motion_as_ds4, config::input.touchpad_as_ds4);
+    const auto kind = profile_for_name(selected).kind;
+    return device && (device->profile().gamepad_kind == kind || gamepad.requested_profile == kind);
   }
 
   int rebind_gamepad(input_context_t &context, const gamepad_id_t &id, feedback_queue_t feedback_queue) {
@@ -1264,6 +1277,10 @@ namespace platf {
 #ifndef _WIN32
   int alloc_gamepad(input_t &input, const gamepad_id_t &id, const gamepad_arrival_t &metadata, feedback_queue_t feedback_queue) {
     return virtualhid::alloc_gamepad(virtualhid::get_input_context(input), id, metadata, std::move(feedback_queue));
+  }
+
+  bool gamepad_profile_matches(input_t &input, int nr, const gamepad_arrival_t &metadata) {
+    return virtualhid::gamepad_profile_matches(virtualhid::get_input_context(input), nr, metadata);
   }
 
   int rebind_gamepad(input_t &input, const gamepad_id_t &id, feedback_queue_t feedback_queue) {

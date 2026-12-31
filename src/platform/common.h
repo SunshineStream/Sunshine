@@ -1453,6 +1453,15 @@ namespace platf {
    */
   int alloc_gamepad(input_t &input, const gamepad_id_t &id, const gamepad_arrival_t &metadata, feedback_queue_t feedback_queue);
   /**
+   * @brief Check whether a retained device has the profile selected for an arriving controller.
+   * @param input Platform input backend.
+   * @param nr Global controller index.
+   * @param metadata Incoming controller details.
+   * @return True when the existing device can be reused without changing its profile.
+   */
+  bool gamepad_profile_matches(input_t &input, int nr, const gamepad_arrival_t &metadata);
+
+  /**
    * @brief Rebind an existing virtual gamepad to a resumed client session.
    *
    * @param input Platform input backend that owns the virtual gamepad.

@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -85,9 +86,12 @@ namespace input {
    *
    * @param mail Mailbox used to exchange messages with worker threads.
    * @param session_id Stable paired-client identity shared by launch and resume connections.
+   * @param first_session True when no other stream is active. Only then can a new client take over
+   * the gamepads of a single paused client.
+   * @param gcmap Active controller mask, or no value when the first state packet must supply it.
    * @return Shared input state bound to the stream mailbox.
    */
-  std::shared_ptr<input_t> alloc(safe::mail_t mail, std::string session_id);
+  std::shared_ptr<input_t> alloc(safe::mail_t mail, std::string session_id, bool first_session = false, std::optional<int> gcmap = std::nullopt);
 
 #ifdef SUNSHINE_TESTS
   namespace testing {

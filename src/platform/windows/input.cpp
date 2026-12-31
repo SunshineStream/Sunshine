@@ -663,6 +663,51 @@ namespace platf {
     return static_cast<client_input_raw_t *>(input)->virtualhid;
   }
 
+  /**
+   * @brief Select the same ViGEm target for initial allocation and cross-client handoff.
+   * @param nr Global controller index used for logging.
+   * @param metadata Controller capabilities reported by the client.
+   * @return Target type supported by ViGEmBus.
+   */
+  static VIGEM_TARGET_TYPE select_vigem_profile(int nr, const gamepad_arrival_t &metadata) {
+    VIGEM_TARGET_TYPE selectedGamepadType;
+
+    if (config::input.gamepad == "x360"sv) {
+      BOOST_LOG(info) << "Gamepad " << nr << " will be Xbox 360 controller (manual selection)"sv;
+      selectedGamepadType = Xbox360Wired;
+    } else if (config::input.gamepad == "ds4"sv) {
+      BOOST_LOG(info) << "Gamepad " << nr << " will be DualShock 4 controller (manual selection)"sv;
+      selectedGamepadType = DualShock4Wired;
+    } else if (metadata.type == LI_CTYPE_PS) {
+      BOOST_LOG(info) << "Gamepad " << nr << " will be DualShock 4 controller (auto-selected by client-reported type)"sv;
+      selectedGamepadType = DualShock4Wired;
+    } else if (metadata.type == LI_CTYPE_XBOX) {
+      BOOST_LOG(info) << "Gamepad " << nr << " will be Xbox 360 controller (auto-selected by client-reported type)"sv;
+      selectedGamepadType = Xbox360Wired;
+    } else if (config::input.motion_as_ds4 && (metadata.capabilities & (LI_CCAP_ACCEL | LI_CCAP_GYRO))) {
+      BOOST_LOG(info) << "Gamepad " << nr << " will be DualShock 4 controller (auto-selected by motion sensor presence)"sv;
+      selectedGamepadType = DualShock4Wired;
+    } else if (config::input.touchpad_as_ds4 && (metadata.capabilities & LI_CCAP_TOUCHPAD)) {
+      BOOST_LOG(info) << "Gamepad " << nr << " will be DualShock 4 controller (auto-selected by touchpad presence)"sv;
+      selectedGamepadType = DualShock4Wired;
+    } else {
+      BOOST_LOG(info) << "Gamepad " << nr << " will be Xbox 360 controller (default)"sv;
+      selectedGamepadType = Xbox360Wired;
+    }
+    return selectedGamepadType;
+  }
+
+  bool gamepad_profile_matches(input_t &input, int nr, const gamepad_arrival_t &metadata) {
+    if (virtualhid::has_gamepad(input->virtualhid, nr)) {
+      return virtualhid::gamepad_profile_matches(input->virtualhid, nr, metadata);
+    }
+    if (!input->vigem || nr < 0 || nr >= static_cast<int>(input->vigem->gamepads.size())) {
+      return false;
+    }
+    auto &target = input->vigem->gamepads[nr].gp;
+    return target && vigem_target_get_type(target.get()) == select_vigem_profile(nr, metadata);
+  }
+
   int alloc_gamepad(input_t &input, const gamepad_id_t &id, const gamepad_arrival_t &metadata, feedback_queue_t feedback_queue) {
     auto raw = (input_raw_t *) input.get();
     const auto use_virtualhid = should_use_virtualhid_gamepads(*raw);
@@ -679,31 +724,7 @@ namespace platf {
       return -1;
     }
 
-    VIGEM_TARGET_TYPE selectedGamepadType;
-
-    if (config::input.gamepad == "x360"sv) {
-      BOOST_LOG(info) << "Gamepad " << id.globalIndex << " will be Xbox 360 controller (manual selection)"sv;
-      selectedGamepadType = Xbox360Wired;
-    } else if (config::input.gamepad == "ds4"sv) {
-      BOOST_LOG(info) << "Gamepad " << id.globalIndex << " will be DualShock 4 controller (manual selection)"sv;
-      selectedGamepadType = DualShock4Wired;
-    } else if (metadata.type == LI_CTYPE_PS) {
-      BOOST_LOG(info) << "Gamepad " << id.globalIndex << " will be DualShock 4 controller (auto-selected by client-reported type)"sv;
-      selectedGamepadType = DualShock4Wired;
-    } else if (metadata.type == LI_CTYPE_XBOX) {
-      BOOST_LOG(info) << "Gamepad " << id.globalIndex << " will be Xbox 360 controller (auto-selected by client-reported type)"sv;
-      selectedGamepadType = Xbox360Wired;
-    } else if (config::input.motion_as_ds4 && (metadata.capabilities & (LI_CCAP_ACCEL | LI_CCAP_GYRO))) {
-      BOOST_LOG(info) << "Gamepad " << id.globalIndex << " will be DualShock 4 controller (auto-selected by motion sensor presence)"sv;
-      selectedGamepadType = DualShock4Wired;
-    } else if (config::input.touchpad_as_ds4 && (metadata.capabilities & LI_CCAP_TOUCHPAD)) {
-      BOOST_LOG(info) << "Gamepad " << id.globalIndex << " will be DualShock 4 controller (auto-selected by touchpad presence)"sv;
-      selectedGamepadType = DualShock4Wired;
-    } else {
-      BOOST_LOG(info) << "Gamepad " << id.globalIndex << " will be Xbox 360 controller (default)"sv;
-      selectedGamepadType = Xbox360Wired;
-    }
-
+    const auto selectedGamepadType = select_vigem_profile(id.globalIndex, metadata);
     if (selectedGamepadType == Xbox360Wired) {
       if (metadata.capabilities & (LI_CCAP_ACCEL | LI_CCAP_GYRO)) {
         BOOST_LOG(warning) << "Gamepad " << id.globalIndex << " has motion sensors, but they are not usable when emulating an Xbox 360 controller"sv;
