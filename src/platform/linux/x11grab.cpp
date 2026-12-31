@@ -455,27 +455,27 @@ namespace platf {
       return;
     }
 
-    overlay->x -= overlay->xhot;
-    overlay->y -= overlay->yhot;
+    // Position of the cursor image relative to the captured display. Negative values are above or left of it.
+    const int cursor_x = overlay->x - overlay->xhot - offsetX;
+    const int cursor_y = overlay->y - overlay->yhot - offsetY;
 
-    overlay->x -= offsetX;
-    overlay->y -= offsetY;
+    // Range of cursor image columns and rows that lie on the captured display
+    const int first_column = std::max(0, -cursor_x);
+    const int first_row = std::max(0, -cursor_y);
+    const int last_column = std::min<int>(overlay->width, img.width - cursor_x);
+    const int last_row = std::min<int>(overlay->height, img.height - cursor_y);
 
-    overlay->x = std::max((short) 0, overlay->x);
-    overlay->y = std::max((short) 0, overlay->y);
+    if (first_column >= last_column || first_row >= last_row) {
+      return;
+    }
 
     auto pixels = (int *) img.data;
 
-    auto screen_height = img.height;
-    auto screen_width = img.width;
+    for (auto y = first_row; y < last_row; ++y) {
+      auto overlay_begin = &overlay->pixels[y * overlay->width + first_column];
+      auto overlay_end = &overlay->pixels[y * overlay->width + last_column];
 
-    auto delta_height = std::min<uint16_t>(overlay->height, std::max(0, screen_height - overlay->y));
-    auto delta_width = std::min<uint16_t>(overlay->width, std::max(0, screen_width - overlay->x));
-    for (auto y = 0; y < delta_height; ++y) {
-      auto overlay_begin = &overlay->pixels[y * overlay->width];
-      auto overlay_end = &overlay->pixels[y * overlay->width + delta_width];
-
-      auto pixels_begin = &pixels[(y + overlay->y) * (img.row_pitch / img.pixel_pitch) + overlay->x];
+      auto pixels_begin = &pixels[(y + cursor_y) * (img.row_pitch / img.pixel_pitch) + cursor_x + first_column];
 
       std::for_each(overlay_begin, overlay_end, [&](long pixel) {
         auto pixel_p = (int *) &pixel;
