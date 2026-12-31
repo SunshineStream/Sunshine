@@ -595,6 +595,27 @@ TEST(RtspVideoSetupTest, ReservesInSelectionOrderAndRollsBackOnlyTheFailedLaunch
     EXPECT_FALSE(available(first) || available(second));
     result.tracks.clear();
     EXPECT_TRUE(available(first) && available(second));
+
+    config::stream.fec_percentage = 20;
+    const auto independent = valid + "\r\na=x-ml-multivideo.independentBitrate:1\r\na=x-ml-video.configuredBitrateKbps:";
+    stage();
+    EXPECT_TRUE(handshake(*session, "ANNOUNCE /", "", independent + "25000", &result).starts_with("RTSP/1.0 400"));
+    stage();
+    ASSERT_TRUE(handshake(*session, "ANNOUNCE /", "", independent + "40000", &result).starts_with("RTSP/1.0 200"));
+    ASSERT_EQ(result.tracks.size(), 2u);
+    EXPECT_EQ(result.tracks[0].config.bitrate, 23308);
+    EXPECT_EQ(result.tracks[1].config.bitrate, 7500);
+    result.tracks.clear();
+
+    auto high_rate = independent + "550000";
+    high_rate.replace(high_rate.find(":30000"), 6, ":500000");
+    high_rate.replace(high_rate.find(":10000"), 6, ":50000");
+    stage();
+    ASSERT_TRUE(handshake(*session, "ANNOUNCE /", "", high_rate, &result).starts_with("RTSP/1.0 200"));
+    ASSERT_EQ(result.tracks.size(), 2u);
+    EXPECT_EQ(result.tracks[0].config.bitrate, 399308);
+    EXPECT_EQ(result.tracks[1].config.bitrate, 39500);
+    result.tracks.clear();
   }
 }
 

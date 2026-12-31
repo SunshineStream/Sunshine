@@ -1287,7 +1287,26 @@ namespace rtsp_stream {
     return true;
   }
 
-  /** @brief Check all selections and apportion the adjusted session budget once. */
+  /** @brief Reserve FEC and packet overhead per stream, and audio once per session. */
+  static std::int64_t encoding_rate(const stream::config_t &config, std::int64_t rate, bool include_audio) {
+    // If the FEC percentage isn't too high, adjust the configured bitrate to ensure video
+    // traffic doesn't exceed the user's selected bitrate when the FEC shards are included.
+    if (config::stream.fec_percentage <= 80) {
+      rate /= 100.f / (100 - config::stream.fec_percentage);
+    }
+
+    // Adjust the bitrate to account for audio traffic bandwidth usage (capped at 20% reduction).
+    // The bitrate per channel is 256 Kbps for high quality mode and 96 Kbps for normal quality.
+    auto audioBitrateAdjustment = include_audio ? (config.audio.flags[audio::config_t::HIGH_QUALITY] ? 256 : 96) * config.audio.channels : 0;
+    rate -= std::min((std::int64_t) audioBitrateAdjustment, rate / 5);
+
+    // Reduce it by another 500Kbps to account for A/V packet overhead and control data
+    // traffic (capped at 10% reduction).
+    rate -= std::min((std::int64_t) 500, rate / 10);
+    return rate;
+  }
+
+  /** @brief Resolve independent track budgets or apportion a legacy session budget. */
   static int prepare_tracks(stream::config_t &config, const launch_session_t &session, const attributes_t &args, std::int64_t budget) {
     // A single data shard can represent at most two parity shards in the 8-bit FEC percentage.
     if (!(config.mlFeatureFlags & ML_FF_SESSION_ID_V1) || config.packetsize < config::PACKETSIZE_MIN || config.packetsize > 65507 - 64 || config.minRequiredFecPackets > 2) {
@@ -1329,7 +1348,17 @@ namespace rtsp_stream {
       }
       sum += track.bitrate;
     }
-    if (budget < sum && video_index(args.at("x-ml-video.configuredBitrateKbps")).value_or(0) > 0) {
+    if (auto mode = args.find("x-ml-multivideo.independentBitrate"); mode != args.end()) {
+      if (mode->second != "1" || sum != video_index(args.at("x-ml-video.configuredBitrateKbps")).value_or(0)) {
+        return 400;
+      }
+      for (auto &track : config.tracks) {
+        track.config.bitrate = static_cast<int>(encoding_rate(config, track.config.bitrate, &track == &config.tracks.front()));
+        if (track.config.bitrate <= 0) {
+          return 400;
+        }
+      }
+    } else if (budget < sum && video_index(args.at("x-ml-video.configuredBitrateKbps")).value_or(0) > 0) {
       if (budget < static_cast<std::int64_t>(config.tracks.size())) {
         return 400;
       }
@@ -1542,24 +1571,10 @@ namespace rtsp_stream {
     // by using FEC percentage and audio quality settings. If the calculated bitrate ends up
     // too low, we'll allow it to exceed the limits rather than reducing the encoding bitrate
     // down to nearly nothing.
-    if (configuredBitrateKbps) {
+    if (configuredBitrateKbps && !(extended && args.contains("x-ml-multivideo.independentBitrate"))) {
       BOOST_LOG(debug) << "Client configured bitrate is "sv << configuredBitrateKbps << " Kbps"sv;
 
-      // If the FEC percentage isn't too high, adjust the configured bitrate to ensure video
-      // traffic doesn't exceed the user's selected bitrate when the FEC shards are included.
-      if (config::stream.fec_percentage <= 80) {
-        configuredBitrateKbps /= 100.f / (100 - config::stream.fec_percentage);
-      }
-
-      // Adjust the bitrate to account for audio traffic bandwidth usage (capped at 20% reduction).
-      // The bitrate per channel is 256 Kbps for high quality mode and 96 Kbps for normal quality.
-      auto audioBitrateAdjustment = (config.audio.flags[audio::config_t::HIGH_QUALITY] ? 256 : 96) * config.audio.channels;
-      configuredBitrateKbps -= std::min((std::int64_t) audioBitrateAdjustment, configuredBitrateKbps / 5);
-
-      // Reduce it by another 500Kbps to account for A/V packet overhead and control data
-      // traffic (capped at 10% reduction).
-      configuredBitrateKbps -= std::min((std::int64_t) 500, configuredBitrateKbps / 10);
-
+      configuredBitrateKbps = encoding_rate(config, configuredBitrateKbps, true);
       BOOST_LOG(debug) << "Final adjusted video encoding bitrate is "sv << configuredBitrateKbps << " Kbps"sv;
       if (!extended) {
         config.monitor.bitrate = (int) configuredBitrateKbps;
