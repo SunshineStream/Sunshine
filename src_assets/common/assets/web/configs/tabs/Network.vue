@@ -5,7 +5,7 @@ import {
   TriangleAlert,
 } from '@lucide/vue'
 import Checkbox from "../../Checkbox.vue";
-import { portLimits } from '../port_limits'
+import { maxVideoStreams, portLimits, validMonitorCount } from '../port_limits'
 
 const props = defineProps({
   platform: String,
@@ -15,16 +15,22 @@ const props = defineProps({
 const defaultMoonlightPort = 47989
 
 const config = ref(props.config)
-const httpPort = computed(() => Number(config.value?.port ?? defaultMoonlightPort))
+const httpPort = computed(() => config.value.port === '' ? defaultMoonlightPort : Number(config.value.port ?? defaultMoonlightPort))
 const compact = computed(() => config.value?.port_profile === 'compact')
-const limits = computed(() => portLimits(config.value.port_profile))
+const videoCount = computed(() => validMonitorCount(config.value.monitor_count) ? config.value.monitor_count : 1)
+const limits = computed(() => portLimits(config.value.port_profile, videoCount.value))
 // Keep the same service order when switching profiles.
 const services = computed(() => [
   { port: httpPort.value + (compact.value ? -1 : -5), note: 'config.port_https' },
   { port: httpPort.value, note: 'config.port_http_port_note' },
   { port: httpPort.value + 1, note: 'config.port_web_ui' },
   { port: httpPort.value + (compact.value ? -2 : 21), note: 'config.port_rtsp' },
-  { port: httpPort.value + (compact.value ? -5 : 9), note: 'config.port_video', udp: true },
+  ...Array.from({ length: videoCount.value }, (_, index) => ({
+    port: httpPort.value + (compact.value ? -5 : 9) - index,
+    note: 'config.port_video',
+    stream: index + 1,
+    udp: true,
+  })),
   { port: httpPort.value + (compact.value ? -4 : 10), note: 'config.port_control', udp: true },
   { port: httpPort.value + (compact.value ? -3 : 11), note: 'config.port_audio', udp: true },
 ])
@@ -66,6 +72,13 @@ const services = computed(() => [
       <div id="port_profile_desc" class="form-text">{{ $t('config.port_profile_desc') }}</div>
     </div>
 
+    <div class="mb-3">
+      <label for="monitor_count" class="form-label">{{ $t('config.monitor_count') }}</label>
+      <input id="monitor_count" type="number" class="form-control" min="1" :max="maxVideoStreams" required
+             v-model.number="config.monitor_count" aria-describedby="monitor_count_desc" />
+      <div id="monitor_count_desc" class="form-text">{{ $t('config.monitor_count_desc') }}</div>
+    </div>
+
     <!-- Port family -->
     <div class="mb-3">
       <label for="port" class="form-label">{{ $t('config.port') }}</label>
@@ -90,7 +103,7 @@ const services = computed(() => [
         </tr>
         </thead>
         <tbody>
-        <tr v-for="service in services" :key="service.note">
+        <tr v-for="service in services" :key="service.stream ?? service.note">
           <td>{{ $t(service.udp ? 'config.port_udp' : 'config.port_tcp') }}</td>
           <td>{{ service.port }}</td>
           <td>
@@ -99,6 +112,7 @@ const services = computed(() => [
                 <Info :size="20" /> {{ $t(service.note) }}
               </div>
             </template>
+            <template v-else-if="service.stream && videoCount > 1">{{ $t(service.note) }} {{ service.stream }}</template>
             <template v-else>{{ $t(service.note) }}</template>
           </td>
         </tr>

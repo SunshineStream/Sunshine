@@ -1430,6 +1430,37 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
 </table>
 
+### monitor_outputs
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            List additional display IDs in a JSON array. The first display still uses
+            @c output_name (automatic selects the primary display). The first array entry
+            selects the second display, and so on. Each ID must be unique.
+            An empty string leaves a slot unused. Disconnected displays keep their positions.
+            Only the first @c monitor_count minus one entries are used. Reducing the video port
+            count preserves the remaining IDs for later use. Restart Sunshine after editing.
+            Configuring display IDs alone does not enable multi-display streaming.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            []
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            monitor_count = 3
+            output_name = DP-1
+            monitor_outputs = ["DP-2", "HDMI-A-1"]
+            @endcode</td>
+    </tr>
+</table>
+
 ### dd_configuration_option
 
 <table>
@@ -1471,7 +1502,9 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
     <tr>
         <td>ensure_only_display</td>
-        <td>Activate the display if it's currently inactive and disable all others.</td>
+        <td>Activate the display if it's currently inactive and disable all others.
+            When @c monitor_count exceeds 1, Sunshine makes this display primary and
+            keeps other displays active so the client can select them after launch.</td>
     </tr>
 </table>
 
@@ -1964,7 +1997,8 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
         <td>Description</td>
         <td colspan="2">
             Enter the same HTTP port in Sunshine and Moonlight for either profile.
-            For the compact profile, choose the sixth port in your assigned block.
+            For the compact profile, add 4 and the value of @c monitor_count to the first
+            port in your assigned block. With one video port, this selects the sixth port.
             The Network tab shows the resulting ports for each service.
         </td>
     </tr>
@@ -1976,7 +2010,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
     <tr>
         <td>Range</td>
-        <td colspan="2">1029-65514 (standard) or 1029-65534 (compact)</td>
+        <td colspan="2">1029-65514 (standard) or 1028 + @c monitor_count through 65534 (compact)</td>
     </tr>
     <tr>
         <td>Example</td>
@@ -2005,7 +2039,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>Example</td>
         <td colspan="2">
-            For an assigned block of 50000-50015, use these settings and add the host in
+            For an assigned block of 50000-50015 and one video port, use these settings and add the host in
             Moonlight with its public address and port 50005.
             @code{}
             port_profile = compact
@@ -2020,8 +2054,8 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     <tr>
         <td>compact</td>
         <td>
-            Fit the six forwarded ports within a single 16-port block assigned by a MAP-E provider.
-            Moonlight connects to the sixth port. The client must read the HTTPS port from
+            Group the forwarded ports within a single 16-port block assigned by a MAP-E provider.
+            Moonlight connects to the configured HTTP port. The client must read the HTTPS port from
             @c HttpsPort in @c /serverinfo, the RTSP port from the launch or resume URL,
             and the UDP ports from the RTSP SETUP responses.
         </td>
@@ -2041,6 +2075,46 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
         <td colspan="2">
             Pair from another network and start a stream. Check video, audio and input, then
             disconnect and resume. If you switch profiles, update your forwarding rules.
+        </td>
+    </tr>
+</table>
+
+### monitor_count
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Set the number of video UDP ports to include in the network configuration.
+            Each extra port is one below the previous video port. Increasing the count leaves
+            the configured HTTP port and the other service ports in place. Check that the
+            lower ports are available in your forwarding block before increasing the count.
+            UPnP maps the entire video range when enabled. For manual forwarding, allow the
+            same UDP ports on the router and host firewall. Restart Sunshine to apply changes.
+            Values above 1 advertise multi-video support. A compatible client selects the
+            displays and learns each video port from its RTSP SETUP response.
+            Other clients continue streaming a single display.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">1</td>
+    </tr>
+    <tr>
+        <td>Range</td>
+        <td colspan="2">1-8</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">
+            To fit three video ports in a compact block starting at 50000, set
+            @code{}
+            port_profile = compact
+            port = 50007
+            monitor_count = 3
+            @endcode
+            Video uses UDP 50002, 50001 and 50000. Forward UDP 50000-50004 and TCP
+            50005-50007. Connect Moonlight to 50007 and keep the Web UI on 50008 private.
         </td>
     </tr>
 </table>

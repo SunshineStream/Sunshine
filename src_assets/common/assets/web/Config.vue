@@ -144,7 +144,8 @@
   import Navbar from './Navbar.vue'
   import { apiFetch } from './fetch_utils'
   import configTabs from './configs/config_tabs.json'
-  import { portLimits } from './configs/port_limits'
+  import { portLimits, validMonitorCount } from './configs/port_limits'
+  import { invalidMonitorIndex, parseMonitorOutputs } from './configs/monitor_outputs'
   import General from './configs/tabs/General.vue'
   import Inputs from './configs/tabs/Inputs.vue'
   import Network from './configs/tabs/Network.vue'
@@ -287,12 +288,17 @@
               settings[key] = settings[key].trim().toLowerCase();
             }
           }
-          // The number input needs a decimal value even when parse_config_integer() accepts quotes or hex.
-          if (typeof settings.port === 'string') {
-            const port = settings.port.replace(/^"(.+)"$/, '$1');
-            if (/^(?:\d+|0x[\da-fA-F]+)$/.test(port)) {
-              settings.port = Number(port);
+          // The numeric controls need decimal values even for quoted or hexadecimal settings.
+          for (const key of ['port', 'monitor_count']) {
+            if (typeof settings[key] === 'string') {
+              const value = settings[key].replace(/^"(.+)"$/, '$1');
+              if (/^(?:\d+|0x[\da-fA-F]+)$/.test(value)) {
+                settings[key] = Number(value);
+              }
             }
+          }
+          if (Object.hasOwn(settings, 'monitor_outputs')) {
+            settings.monitor_outputs = parseMonitorOutputs(settings.monitor_outputs);
           }
           this.config = settings;
           this.platform = this.config.platform;
@@ -370,17 +376,32 @@
         this.saved = false;
         this.restarted = false;
 
-        // The port input is unmounted when the user leaves Network.
+        // Network controls are unmounted when the user leaves this tab.
         const port = Number(this.config.port);
-        const { min, max } = portLimits(this.config.port_profile);
-        if (this.config.port !== '' && (!Number.isInteger(port) || port < min || port > max)) {
+        const count = this.config.monitor_count;
+        const validCount = validMonitorCount(count);
+        const { min, max } = portLimits(this.config.port_profile, validCount ? count : 1);
+        const invalidPort = this.config.port !== '' && (!Number.isInteger(port) || port < min || port > max);
+        if (!validCount || invalidPort) {
+          const field = validCount ? 'port' : 'monitor_count';
           this.currentTab = 'network';
           if (this.searchQuery) {
             this.searchQuery = '';
             this.handleSearch();
           }
           return this.$nextTick(() => {
-            document.getElementById('port')?.reportValidity();
+            document.getElementById(field)?.reportValidity();
+            return false;
+          });
+        }
+
+        const invalidMonitor = invalidMonitorIndex(this.config);
+        if (invalidMonitor >= 0) {
+          this.currentTab = 'av';
+          this.searchQuery = '';
+          this.handleSearch();
+          return this.$nextTick(() => {
+            document.getElementById('monitor_output_' + invalidMonitor)?.focus();
             return false;
           });
         }

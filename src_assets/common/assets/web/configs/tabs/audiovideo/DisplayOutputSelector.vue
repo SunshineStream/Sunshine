@@ -2,6 +2,8 @@
 import { computed, onMounted, ref } from 'vue'
 import { $tp } from '../../../platform-i18n'
 import PlatformLayout from '../../../PlatformLayout.vue'
+import { invalidMonitorIndex } from '../../monitor_outputs'
+import { validMonitorCount } from '../../port_limits'
 
 const props = defineProps({
   platform: String,
@@ -10,6 +12,31 @@ const props = defineProps({
 
 const config = ref(props.config)
 const displays = ref({})
+const active = ref(null)
+const primary = ref('')
+const extraCount = computed(() => validMonitorCount(config.value.monitor_count) ? config.value.monitor_count - 1 : 0)
+const invalidIndex = computed(() => invalidMonitorIndex(config.value))
+const unavailable = computed(() => {
+  const slots = new Set()
+  if (!active.value || !Array.isArray(config.value.monitor_outputs)) return slots
+  const assigned = [config.value.output_name || primary.value, ...config.value.monitor_outputs]
+  const used = new Set()
+  assigned.forEach((id, index) => {
+    if (!id) return
+    const target = Object.hasOwn(active.value, id) ? active.value[id] : null
+    if (!target || used.has(target)) slots.add(index)
+    else used.add(target)
+  })
+  return slots
+})
+
+// Fill gaps with empty strings so editing the last display first preserves earlier slots.
+function setOutput(index, value) {
+  const ids = config.value.monitor_outputs
+  while (ids.length < index) ids.push('')
+  ids[index - 1] = value
+  while (ids.length && !ids.at(-1)) ids.pop()
+}
 const hasDisplays = computed(() => Object.keys(displays.value).length > 0)
 const options = computed(() => {
   const counts = new Map()
@@ -40,7 +67,10 @@ onMounted(async () => {
   try {
     const response = await fetch('./api/displays')
     if (response.ok) {
-      displays.value = (await response.json()).displays ?? {}
+      const data = await response.json()
+      displays.value = data.displays ?? {}
+      active.value = data.active ?? null
+      primary.value = data.primary ?? ''
     }
   } catch {
     // Manual input and the platform's log example remain available.
@@ -112,4 +142,31 @@ const outputNamePlaceholder = _outputNamePlaceholder;  // NOSONAR(javascript:S14
       </PlatformLayout>
     </div>
   </div>
+  <fieldset v-if="extraCount || invalidIndex === 0" id="monitor_outputs" class="mb-3">
+    <legend class="form-label fs-6">{{ $t('config.monitor_outputs') }}</legend>
+    <div v-if="invalidIndex === 0" class="alert alert-danger" role="alert">
+      {{ $t('config.monitor_outputs_invalid') }}
+      <pre>{{ config.monitor_outputs }}</pre>
+      <button id="monitor_output_0" type="button" class="btn btn-outline-danger" @click="config.monitor_outputs = []">
+        {{ $t('config.monitor_outputs_reset') }}
+      </button>
+    </div>
+    <template v-else>
+      <div id="monitor_outputs_help" class="form-text">{{ $t('config.monitor_outputs_desc') }}</div>
+      <datalist id="monitor_output_options">
+        <option v-for="display in options" :key="display.id" :value="display.id">{{ display.label }}</option>
+      </datalist>
+      <div v-for="index in extraCount" :key="index" class="mt-2">
+        <label :for="'monitor_output_' + index" class="form-label">{{ $t('config.monitor_output') }} {{ index + 1 }}</label>
+        <input type="text" class="form-control" :id="'monitor_output_' + index" list="monitor_output_options"
+               :value="config.monitor_outputs[index - 1] ?? ''" @input="setOutput(index, $event.target.value)"
+               :class="{ 'is-invalid': invalidIndex === index }" aria-describedby="monitor_outputs_help" />
+        <div v-if="invalidIndex === index" class="invalid-feedback" role="alert">{{ $t('config.monitor_outputs_duplicate') }}</div>
+        <div v-else-if="unavailable.has(index)" class="form-text text-warning">{{ $t('config.monitor_outputs_unavailable') }}</div>
+        <div v-else-if="config.monitor_outputs[index - 1]" class="form-text">
+          {{ displays[config.monitor_outputs[index - 1]] }}
+        </div>
+      </div>
+    </template>
+  </fieldset>
 </template>

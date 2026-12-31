@@ -49,6 +49,7 @@ describe('configuration defaults', () => {
       attachTo,
       global: {
         mocks: globalOptions.mocks,
+        provide: { i18n: { t: key => key } },
         stubs: { ContainerEncoders: true },
       },
     })
@@ -142,6 +143,8 @@ describe('configuration defaults', () => {
 
   it('keeps a cleared port empty instead of converting it to zero', async () => {
     const { wrapper, save } = await mountConfig({ port: '' })
+    await wrapper.setData({ currentTab: 'network' })
+    expect(wrapper.get('tbody tr:nth-child(2) td:nth-child(2)').text()).toBe('47989')
     expect(await save()).toEqual({ port: '' })
     wrapper.unmount()
   })
@@ -208,6 +211,93 @@ describe('configuration defaults', () => {
     expect(rows().map(row => row[1])).toEqual(['50004', '50005', '50006', '50003', '50000', '50001', '50002'])
     await wrapper.get('#port').setValue(47989)
     expect(rows()).toEqual(compact)
+    wrapper.unmount()
+  })
+
+  it('adds video ports below stream zero while keeping all other services fixed', async () => {
+    const { wrapper, save } = await mountConfig()
+    await wrapper.setData({ currentTab: 'network' })
+    const count = wrapper.get('#monitor_count')
+    expect(count.element.valueAsNumber).toBe(1)
+    expect(count.attributes('min')).toBe('1')
+    expect(count.attributes('max')).toBe('8')
+    const ports = () => wrapper.findAll('tbody tr td:nth-child(2)').map(cell => Number(cell.text()))
+    await count.setValue(3)
+    expect(ports()).toEqual([47984, 47989, 47990, 48010, 47998, 47997, 47996, 47999, 48000])
+    expect(wrapper.get('tbody tr:nth-child(7) td:last-child').text()).toBe('config.port_video 3')
+    await wrapper.get('#port_profile').setValue('compact')
+    expect(ports()).toEqual([47988, 47989, 47990, 47987, 47984, 47983, 47982, 47985, 47986])
+    await count.setValue(8)
+    expect(ports()).toEqual([47988, 47989, 47990, 47987, 47984, 47983, 47982, 47981, 47980, 47979, 47978, 47977, 47985, 47986])
+    expect(await save()).toEqual({ monitor_count: 8, port_profile: 'compact' })
+    wrapper.unmount()
+  })
+
+  it.each(['3', '"3"', '"0x3"'])('restores video capacity %s and omits the default on reset', async monitor_count => {
+    const { wrapper, save } = await mountConfig({ monitor_count })
+    await wrapper.setData({ currentTab: 'network' })
+    expect(wrapper.get('#monitor_count').element.valueAsNumber).toBe(3)
+    expect(await save()).toEqual({ monitor_count: 3 })
+    await wrapper.get('#monitor_count').setValue(1)
+    expect(await save()).toEqual({})
+    expect(wrapper.findAll('tbody tr')).toHaveLength(7)
+    wrapper.unmount()
+  })
+
+  it.each(['', 0, -1, 1.5, 9, 1000000000])('bounds the preview and rejects invalid count %s after leaving Network', async count => {
+    const { wrapper } = await mountConfig()
+    await wrapper.setData({ currentTab: 'network' })
+    await wrapper.get('#monitor_count').setValue(count)
+    expect(wrapper.findAll('tbody tr')).toHaveLength(7)
+    await wrapper.setData({ currentTab: 'general' })
+    fetch.mockClear()
+    expect(await wrapper.vm.save()).toBe(false)
+    expect(fetch).not.toHaveBeenCalled()
+    expect(wrapper.vm.currentTab).toBe('network')
+    expect(wrapper.get('#monitor_count').element.checkValidity()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it.each([2, 3, 8])('validates the lowest Compact video port for %i streams after leaving Network', async count => {
+    const { wrapper, save } = await mountConfig({ port: 1029, port_profile: 'compact' })
+    await wrapper.setData({ currentTab: 'network' })
+    await wrapper.get('#monitor_count').setValue(count)
+    expect(wrapper.get('#port').element.min).toBe(String(1028 + count))
+    expect(wrapper.get('.alert-danger').text()).toContain('config.port_alert_1')
+    await wrapper.setData({ currentTab: 'general' })
+    fetch.mockClear()
+    expect(await wrapper.vm.save()).toBe(false)
+    expect(fetch).not.toHaveBeenCalled()
+    expect(wrapper.get('#port').element.validity.rangeUnderflow).toBe(true)
+    await wrapper.get('#port').setValue(1028 + count)
+    expect(wrapper.findAll('tbody tr td:nth-child(2)').at(-3).text()).toBe('1024')
+    expect(await save()).toEqual({ port: 1028 + count, port_profile: 'compact', monitor_count: count })
+    await wrapper.get('#port_profile').setValue('standard')
+    expect(wrapper.get('#port').element.min).toBe('1029')
+    wrapper.unmount()
+  })
+
+  it('keeps the stored device order across capacity changes and blocks duplicates outside Audio/Video', async () => {
+    const { wrapper, save } = await mountConfig({ monitor_count: '3', output_name: 'DP-1', monitor_outputs: '["DP-2","DP-1"]' })
+    expect(await wrapper.vm.save()).toBe(false)
+    expect(wrapper.vm.currentTab).toBe('av')
+    expect(wrapper.get('#monitor_output_2').classes()).toContain('is-invalid')
+    await wrapper.get('#monitor_output_2').setValue('DP-3')
+    await wrapper.setData({ currentTab: 'network' })
+    await wrapper.get('#monitor_count').setValue(2)
+    expect(await save()).toEqual({ monitor_count: 2, output_name: 'DP-1', monitor_outputs: ['DP-2', 'DP-3'] })
+    await wrapper.get('#monitor_count').setValue(3)
+    await wrapper.setData({ currentTab: 'av' })
+    expect(wrapper.get('#monitor_output_2').element.value).toBe('DP-3')
+    wrapper.unmount()
+  })
+
+  it.each(['[oops]', '[1]', '{}', '["1","2","3","4","5","6","7","8"]'])('preserves invalid display settings %s until an explicit reset', async monitor_outputs => {
+    const { wrapper, save } = await mountConfig({ monitor_outputs })
+    expect(await wrapper.vm.save()).toBe(false)
+    expect(wrapper.get('#monitor_outputs pre').text()).toBe(monitor_outputs)
+    await wrapper.get('#monitor_output_0').trigger('click')
+    expect(await save()).toEqual({})
     wrapper.unmount()
   })
 

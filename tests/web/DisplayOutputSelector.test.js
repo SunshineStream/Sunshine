@@ -4,8 +4,8 @@ import { ref } from 'vue'
 
 import DisplayOutputSelector from '../../src_assets/common/assets/web/configs/tabs/audiovideo/DisplayOutputSelector.vue'
 
-function mountSelector(platform, output = '') {
-  const config = { output_name: output }
+function mountSelector(platform, output = '', settings = {}) {
+  const config = { output_name: output, ...settings }
   const wrapper = mount(DisplayOutputSelector, {
     props: { platform, config },
     global: {
@@ -19,6 +19,33 @@ function mountSelector(platform, output = '') {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('display output selection', () => {
+  it('keeps empty and offline positions and detects a second ID for the same capture target', async () => {
+    const displays = { panel: 'Primary', left: 'Office', mirror: 'Clone', right: 'Studio' }
+    const active = { panel: 'DISPLAY1', mirror: 'DISPLAY1', right: 'DISPLAY3' }
+    vi.stubGlobal('fetch', async () => ({ ok: true, json: async () => ({ displays, active, primary: 'panel' }) }))
+    const { wrapper, config } = mountSelector('windows', '', { monitor_count: 3, monitor_outputs: [] })
+    await flushPromises()
+    expect(wrapper.findAll('#monitor_outputs input')).toHaveLength(2)
+    expect(wrapper.findAll('#monitor_output_options option')).toHaveLength(4)
+    const second = wrapper.get('#monitor_output_1')
+    const third = wrapper.get('#monitor_output_2')
+    await third.setValue('right')
+    expect(config.monitor_outputs).toEqual(['', 'right'])
+    expect(wrapper.get('#monitor_outputs').text()).toContain('Studio')
+    await second.setValue('left')
+    expect(wrapper.get('#monitor_outputs .text-warning').text()).toBe('config.monitor_outputs_unavailable')
+    await second.setValue('mirror')
+    expect(wrapper.get('#monitor_outputs .text-warning').text()).toBe('config.monitor_outputs_unavailable')
+    await second.setValue('right')
+    expect(third.classes()).toContain('is-invalid')
+    await second.setValue('')
+    expect(third.classes()).not.toContain('is-invalid')
+    expect(config.monitor_outputs).toEqual(['', 'right'])
+    await third.setValue('')
+    expect(config.monitor_outputs).toEqual([])
+    wrapper.unmount()
+  })
+
   it('shows friendly labels but saves the device ID, including when two displays have the same name', async () => {
     const displays = { '{one}': 'Studio', '{two}': 'Studio' }
     const request = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ displays }) })
