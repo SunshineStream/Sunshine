@@ -13,6 +13,7 @@
 #include <format>
 #include <string>
 #include <utility>
+#include <vector>
 
 // local includes
 #include <src/config.h>
@@ -241,6 +242,110 @@ TEST_F(ConfigPersistenceTest, ChecksPortBoundsForTheSelectedProfile) {
   EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 1029);
   config::apply_config_for_test("port_profile = standard\n");
   EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 1029);
+}
+
+/**
+ * @brief Adding video ports must keep all existing service ports stable in both profiles.
+ */
+TEST_F(ConfigPersistenceTest, MapsVideoPortsByStreamIndex) {
+  const auto original = config::sunshine;
+  const auto restore = util::fail_guard([&original]() {
+    config::sunshine = original;
+  });
+  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
+  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
+  config::stream.file_apps = apps_file.string();
+  EXPECT_EQ(config::sunshine.monitor_count, 1);
+  EXPECT_EQ(net::map_port_video(0), net::map_port(stream::VIDEO_STREAM_PORT));
+  EXPECT_FALSE(net::map_port_video(1));
+
+  for (const bool compact : {false, true}) {
+    SCOPED_TRACE(compact);
+    for (int count = 1; count <= 8; ++count) {
+      SCOPED_TRACE(count);
+      config::apply_config_for_test(std::format("port_profile = {}\nport = 47989\nmonitor_count = {}\n", compact ? "compact" : "standard", count));
+      ASSERT_EQ(config::sunshine.monitor_count, count);
+      EXPECT_FALSE(net::map_port_video(-1));
+      EXPECT_FALSE(net::map_port_video(count));
+      for (int index = 0; index < count; ++index) {
+        EXPECT_EQ(net::map_port_video(index), (compact ? 47984 : 47998) - index);
+      }
+      EXPECT_EQ(net::map_port(nvhttp::PORT_HTTP), 47989);
+      EXPECT_EQ(net::map_port(nvhttp::PORT_HTTPS), compact ? 47988 : 47984);
+      EXPECT_EQ(net::map_port(confighttp::PORT_HTTPS), 47990);
+      EXPECT_EQ(net::map_port(rtsp_stream::RTSP_SETUP_PORT), compact ? 47987 : 48010);
+      EXPECT_EQ(net::map_port(stream::CONTROL_PORT), compact ? 47985 : 47999);
+      EXPECT_EQ(net::map_port(stream::AUDIO_STREAM_PORT), compact ? 47986 : 48000);
+
+      const auto min_port = compact ? 1028 + count : 1029;
+      const auto max_port = compact ? 65534 : 65514;
+      config::apply_config_for_test(std::format("port = {}\n", min_port));
+      EXPECT_EQ(config::sunshine.port, min_port);
+      EXPECT_EQ(net::map_port_video(count - 1), compact ? 1024 : 1039 - count);
+      config::apply_config_for_test(std::format("port = {}\n", min_port - 1));
+      EXPECT_EQ(config::sunshine.port, min_port);
+      config::apply_config_for_test(std::format("port = {}\n", max_port));
+      EXPECT_EQ(config::sunshine.port, max_port);
+      config::apply_config_for_test(std::format("port = {}\n", max_port + 1));
+      EXPECT_EQ(config::sunshine.port, max_port);
+    }
+  }
+}
+
+/**
+ * @brief Reject invalid capacity values and recheck the current HTTP port when capacity increases.
+ */
+TEST_F(ConfigPersistenceTest, ChecksVideoPortCapacityBeforeChoosingHttpPort) {
+  const auto original = config::sunshine;
+  const auto restore = util::fail_guard([&original]() {
+    config::sunshine = original;
+  });
+  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
+  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
+  config::stream.file_apps = apps_file.string();
+
+  config::apply_config_for_test("port_profile = compact\nport = 1029\nmonitor_count = 1\n");
+  EXPECT_EQ(net::map_port_video(0), 1024);
+  config::apply_config_for_test("monitor_count = \"0x8\"\n");
+  ASSERT_EQ(config::sunshine.monitor_count, 8);
+  EXPECT_EQ(config::sunshine.port, 47989);
+  config::apply_config_for_test("monitor_count = \"3\"\nport = 50007\n");
+  EXPECT_EQ(net::map_port_video(2), 50000);
+  for (const auto *invalid : {"0", "9", "-1", "2.5", "2x", "0x", "0x2q", "4294967298", "9999999999999999999999999999"}) {
+    SCOPED_TRACE(invalid);
+    config::apply_config_for_test(std::format("monitor_count = {}\n", invalid));
+    EXPECT_EQ(config::sunshine.monitor_count, 3);
+  }
+  config::sunshine.port = 1029;
+  EXPECT_FALSE(net::map_port_video(1));
+  config::sunshine.port = 47989;
+  config::sunshine.monitor_count = 9;
+  EXPECT_FALSE(net::map_port_video(8));
+}
+
+/**
+ * @brief Preserve display positions, including unassigned and duplicate entries.
+ */
+TEST_F(ConfigPersistenceTest, KeepsMonitorOutputPositionsWithinPortCapacity) {
+  const auto original = config::sunshine;
+  const auto video = config::video;
+  const auto restore = util::fail_guard([&] {
+    config::sunshine = original;
+    config::video = video;
+  });
+  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
+  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
+  config::stream.file_apps = apps_file.string();
+  config::apply_config_for_test("monitor_count = 8\noutput_name = panel\nmonitor_outputs = [\"left\", \"\", \"panel\", \"right\", \"left\", \"5\", \"{last}\"]\n");
+  const std::vector<std::string> expected {"left", "", "", "right", "", "5", "{last}"};
+  EXPECT_EQ(config::video.monitor_outputs, expected);
+  config::apply_config_for_test("monitor_count = 2\n");
+  EXPECT_EQ(config::video.monitor_outputs, expected);
+  for (const auto *invalid : {"[\"left\",3]", "[null]", "{}", "[invalid]", "[\"1\",\"2\",\"3\",\"4\",\"5\",\"6\",\"7\",\"8\"]"}) {
+    SCOPED_TRACE(invalid);
+    config::apply_config_for_test(std::format("monitor_outputs = {}\n", invalid));
+    EXPECT_TRUE(config::video.monitor_outputs.empty());
+  }
 }
 
 TEST_F(ConfigPersistenceTest, AppendsMissingOptionWithoutReplacingExistingText) {

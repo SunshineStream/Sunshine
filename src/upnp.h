@@ -4,6 +4,10 @@
  */
 #pragma once
 
+// standard includes
+#include <string>
+#include <vector>
+
 // lib includes
 #include <miniupnpc/miniupnpc.h>
 
@@ -19,6 +23,25 @@ namespace upnp {
   constexpr auto IPv6 = 1;  ///< I pv6.
   constexpr auto PORT_MAPPING_LIFETIME = 3600s;  ///< GameStream port offset for port mapping lifetime.
   constexpr auto REFRESH_INTERVAL = 120s;  ///< Protocol or platform constant for refresh interval.
+
+  /**
+   * @brief One forwarded service and its gateway lease description.
+   */
+  struct mapping_t {
+    struct {
+      std::string wan;  ///< External gateway port exposed by the mapping.
+      std::string lan;  ///< Internal Sunshine port targeted by the mapping.
+      std::string proto;  ///< Transport protocol used by the mapping.
+    } port;  ///< WAN/LAN/protocol tuple for the mapped port.
+
+    std::string description;  ///< Human-readable UPnP lease description advertised to the gateway.
+  };
+
+  /**
+   * @brief Build the forwarding list for the configured service and video ports.
+   * @return Mappings shared by IPv4 forwarding and IPv6 firewall pinholes.
+   */
+  [[nodiscard]] std::vector<mapping_t> port_mappings();
 
   /**
    * @brief Owning pointer to miniupnpc device discovery results.

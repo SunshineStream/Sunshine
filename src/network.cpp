@@ -296,6 +296,19 @@ namespace net {
     return static_cast<std::uint16_t>(mapped_port);
   }
 
+  std::optional<std::uint16_t> map_port_video(int stream_index) {
+    if (stream_index < 0 || stream_index >= config::sunshine.monitor_count || stream_index >= MAX_VIDEO_STREAMS) {
+      return std::nullopt;
+    }
+
+    // Compact remaps service identifiers, so resolve the first video port before subtracting.
+    const int port = map_port(stream::VIDEO_STREAM_PORT) - stream_index;
+    if (port < 1024) {
+      return std::nullopt;
+    }
+    return static_cast<std::uint16_t>(port);
+  }
+
   /**
    * @brief Returns a string for use as the instance name for mDNS.
    * @param hostname The hostname to use for instance name generation.

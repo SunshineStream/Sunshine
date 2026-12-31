@@ -21,6 +21,7 @@
 #include <boost/filesystem.hpp>
 #include <boost/property_tree/json_parser.hpp>
 #include <boost/property_tree/ptree.hpp>
+#include <nlohmann/json.hpp>
 
 // local includes
 #include "config.h"
@@ -783,6 +784,7 @@ namespace config {
     {},  // encoder
     {},  // adapter_name
     {},  // output_name
+    {},  // monitor_outputs
 
     {
       video_t::dd_t::config_option_e::disabled,  // configuration_option
@@ -903,6 +905,7 @@ namespace config {
     {},  // cmd args
     DEFAULT_PORT,  // Base port number
     "standard",  // Port profile
+    1,  // Video port capacity
     "ipv4",  // Address family
     {},  // Bind address
     platf::appdata().string() + "/sunshine.log",  // log file
@@ -1722,15 +1725,32 @@ namespace config {
   }
 
   /**
-   * @brief Keep every listener in range when the HTTP port or port profile changes.
+   * @brief Keep all service ports in range, including the lowest configured video port.
    *
-   * @param vars Parsed configuration entries for the port and profile.
+   * @param vars Parsed configuration entries for the HTTP port, profile and video port capacity.
    */
   void apply_port_config(config_map_t &vars) {
     int port = sunshine.port;
     string_restricted_f(vars, "port_profile", sunshine.port_profile, {"standard"sv, "compact"sv});
+    int_f(vars, "monitor_count", sunshine.monitor_count, [](std::string_view value) {
+      if (value.size() >= 2 && value.front() == '"' && value.back() == '"') {
+        value = value.substr(1, value.size() - 2);
+      }
+      const bool hex = value.starts_with("0x"sv);
+      if (hex) {
+        value.remove_prefix(2);
+      }
+      int count = 0;
+      const auto end = value.data() + value.size();
+      const auto [ptr, ec] = std::from_chars(value.data(), end, count, hex ? 16 : 10);
+      if (ec != std::errc {} || ptr != end || count < 1 || count > net::MAX_VIDEO_STREAMS) {
+        return sunshine.monitor_count;
+      }
+      return count;
+    });
     const bool compact = sunshine.port_profile == "compact"sv;
-    const int min_port = 1024 - (compact ? net::COMPACT_VIDEO_OFFSET : nvhttp::PORT_HTTPS);
+    const int lowest_offset = compact ? net::COMPACT_VIDEO_OFFSET - (sunshine.monitor_count - 1) : nvhttp::PORT_HTTPS;
+    const int min_port = 1024 - lowest_offset;
     const int max_port = 65535 - (compact ? confighttp::PORT_HTTPS : rtsp_stream::RTSP_SETUP_PORT);
     if (port < min_port || port > max_port) {
       port = DEFAULT_PORT;
@@ -1860,6 +1880,25 @@ namespace config {
     string_f(vars, "encoder", video.encoder);
     string_f(vars, "adapter_name", video.adapter_name);
     string_f(vars, "output_name", video.output_name);
+    generic_f(vars, "monitor_outputs", video.monitor_outputs, [](const std::string &value) {
+      std::vector<std::string> ids;
+      const auto list = nlohmann::json::parse(value, nullptr, false);
+      if (!list.is_array() || list.size() >= net::MAX_VIDEO_STREAMS || !std::ranges::all_of(list, [](const auto &id) {
+            return id.is_string();
+          })) {
+        BOOST_LOG(warning) << "monitor_outputs must be a JSON array of up to seven display IDs"sv;
+        return ids;
+      }
+      for (const auto &entry : list) {
+        auto id = entry.get<std::string>();
+        if (!id.empty() && (id == video.output_name || std::ranges::find(ids, id) != ids.end())) {
+          BOOST_LOG(warning) << "Ignoring duplicate display binding for monitor "sv << ids.size() + 1;
+          id.clear();
+        }
+        ids.emplace_back(std::move(id));
+      }
+      return ids;
+    });
 
     generic_f(vars, "dd_configuration_option", video.dd.configuration_option, dd::config_option_from_view);
     generic_f(vars, "dd_resolution_option", video.dd.resolution_option, dd::resolution_option_from_view);

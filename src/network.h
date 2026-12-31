@@ -5,6 +5,7 @@
 #pragma once
 
 // standard includes
+#include <optional>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -17,7 +18,8 @@
 #include "utility.h"
 
 namespace net {
-  constexpr int COMPACT_VIDEO_OFFSET = -5;  ///< First of the six Compact ports forwarded to Moonlight.
+  constexpr int COMPACT_VIDEO_OFFSET = -5;  ///< Offset of video stream zero in the Compact profile.
+  constexpr int MAX_VIDEO_STREAMS = 8;  ///< Video slots using Standard offsets +9 through +2.
 
   /**
    * @brief Destroy an ENet host allocated by host_create().
@@ -36,6 +38,13 @@ namespace net {
    * @todo Ensure port is not already in use by another application.
    */
   std::uint16_t map_port(int port);
+
+  /**
+   * @brief Resolve one video UDP port in the configured range, counting down from stream zero.
+   * @param stream_index Zero-based stream position in the session's selection order.
+   * @return The UDP port, or no value for an invalid index or out-of-range port.
+   */
+  [[nodiscard]] std::optional<std::uint16_t> map_port_video(int stream_index);
 
   /**
    * @brief Owning ENet host pointer released with `enet_host_destroy`.

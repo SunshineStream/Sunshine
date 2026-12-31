@@ -152,6 +152,7 @@ namespace config {
     std::string encoder;  ///< Encoder backend name selected by configuration.
     std::string adapter_name;  ///< Display adapter name selected in configuration.
     std::string output_name;  ///< Display output name selected in configuration.
+    std::vector<std::string> monitor_outputs;  ///< Additional display IDs in stable monitor order, starting at monitor 1.
 
     /**
      * @brief Display-device integration settings.
@@ -403,6 +404,7 @@ namespace config {
 
     std::uint16_t port;  ///< GameStream HTTP port entered in both Sunshine and Moonlight.
     std::string port_profile;  ///< Port layout for GameStream listeners and client negotiation.
+    int monitor_count;  ///< Capacity of the video UDP port range, including the first stream.
     std::string address_family;  ///< Address family requested for listening sockets.
     std::string bind_address;  ///< Local address Sunshine should bind to.
 
