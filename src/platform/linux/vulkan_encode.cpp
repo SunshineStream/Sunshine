@@ -1427,7 +1427,7 @@ namespace vk {
 
   // Free functions
 
-  VkResult import_dmabuf_memory(VkDevice dev, VkImage image, int fd, VkDeviceSize size, uint32_t memory_type, VkDeviceMemory *memory, PFN_vkAllocateMemory allocate) {
+  VkResult import_dmabuf_memory(VkDevice dev, VkImage image, int fd, VkDeviceSize size, std::uint32_t memory_type, VkDeviceMemory *memory, const std::function<decltype(vkAllocateMemory)> &allocate) {
     // Drivers can require a dedicated allocation to import a tiled DMA-BUF. NVIDIA's own driver reports that only for
     // the format (VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT), not for the image (requiresDedicatedAllocation), and
     // without one the import can succeed but read as black.

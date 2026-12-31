@@ -384,16 +384,18 @@ TEST(VulkanEncodeDeviceTest, ImportsDmabufAsDedicatedAllocation) {
    */
   struct import_driver_t {
     VkMemoryAllocateInfo allocation {};  ///< Allocation size and memory type.
-    VkImportMemoryFdInfoKHR import {};  ///< Imported handle, empty when the request imports nothing.
+    VkImportMemoryFdInfoKHR fd_import {};  ///< Imported handle, empty when the request imports nothing.
     VkMemoryDedicatedAllocateInfo dedicated {};  ///< Dedicated resource, empty when the request isn't dedicated.
-  } driver;
+  };
 
-  auto allocate = [](VkDevice device, const VkMemoryAllocateInfo *info, const VkAllocationCallbacks *, VkDeviceMemory *) -> VkResult {
+  import_driver_t driver;
+
+  auto allocate = [](VkDevice device, const VkMemoryAllocateInfo *request, const VkAllocationCallbacks *, VkDeviceMemory *) {
     auto &received = *std::bit_cast<import_driver_t *>(device);
-    received.allocation = *info;
-    for (auto *next = static_cast<const VkBaseInStructure *>(info->pNext); next; next = next->pNext) {
+    received.allocation = *request;
+    for (auto *next = static_cast<const VkBaseInStructure *>(request->pNext); next; next = next->pNext) {
       if (next->sType == VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR) {
-        received.import = *std::bit_cast<const VkImportMemoryFdInfoKHR *>(next);
+        received.fd_import = *std::bit_cast<const VkImportMemoryFdInfoKHR *>(next);
       } else if (next->sType == VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO) {
         received.dedicated = *std::bit_cast<const VkMemoryDedicatedAllocateInfo *>(next);
       }
@@ -406,8 +408,8 @@ TEST(VulkanEncodeDeviceTest, ImportsDmabufAsDedicatedAllocation) {
   EXPECT_EQ(vk::import_dmabuf_memory(std::bit_cast<VkDevice>(&driver), image, 42, 4096, 3, &memory, allocate), VK_SUCCESS);
 
   EXPECT_EQ(driver.dedicated.image, image);
-  EXPECT_EQ(driver.import.handleType, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT);
-  EXPECT_EQ(driver.import.fd, 42);
+  EXPECT_EQ(driver.fd_import.handleType, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT);
+  EXPECT_EQ(driver.fd_import.fd, 42);
   EXPECT_EQ(driver.allocation.allocationSize, 4096);
   EXPECT_EQ(driver.allocation.memoryTypeIndex, 3);
 }

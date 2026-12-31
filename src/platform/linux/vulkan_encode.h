@@ -7,6 +7,7 @@
 #include "src/platform/common.h"
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <vector>
 
@@ -63,7 +64,7 @@ namespace vk {
    */
   bool validate();
 
-#ifdef SUNSHINE_BUILD_VULKAN
+#if defined(SUNSHINE_BUILD_VULKAN) || defined(DOXYGEN)
   /**
    * @brief Import a DMA-BUF as memory dedicated to the image it will be bound to.
    *
@@ -76,7 +77,7 @@ namespace vk {
    * @param allocate Memory allocation function, replaceable in unit tests.
    * @return Result of the allocation.
    */
-  VkResult import_dmabuf_memory(VkDevice dev, VkImage image, int fd, VkDeviceSize size, std::uint32_t memory_type, VkDeviceMemory *memory, PFN_vkAllocateMemory allocate = vkAllocateMemory);
+  VkResult import_dmabuf_memory(VkDevice dev, VkImage image, int fd, VkDeviceSize size, std::uint32_t memory_type, VkDeviceMemory *memory, const std::function<decltype(vkAllocateMemory)> &allocate = vkAllocateMemory);
 #endif
 
 }  // namespace vk
