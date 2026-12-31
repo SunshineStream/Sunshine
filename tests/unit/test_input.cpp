@@ -656,7 +656,67 @@ TEST_F(InputGamepadSessionTest, MatchesLateArrivalAfterHandoffOnlyOnce) {
 }
 
 /**
- * @brief An incoming PlayStation controller replaces an incompatible automatic Xbox profile.
+ * @brief The first live mask can drop a controller still present in the HTTP resume map.
+ */
+TEST_F(InputGamepadSessionTest, DropsStaleResumeSlotOnFirstState) {
+  auto first_mail = std::make_shared<safe::mail_raw_t>();
+  auto first = input::alloc(first_mail, "first");
+  const auto keep = input::testing::alloc_gamepad(first, 0, {});
+  const auto stale = input::testing::alloc_gamepad(first, 1, {});
+  ASSERT_GE(keep, 0);
+  ASSERT_GE(stale, 0);
+  input::reset(first, first_mail);
+  first.reset();
+
+  auto second_mail = std::make_shared<safe::mail_raw_t>();
+  auto second = input::alloc(second_mail, "second", true, 3);
+  ASSERT_EQ(input::testing::gamepad_id(second, 1), stale);
+  input::testing::set_input_task_sink([](auto) {
+  });
+  NV_MULTI_CONTROLLER_PACKET state {};
+  state.activeGamepadMask = util::endian::little<std::uint16_t>(1);
+  queue_input_packet(second, state, MULTI_CONTROLLER_MAGIC, second_mail);
+  input::testing::process_queued_messages(second);
+  EXPECT_EQ(input::testing::gamepad_id(second, 0), keep);
+  EXPECT_EQ(input::testing::gamepad_id(second, 1), -1);
+  EXPECT_EQ(platf::virtualhid::gamepad_adapter_for_testing(context(), stale), nullptr);
+}
+
+/**
+ * @brief Keep a working family fallback when the next client requests the same model.
+ */
+TEST_F(InputGamepadSessionTest, KeepsFamilyFallbackOnMatchingHandoff) {
+  config::input.gamepad = "auto";
+  config::input.gamepad_driver = config::GAMEPAD_DRIVER_VIRTUALHID;
+  const platf::gamepad_arrival_t model {LI_CTYPE_XBOX, LI_CCAP_RUMBLE, 0, platf::gamepad_model_t::xbox_one};
+  auto first_mail = std::make_shared<safe::mail_raw_t>();
+  auto first = input::alloc(first_mail, "first");
+  const auto id = input::testing::alloc_gamepad(first, 0, model);
+  ASSERT_GE(id, 0);
+  auto *adapter = platf::virtualhid::gamepad_adapter_for_testing(context(), id);
+  ASSERT_NE(adapter, nullptr);
+  // The fake backend accepts every model. Substitute the device a successful family retry returns.
+  lvh::CreateGamepadOptions options;
+  options.profile = lvh::profiles::xbox_series();
+  auto fallback = lvh::GamepadStateAdapter::create(runtime(), options);
+  ASSERT_NE(fallback.adapter, nullptr);
+  *adapter = std::move(*fallback.adapter);
+  const auto device = adapter->gamepad()->device_id();
+  EXPECT_TRUE(platf::virtualhid::gamepad_profile_matches(context(), id, {LI_CTYPE_XBOX, 0, 0}));
+  EXPECT_FALSE(platf::virtualhid::gamepad_profile_matches(context(), id, {LI_CTYPE_PS, 0, 0}));
+  input::reset(first, first_mail);
+  first.reset();
+
+  auto second = input::alloc(std::make_shared<safe::mail_raw_t>(), "second", true);
+  ASSERT_EQ(input::testing::alloc_gamepad(second, 0, model), id);
+  const auto *retained = platf::virtualhid::gamepad_adapter_for_testing(context(), id);
+  ASSERT_NE(retained, nullptr);
+  ASSERT_NE(retained->gamepad(), nullptr);
+  EXPECT_EQ(retained->gamepad()->device_id(), device);
+}
+
+/**
+ * @brief A late PlayStation arrival replaces the automatic Xbox profile without losing held input.
  */
 TEST_F(InputGamepadSessionTest, ChangesAutomaticProfileOnHandoff) {
   config::input.gamepad = "auto";
@@ -668,14 +728,46 @@ TEST_F(InputGamepadSessionTest, ChangesAutomaticProfileOnHandoff) {
   input::reset(first, first_mail);
   first.reset();
 
-  auto second = input::alloc(std::make_shared<safe::mail_raw_t>(), "second", true);
+  auto second_mail = std::make_shared<safe::mail_raw_t>();
+  auto second = input::alloc(second_mail, "second", true);
+  input::testing::set_input_task_sink([](auto) {
+  });
+  NV_MULTI_CONTROLLER_PACKET state {};
+  state.activeGamepadMask = util::endian::little<std::uint16_t>(1);
+  state.leftTrigger = 255;
+  queue_input_packet(second, state, MULTI_CONTROLLER_MAGIC, second_mail);
+  input::testing::process_queued_messages(second);
   const auto id = input::testing::alloc_gamepad(second, 0, {LI_CTYPE_PS, LI_CCAP_GYRO | LI_CCAP_TOUCHPAD, 0});
   ASSERT_GE(id, 0);
   const auto *adapter = platf::virtualhid::gamepad_adapter_for_testing(context(), id);
   ASSERT_NE(adapter, nullptr);
   ASSERT_NE(adapter->gamepad(), nullptr);
   EXPECT_EQ(adapter->gamepad()->profile().gamepad_kind, lvh::GamepadProfileKind::dualsense);
+  EXPECT_FLOAT_EQ(adapter->gamepad()->last_submitted_state().left_trigger, 1.0F);
   EXPECT_EQ(runtime().active_device_count(), count);
+}
+
+/**
+ * @brief A failed profile replacement releases the slot for a later controller.
+ */
+TEST_F(InputGamepadSessionTest, ReleasesSlotAfterFailedProfileReplacement) {
+  config::input.gamepad = "auto";
+  config::input.gamepad_driver = config::GAMEPAD_DRIVER_VIRTUALHID;
+  auto first_mail = std::make_shared<safe::mail_raw_t>();
+  auto first = input::alloc(first_mail, "first");
+  const auto id = input::testing::alloc_gamepad(first, 0, {LI_CTYPE_XBOX, 0, 0});
+  ASSERT_GE(id, 0);
+  input::reset(first, first_mail);
+  first.reset();
+
+  auto second = input::alloc(std::make_shared<safe::mail_raw_t>(), "second", true);
+  const platf::gamepad_arrival_t incoming {LI_CTYPE_PS, LI_CCAP_GYRO, 0};
+  auto backend = std::move(context().runtime);
+  EXPECT_EQ(input::testing::alloc_gamepad(second, 0, incoming), -1);
+  context().runtime = std::move(backend);
+  EXPECT_EQ(input::testing::gamepad_id(second, 0), -1);
+  EXPECT_EQ(platf::virtualhid::gamepad_adapter_for_testing(context(), id), nullptr);
+  EXPECT_EQ(input::testing::alloc_gamepad(second, 0, incoming), id);
 }
 
 /**

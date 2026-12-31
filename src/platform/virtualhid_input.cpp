@@ -34,6 +34,7 @@ namespace platf::virtualhid {
    */
   struct gamepad_context_t {
     std::unique_ptr<lvh::GamepadStateAdapter> adapter;  ///< State adapter for the virtual gamepad.
+    lvh::GamepadProfileKind requested_profile {};  ///< Selected model before any family fallback.
     std::mutex feedback_mutex;  ///< Synchronizes feedback routing with session rebinding.
     feedback_queue_t feedback_queue;  ///< Feedback queue for client output events.
     std::array<std::optional<std::uint32_t>, 2> touch_ids;  ///< Client touch IDs assigned to libvirtualhid slots.
@@ -766,6 +767,7 @@ namespace platf::virtualhid {
     }
 
     auto gamepad = std::make_shared<gamepad_context_t>();
+    gamepad->requested_profile = profile_for_name(selected).kind;
     gamepad->adapter = std::move(created.adapter);
     gamepad->feedback_queue = std::move(feedback_queue);
     gamepad->client_relative_index = id.clientRelativeIndex;
@@ -791,9 +793,11 @@ namespace platf::virtualhid {
     if (!has_gamepad(context, nr)) {
       return false;
     }
-    const auto *device = context.gamepads[nr]->adapter->gamepad();
+    const auto &gamepad = *context.gamepads[nr];
+    const auto *device = gamepad.adapter->gamepad();
     const auto selected = select_gamepad_profile(metadata, config::input.gamepad, config::input.motion_as_ds4, config::input.touchpad_as_ds4);
-    return device && device->profile().gamepad_kind == profile_for_name(selected).kind;
+    const auto kind = profile_for_name(selected).kind;
+    return device && (device->profile().gamepad_kind == kind || gamepad.requested_profile == kind);
   }
 
   int rebind_gamepad(input_context_t &context, const gamepad_id_t &id, feedback_queue_t feedback_queue) {

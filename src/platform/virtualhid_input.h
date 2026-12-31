@@ -213,7 +213,7 @@ namespace platf::virtualhid {
   int alloc_gamepad(input_context_t &context, const gamepad_id_t &id, const gamepad_arrival_t &metadata, feedback_queue_t feedback_queue);
 
   /**
-   * @brief Check whether a retained device has the profile selected for an arriving controller.
+   * @brief Check whether a retained device matches the incoming profile or its previous family fallback.
    * @param context Virtual HID input context.
    * @param nr Global controller index.
    * @param metadata Incoming controller details.

@@ -333,7 +333,7 @@ namespace input {
     modifier_state_t control_keys;  ///< Client Control keys contributing to the aggregate Control flag.
     modifier_state_t alt_keys;  ///< Client Alt keys contributing to the aggregate Alt flag.
 
-    std::bitset<MAX_GAMEPADS> transferred;  ///< Inherited slots awaiting the first full controller mask.
+    std::bitset<MAX_GAMEPADS> transferred;  ///< Inherited slots awaiting the first live controller mask.
     std::vector<gamepad_t> gamepads {MAX_GAMEPADS};  ///< Virtual gamepad slots tracked for the stream.
     std::unique_ptr<platf::client_input_t> client_context {platf::allocate_client_input_context(platf_input)};  ///< Client context.
 
@@ -467,9 +467,9 @@ namespace input {
     for (std::size_t i = 0; i < input.gamepads.size(); ++i) {
       if (input.transferred[i] && !(mask & (1U << i))) {
         destroy_gamepad(input.gamepads[i]);
+        input.transferred.reset(i);
       }
     }
-    input.transferred.reset();
   }
 
   /**
@@ -1461,6 +1461,33 @@ namespace input {
   }
 
   /**
+   * @brief Replace an inherited device without losing input received before controller arrival.
+   *
+   * @param input Stream owning the inherited slot.
+   * @param client_index Client-relative controller index.
+   * @param arrival Controller metadata selecting the replacement profile.
+   * @return The original global slot, or -1 if the replacement could not be created.
+   */
+  int replace_gamepad(input_t &input, int client_index, const platf::gamepad_arrival_t &arrival) {
+    auto &gamepad = input.gamepads[client_index];
+    const auto id = gamepad.id;
+    input.transferred.reset(client_index);
+
+    // Keep the slot reserved and the incoming client's back-button timer intact.
+    platf::gamepad_update(platf_input, id, {});
+    platf::free_gamepad(platf_input, id);
+    if (platf::alloc_gamepad(platf_input, {id, static_cast<std::uint8_t>(client_index)}, arrival, input.feedback_queue)) {
+      free_id(gamepadMask, id);
+      gamepad.id = -1;
+      destroy_gamepad(gamepad);
+      return -1;
+    }
+
+    platf::gamepad_update(platf_input, id, gamepad.gamepad_state);
+    return id;
+  }
+
+  /**
    * @brief Allocate a virtual gamepad or refresh feedback after a retained controller arrives.
    *
    * @param input Stream input state.
@@ -1478,8 +1505,7 @@ namespace input {
     if (gamepad.id >= 0 && gamepad.check_profile) {
       gamepad.check_profile = false;
       if (!platf::gamepad_profile_matches(platf_input, gamepad.id, arrival)) {
-        destroy_gamepad(gamepad);
-        input->transferred.reset(client_index);
+        return replace_gamepad(*input, client_index, arrival);
       }
     }
     if (gamepad.id >= 0) {
@@ -1777,6 +1803,7 @@ namespace input {
     const auto mask = util::endian::little<std::uint16_t>(packet->activeGamepadMask);
     if (input->transferred.any()) {
       reconcile_transferred_gamepads(*input, mask);
+      input->transferred.reset();
     }
 
     auto &gamepad = input->gamepads[packet->controllerNumber];
@@ -2659,6 +2686,7 @@ namespace input {
             transfer_gamepads(*input, *previous);
           }
           if (gcmap.has_value() && input->transferred.any()) {
+            // The HTTP map is a snapshot. Recheck surviving slots against the first live packet.
             reconcile_transferred_gamepads(*input, static_cast<std::uint16_t>(*gcmap));
           }
           rebind_input(input, mail);
