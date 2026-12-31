@@ -10,6 +10,10 @@
 #include <map>
 #include <vector>
 
+#ifdef SUNSHINE_BUILD_VULKAN
+  #include <vulkan/vulkan.h>
+#endif
+
 extern "C" struct AVBufferRef;
 
 namespace vk {
@@ -58,5 +62,21 @@ namespace vk {
    * @return True when FFmpeg Vulkan Video encoding is available.
    */
   bool validate();
+
+#ifdef SUNSHINE_BUILD_VULKAN
+  /**
+   * @brief Import a DMA-BUF as memory dedicated to the image it will be bound to.
+   *
+   * @param dev Vulkan device that owns the image.
+   * @param image Image created for the DMA-BUF.
+   * @param fd DMA-BUF file descriptor. The driver owns it after a successful import.
+   * @param size Allocation size from the image's memory requirements.
+   * @param memory_type Index of the memory type to import into.
+   * @param memory Imported memory, set on success.
+   * @param allocate Memory allocation function, replaceable in unit tests.
+   * @return Result of the allocation.
+   */
+  VkResult import_dmabuf_memory(VkDevice dev, VkImage image, int fd, VkDeviceSize size, std::uint32_t memory_type, VkDeviceMemory *memory, PFN_vkAllocateMemory allocate = vkAllocateMemory);
+#endif
 
 }  // namespace vk

@@ -1,6 +1,6 @@
 /**
  * @file tests/unit/platform/linux/test_vulkan_encode.cpp
- * @brief Tests for Vulkan encoder frame configuration and quality queries.
+ * @brief Tests for Vulkan encoder frame configuration, quality queries and DMA-BUF imports.
  */
 
 #ifdef SUNSHINE_BUILD_VULKAN
@@ -373,5 +373,42 @@ TEST(VulkanEncodeDeviceTest, SkipsQualityQueryWithoutVideoEncodeSupport) {
       EXPECT_TRUE(context.driver.queried_levels.empty());
     }
   }
+}
+
+/**
+ * @brief A captured DMA-BUF is imported as memory dedicated to its own image.
+ */
+TEST(VulkanEncodeDeviceTest, ImportsDmabufAsDedicatedAllocation) {
+  /**
+   * @brief Import request as the driver receives it.
+   */
+  struct import_driver_t {
+    VkMemoryAllocateInfo allocation {};  ///< Allocation size and memory type.
+    VkImportMemoryFdInfoKHR import {};  ///< Imported handle, empty when the request imports nothing.
+    VkMemoryDedicatedAllocateInfo dedicated {};  ///< Dedicated resource, empty when the request isn't dedicated.
+  } driver;
+
+  auto allocate = [](VkDevice device, const VkMemoryAllocateInfo *info, const VkAllocationCallbacks *, VkDeviceMemory *) -> VkResult {
+    auto &received = *std::bit_cast<import_driver_t *>(device);
+    received.allocation = *info;
+    for (auto *next = static_cast<const VkBaseInStructure *>(info->pNext); next; next = next->pNext) {
+      if (next->sType == VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR) {
+        received.import = *std::bit_cast<const VkImportMemoryFdInfoKHR *>(next);
+      } else if (next->sType == VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO) {
+        received.dedicated = *std::bit_cast<const VkMemoryDedicatedAllocateInfo *>(next);
+      }
+    }
+    return VK_SUCCESS;
+  };
+
+  const auto image = std::bit_cast<VkImage>(std::uint64_t {1});
+  VkDeviceMemory memory = VK_NULL_HANDLE;
+  EXPECT_EQ(vk::import_dmabuf_memory(std::bit_cast<VkDevice>(&driver), image, 42, 4096, 3, &memory, allocate), VK_SUCCESS);
+
+  EXPECT_EQ(driver.dedicated.image, image);
+  EXPECT_EQ(driver.import.handleType, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT);
+  EXPECT_EQ(driver.import.fd, 42);
+  EXPECT_EQ(driver.allocation.allocationSize, 4096);
+  EXPECT_EQ(driver.allocation.memoryTypeIndex, 3);
 }
 #endif  // SUNSHINE_BUILD_VULKAN
