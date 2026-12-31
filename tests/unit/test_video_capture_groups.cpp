@@ -9,17 +9,29 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <exception>
 #include <future>
 #include <latch>
 #include <memory>
-#include <stdexcept>
+#include <thread>
 #include <vector>
 
 // local includes
+#include <src/nvhttp.h>
+#include <src/utility.h>
 #include <src/video.h>
 #include <src/video_capture_groups.h>
 
 namespace {
+  /**
+   * @brief Dedicated exception type thrown by cleanup recovery tests.
+   */
+  struct cleanup_failure_t final: std::exception {
+    const char *what() const noexcept override {
+      return "cleanup failed";
+    }
+  };
+
   /**
    * @brief Capture context whose backend identity and pending frames must stay isolated.
    */
@@ -256,11 +268,11 @@ TEST(VideoCaptureResourceGateTest, BlocksWorkerAndProbeUntilCleanupCompletes) {
     std::promise<void> finish_cleanup;
     auto cleanup_done = finish_cleanup.get_future();
     std::latch contenders_started {2};
-    const auto on_idle = [&] {
+    const auto on_idle = [&cleanup_entered, &cleanup_done] {
       cleanup_entered.set_value();
       EXPECT_EQ(cleanup_done.wait_for(5s), std::future_status::ready);
     };
-    auto release = std::async(std::launch::async, [&] {
+    std::jthread release {[after_probe, &gate, &on_idle] {
       if (after_probe) {
         auto probe = gate.acquire_probe();
         probe.release(true, on_idle);
@@ -268,28 +280,34 @@ TEST(VideoCaptureResourceGateTest, BlocksWorkerAndProbeUntilCleanupCompletes) {
         gate.acquire_worker();
         gate.release_worker(on_idle);
       }
-    });
+    }};
     ASSERT_EQ(cleanup_entered.get_future().wait_for(5s), std::future_status::ready);
     // A nonblocking attempt must be able to take the gate mutex during cleanup, but cannot enter.
     EXPECT_FALSE(gate.try_acquire_probe());
 
-    auto worker = std::async(std::launch::async, [&] {
+    std::promise<void> worker_finished;
+    auto worker_future = worker_finished.get_future();
+    std::jthread worker {[&contenders_started, &gate, &worker_finished] {
       contenders_started.count_down();
       gate.acquire_worker();
       gate.release_worker();
-    });
-    auto probe = std::async(std::launch::async, [&] {
+      worker_finished.set_value();
+    }};
+    std::promise<void> probe_finished;
+    auto probe_future = probe_finished.get_future();
+    std::jthread probe {[&contenders_started, &gate, &probe_finished] {
       contenders_started.count_down();
       auto guard = gate.acquire_probe();
-    });
+      probe_finished.set_value();
+    }};
     contenders_started.wait();
-    EXPECT_EQ(worker.wait_for(25ms), std::future_status::timeout);
-    EXPECT_EQ(probe.wait_for(25ms), std::future_status::timeout);
+    EXPECT_EQ(worker_future.wait_for(25ms), std::future_status::timeout);
+    EXPECT_EQ(probe_future.wait_for(25ms), std::future_status::timeout);
 
     finish_cleanup.set_value();
-    release.get();
-    worker.get();
-    probe.get();
+    release.join();
+    worker.join();
+    probe.join();
   }
 }
 
@@ -323,13 +341,87 @@ TEST(VideoCaptureResourceGateTest, CleansUpOnlyIfAProbeRan) {
 TEST(VideoCaptureResourceGateTest, ClearsCleanupStateOnException) {
   video::capture_resource_gate_t gate;
   const auto on_idle = [] {
-    throw std::runtime_error {"cleanup failed"};
+    throw cleanup_failure_t {};
   };
 
   gate.acquire_worker();
-  EXPECT_THROW(gate.release_worker(on_idle), std::runtime_error);
+  EXPECT_THROW(gate.release_worker(on_idle), cleanup_failure_t);
   auto probe = gate.try_acquire_probe();
   ASSERT_TRUE(probe);
-  EXPECT_THROW(probe->release(true, on_idle), std::runtime_error);
+  EXPECT_THROW(probe->release(true, on_idle), cleanup_failure_t);
   EXPECT_TRUE(gate.try_acquire_probe());
+}
+
+/**
+ * @brief Launch and resume probing must never block the HTTPS thread waiting for an active worker to stop.
+ */
+TEST(VideoCaptureResourceGateTest, HttpsProbeDoesNotWaitForActiveWorker) {
+  using namespace std::chrono_literals;
+
+  // Use the non-cacheable software encoder so the cached modern path still needs a fresh probe.
+  ASSERT_FALSE(video::is_encoder_probe_cacheable(&video::software));
+  video::encoder_t legacy_mpeg2 {};
+  video::encoder_t legacy_h263p {};
+
+  struct probe_case_t {
+    const char *label;
+    video::probe_cache_state_for_testing_t cache;
+    int expected_result;
+  };
+
+  const std::array<probe_case_t, 4> cases {{
+    {"modern_reprobe", {.chosen_encoder = &video::software}, 0},
+    {"legacy_mpeg2", {.mpeg2_encoder = &legacy_mpeg2}, 0},
+    {"legacy_h263p", {.h263p_encoder = &legacy_h263p}, 0},
+    {"empty_cache", {}, -1},
+  }};
+
+  auto &gate = video::capture_resource_gate_for_testing();
+  for (const auto &test_case : cases) {
+    SCOPED_TRACE(test_case.label);
+    const auto previous_cache = video::swap_probe_cache_for_testing(test_case.cache);
+    auto restore_cache = util::fail_guard([previous_cache] {
+      video::swap_probe_cache_for_testing(previous_cache);
+    });
+
+    std::promise<int> probe_result;
+    auto result_future = probe_result.get_future();
+    gate.acquire_worker();
+    bool worker_held = true;
+    auto unlock_worker = [&gate, &worker_held] {
+      if (worker_held) {
+        gate.release_worker();
+        worker_held = false;
+      }
+    };
+    std::jthread https_probe {[&probe_result] {
+      const nvhttp::probe_wait_t wait {
+        .now = [] {
+          return std::chrono::steady_clock::now();
+        },
+        .sleep = [](std::chrono::milliseconds duration) {
+          std::this_thread::sleep_for(duration);
+        },
+        .cancelled = [] {
+          return false;
+        },
+      };
+      const auto has_display = [] {
+        return true;
+      };
+      probe_result.set_value(nvhttp::probe_for_stream(video::probe_encoders, has_display, 100ms, 10ms, wait));
+    }};
+    auto release_worker = util::fail_guard(unlock_worker);
+
+    // Assert completion while the worker is still alive so an unbounded wait fails here.
+    const auto status = result_future.wait_for(500ms);
+    EXPECT_EQ(status, std::future_status::ready);
+    if (status == std::future_status::ready) {
+      EXPECT_EQ(result_future.get(), test_case.expected_result);
+    }
+
+    // Release the worker only after the assertion so a failed wait can still unwind cleanly.
+    unlock_worker();
+    https_probe.join();
+  }
 }

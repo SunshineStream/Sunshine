@@ -130,7 +130,7 @@ namespace platf {
     /**
      * @brief Enumerates supported source options.
      */
-    enum source_e : std::size_t {
+    enum class source_e : std::size_t {
 #ifdef SUNSHINE_BUILD_CUDA
       NVFBC,  ///< NvFBC
 #endif
@@ -152,6 +152,17 @@ namespace platf {
       MAX_FLAGS  ///< The maximum number of flags
     };
 
+    /**
+     * @brief Convert a capture source enumerator into its bitset index.
+     * @param value Capture source enumerator.
+     * @return Zero-based index for use with @ref bitset_t.
+     */
+    constexpr std::size_t index(source_e value) noexcept {
+      return static_cast<std::size_t>(value);
+    }
+
+    using bitset_t = std::bitset<index(source_e::MAX_FLAGS)>;  ///< Enabled Linux capture sources.
+
 #ifdef SUNSHINE_BUILD_CUDA
     /**
      * @brief Check whether all selected capture backends can release temporary startup CUDA state.
@@ -160,7 +171,7 @@ namespace platf {
      * @param configured_capture Capture backend requested in the configuration.
      * @return True for supported X11 capture paths or for explicit wlr capture alone on Wayland.
      */
-    bool can_release_startup_resources(window_system_e session, const std::bitset<MAX_FLAGS> &selected, std::string_view configured_capture);
+    bool can_release_startup_resources(window_system_e session, const bitset_t &selected, std::string_view configured_capture);
 
     /**
      * @brief Check whether CUDA resources can be released between probes and streams.
@@ -169,7 +180,7 @@ namespace platf {
      * @param configured_capture Capture backend requested in the configuration.
      * @return True only for explicit sole-source wlr capture on Wayland.
      */
-    bool can_release_idle_resources(window_system_e session, const std::bitset<MAX_FLAGS> &selected, std::string_view configured_capture);
+    bool can_release_idle_resources(window_system_e session, const bitset_t &selected, std::string_view configured_capture);
 #endif
   }  // namespace source
 

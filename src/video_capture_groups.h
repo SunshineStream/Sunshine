@@ -46,7 +46,9 @@ namespace video {
        * @brief Release an unused probe slot without cleanup.
        */
       ~probe_guard() {
-        release(false);
+        if (auto *gate = std::exchange(gate_, nullptr)) {
+          gate->cancel_probe();
+        }
       }
 
       /**
@@ -90,9 +92,20 @@ namespace video {
      * @param on_idle Optional cleanup callback, run if this is the last worker.
      */
     void release_worker(const idle_callback_t &on_idle = {}) {
-      std::unique_lock lock {mutex_};
-      if (--workers_ == 0) {
-        finish_release(lock, on_idle);
+      bool run_cleanup = false;
+      {
+        std::lock_guard lock {mutex_};
+        if (--workers_ == 0) {
+          if (on_idle) {
+            releasing_ = true;
+            run_cleanup = true;
+          } else {
+            ready_.notify_all();
+          }
+        }
+      }
+      if (run_cleanup) {
+        run_idle_cleanup(on_idle);
       }
     }
 
@@ -132,33 +145,41 @@ namespace video {
     }
 
     /**
+     * @brief Release an unused probe slot without running cleanup.
+     */
+    void cancel_probe() {
+      std::lock_guard lock {mutex_};
+      probing_ = false;
+      ready_.notify_all();
+    }
+
+    /**
      * @brief Release a probe slot and optionally clean up its resources.
      * @param ran_probe True if the probe used capture resources.
      * @param on_idle Optional cleanup callback.
      */
     void release_probe(bool ran_probe, const idle_callback_t &on_idle) {
-      std::unique_lock lock {mutex_};
-      probing_ = false;
-      if (ran_probe && workers_ == 0) {
-        finish_release(lock, on_idle);
-      } else {
-        ready_.notify_all();
+      bool run_cleanup = false;
+      {
+        std::lock_guard lock {mutex_};
+        probing_ = false;
+        if (ran_probe && workers_ == 0 && on_idle) {
+          releasing_ = true;
+          run_cleanup = true;
+        } else {
+          ready_.notify_all();
+        }
+      }
+      if (run_cleanup) {
+        run_idle_cleanup(on_idle);
       }
     }
 
     /**
-     * @brief Notify waiters on an idle transition, after any cleanup completes.
-     * @param lock Held gate mutex; unlocked while cleanup runs.
-     * @param on_idle Optional cleanup callback. Must not acquire a worker or probe slot on this gate.
+     * @brief Run idle cleanup with the gate mutex unlocked and notify waiters afterward.
+     * @param on_idle Cleanup callback. Must not acquire a worker or probe slot on this gate.
      */
-    void finish_release(std::unique_lock<std::mutex> &lock, const idle_callback_t &on_idle) {
-      if (!on_idle) {
-        ready_.notify_all();
-        return;
-      }
-
-      releasing_ = true;
-      lock.unlock();
+    void run_idle_cleanup(const idle_callback_t &on_idle) {
       auto done = util::fail_guard([this] {
         std::lock_guard lock {mutex_};
         releasing_ = false;

@@ -3770,6 +3770,23 @@ namespace video {
     return encoder && !(encoder->flags & ALWAYS_REPROBE);
   }
 
+  capture_resource_gate_t &capture_resource_gate_for_testing() {
+    return capture_resource_gate();
+  }
+
+  probe_cache_state_for_testing_t swap_probe_cache_for_testing(const probe_cache_state_for_testing_t &state) {
+    auto &codec_encoders = encoder_probe_state().encoders_by_format;
+    probe_cache_state_for_testing_t previous {
+      .chosen_encoder = chosen_encoder,
+      .mpeg2_encoder = codec_encoders[format_mpeg2],
+      .h263p_encoder = codec_encoders[format_h263p],
+    };
+    chosen_encoder = state.chosen_encoder;
+    codec_encoders[format_mpeg2] = state.mpeg2_encoder;
+    codec_encoders[format_h263p] = state.h263p_encoder;
+    return previous;
+  }
+
   /**
    * @brief Discover available encoders without overlapping capture workers or idle cleanup.
    * @return Zero if usable encoder results are available, otherwise nonzero.
@@ -3783,18 +3800,23 @@ namespace video {
       return -1;
     }
 
+    auto &[codec_encoders, modes] = encoder_probe_state();
+    auto probe = capture_resource_gate().try_acquire_probe();
+    if (!probe) {
+      // A stream started after the session count check. Keep its published encoder choices.
+      return (chosen_encoder || codec_encoders[format_mpeg2] || codec_encoders[format_h263p]) ? 0 : -1;
+    }
+
     // Legacy settings are read at startup. Cache their results alongside the modern probe.
     if (is_encoder_probe_cacheable(chosen_encoder) && !platf::needs_encoder_reenumeration()) {
       return 0;
     }
 
-    auto probe = capture_resource_gate().acquire_probe();
     auto release_probe = util::fail_guard([&probe] {
-      probe.release(true, idle_capture_cleanup());
+      probe->release(true, idle_capture_cleanup());
     });
 
     auto encoder_list = encoders;
-    auto &[codec_encoders, modes] = encoder_probe_state();
 
     // Restart encoder selection
     auto previous_encoder = chosen_encoder;
