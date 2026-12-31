@@ -145,7 +145,7 @@ ln -s "${HOME}/.config/sunshine" /config
 chown -R "${UNAME}" "${HOME}"
 _SETUP_USER
 
-USER ${UNAME}
+USER ${PUID}
 WORKDIR ${HOME}
 
 # entrypoint
