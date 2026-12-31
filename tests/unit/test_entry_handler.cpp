@@ -8,6 +8,7 @@
 #include "../tests_log_checker.h"
 
 // standard includes
+#include <algorithm>
 #include <array>
 #include <filesystem>
 #include <string>
@@ -46,7 +47,7 @@ namespace {
         return &service;
       },
       .close_handle = [](SC_HANDLE handle) {
-        EXPECT_TRUE(handle == &service || handle == &manager);
+        EXPECT_TRUE(std::ranges::contains(std::array {&service, &manager}, handle));
         return TRUE;
       },
       .query = [](SC_HANDLE handle, LPSERVICE_STATUS status) {
@@ -58,7 +59,8 @@ namespace {
         EXPECT_EQ(handle, &service);
         return TRUE;
       },
-      .wait = [](DWORD) {
+      .wait = [](DWORD milliseconds) {
+        EXPECT_EQ(milliseconds, 1000UL);
       },
     };
   }

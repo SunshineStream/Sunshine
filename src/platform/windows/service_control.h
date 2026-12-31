@@ -15,12 +15,12 @@ namespace service_ctrl {
    * @brief Bind service operations per launch so tests can simulate failures without changing host services.
    */
   struct service_api_t {
-    decltype(&OpenSCManagerA) open_manager = OpenSCManagerA;  ///< Connect to the service manager.
-    decltype(&OpenServiceA) open_service = OpenServiceA;  ///< Open SunshineService.
-    decltype(&CloseServiceHandle) close_handle = CloseServiceHandle;  ///< Release either service handle.
-    decltype(&QueryServiceStatus) query = QueryServiceStatus;  ///< Read the current service state.
-    decltype(&StartServiceA) start = StartServiceA;  ///< Request service startup.
-    decltype(&Sleep) wait = Sleep;  ///< Delay between startup checks.
+    decltype(&OpenSCManagerA) open_manager = &OpenSCManagerA;  ///< Connect to the service manager.
+    decltype(&OpenServiceA) open_service = &OpenServiceA;  ///< Open SunshineService.
+    decltype(&CloseServiceHandle) close_handle = &CloseServiceHandle;  ///< Release either service handle.
+    decltype(&QueryServiceStatus) query = &QueryServiceStatus;  ///< Read the current service state.
+    decltype(&StartServiceA) start = &StartServiceA;  ///< Request service startup.
+    decltype(&Sleep) wait = &Sleep;  ///< Delay between startup checks.
 
     /**
      * @brief Determine the shortcut action using the configured service calls.
