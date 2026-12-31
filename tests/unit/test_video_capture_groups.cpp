@@ -78,6 +78,23 @@ TEST_P(CaptureGroupOrderTest, SeparatesBackendsAndRetainsOtherClientsAfterOneLea
   EXPECT_FALSE(groups.ref(nullptr));
 }
 
+/** @brief Only clients pinned to the same device may share its capture worker. */
+TEST(VideoCaptureGroupTest, IsolatesPinnedOutputsFromEachOtherAndLegacySwitches) {
+  video::capture_group_pool_t<capture_context_t> groups {[](auto &) {
+                                                           return 0;
+                                                         },
+                                                         [](auto &) {
+                                                         }};
+  video::encoder_t encoder {};
+  auto first = groups.ref(&encoder, "display-A");
+  auto second = groups.ref(&encoder, "display-B");
+  auto legacy = groups.ref(&encoder);
+  ASSERT_TRUE(first && second && legacy);
+  EXPECT_NE(first.get(), second.get());
+  EXPECT_NE(first.get(), legacy.get());
+  EXPECT_EQ(first.get(), groups.ref(&encoder, "display-A").get());
+}
+
 INSTANTIATE_TEST_SUITE_P(SessionArrivalOrder, CaptureGroupOrderTest, testing::Bool());
 
 /**

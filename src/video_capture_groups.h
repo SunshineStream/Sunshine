@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <utility>
 
 // local includes
@@ -113,14 +114,15 @@ namespace video {
      * @brief Acquire the capture worker belonging to a stream's encoder backend.
      *
      * @param encoder Stable encoder identity; null does not acquire a group.
+     * @param device_id Fixed capture device, or empty for the switchable legacy worker.
      * @return Shared worker handle, or an empty handle when startup fails.
      */
-    ptr_t ref(const encoder_t *encoder) {
+    ptr_t ref(const encoder_t *encoder, const std::string &device_id = {}) {
       if (!encoder) {
         return {};
       }
       std::lock_guard lock {mutex_};
-      auto &group = groups_[encoder];
+      auto &group = groups_[encoder][device_id];
       if (!group) {
         group = std::make_unique<group_t>(construct_, destruct_);
       }
@@ -131,6 +133,6 @@ namespace video {
     typename group_t::construct_f construct_;  ///< Worker startup callback.
     typename group_t::destruct_f destruct_;  ///< Worker shutdown callback.
     std::mutex mutex_;  ///< Protects stable group allocation.
-    std::map<const encoder_t *, std::unique_ptr<group_t>> groups_;  ///< One group per encoder backend.
+    std::map<const encoder_t *, std::map<std::string, std::unique_ptr<group_t>>> groups_;  ///< Stable workers per backend and display.
   };
 }  // namespace video
