@@ -37,6 +37,7 @@
 #include "system_tray.h"
 #include "thread_safe.h"
 #include "utility.h"
+#include "video_pacer.h"
 
 constexpr int IDX_START_A = 0;  ///< Control-stream message index for the first stream-start packet.
 constexpr int IDX_START_B = 1;  ///< Control-stream message index for the second stream-start packet.
@@ -590,20 +591,6 @@ namespace stream {
     safe::mail_raw_t::event_t<std::pair<int64_t, int64_t>> invalidate_ref_frames_events;  ///< Event carrying the reference-frame range to invalidate.
 
     std::unique_ptr<platf::deinit_t> qos;  ///< Lifetime guard for video-socket QoS configuration.
-  };
-
-  /** @brief Reserve small batches on the session's shared 800 Mbps pacing clock. */
-  struct video_pacer_t {
-    std::mutex mutex;  ///< Protects the next transmission deadline.
-    std::chrono::steady_clock::time_point next {};  ///< Earliest start of the next batch.
-
-    /** @brief Allocate a slot without holding the mutex while sleeping or transmitting. */
-    auto reserve(std::size_t bytes, std::chrono::steady_clock::time_point now) {
-      std::lock_guard lock(mutex);
-      auto due = std::max(now, next);
-      next = due + std::chrono::nanoseconds(bytes * 10);
-      return due;
-    }
   };
 
   /**
@@ -2130,7 +2117,7 @@ namespace stream {
         // Also don't exceed 64 packets, which can happen when Moonlight requests
         // unusually small packet size.
         // Generic Segmentation Offload on Linux can't do more than 64.
-        send_batch_size = std::min<size_t>(pacer ? 8 : 64, send_batch_size);
+        send_batch_size = pacer ? video_pacer_t::batch_size(blocksize + (channel->cipher ? sizeof(video_packet_enc_prefix_t) : 0)) : std::min<size_t>(64, send_batch_size);
 
         // Don't ignore the last ratecontrol group of the previous frame
         auto ratecontrol_frame_start = std::max(ratecontrol_next_frame_start, std::chrono::steady_clock::now());

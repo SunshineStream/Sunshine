@@ -26,6 +26,7 @@
 #include <src/network.h>
 #include <src/stream.h>
 #include <src/utility.h>
+#include <src/video_pacer.h>
 
 namespace stream {
   std::vector<uint8_t> concat_and_insert(uint64_t insert_size, uint64_t slice_size, const std::string_view &data1, const std::string_view &data2);
@@ -46,6 +47,22 @@ namespace stream {
     int max_data_shards(int percentage);
   }  // namespace fec
 }  // namespace stream
+
+/** @brief Keep shared deadlines stable across timer jitter and idle gaps. */
+TEST(StreamPacerTests, BoundsEncryptedBatchesAndRecoversShortOversleep) {
+  using namespace std::chrono_literals;
+  stream::video_pacer_t pacer;
+  EXPECT_EQ(pacer.batch_size(1432), 32u);
+  EXPECT_EQ(pacer.batch_size(2048), 31u);
+  EXPECT_EQ(pacer.batch_size(65535), 1u);
+  const auto start = std::chrono::steady_clock::time_point {} + 1s;
+  EXPECT_EQ(pacer.reserve(40000, start), start);
+  EXPECT_EQ(pacer.reserve(10000, start), start + 400us);
+  EXPECT_EQ(pacer.reserve(40000, start + 600us), start + 600us);
+  EXPECT_EQ(pacer.reserve(10000, start + 600us), start + 900us);
+  EXPECT_EQ(pacer.reserve(40000, start + 10ms), start + 10ms);
+  EXPECT_EQ(pacer.reserve(10000, start + 10ms), start + 10400us);
+}
 
 /**
  * @brief Preserve the 8-bit shard limits for disabled, default, and maximum FEC.
