@@ -138,15 +138,15 @@ namespace service_ctrl {
     explicit service_controller(DWORD service_desired_access) {
       scm_handle = OpenSCManagerA(nullptr, nullptr, SC_MANAGER_CONNECT);
       if (!scm_handle) {
-        auto winerr = GetLastError();
-        BOOST_LOG(error) << "OpenSCManager() failed: "sv << winerr;
+        open_error = GetLastError();
+        BOOST_LOG(error) << "OpenSCManager() failed: "sv << open_error;
         return;
       }
 
       service_handle = OpenServiceA(scm_handle, "SunshineService", service_desired_access);
       if (!service_handle) {
-        auto winerr = GetLastError();
-        BOOST_LOG(error) << "OpenService() failed: "sv << winerr;
+        open_error = GetLastError();
+        BOOST_LOG(error) << "OpenService() failed: "sv << open_error;
         return;
       }
     }
@@ -186,36 +186,41 @@ namespace service_ctrl {
      * @brief Query the service status.
      * @param status The SERVICE_STATUS struct to populate.
      *
-     * @return True when the Windows service API call succeeds.
+     * @return ERROR_SUCCESS or the Win32 error from opening or querying the service.
      */
-    bool query_service_status(SERVICE_STATUS &status) {
+    DWORD query_service_status(SERVICE_STATUS &status) {
       if (!service_handle) {
-        return false;
+        return open_error;
       }
 
       if (!QueryServiceStatus(service_handle, &status)) {
         auto winerr = GetLastError();
         BOOST_LOG(error) << "QueryServiceStatus() failed: "sv << winerr;
-        return false;
+        return winerr;
       }
 
-      return true;
+      return ERROR_SUCCESS;
     }
 
   private:
     SC_HANDLE scm_handle = nullptr;
     SC_HANDLE service_handle = nullptr;
+    DWORD open_error = ERROR_SUCCESS;  ///< Preserve the error across logging and cleanup.
   };
 
-  bool is_service_running() {
-    service_controller sc {SERVICE_QUERY_STATUS};
-
-    SERVICE_STATUS status;
-    if (!sc.query_service_status(status)) {
-      return false;
+  shortcut_action_e shortcut_action_for_status(std::uint32_t query_error, std::uint32_t state) {
+    if (query_error == ERROR_SERVICE_DOES_NOT_EXIST) {
+      return shortcut_action_e::report_missing;
     }
+    // A standard user may be unable to query a service that an administrator can start.
+    return query_error == ERROR_SUCCESS && state == SERVICE_RUNNING ? shortcut_action_e::done : shortcut_action_e::start;
+  }
 
-    return status.dwCurrentState == SERVICE_RUNNING;
+  shortcut_action_e get_shortcut_action() {
+    service_controller sc {SERVICE_QUERY_STATUS};
+    SERVICE_STATUS status {};
+    const auto result = sc.query_service_status(status);
+    return shortcut_action_for_status(result, status.dwCurrentState);
   }
 
   bool start_service() {
@@ -228,11 +233,14 @@ namespace service_ctrl {
       return false;
     }
 
-    SERVICE_STATUS status;
+    SERVICE_STATUS status {};
     do {
       Sleep(1000);
       std::cout << '.';
-    } while (sc.query_service_status(status) && status.dwCurrentState == SERVICE_START_PENDING);
+      if (sc.query_service_status(status) != ERROR_SUCCESS) {
+        return false;
+      }
+    } while (status.dwCurrentState == SERVICE_START_PENDING);
 
     if (status.dwCurrentState != SERVICE_RUNNING) {
       BOOST_LOG(error) << std::format("{} failed to start: {}"sv, platf::SERVICE_NAME, status.dwWin32ExitCode);

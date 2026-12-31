@@ -18,6 +18,33 @@
 // local includes
 #include <src/entry_handler.h>
 
+#ifdef _WIN32
+  // lib includes
+  #include <windows.h>
+
+/**
+ * @brief A missing service cannot be started, even by the elevated shortcut.
+ */
+TEST(EntryHandlerTests, ReportsMissingServiceWithoutRequestingElevation) {
+  EXPECT_EQ(service_ctrl::shortcut_action_for_status(ERROR_SERVICE_DOES_NOT_EXIST, 0), service_ctrl::shortcut_action_e::report_missing);
+}
+
+/**
+ * @brief A failed status query must leave the elevated start path available.
+ */
+TEST(EntryHandlerTests, StillTriesElevationWhenServiceQueryIsDenied) {
+  EXPECT_EQ(service_ctrl::shortcut_action_for_status(ERROR_ACCESS_DENIED, SERVICE_RUNNING), service_ctrl::shortcut_action_e::start);
+}
+
+/**
+ * @brief Only a successful running status skips startup for an installed service.
+ */
+TEST(EntryHandlerTests, StartsStoppedServiceAndLeavesRunningServiceAlone) {
+  EXPECT_EQ(service_ctrl::shortcut_action_for_status(ERROR_SUCCESS, SERVICE_STOPPED), service_ctrl::shortcut_action_e::start);
+  EXPECT_EQ(service_ctrl::shortcut_action_for_status(ERROR_SUCCESS, SERVICE_RUNNING), service_ctrl::shortcut_action_e::done);
+}
+#endif
+
 /**
  * @brief Test fixture that restores Web UI URL configuration after each test.
  */

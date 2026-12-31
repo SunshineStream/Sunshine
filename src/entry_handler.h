@@ -6,6 +6,7 @@
 
 // standard includes
 #include <atomic>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -130,14 +131,27 @@ bool is_gamestream_enabled();
  */
 namespace service_ctrl {
   /**
-   * @brief Check if the service is running.
-   * @examples
-   * is_service_running();
-   * @examples_end
-   *
-   * @return True when the requested service or UI readiness condition is satisfied.
+   * @brief Actions available to the Windows Start menu shortcut.
    */
-  bool is_service_running();
+  enum class shortcut_action_e {
+    done,  ///< The service is already running.
+    start,  ///< Try to start the service with elevated permissions.
+    report_missing,  ///< Windows has no registration for SunshineService.
+  };
+
+  /**
+   * @brief Decide whether the shortcut can start the service.
+   * @param query_error Win32 result of opening and querying the service.
+   * @param state Current service state, ignored on error.
+   * @return The action to take before requesting elevation.
+   */
+  shortcut_action_e shortcut_action_for_status(std::uint32_t query_error, std::uint32_t state);
+
+  /**
+   * @brief Query SunshineService for a Start menu launch.
+   * @return The shortcut action for the current service status.
+   */
+  shortcut_action_e get_shortcut_action();
 
   /**
    * @brief Start the service and wait for startup to complete.

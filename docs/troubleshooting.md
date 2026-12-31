@@ -457,6 +457,16 @@ launchctl load -w /Library/LaunchAgents/org.freedesktop.dbus-session.plist
 
 ## Windows
 
+### Windows cannot find SunshineService (error 1060)
+
+The Start menu shortcut needs the Windows service installed by the Sunshine installer.
+Run `sc.exe query SunshineService` in PowerShell. If Windows reports error 1060, reinstall Sunshine
+using the Windows installer and check the service again. A stopped service is already registered.
+
+If the service is still missing, check the latest setup log under `%WINDIR%\Temp\Sunshine\logs\install`
+for an MSI installation, or `%TEMP%\Sunshine\logs\install` if you ran the setup script yourself.
+Include the service installation output when reporting the problem.
+
 ### Washed-out colors with NVENC
 
 If bright areas lose detail or dark text looks pale, check the capture format before changing the video range.

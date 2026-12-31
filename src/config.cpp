@@ -2249,7 +2249,18 @@ namespace config {
       return 1;
     }
     if (shortcut_launch) {
-      if (!service_ctrl::is_service_running()) {
+      const auto action = service_ctrl::get_shortcut_action();
+      if (action == service_ctrl::shortcut_action_e::report_missing) {
+        MessageBoxW(
+          nullptr,
+          L"Windows could not find SunshineService (error 1060).\n\n"
+          L"Reinstall Sunshine using the Windows installer to register the service.",
+          L"Sunshine service missing",
+          MB_OK | MB_ICONERROR
+        );
+        return 1;
+      }
+      if (action == service_ctrl::shortcut_action_e::start) {
         // If the service isn't running, relaunch ourselves as admin to start it
         std::array<WCHAR, MAX_PATH> executable;
         GetModuleFileNameW(nullptr, executable.data(), executable.size());
