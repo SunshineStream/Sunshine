@@ -13,19 +13,24 @@ extern "C" {
 // standard includes
 #include <algorithm>
 #include <array>
-#include <cctype>
+#include <charconv>
 #include <chrono>
 #include <format>
+#include <mutex>
+#include <optional>
 #include <set>
 #include <unordered_map>
 #include <utility>
 
 // lib includes
+#include <boost/algorithm/string/predicate.hpp>
 #include <boost/asio.hpp>
 #include <boost/bind.hpp>
+#include <openssl/rand.h>
 
 // local includes
 #include "config.h"
+#include "display_device.h"
 #include "globals.h"
 #include "input.h"
 #include "logging.h"
@@ -110,6 +115,86 @@ namespace rtsp_stream {
    */
   void respond(tcp::socket &sock, launch_session_t &session, POPTION_ITEM options, int statuscode, const char *status_msg, int seqn, const std::string_view &payload);
 
+  constexpr std::size_t max_request_size = 16 * 1024;  ///< Wire limit including any encrypted RTSP header.
+
+  using stream::video_setup_t;
+
+  /**
+   * @brief Negotiation state owned by the launch across individual RTSP connections.
+   */
+  struct setup_state_t {
+    bool audio {};  ///< Audio SETUP returned the session identifier.
+    bool legacy {};  ///< Video was negotiated without stream selection.
+    bool extended {};  ///< A video request explicitly entered multi-video negotiation.
+    bool control {};  ///< Control SETUP completed.
+    bool committed {};  ///< Runtime workers now own the reservations.
+    bool failed {};  ///< A failed extension handshake cannot fall back to legacy ANNOUNCE.
+    std::vector<std::shared_ptr<video_setup_t>> videos;  ///< Contiguous stream registrations.
+  };
+
+  /**
+   * @brief Roll back just this launch, even when a pending TCP read retains the launch object.
+   * @param session Pending RTSP launch.
+   */
+  static void abort_setup(launch_session_t &session) {
+    if (session.setup && session.setup->extended && !session.setup->committed) {
+      session.setup->videos.clear();
+      session.setup->failed = true;
+    }
+  }
+
+  /**
+   * @brief Determine the complete RTSP request length before reading the remaining SDP.
+   * @param message Header and any body bytes already received.
+   * @param limit Maximum plaintext size after accounting for framing.
+   * @return Total plaintext length, or no value for invalid or conflicting lengths.
+   */
+  static std::optional<std::size_t> request_size(std::string_view message, std::size_t limit) {
+    const auto separator = message.find("\r\n\r\n"sv);
+    if (separator == std::string_view::npos || separator + 4 > limit) {
+      return std::nullopt;
+    }
+    const auto header_size = separator + 4;
+    auto headers = message.substr(0, separator + 2);
+    const auto trim = [](std::string_view value) {
+      const auto first = value.find_first_not_of(" \t"sv);
+      return first == std::string_view::npos ? ""sv : value.substr(first, value.find_last_not_of(" \t"sv) - first + 1);
+    };
+    std::optional<std::size_t> body_size;
+    bool version_seen = false;
+    bool monitor_seen = false;
+    bool session_seen = false;
+    // The common RTSP parser merges duplicate options, so check Content-Length before parsing.
+    while (!headers.empty()) {
+      const auto eol = headers.find("\r\n"sv);
+      const auto line = headers.substr(0, eol);
+      headers.remove_prefix(eol + 2);
+      const auto colon = line.find(':');
+      if (colon == std::string_view::npos) {
+        continue;
+      }
+      const auto name = trim(line.substr(0, colon));
+      if ((boost::iequals(name, "X-ML-MultiVideo"sv) && std::exchange(version_seen, true)) || (boost::iequals(name, "X-ML-Monitor-Id"sv) && std::exchange(monitor_seen, true)) || (boost::iequals(name, "Session"sv) && std::exchange(session_seen, true))) {
+        return std::nullopt;
+      }
+      if (!boost::iequals(name, "Content-Length"sv)) {
+        continue;
+      }
+      const auto value = trim(line.substr(colon + 1));
+      if (body_size || value.empty()) {
+        return std::nullopt;
+      }
+      const auto end = value.data() + value.size();
+      std::size_t size = 0;
+      const auto [ptr, ec] = std::from_chars(value.data(), end, size);
+      if (ec != std::errc {} || ptr != end || size > limit - header_size) {
+        return std::nullopt;
+      }
+      body_size = size;
+    }
+    return header_size + body_size.value_or(0);
+  }
+
   /**
    * @brief RTSP client socket state and receive buffer parser.
    */
@@ -130,30 +215,14 @@ namespace rtsp_stream {
      * @brief Queue an asynchronous read to begin the next message.
      */
     void read() {
-      if (begin == std::end(msg_buf) || (session->rtsp_cipher && begin + sizeof(encrypted_rtsp_header_t) >= std::end(msg_buf))) {
-        BOOST_LOG(error) << "RTSP: read(): Exceeded maximum rtsp packet size: "sv << msg_buf.size();
-
-        respond(sock, *session, nullptr, 400, "BAD REQUEST", 0, {});
-
-        boost::system::error_code ec;
-        sock.close(ec);
-
-        return;
-      }
-
       if (session->rtsp_cipher) {
-        // For encrypted RTSP, we will read the entire header first
-        boost::asio::async_read(sock, boost::asio::buffer(begin, sizeof(encrypted_rtsp_header_t)), boost::bind(&socket_t::handle_read_encrypted_header, shared_from_this(), boost::asio::placeholders::error, boost::asio::placeholders::bytes_transferred));
+        msg_buf.resize(sizeof(encrypted_rtsp_header_t));
+        asio::async_read(sock, asio::buffer(msg_buf), boost::bind(&socket_t::handle_read_encrypted_header, shared_from_this(), asio::placeholders::error, asio::placeholders::bytes_transferred));
       } else {
-        sock.async_read_some(
-          boost::asio::buffer(begin, (std::size_t) (std::end(msg_buf) - begin)),
-          boost::bind(
-            &socket_t::handle_read_plaintext,
-            shared_from_this(),
-            boost::asio::placeholders::error,
-            boost::asio::placeholders::bytes_transferred
-          )
-        );
+        // The delimiter can be split across TCP segments.
+        asio::async_read_until(sock, asio::dynamic_buffer(msg_buf, max_request_size), "\r\n\r\n", [self = shared_from_this()](const boost::system::error_code &ec, std::size_t) {
+          self->read_plaintext_payload(ec);
+        });
       }
     }
 
@@ -182,28 +251,17 @@ namespace rtsp_stream {
         return;
       }
 
-      auto header = (encrypted_rtsp_header_t *) socket->begin;
-      if (!header->is_encrypted()) {
-        BOOST_LOG(error) << "RTSP: handle_read_encrypted_header(): Rejecting unencrypted RTSP message"sv;
-
-        respond(socket->sock, *socket->session, nullptr, 400, "BAD REQUEST", 0, {});
-        return;
-      }
-
-      auto payload_length = header->payload_length();
-
-      // Check if we have enough space to read this message
-      if (socket->begin + sizeof(*header) + payload_length >= std::end(socket->msg_buf)) {
-        BOOST_LOG(error) << "RTSP: handle_read_encrypted_header(): Exceeded maximum rtsp packet size: "sv << socket->msg_buf.size();
-
+      const auto *header = reinterpret_cast<const encrypted_rtsp_header_t *>(socket->msg_buf.data());
+      const auto payload_length = header->payload_length();
+      if (!header->is_encrypted() || !payload_length || payload_length > max_request_size - sizeof(*header)) {
+        BOOST_LOG(error) << "Invalid encrypted RTSP request header or length: "sv << payload_length;
         respond(socket->sock, *socket->session, nullptr, 400, "BAD REQUEST", 0, {});
         return;
       }
 
       sock_close.disable();
-
-      // Read the remainder of the header and full encrypted payload
-      boost::asio::async_read(socket->sock, boost::asio::buffer(socket->begin + bytes, payload_length), boost::bind(&socket_t::handle_read_encrypted_message, socket->shared_from_this(), boost::asio::placeholders::error, boost::asio::placeholders::bytes_transferred));
+      socket->msg_buf.resize(bytes + payload_length);
+      asio::async_read(socket->sock, asio::buffer(socket->msg_buf.data() + bytes, payload_length), boost::bind(&socket_t::handle_read_encrypted_message, socket->shared_from_this(), asio::placeholders::error, asio::placeholders::bytes_transferred));
     }
 
     /**
@@ -224,7 +282,7 @@ namespace rtsp_stream {
         }
       });
 
-      auto header = (encrypted_rtsp_header_t *) socket->begin;
+      const auto *header = reinterpret_cast<const encrypted_rtsp_header_t *>(socket->msg_buf.data());
       auto payload_length = header->payload_length();
       auto seq = util::endian::big<std::uint32_t>(header->sequenceNumber);
 
@@ -256,183 +314,77 @@ namespace rtsp_stream {
         return;
       }
 
-      msg_t req {new msg_t::element_type {}};
-      if (auto status = parseRtspMessage(req.get(), (char *) plaintext.data(), (int) plaintext.size())) {
-        BOOST_LOG(error) << "Malformed RTSP message: ["sv << status << ']';
-
+      auto *data = reinterpret_cast<char *>(plaintext.data());
+      if (request_size({data, plaintext.size()}, max_request_size - sizeof(*header)) != plaintext.size()) {
         respond(socket->sock, *socket->session, nullptr, 400, "BAD REQUEST", 0, {});
         return;
       }
 
       sock_close.disable();
+      socket->handle_data(data, plaintext.size());
+    }
+
+    /**
+     * @brief Reject incomplete or oversized requests and close the one-request connection.
+     */
+    void bad_request() {
+      respond(sock, *session, nullptr, 400, "BAD REQUEST", 0, {});
+      boost::system::error_code ec;
+      sock.close(ec);
+    }
+
+    /**
+     * @brief Read only the bytes still missing after the plaintext header.
+     * @param ec Header read completion status.
+     */
+    void read_plaintext_payload(const boost::system::error_code &ec) {
+      if (ec) {
+        if (ec == asio::error::not_found) {
+          bad_request();
+        }
+        return;
+      }
+
+      const auto size = request_size(msg_buf, max_request_size);
+      const auto received = msg_buf.size();
+      if (!size || received > *size) {
+        bad_request();
+        return;
+      }
+      if (received == *size) {
+        handle_data(msg_buf.data(), received);
+        return;
+      }
+
+      msg_buf.resize(*size);
+      asio::async_read(sock, asio::buffer(msg_buf.data() + received, *size - received), [self = shared_from_this()](const boost::system::error_code &error, std::size_t) {
+        if (error) {
+          self->bad_request();
+          return;
+        }
+        self->handle_data(self->msg_buf.data(), self->msg_buf.size());
+      });
+    }
+
+    /**
+     * @brief Parse and dispatch one complete RTSP request.
+     * @param data Plaintext message buffer.
+     * @param size Valid bytes including the header and SDP body.
+     */
+    void handle_data(char *data, std::size_t size) {
+      msg_t req {new msg_t::element_type {}};
+      if (parseRtspMessage(req.get(), data, static_cast<int>(size)) || req->type != TYPE_REQUEST) {
+        bad_request();
+        return;
+      }
 
       print_msg(req.get());
-
-      socket->handle_data(std::move(req));
-    }
-
-    /**
-     * @brief Queue an asynchronous read of the payload portion of a plaintext message.
-     */
-    void read_plaintext_payload() {
-      if (begin == std::end(msg_buf)) {
-        BOOST_LOG(error) << "RTSP: read_plaintext_payload(): Exceeded maximum rtsp packet size: "sv << msg_buf.size();
-
-        respond(sock, *session, nullptr, 400, "BAD REQUEST", 0, {});
-
-        boost::system::error_code ec;
-        sock.close(ec);
-
-        return;
-      }
-
-      sock.async_read_some(
-        boost::asio::buffer(begin, (std::size_t) (std::end(msg_buf) - begin)),
-        boost::bind(
-          &socket_t::handle_plaintext_payload,
-          shared_from_this(),
-          boost::asio::placeholders::error,
-          boost::asio::placeholders::bytes_transferred
-        )
-      );
-    }
-
-    /**
-     * @brief Read the plaintext RTSP payload after the header is parsed.
-     * @param socket The socket the message was received on.
-     * @param ec The error code of the read operation.
-     * @param bytes The number of bytes read.
-     */
-    static void handle_plaintext_payload(std::shared_ptr<socket_t> &socket, const boost::system::error_code &ec, std::size_t bytes) {
-      BOOST_LOG(debug) << "handle_plaintext_payload(): Handle read of size: "sv << bytes << " bytes"sv;
-
-      auto sock_close = util::fail_guard([&socket]() {
-        boost::system::error_code ec;
-        socket->sock.close(ec);
-
-        if (ec) {
-          BOOST_LOG(error) << "RTSP: handle_plaintext_payload(): Couldn't close tcp socket: "sv << ec.message();
-        }
-      });
-
-      if (ec) {
-        BOOST_LOG(error) << "RTSP: handle_plaintext_payload(): Couldn't read from tcp socket: "sv << ec.message();
-
-        return;
-      }
-
-      auto end = socket->begin + bytes;
-      msg_t req {new msg_t::element_type {}};
-      if (auto status = parseRtspMessage(req.get(), socket->msg_buf.data(), (int) (end - socket->msg_buf.data()))) {
-        BOOST_LOG(error) << "Malformed RTSP message: ["sv << status << ']';
-
-        respond(socket->sock, *socket->session, nullptr, 400, "BAD REQUEST", 0, {});
-        return;
-      }
-
-      sock_close.disable();
-
-      auto fg = util::fail_guard([&socket]() {
-        socket->read_plaintext_payload();
-      });
-
-      auto content_length = 0;
-      for (auto option = req->options; option != nullptr; option = option->next) {
-        if ("Content-length"sv == option->option) {
-          BOOST_LOG(debug) << "Found Content-Length: "sv << option->content << " bytes"sv;
-
-          // If content_length > bytes read, then we need to store current data read,
-          // to be appended by the next read.
-          std::string_view content {option->content};
-          auto begin = std::ranges::find_if(content, [](auto ch) {
-            return (bool) std::isdigit(ch);
-          });
-
-          content_length = (int) util::from_chars(begin, std::end(content));
-          break;
-        }
-      }
-
-      if (end - socket->crlf >= content_length) {
-        if (end - socket->crlf > content_length) {
-          BOOST_LOG(warning) << "(end - socket->crlf) > content_length -- "sv << (std::size_t) (end - socket->crlf) << " > "sv << content_length;
-        }
-
-        fg.disable();
-        print_msg(req.get());
-
-        socket->handle_data(std::move(req));
-      }
-
-      socket->begin = end;
-    }
-
-    /**
-     * @brief Read and parse the plaintext RTSP request header.
-     * @param socket The socket the message was received on.
-     * @param ec The error code of the read operation.
-     * @param bytes The number of bytes read.
-     */
-    static void handle_read_plaintext(std::shared_ptr<socket_t> &socket, const boost::system::error_code &ec, std::size_t bytes) {
-      BOOST_LOG(debug) << "handle_read_plaintext(): Handle read of size: "sv << bytes << " bytes"sv;
-
-      if (ec) {
-        BOOST_LOG(error) << "RTSP: handle_read_plaintext(): Couldn't read from tcp socket: "sv << ec.message();
-
-        boost::system::error_code close_error;
-        socket->sock.close(close_error);
-
-        if (close_error) {
-          BOOST_LOG(error) << "RTSP: handle_read_plaintext(): Couldn't close tcp socket: "sv << close_error.message();
-        }
-
-        return;
-      }
-
-      auto fg = util::fail_guard([&socket]() {
-        socket->read();
-      });
-
-      auto begin = std::max(socket->begin - 4, socket->begin);
-      auto buf_size = bytes + (begin - socket->begin);
-      auto end = begin + buf_size;
-
-      constexpr auto needle = "\r\n\r\n"sv;
-
-      auto it = std::search(begin, begin + buf_size, std::begin(needle), std::end(needle));
-      if (it == end) {
-        socket->begin = end;
-
-        return;
-      }
-
-      // Emulate read completion for payload data
-      socket->begin = it + needle.size();
-      socket->crlf = socket->begin;
-      buf_size = end - socket->begin;
-
-      fg.disable();
-      handle_plaintext_payload(socket, ec, buf_size);
-    }
-
-    /**
-     * @brief Dispatch a parsed RTSP request to the socket's command handler.
-     *
-     * @param req Parsed RTSP request being handled.
-     */
-    void handle_data(msg_t &&req) {
       handle_data_fn(sock, *session, std::move(req));
     }
 
     std::function<void(tcp::socket &sock, launch_session_t &, msg_t &&)> handle_data_fn;  ///< Command dispatcher installed by the RTSP server.
-
     tcp::socket sock;  ///< TCP socket connected to the RTSP client.
-
-    std::array<char, 2048> msg_buf;  ///< Receive buffer for one RTSP request header and payload.
-
-    char *crlf;  ///< Pointer to the next CRLF delimiter while parsing the receive buffer.
-    char *begin = msg_buf.data();  ///< Start of the unparsed data currently in `msg_buf`.
-
+    std::string msg_buf;  ///< Header and body of one bounded RTSP request.
     std::shared_ptr<launch_session_t> session;  ///< Launch session claimed by this RTSP socket.
   };
 
@@ -491,7 +443,9 @@ namespace rtsp_stream {
      * @param req Parsed RTSP request being handled.
      */
     void handle_msg(tcp::socket &sock, launch_session_t &session, msg_t &&req) {
-      if (auto func = _map_cmd_cb.find(req->message.request.command); func != std::end(_map_cmd_cb)) {
+      if (session.monitors && launch_event.view(0s).get() != &session && "SETUP"sv == req->message.request.command) {
+        respond(sock, session, nullptr, 455, "Method Not Valid in This State", req->sequenceNumber, {});
+      } else if (auto func = _map_cmd_cb.find(req->message.request.command); func != std::end(_map_cmd_cb)) {
         func->second(this, sock, session, std::move(req));
       } else {
         cmd_not_found(sock, session, std::move(req));
@@ -573,20 +527,25 @@ namespace rtsp_stream {
      * @param launch_session Streaming session information.
      */
     void session_raise(std::shared_ptr<launch_session_t> launch_session) {
+      std::lock_guard lock {launch_mutex};
       // If a launch event is still pending, don't overwrite it.
       if (launch_event.view(0s)) {
         return;
       }
 
       // Raise the new launch session to prepare for the RTSP handshake
+      const std::weak_ptr<launch_session_t> pending = launch_session;
       launch_event.raise(std::move(launch_session));
 
       // Arm the timer to expire this launch session if the client times out
       raised_timer.expires_after(config::stream.ping_timeout);
-      raised_timer.async_wait([this](const boost::system::error_code &ec) {
-        if (!ec) {
+      raised_timer.async_wait([this, pending](const boost::system::error_code &ec) {
+        std::lock_guard lock {launch_mutex};
+        // A completed timer may already be queued when a new launch replaces the old one.
+        if (!ec && pending.lock() == launch_event.view(0s)) {
           auto discarded = launch_event.pop(0s);
           if (discarded) {
+            abort_setup(*discarded);
             BOOST_LOG(debug) << "Event timeout: "sv << discarded->unique_id;
           }
         }
@@ -598,6 +557,7 @@ namespace rtsp_stream {
      * @param launch_session_id The ID of the session to clear.
      */
     void session_clear(uint32_t launch_session_id) {
+      std::lock_guard lock {launch_mutex};
       // We currently only support a single pending RTSP session,
       // so the ID should always match the one for that session.
       auto launch_session = launch_event.view(0s);
@@ -607,6 +567,10 @@ namespace rtsp_stream {
         } else {
           raised_timer.cancel();
           launch_event.pop();
+          // The control worker clears the launch. Only the RTSP thread mutates SETUP state.
+          asio::post(io_context, [launch_session] {
+            abort_setup(*launch_session);
+          });
         }
       }
     }
@@ -665,22 +629,16 @@ namespace rtsp_stream {
     }
 
     /**
-     * @brief Removes the provided session from the set of sessions.
-     * @param session The session to remove.
+     * @brief Publish only initialized workers so cancellation cannot join unstarted threads.
      */
-    void remove(const std::shared_ptr<stream::session_t> &session) {
+    bool start_session(const std::shared_ptr<stream::session_t> &session, const std::string &address) {
       auto lg = _session_slots.lock();
-      _session_slots->erase(session);
-    }
-
-    /**
-     * @brief Inserts the provided session into the set of sessions.
-     * @param session The session to insert.
-     */
-    void insert(const std::shared_ptr<stream::session_t> &session) {
-      auto lg = _session_slots.lock();
+      if (stream::session::start(*session, address)) {
+        return false;
+      }
       _session_slots->emplace(session);
       BOOST_LOG(info) << "New streaming session started [active sessions: "sv << _session_slots->size() << ']';
+      return true;
     }
 
     /**
@@ -708,6 +666,13 @@ namespace rtsp_stream {
      */
     void close() {
       retry_timer.cancel();
+      {
+        std::lock_guard lock {launch_mutex};
+        raised_timer.cancel();
+        if (auto discarded = launch_event.pop(0s)) {
+          abort_setup(*discarded);
+        }
+      }
       acceptor.close();
       clear();
     }
@@ -726,6 +691,7 @@ namespace rtsp_stream {
     static constexpr auto initial_retry_delay = 100ms;  ///< First retry after an accept error.
     std::chrono::milliseconds retry_delay {initial_retry_delay};  ///< Backoff reset by a successful accept.
     asio::steady_timer retry_timer {io_context};  ///< Independent of the launch timeout.
+    std::mutex launch_mutex;  ///< Serializes replacing the pending launch and its timer.
     boost::asio::steady_timer raised_timer {io_context};
 
     std::shared_ptr<socket_t> next_socket;
@@ -734,6 +700,33 @@ namespace rtsp_stream {
   rtsp_server_t server {};  ///< Singleton RTSP server used by GameStream launch sessions.
 
 #ifdef SUNSHINE_TESTS
+  /**
+   * @brief Expire a retained pending launch via the production timeout handler.
+   * @param launch Launch kept alive by the test client.
+   */
+  void test_expire_setup(const std::shared_ptr<launch_session_t> &launch) {
+    rtsp_server_t listener;
+    const auto timeout = config::stream.ping_timeout;
+    config::stream.ping_timeout = 0ms;
+    listener.session_raise(launch);
+    config::stream.ping_timeout = timeout;
+    listener.iterate();
+  }
+
+  /**
+   * @brief Run the production request reader on a connected test socket.
+   * @param io Event loop used for the connection.
+   * @param peer Server end of a loopback connection.
+   * @param session Test launch session with the negotiated encryption settings.
+   * @param handler Callback for a successfully parsed request.
+   */
+  void test_read_request(asio::io_context &io, tcp::socket peer, std::shared_ptr<launch_session_t> session, std::function<void(tcp::socket &, launch_session_t &, msg_t &&)> handler) {
+    auto socket = std::make_shared<socket_t>(io, std::move(handler));
+    socket->sock = std::move(peer);
+    socket->session = std::move(session);
+    socket->read();
+  }
+
   /**
    * @brief Inject a failed accept on a loopback listener without touching the global server.
    * @param ec Error to deliver instead of the initial accept completion.
@@ -883,17 +876,22 @@ namespace rtsp_stream {
       session.rtsp_cipher->encrypt(std::string_view {(const char *) header->payload(), (std::size_t) message_length}, header->tag.data(), &iv);
 
       // Send the full encrypted message
-      send(sock, std::string_view {(char *) message.data(), message.size()});
+      if (send(sock, std::string_view {(char *) message.data(), message.size()})) {
+        abort_setup(session);
+      }
     } else {
       std::string_view tmp_resp {raw_resp.get(), (size_t) serialized_len};
 
       // Send the plaintext RTSP message header
       if (send(sock, tmp_resp)) {
+        abort_setup(session);
         return;
       }
 
       // Send the plaintext RTSP message payload (if present)
-      send(sock, std::string_view {payload, (std::size_t) original_payload_length});
+      if (send(sock, std::string_view {payload, (std::size_t) original_payload_length})) {
+        abort_setup(session);
+      }
     }
   }
 
@@ -901,6 +899,9 @@ namespace rtsp_stream {
    * @brief Send the protocol response for the current request.
    */
   void respond(tcp::socket &sock, launch_session_t &session, POPTION_ITEM options, int statuscode, const char *status_msg, int seqn, const std::string_view &payload) {
+    if (statuscode >= 400) {
+      abort_setup(session);
+    }
     msg_t resp {new msg_t::element_type};
     createRtspResponse(resp.get(), nullptr, 0, const_cast<char *>("RTSP/1.0"), statuscode, const_cast<char *>(status_msg), seqn, options, const_cast<char *>(payload.data()), (int) payload.size());
 
@@ -953,7 +954,17 @@ namespace rtsp_stream {
 
     std::stringstream ss;
 
-    // Tell the client about our supported features
+    // Freeze monitor numbering across all the connections in this launch.
+    if (config::sunshine.monitor_count > 1 && !session.monitors) {
+      const auto catalog = display_device::output_catalog();
+      session.monitors = std::make_shared<display_device::monitor_layout_t>(catalog.layout(config::video, config::sunshine.monitor_count));
+      session.setup = std::make_shared<setup_state_t>();
+    }
+    if (session.monitors) {
+      ss << "a=x-ss-multivideo.version:1\n"
+         << "a=x-ss-multivideo.monitorMask:" << session.monitors->mask << '\n';
+    }
+
     ss << "a=x-ss-general.featureFlags:" << (platf::get_capabilities() | platf::platform_caps::controller_model) << std::endl;
 
     // Always request new control stream encryption if the client supports it
@@ -1019,6 +1030,72 @@ namespace rtsp_stream {
   }
 
   /**
+   * @brief Parse an unsigned decimal index without accepting suffixes or signs.
+   * @param text Entire field to parse.
+   * @return Index or an empty value for malformed or overflowing input.
+   */
+  static std::optional<int> video_index(std::string_view text) {
+    if (text.empty() || text.front() < '0' || text.front() > '9') {
+      return std::nullopt;
+    }
+    int value {};
+    const auto end = text.data() + text.size();
+    const auto [ptr, ec] = std::from_chars(text.data(), end, value);
+    if (ec != std::errc {} || ptr != end) {
+      return std::nullopt;
+    }
+    return value;
+  }
+
+  /**
+   * @brief Reserve a listener and an independent PING identity on the RTSP dispatcher thread.
+   * @param session Launch retaining the reservation until submission or rollback.
+   * @param index Stream position in the selected list.
+   * @param monitor Frozen display number.
+   * @return RTSP status for the reservation.
+   */
+  static int reserve_video(launch_session_t &session, int index, int monitor) {
+    auto &videos = session.setup->videos;
+    if (index < videos.size()) {
+      return videos[index]->monitor == monitor ? 200 : 455;
+    }
+    if (index != videos.size() || session.setup->control || std::ranges::any_of(videos, [monitor](const auto &video) {
+          return video->monitor == monitor;
+        })) {
+      return 455;
+    }
+    if (!(session.monitors->mask & (1u << monitor))) {
+      return 404;
+    }
+    auto listener = stream::acquire_video_listener(index);
+    if (!listener) {
+      return 500;
+    }
+    // Only the dispatcher creates registrations. Weak references never keep a socket bound.
+    static std::vector<std::weak_ptr<video_setup_t>> active;
+    std::erase_if(active, [](const auto &entry) {
+      return entry.expired();
+    });
+    for (int attempt = 0; attempt < 8; ++attempt) {
+      std::array<unsigned char, 8> bytes {};
+      if (RAND_bytes(bytes.data(), bytes.size()) != 1) {
+        return 500;
+      }
+      const std::string token = util::hex_vec(bytes);
+      if (token == session.av_ping_payload || std::ranges::any_of(active, [&token](const auto &entry) {
+            const auto other = entry.lock();
+            return other && other->token == token;
+          })) {
+        continue;
+      }
+      videos.push_back(std::make_shared<video_setup_t>(video_setup_t {monitor, std::move(listener), token}));
+      active.emplace_back(videos.back());
+      return 200;
+    }
+    return 500;
+  }
+
+  /**
    * @brief Handle RTSP SETUP requests and prepare transport state.
    *
    * @param rtsp_server RTSP server instance handling the request.
@@ -1027,7 +1104,7 @@ namespace rtsp_stream {
    * @param req Parsed RTSP request being handled.
    */
   void cmd_setup(rtsp_server_t *rtsp_server, tcp::socket &sock, launch_session_t &session, msg_t &&req) {
-    std::array<OPTION_ITEM, 4> options {};
+    std::array<OPTION_ITEM, 7> options {};
 
     auto &seqn = options[0];
     auto &session_option = options[1];
@@ -1039,17 +1116,114 @@ namespace rtsp_stream {
     auto seqn_str = std::to_string(req->sequenceNumber);
     seqn.content = const_cast<char *>(seqn_str.c_str());
 
-    std::string_view target {req->message.request.target};
-    auto begin = std::ranges::find(target, '=') + 1;
-    auto end = std::find(begin, std::end(target), '/');
-    std::string_view type {begin, (size_t) std::distance(begin, end)};
+    const std::string_view target {req->message.request.target};
+    const auto separator = target.find('=');
+    if (separator == std::string_view::npos) {
+      respond(sock, session, &seqn, 400, "BAD REQUEST", req->sequenceNumber, {});
+      return;
+    }
+    const auto stream_id = target.substr(separator + 1);
+    const auto type = stream_id.substr(0, stream_id.find('/'));
 
+    std::optional<std::string_view> version;
+    std::optional<std::string_view> monitor_id;
+    std::string_view session_id;
+    for (auto header = req->options; header; header = header->next) {
+      if (boost::iequals(header->option, "X-ML-MultiVideo")) {
+        version = header->content;
+      } else if (boost::iequals(header->option, "X-ML-Monitor-Id")) {
+        monitor_id = header->content;
+      } else if (boost::iequals(header->option, "Session")) {
+        session_id = header->content;
+      }
+    }
+    auto reject = [&](int status) {
+      const char *message = status == 500 ? "Internal Server Error" : status == 455 ? "Method Not Valid in This State" :
+                                                                    status == 404   ? "Not Found" :
+                                                                                      "Bad Request";
+      respond(sock, session, &seqn, status, message, req->sequenceNumber, {});
+    };
+    auto *setup = session.setup.get();
+    if (setup && setup->committed) {
+      return reject(455);
+    }
+    const bool extended = version || monitor_id;
+    if (extended && setup) {
+      setup->extended = true;
+    }
+    if (extended && (!setup || !setup->audio || setup->legacy || setup->failed || type != "video"sv || session_id != "DEADBEEFCAFE"sv)) {
+      return reject(455);
+    }
+    const bool pending = setup && !setup->videos.empty();
+    std::string stream_text;
+    std::string monitor_text;
+    std::string *ping = &session.av_ping_payload;
     std::uint16_t port;
     if (type == "audio"sv) {
+      if (pending) {
+        return reject(455);
+      }
+      if (setup) {
+        if (setup->failed) {
+          *setup = {};
+        }
+        setup->audio = true;
+      }
       port = net::map_port(stream::AUDIO_STREAM_PORT);
+    } else if (extended) {
+      constexpr auto prefix = "streamid=video/"sv;
+      if (version != "1"sv || !monitor_id || !target.starts_with(prefix) || !target.ends_with("/0"sv) || target.size() <= prefix.size() + 2) {
+        return reject(400);
+      }
+      const auto index = video_index(target.substr(prefix.size(), target.size() - prefix.size() - 2));
+      const auto monitor = video_index(*monitor_id);
+      if (!index || !monitor || *monitor >= session.monitors->device_ids.size() || *monitor >= net::MAX_VIDEO_STREAMS) {
+        return reject(400);
+      }
+      const auto selected_port = net::map_port_video(*index);
+      if (!selected_port) {
+        return reject(400);
+      }
+      if (const auto status = reserve_video(session, *index, *monitor); status != 200) {
+        return reject(status);
+      }
+      port = *selected_port;
+      ping = &setup->videos[*index]->token;
+      stream_text = std::to_string(*index);
+      monitor_text = std::to_string(*monitor);
+      payload_option.next = &options[4];
+      options[4].option = const_cast<char *>("X-SS-MultiVideo");
+      options[4].content = const_cast<char *>("1");
+      options[4].next = &options[5];
+      options[5].option = const_cast<char *>("X-SS-Stream-Id");
+      options[5].content = stream_text.data();
+      options[5].next = &options[6];
+      options[6].option = const_cast<char *>("X-SS-Monitor-Id");
+      options[6].content = monitor_text.data();
     } else if (type == "video"sv) {
-      port = net::map_port(stream::VIDEO_STREAM_PORT);
+      if (pending) {
+        return reject(455);
+      }
+      if (setup) {
+        setup->legacy = true;
+      }
+      if (stream_id != "video"sv && stream_id != "video/0/0"sv) {
+        respond(sock, session, &seqn, 400, "BAD REQUEST", req->sequenceNumber, {});
+        return;
+      }
+      const auto video_port = net::map_port_video(0);
+      if (!video_port) {
+        respond(sock, session, &seqn, 500, "Internal Server Error", req->sequenceNumber, {});
+        return;
+      }
+      port = *video_port;
     } else if (type == "control"sv) {
+      if (pending && session_id != "DEADBEEFCAFE"sv) {
+        return reject(455);
+      }
+      if (setup) {
+        setup->control = true;
+      }
       port = net::map_port(stream::CONTROL_PORT);
     } else {
       cmd_not_found(sock, session, std::move(req));
@@ -1077,7 +1251,7 @@ namespace rtsp_stream {
       payload_option.content = connect_data.data();
     } else {
       payload_option.option = const_cast<char *>("X-SS-Ping-Payload");
-      payload_option.content = session.av_ping_payload.data();
+      payload_option.content = ping->data();
     }
 
     port_option.next = &payload_option;
@@ -1085,15 +1259,98 @@ namespace rtsp_stream {
     respond(sock, session, &seqn, 200, "OK", req->sequenceNumber, {});
   }
 
-  /**
-   * @brief Handle RTSP ANNOUNCE requests from the client.
-   *
-   * @param rtsp_server RTSP server instance handling the request.
-   * @param sock Socket used to read or write the protocol message.
-   * @param session Active streaming or pairing session for the request.
-   * @param req Parsed RTSP request being handled.
-   */
-  void cmd_announce(rtsp_server_t *rtsp_server, tcp::socket &sock, launch_session_t &session, msg_t &&req) {
+  using attributes_t = std::unordered_map<std::string_view, std::string_view>;
+
+  /** @brief Check v1 attributes before the shared single-stream parser consumes them. */
+  static bool valid_attributes(const attributes_t &args, size_t count) {
+    if (!args.contains("x-ml-multivideo.version") || args.at("x-ml-multivideo.version") != "1" || !args.contains("x-ml-multivideo.streamCount") || video_index(args.at("x-ml-multivideo.streamCount")) != static_cast<int>(count)) {
+      return false;
+    }
+    for (const auto &[key, value] : args) {
+      if (value.size() > 10 || !video_index(value)) {
+        return false;
+      }
+      if (!key.starts_with("x-nv-video["sv) && !key.starts_with("x-nv-vqos["sv) && !key.starts_with("x-ss-video["sv)) {
+        continue;
+      }
+      const auto start = key.find('[') + 1;
+      const auto end = key.find("]."sv, start);
+      const auto index = video_index(key.substr(start, end - start));
+      if (!index || *index >= count || end != start + 1) {
+        return false;
+      }
+      const auto field = key.substr(end + 2);
+      if (*index && !(key.starts_with("x-nv-video["sv) && (field == "clientViewportWd" || field == "clientViewportHt" || field == "maxFPS" || field == "clientRefreshRateX100")) && !(key.starts_with("x-nv-vqos["sv) && field == "bw.maximumBitrateKbps")) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** @brief Check all selections and apportion the adjusted session budget once. */
+  static int prepare_tracks(stream::config_t &config, const launch_session_t &session, const attributes_t &args, std::int64_t budget) {
+    // A single data shard can represent at most two parity shards in the 8-bit FEC percentage.
+    if (!(config.mlFeatureFlags & ML_FF_SESSION_ID_V1) || config.packetsize < config::PACKETSIZE_MIN || config.packetsize > 65507 - 64 || config.minRequiredFecPackets > 2) {
+      return 400;
+    }
+    const auto &common = config.monitor;
+    if (common.videoFormat >= video::VIDEO_FORMAT_COUNT || common.dynamicRange > 1 || common.chromaSamplingType > 1 || common.enableIntraRefresh > 1) {
+      return 400;
+    }
+    const auto current = display_device::output_catalog().layout(config::video, config::sunshine.monitor_count);
+    std::int64_t sum = 0;
+    for (const auto &setup : session.setup->videos) {
+      const auto d = setup->monitor;
+      if (d >= current.device_ids.size() || !(current.mask & (1u << d)) || current.device_ids[d] != session.monitors->device_ids[d]) {
+        return 404;
+      }
+      auto &track = config.tracks.emplace_back(setup, config.monitor).config;
+      track.device_id = current.device_ids[d];
+      const auto index = config.tracks.size() - 1;
+      const auto read = [&](const std::string &key) {
+        auto it = args.find(key);
+        return it == args.end() ? 0 : *video_index(it->second);
+      };
+      track.width = read(std::format("x-nv-video[{}].clientViewportWd", index));
+      track.height = read(std::format("x-nv-video[{}].clientViewportHt", index));
+      track.framerate = read(std::format("x-nv-video[{}].maxFPS", index));
+      track.framerateX100 = read(std::format("x-nv-video[{}].clientRefreshRateX100", index));
+      track.bitrate = read(std::format("x-nv-vqos[{}].bw.maximumBitrateKbps", index));
+      if (!track.width || !track.height || track.width > 32767 || track.height > 32767 || !track.framerate || track.framerate > 10000 || !track.bitrate || track.bitrate > INT_MAX / 1000) {
+        return 400;
+      }
+      config::cap_stream_resolution(track.width, track.height);
+      if (track.videoFormat == video::format_h263p && (track.width % 4 || track.height % 4)) {
+        return 400;
+      }
+      const auto ratio = track.framerateX100 / (100.0 * track.framerate);
+      if (ratio < 0.99 || ratio > 1.01) {
+        track.framerateX100 = 0;
+      }
+      sum += track.bitrate;
+    }
+    if (budget < sum && video_index(args.at("x-ml-video.configuredBitrateKbps")).value_or(0) > 0) {
+      if (budget < static_cast<std::int64_t>(config.tracks.size())) {
+        return 400;
+      }
+      // Retain a positive allocation for each remaining stream, including very small caps.
+      auto remaining = static_cast<std::int64_t>(config.tracks.size());
+      for (auto &track : config.tracks) {
+        const auto cap = track.config.bitrate;
+        --remaining;
+        const auto share = std::clamp(budget * cap / sum, std::max<std::int64_t>(1, budget - (sum - cap)), budget - remaining);
+        track.config.bitrate = static_cast<int>(share);
+        budget -= share;
+        sum -= cap;
+      }
+    }
+    config.monitor = config.tracks.front().config;
+    return 200;
+  }
+
+  /** @brief Validate and submit one ANNOUNCE transaction before responding to the client. */
+  template<class Start>
+  static void announce(tcp::socket &sock, launch_session_t &session, msg_t &&req, Start start) {
     OPTION_ITEM option {};
 
     // I know these string literals will not be modified
@@ -1104,45 +1361,40 @@ namespace rtsp_stream {
 
     std::string_view payload {req->payload, (size_t) req->payloadLength};
 
-    std::vector<std::string_view> lines;
-
-    auto whitespace = [](char ch) {
-      return ch == '\n' || ch == '\r';
-    };
-
-    {
-      auto pos = std::begin(payload);
-      auto begin = pos;
-      while (pos != std::end(payload)) {
-        if (whitespace(*pos++)) {
-          lines.emplace_back(begin, pos - begin - 1);
-
-          while (pos != std::end(payload) && whitespace(*pos)) {
-            ++pos;
-          }
-          begin = pos;
-        }
-      }
+    const bool extended = payload.contains("a=x-ml-multivideo."sv);
+    const auto &setup = session.setup;
+    if ((setup && (setup->failed || setup->committed || setup->extended != extended)) || (extended && (!setup || !setup->control || setup->videos.empty()))) {
+      respond(sock, session, &option, 455, "Method Not Valid in This State", req->sequenceNumber, {});
+      return;
     }
 
-    std::string_view client;
-    std::unordered_map<std::string_view, std::string_view> args;
-
-    for (auto line : lines) {
-      auto type = line.substr(0, 2);
-      if (type == "s="sv) {
-        client = line.substr(2);
-      } else if (type == "a=") {
-        auto pos = line.find(':');
-
-        auto name = line.substr(2, pos - 2);
-        auto val = line.substr(pos + 1);
-
-        if (val[val.size() - 1] == ' ') {
-          val = val.substr(0, val.size() - 1);
-        }
-        args.try_emplace(name, val);
+    attributes_t args;
+    auto bad_request = [&] {
+      respond(sock, session, &option, 400, "BAD REQUEST", req->sequenceNumber, {});
+    };
+    while (!payload.empty()) {
+      const auto line = payload.substr(0, payload.find_first_of("\r\n"));
+      payload.remove_prefix(std::min(payload.size(), line.size() + 1));
+      if (!line.starts_with("a="sv)) {
+        continue;
       }
+      const auto pos = line.find(':');
+      if (pos == std::string_view::npos || pos == 2) {
+        if (extended) {
+          return bad_request();
+        }
+        continue;
+      }
+      auto value = line.substr(pos + 1);
+      if (value.ends_with(' ')) {
+        value.remove_suffix(1);
+      }
+      if (!args.try_emplace(line.substr(2, pos - 2), value).second && extended) {
+        return bad_request();
+      }
+    }
+    if (extended && !valid_attributes(args, setup->videos.size())) {
+      return bad_request();
     }
 
     // Initialize any omitted parameters to defaults
@@ -1162,7 +1414,7 @@ namespace rtsp_stream {
     args.try_emplace("x-ss-video[0].intraRefresh"sv, "0"sv);
     args.try_emplace("x-nv-video[0].clientRefreshRateX100"sv, "0"sv);
 
-    stream::config_t config;
+    stream::config_t config {};
 
     std::int64_t configuredBitrateKbps;
     config.audio.flags[audio::config_t::HOST_AUDIO] = session.host_audio;
@@ -1204,25 +1456,27 @@ namespace rtsp_stream {
         }
       }
 
-      config.monitor.height = (int) util::from_view(args.at("x-nv-video[0].clientViewportHt"sv));
-      config.monitor.width = (int) util::from_view(args.at("x-nv-video[0].clientViewportWd"sv));
+      if (!extended) {
+        config.monitor.height = (int) util::from_view(args.at("x-nv-video[0].clientViewportHt"sv));
+        config.monitor.width = (int) util::from_view(args.at("x-nv-video[0].clientViewportWd"sv));
 
-      // Optionally cap the encode resolution below what the client requested: encoder latency
-      // scales with pixel count, and the capture backend already scales to the encode resolution.
-      config::cap_stream_resolution(config.monitor.width, config.monitor.height);
-      config.monitor.framerate = (int) util::from_view(args.at("x-nv-video[0].maxFPS"sv));
-      config.monitor.framerateX100 = (int) util::from_view(args.at("x-nv-video[0].clientRefreshRateX100"sv));
-      // Validate framerateX100 against framerate. Some clients (e.g. Moonlight Android) send the
-      // client display's refresh rate as clientRefreshRateX100, which may differ from the requested
-      // streaming framerate. Discard framerateX100 if the derived fps is not within 1% of framerate.
-      if (config.monitor.framerateX100 > 0) {
-        double fps_strict = config.monitor.framerateX100 / 100.0;
-        double ratio = fps_strict / config.monitor.framerate;
-        if (ratio < 0.99 || ratio > 1.01) {
-          config.monitor.framerateX100 = 0;
+        // Optionally cap the encode resolution below what the client requested: encoder latency
+        // scales with pixel count, and the capture backend already scales to the encode resolution.
+        config::cap_stream_resolution(config.monitor.width, config.monitor.height);
+        config.monitor.framerate = (int) util::from_view(args.at("x-nv-video[0].maxFPS"sv));
+        config.monitor.framerateX100 = (int) util::from_view(args.at("x-nv-video[0].clientRefreshRateX100"sv));
+        // Validate framerateX100 against framerate. Some clients (e.g. Moonlight Android) send the
+        // client display's refresh rate as clientRefreshRateX100, which may differ from the requested
+        // streaming framerate. Discard framerateX100 if the derived fps is not within 1% of framerate.
+        if (config.monitor.framerateX100 > 0) {
+          double fps_strict = config.monitor.framerateX100 / 100.0;
+          double ratio = fps_strict / config.monitor.framerate;
+          if (ratio < 0.99 || ratio > 1.01) {
+            config.monitor.framerateX100 = 0;
+          }
         }
+        config.monitor.bitrate = (int) util::from_view(args.at("x-nv-vqos[0].bw.maximumBitrateKbps"sv));
       }
-      config.monitor.bitrate = (int) util::from_view(args.at("x-nv-vqos[0].bw.maximumBitrateKbps"sv));
       config.monitor.slicesPerFrame = (int) util::from_view(args.at("x-nv-video[0].videoEncoderSlicesPerFrame"sv));
       config.monitor.numRefFrames = (int) util::from_view(args.at("x-nv-video[0].maxNumReferenceFrames"sv));
       config.monitor.encoderCscMode = (int) util::from_view(args.at("x-nv-video[0].encoderCscMode"sv));
@@ -1235,6 +1489,14 @@ namespace rtsp_stream {
     } catch (std::out_of_range &) {
       respond(sock, session, &option, 400, "BAD REQUEST", req->sequenceNumber, {});
       return;
+    }
+
+    if (extended) {
+      const auto channels = config.audio.channels;
+      const auto duration = config.audio.packetDuration;
+      if ((channels != 2 && channels != 6 && channels != 8) || (duration != 5 && duration != 10 && duration != 20 && duration != 40 && duration != 60)) {
+        return bad_request();
+      }
     }
 
     // When using stereo audio, the audio quality is (strangely) indicated by whether the Host field
@@ -1299,7 +1561,16 @@ namespace rtsp_stream {
       configuredBitrateKbps -= std::min((std::int64_t) 500, configuredBitrateKbps / 10);
 
       BOOST_LOG(debug) << "Final adjusted video encoding bitrate is "sv << configuredBitrateKbps << " Kbps"sv;
-      config.monitor.bitrate = (int) configuredBitrateKbps;
+      if (!extended) {
+        config.monitor.bitrate = (int) configuredBitrateKbps;
+      }
+    }
+    if (extended) {
+      const auto status = prepare_tracks(config, session, args, configuredBitrateKbps);
+      if (status != 200) {
+        respond(sock, session, &option, status, status == 404 ? "Not Found" : "Bad Request", req->sequenceNumber, {});
+        return;
+      }
     }
 
     if (config.monitor.videoFormat == video::format_hevc && video::active_hevc_mode == 1) {
@@ -1345,19 +1616,41 @@ namespace rtsp_stream {
       return;
     }
 
-    auto stream_session = stream::session::alloc(config, session);
-    rtsp_server->insert(stream_session);
-
-    if (stream::session::start(*stream_session, sock.remote_endpoint().address().to_string())) {
-      BOOST_LOG(error) << "Failed to start a streaming session"sv;
-
-      rtsp_server->remove(stream_session);
+    if (!start(config)) {
       respond(sock, session, &option, 500, "Internal Server Error", req->sequenceNumber, {});
       return;
     }
-
+    if (setup) {
+      setup->committed = true;
+      setup->videos.clear();
+    }
     respond(sock, session, &option, 200, "OK", req->sequenceNumber, {});
   }
+
+  /** @brief Start all negotiated workers without waiting for the client's UDP PINGs. */
+  void cmd_announce(rtsp_server_t *server, tcp::socket &sock, launch_session_t &session, msg_t &&req) {
+    announce(sock, session, std::move(req), [&](stream::config_t &config) {
+      if (!server) {
+        return false;
+      }
+      auto runtime = stream::session::alloc(config, session);
+      if (!server->start_session(runtime, sock.remote_endpoint().address().to_string())) {
+        BOOST_LOG(error) << "Failed to start a streaming session"sv;
+        return false;
+      }
+      return true;
+    });
+  }
+
+#ifdef SUNSHINE_TESTS
+  /** @brief Capture a validated transaction without starting GPU or input device workers. */
+  void test_announce(tcp::socket &sock, launch_session_t &session, msg_t &&req, stream::config_t &result) {
+    announce(sock, session, std::move(req), [&](stream::config_t &config) {
+      result = config;
+      return true;
+    });
+  }
+#endif
 
   /**
    * @brief Handle RTSP PLAY requests and start streaming.
@@ -1376,6 +1669,10 @@ namespace rtsp_stream {
     auto seqn_str = std::to_string(req->sequenceNumber);
     option.content = const_cast<char *>(seqn_str.c_str());
 
+    if (session.setup && session.setup->extended && !session.setup->committed) {
+      respond(sock, session, &option, 455, "Method Not Valid in This State", req->sequenceNumber, {});
+      return;
+    }
     respond(sock, session, &option, 200, "OK", req->sequenceNumber, {});
   }
 

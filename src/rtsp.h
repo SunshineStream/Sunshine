@@ -9,13 +9,20 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 
 // local includes
 #include "crypto.h"
 #include "thread_safe.h"
 
+namespace display_device {
+  struct monitor_layout_t;
+}
+
 namespace rtsp_stream {
+  struct setup_state_t;
+
   /**
    * @brief Describe the codecs advertised by a host, independently of client identity.
    *
@@ -88,6 +95,8 @@ namespace rtsp_stream {
     crypto::aes_t iv;  ///< Initial RTSP AES-GCM IV supplied by the client.
 
     std::string av_ping_payload;  ///< AV ping payload.
+    std::shared_ptr<const display_device::monitor_layout_t> monitors;  ///< Device identities frozen at the first multi-monitor DESCRIBE.
+    std::shared_ptr<setup_state_t> setup;  ///< Pending video reservations spanning the launch's RTSP connections.
     uint32_t control_connect_data;  ///< Client-provided token used when connecting the control channel.
 
     bool host_audio;  ///< Whether host audio should be played locally.

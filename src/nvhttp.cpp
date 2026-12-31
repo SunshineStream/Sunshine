@@ -1332,6 +1332,17 @@ namespace nvhttp {
     return codec_mode_flags;
   }
 
+  /** @brief Publish only the current slot count and active mask, keeping device identities private. */
+  void add_monitor_capabilities(pt::ptree &tree) {
+    const auto count = config::sunshine.monitor_count;
+    if (count > 1) {
+      const auto layout = display_device::output_catalog().layout(config::video, count);
+      tree.put("root.MultiVideoVersion", 1);
+      tree.put("root.MonitorCount", count);
+      tree.put("root.MonitorMask", layout.mask);
+    }
+  }
+
   /**
    * @brief Build the GameStream server-info response.
    *
@@ -1364,6 +1375,7 @@ namespace nvhttp {
     tree.put("root.uniqueid", http::unique_id);
     tree.put("root.HttpsPort", net::map_port(PORT_HTTPS));
     tree.put("root.ExternalPort", net::map_port(PORT_HTTP));
+    add_monitor_capabilities(tree);
     tree.put("root.MaxLumaPixelsHEVC", video::active_hevc_mode > 1 ? "1869449984" : "0");
 
     // Only include the MAC address for requests sent from paired clients over HTTPS.
