@@ -2658,7 +2658,7 @@ namespace input {
           if (previous != input) {
             transfer_gamepads(*input, *previous);
           }
-          if (gcmap && input->transferred.any()) {
+          if (gcmap.has_value() && input->transferred.any()) {
             reconcile_transferred_gamepads(*input, static_cast<std::uint16_t>(*gcmap));
           }
           rebind_input(input, mail);
