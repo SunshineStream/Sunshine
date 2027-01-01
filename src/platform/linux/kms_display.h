@@ -113,6 +113,35 @@ namespace platf::kms {
     desktop_geometry_t desktop;  ///< Desktop that absolute input is mapped across.
 
     /**
+     * @brief Put the compositor's primary connector first for both probing and stream startup.
+     * @param name Primary output name, which may be on a GPU unavailable to this backend.
+     * @param mode Physical mode reported by the compositor before scaling and rotation.
+     */
+    void prefer_output(std::string_view name, const touch_port_t &mode) {
+      // Connector names repeat across cards. As in apply_compositor_output, only
+      // override the first name match when the mode identifies a single monitor.
+      const auto matches_mode = [&](const output_t &output) {
+        if (output.name != name) {
+          return false;
+        }
+        const auto &viewport = cards.at(output.card_index).crtc_to_monitor.at(output.crtc_id).viewport;
+        return viewport.width == mode.width && viewport.height == mode.height;
+      };
+      const auto preferred = mode.width > 0 && mode.height > 0 && std::ranges::count_if(outputs, matches_mode) == 1 ?
+                               std::ranges::find_if(outputs, matches_mode) :
+                               std::ranges::find(outputs, name, &output_t::name);
+      if (preferred == outputs.end() || preferred == outputs.begin()) {
+        return;
+      }
+
+      std::rotate(outputs.begin(), preferred, preferred + 1);
+      for (std::size_t i = 0; i < outputs.size(); ++i) {
+        const auto &output = outputs[i];
+        cards.at(output.card_index).crtc_to_monitor.at(output.crtc_id).monitor_index = static_cast<std::uint32_t>(i);
+      }
+    }
+
+    /**
      * @brief Build the absolute input desktop from the compositor layout when it shares an output with KMS, or from the enumerated outputs otherwise.
      *
      * The compositor maps absolute input across all of its outputs, including outputs on cards skipped for this memory type.
