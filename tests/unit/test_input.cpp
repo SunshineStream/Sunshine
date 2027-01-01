@@ -931,6 +931,122 @@ TEST_F(InputGamepadSessionTest, ReportsMissingRetainedBackendOnArrival) {
 }
 
 /**
+ * @brief The default keeps a client's gamepads for resume after its last connection ends.
+ */
+TEST_F(InputGamepadSessionTest, KeepsGamepadsOnDisconnectByDefault) {
+  EXPECT_FALSE(config::input.gamepad_remove_on_disconnect);
+  auto client = input::alloc(std::make_shared<safe::mail_raw_t>(), "client");
+  const platf::gamepad_arrival_t metadata {LI_CTYPE_XBOX, 0, 0};
+  const auto original_id = input::testing::alloc_gamepad(client, 0, metadata);
+  ASSERT_GE(original_id, 0);
+
+  input::reset(client);
+  EXPECT_EQ(input::testing::gamepad_id(client, 0), original_id);
+}
+
+/**
+ * @brief With the option on, a disconnect removes only that client's gamepads and a resume can add new ones.
+ */
+TEST_F(InputGamepadSessionTest, RemovesOnlyTheDisconnectedClientsGamepads) {
+  config::input.gamepad_remove_on_disconnect = true;
+  const platf::gamepad_arrival_t metadata {LI_CTYPE_XBOX, 0, 0};
+  auto other = input::alloc(std::make_shared<safe::mail_raw_t>(), "other");
+  const auto other_id = input::testing::alloc_gamepad(other, 0, metadata);
+  ASSERT_GE(other_id, 0);
+  const auto devices_with_other = runtime().active_device_count();
+
+  auto client = input::alloc(std::make_shared<safe::mail_raw_t>(), "client");
+  const auto devices_before_gamepads = runtime().active_device_count();
+  ASSERT_GE(input::testing::alloc_gamepad(client, 0, metadata), 0);
+  ASSERT_GE(input::testing::alloc_gamepad(client, 1, metadata), 0);
+  EXPECT_EQ(runtime().active_device_count(), devices_before_gamepads + 2);
+
+  input::reset(client);
+  EXPECT_EQ(input::testing::gamepad_id(client, 0), -1);
+  EXPECT_EQ(input::testing::gamepad_id(client, 1), -1);
+  EXPECT_EQ(input::testing::gamepad_id(other, 0), other_id);
+  EXPECT_EQ(runtime().active_device_count(), devices_before_gamepads);
+
+  // The ended stream held the last reference, so the client's touch and pen devices go with it.
+  client.reset();
+  EXPECT_EQ(runtime().active_device_count(), devices_with_other);
+
+  auto resumed = input::alloc(std::make_shared<safe::mail_raw_t>(), "client");
+  EXPECT_GE(input::testing::alloc_gamepad(resumed, 0, metadata), 0);
+  EXPECT_EQ(runtime().active_device_count(), devices_before_gamepads + 1);
+  input::reset(resumed);
+  input::reset(other);
+}
+
+/**
+ * @brief The option does nothing when gamepads are off, so the client keeps its touch and pen devices for resume.
+ */
+TEST_F(InputGamepadSessionTest, KeepsTouchAndPenOnDisconnectWhenGamepadsAreDisabled) {
+  config::input.gamepad_remove_on_disconnect = true;
+  const auto disconnect_keeps_devices = [this]() {
+    // Another stream keeps the shared keyboard and mouse, so only this client's devices can change the count.
+    auto other = input::alloc(std::make_shared<safe::mail_raw_t>(), "other");
+    const auto devices_before_client = runtime().active_device_count();
+    auto client = input::alloc(std::make_shared<safe::mail_raw_t>(), "client");
+    const auto devices_with_client = runtime().active_device_count();
+    EXPECT_GT(devices_with_client, devices_before_client);
+
+    input::reset(client);
+    client.reset();
+    EXPECT_EQ(runtime().active_device_count(), devices_with_client);
+    input::reset(other);
+    input::terminate_gamepads();
+  };
+
+  config::input.controller = false;
+  disconnect_keeps_devices();
+
+  config::input.controller = true;
+  config::input.gamepad_driver = config::GAMEPAD_DRIVER_NONE;
+  disconnect_keeps_devices();
+}
+
+/**
+ * @brief A late disconnect from a replaced connection must not remove gamepads the new connection uses.
+ */
+TEST_F(InputGamepadSessionTest, KeepsGamepadsUntilTheClientsLastConnectionEnds) {
+  config::input.gamepad_remove_on_disconnect = true;
+  auto previous_mail = std::make_shared<safe::mail_raw_t>();
+  auto previous = input::alloc(previous_mail, "client");
+  const platf::gamepad_arrival_t metadata {LI_CTYPE_XBOX, 0, 0};
+  const auto original_id = input::testing::alloc_gamepad(previous, 0, metadata);
+  ASSERT_GE(original_id, 0);
+
+  auto current_mail = std::make_shared<safe::mail_raw_t>();
+  auto current = input::alloc(current_mail, "client");
+  input::reset(previous, previous_mail);
+  EXPECT_EQ(input::testing::gamepad_id(current, 0), original_id);
+
+  input::reset(current, current_mail);
+  EXPECT_EQ(input::testing::gamepad_id(current, 0), -1);
+}
+
+/**
+ * @brief Gamepads are removed even when the newest connection ends before the one it replaced.
+ */
+TEST_F(InputGamepadSessionTest, RemovesGamepadsWhenTheReplacedConnectionEndsLast) {
+  config::input.gamepad_remove_on_disconnect = true;
+  auto previous_mail = std::make_shared<safe::mail_raw_t>();
+  auto previous = input::alloc(previous_mail, "client");
+  const platf::gamepad_arrival_t metadata {LI_CTYPE_XBOX, 0, 0};
+  const auto original_id = input::testing::alloc_gamepad(previous, 0, metadata);
+  ASSERT_GE(original_id, 0);
+
+  auto current_mail = std::make_shared<safe::mail_raw_t>();
+  auto current = input::alloc(current_mail, "client");
+  input::reset(current, current_mail);
+  EXPECT_EQ(input::testing::gamepad_id(previous, 0), original_id);
+
+  input::reset(previous, previous_mail);
+  EXPECT_EQ(input::testing::gamepad_id(previous, 0), -1);
+}
+
+/**
  * @brief Create enabled devices at stream start even before the first input packet.
  */
 TEST_F(InputGamepadSessionTest, CreatesKeyboardAndMouseOnlyWhileStreaming) {

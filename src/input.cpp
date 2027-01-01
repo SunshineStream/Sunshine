@@ -2542,7 +2542,8 @@ namespace input {
    */
   void reset(const std::shared_ptr<input_t> &input, const safe::mail_t &source) {
     // Order the disconnect with alloc() so a rapid resume queues its rebind after this reset.
-    std::lock_guard lock {retained_input_state().mutex};
+    auto &state = retained_input_state();
+    std::lock_guard lock {state.mutex};
     if (input->active_connections == 0) {
       return;
     }
@@ -2550,10 +2551,22 @@ namespace input {
     --input->active_connections;
     const bool ending_current = source ? source == input->active_mail : input->active_connections == 0;
     const bool release_input = ending_current && switch_input_connection(*input, {});
+    const bool gamepads_enabled = config::input.controller && config::input.gamepad_driver != config::GAMEPAD_DRIVER_NONE;
+    // Another connection from the same client may still be using these gamepads.
+    const bool remove_gamepads = gamepads_enabled && config::input.gamepad_remove_on_disconnect && input->active_connections == 0;
+    if (remove_gamepads) {
+      // Nothing is left to resume, so release the client's touch and pen devices with its input state.
+      std::erase_if(state.inputs, [&input](const auto &entry) {
+        return entry.second == input;
+      });
+    }
 
-    dispatch_input_task([input, release_input]() {
+    dispatch_input_task([input, release_input, remove_gamepads]() {
       if (release_input) {
         reset_input_state(input);
+      }
+      if (remove_gamepads) {
+        destroy_gamepads(input);
       }
       if (platf_input) {
         platf::virtualhid::get_input_context(platf_input).stop_stream();
