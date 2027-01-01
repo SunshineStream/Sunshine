@@ -2008,23 +2008,14 @@ namespace video {
               std::this_thread::sleep_for(20ms);
             }
 
-            while (capture_ctx_queue->running()) {
-              // Release the display before reenumerating displays, since some capture backends
-              // only support a single display session per device/application.
-              disp.reset();
-
-              // Refresh display names since a display removal might have caused the reinitialization
-              refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
-
-              // Process any pending display switch with the new list of displays
-              capture_display_switches().poll(switch_display_event).apply(display_p, display_names.size(), applied_display_generation);
-
-              // reset_display() will sleep between retries
-              reset_display(disp, encoder.platform_formats->dev_type, display_names[display_p], capture_ctxs.front().config);
-              if (disp) {
-                break;
-              }
-            }
+            const auto reopen = [type = encoder.platform_formats->dev_type, &switch_display_event, &applied_display_generation](auto &names, int &index, const config_t &config) {
+              refresh_displays(type, names, index);
+              capture_display_switches().poll(switch_display_event).apply(index, names.size(), applied_display_generation);
+              std::shared_ptr<platf::display_t> candidate;
+              reset_display(candidate, type, names[index], config);
+              return candidate;
+            };
+            reopen_capture_display(disp, display_names, display_p, encoder, capture_ctxs, *capture_ctx_queue, reopen);
             if (!disp) {
               return;
             }
