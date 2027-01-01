@@ -295,3 +295,38 @@ describe('virtual input troubleshooting', () => {
     wrapper.unmount()
   })
 })
+
+describe('log entry filtering', () => {
+  it('shows complete matching entries and combines text and severity filtering', async () => {
+    const wrapper = await mountTroubleshooting('linux', 'none')
+    const warning = '[2026-12-30 12:00:00.000]: Warning: Encoder report\nDevice not ready\nRetry scheduled'
+    const info = '[2026-12-30 12:00:01.000]: Info: Device ready'
+    const error = '[2026-12-30 12:00:02.000]: Error: Connection lost'
+    try {
+      wrapper.vm.logs = [warning, info, error].join('\n')
+      await wrapper.get('#log-filter').setValue('device')
+      expect(wrapper.get('pre .log-line-warning').text()).toContain('Retry scheduled')
+      expect(wrapper.findAll('pre [data-entry-index]')).toHaveLength(2)
+      expect(wrapper.vm.actualLogs).toBe(warning + '\n' + info)
+      expect(wrapper.vm.errorWarningEntries).toEqual([0])
+
+      wrapper.vm.currentLogIndex = 0
+      await wrapper.get('#log-level').setValue('warning')
+      expect(wrapper.findAll('pre [data-entry-index]')).toHaveLength(1)
+      expect(wrapper.vm.currentLogIndex).toBe(-1)
+      expect(wrapper.vm.actualLogs).toBe(warning)
+
+      await wrapper.get('#log-level').setValue('error')
+      expect(wrapper.findAll('pre [data-entry-index]')).toHaveLength(0)
+      expect(wrapper.vm.actualLogs).toBe('')
+      await wrapper.get('#log-filter').setValue('')
+      expect(wrapper.findAll('pre [data-entry-index]')).toHaveLength(1)
+      expect(wrapper.vm.actualLogs).toBe(error)
+
+      await wrapper.get('#log-level').setValue('')
+      expect(wrapper.vm.actualLogs).toBe([warning, info, error].join('\n'))
+    } finally {
+      wrapper.unmount()
+    }
+  })
+})
