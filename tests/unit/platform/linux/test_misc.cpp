@@ -11,6 +11,7 @@
 
   // standard includes
   #include <array>
+  #include <bitset>
   #include <cstdlib>
   #include <optional>
   #include <string>
@@ -171,6 +172,123 @@ TEST(LinuxCaptureSessionHint, LogsOnlyWithoutSessionVariablesAndWithoutKms) {
   ASSERT_EQ(setenv("DISPLAY", ":1", 1), 0);
   EXPECT_FALSE(platf::log_missing_graphical_session_hint());
 }
+
+  #ifdef SUNSHINE_BUILD_CUDA
+TEST(LinuxStartupCaptureResources, AllowsX11WithNvFbcOrX11Capture) {
+  namespace source = platf::source;
+  source::bitset_t selected;
+  selected.set(source::index(source::source_e::NVFBC));
+  EXPECT_TRUE(source::can_release_startup_resources(window_system_e::X11, selected, ""));
+    #ifdef SUNSHINE_BUILD_X11
+  selected.reset(source::index(source::source_e::NVFBC)).set(source::index(source::source_e::X11));
+  EXPECT_TRUE(source::can_release_startup_resources(window_system_e::X11, selected, ""));
+  selected.set(source::index(source::source_e::NVFBC));
+  EXPECT_TRUE(source::can_release_startup_resources(window_system_e::X11, selected, ""));
+    #endif
+}
+
+TEST(LinuxStartupCaptureResources, RejectsMissingOrUnsupportedX11Sources) {
+  namespace source = platf::source;
+  source::bitset_t selected;
+  EXPECT_FALSE(source::can_release_startup_resources(window_system_e::X11, selected, ""));
+
+  // Check each unsupported backend alone, with NvFBC, and with X11.
+  for (std::size_t backend = 0; backend < selected.size(); ++backend) {
+    if (backend == source::index(source::source_e::NVFBC)
+    #ifdef SUNSHINE_BUILD_X11
+        || backend == source::index(source::source_e::X11)
+    #endif
+    ) {
+      continue;
+    }
+    selected.reset().set(backend);
+    EXPECT_FALSE(source::can_release_startup_resources(window_system_e::X11, selected, "")) << backend;
+    selected.set(source::index(source::source_e::NVFBC));
+    EXPECT_FALSE(source::can_release_startup_resources(window_system_e::X11, selected, "")) << backend;
+    #ifdef SUNSHINE_BUILD_X11
+    selected.reset(source::index(source::source_e::NVFBC)).set(source::index(source::source_e::X11));
+    EXPECT_FALSE(source::can_release_startup_resources(window_system_e::X11, selected, "")) << backend;
+    #endif
+  }
+}
+
+TEST(LinuxStartupCaptureResources, RejectsNonX11Sessions) {
+  namespace source = platf::source;
+  source::bitset_t selected;
+  selected.set(source::index(source::source_e::NVFBC));
+  EXPECT_FALSE(source::can_release_startup_resources(window_system_e::WAYLAND, selected, "wlr"));
+  EXPECT_FALSE(source::can_release_startup_resources(window_system_e::NONE, selected, ""));
+}
+  #endif
+
+  #if defined(SUNSHINE_BUILD_CUDA) && defined(SUNSHINE_BUILD_WAYLAND)
+TEST(LinuxStartupCaptureResources, AllowsWaylandWlrOnly) {
+  namespace source = platf::source;
+  source::bitset_t selected;
+  selected.set(source::index(source::source_e::WAYLAND));
+  EXPECT_TRUE(source::can_release_startup_resources(window_system_e::WAYLAND, selected, "wlr"));
+  EXPECT_FALSE(source::can_release_startup_resources(window_system_e::WAYLAND, selected, "portal"));
+  EXPECT_FALSE(source::can_release_startup_resources(window_system_e::WAYLAND, selected, ""));
+  EXPECT_FALSE(source::can_release_startup_resources(window_system_e::X11, selected, "wlr"));
+  EXPECT_FALSE(source::can_release_startup_resources(window_system_e::NONE, selected, "wlr"));
+
+  for (std::size_t backend = 0; backend < selected.size(); ++backend) {
+    if (backend != source::index(source::source_e::WAYLAND)) {
+      auto mixed = selected;
+      mixed.set(backend);
+      EXPECT_FALSE(source::can_release_startup_resources(window_system_e::WAYLAND, mixed, "wlr")) << backend;
+      mixed.reset(source::index(source::source_e::WAYLAND));
+      EXPECT_FALSE(source::can_release_startup_resources(window_system_e::WAYLAND, mixed, "wlr")) << backend;
+    }
+  }
+
+  EXPECT_FALSE(source::can_release_startup_resources(window_system_e::WAYLAND, {}, "wlr"));
+}
+
+/**
+ * @brief Disconnect cleanup requires both explicit wlr configuration and wlr as the only available backend.
+ */
+TEST(LinuxIdleCaptureResources, RequiresExplicitSoleSourceWlr) {
+  namespace source = platf::source;
+  source::bitset_t wlr;
+  wlr.set(source::index(source::source_e::WAYLAND));
+  EXPECT_TRUE(source::can_release_idle_resources(window_system_e::WAYLAND, wlr, "wlr"));
+  EXPECT_FALSE(source::can_release_idle_resources(window_system_e::WAYLAND, wlr, ""));
+  EXPECT_FALSE(source::can_release_idle_resources(window_system_e::WAYLAND, wlr, "portal"));
+  EXPECT_FALSE(source::can_release_idle_resources(window_system_e::WAYLAND, {}, "wlr"));
+  EXPECT_FALSE(source::can_release_idle_resources(window_system_e::X11, wlr, "wlr"));
+  EXPECT_FALSE(source::can_release_idle_resources(window_system_e::NONE, wlr, "wlr"));
+
+  for (std::size_t backend = 0; backend < wlr.size(); ++backend) {
+    if (backend != source::index(source::source_e::WAYLAND)) {
+      auto mixed = wlr;
+      mixed.set(backend);
+      EXPECT_FALSE(source::can_release_idle_resources(window_system_e::WAYLAND, mixed, "wlr")) << backend;
+      mixed.reset(source::index(source::source_e::WAYLAND));
+      EXPECT_FALSE(source::can_release_idle_resources(window_system_e::WAYLAND, mixed, "wlr")) << backend;
+    }
+  }
+}
+  #endif
+
+  #ifdef SUNSHINE_BUILD_CUDA
+/**
+ * @brief NvFBC and X11 remain eligible for startup cleanup, but never for disconnect cleanup.
+ */
+TEST(LinuxIdleCaptureResources, KeepsNvFbcAndX11StartupOnly) {
+  namespace source = platf::source;
+  source::bitset_t selected;
+  selected.set(source::index(source::source_e::NVFBC));
+  EXPECT_FALSE(source::can_release_idle_resources(window_system_e::X11, selected, "nvfbc"));
+  EXPECT_FALSE(source::can_release_idle_resources(window_system_e::X11, selected, "wlr"));
+    #ifdef SUNSHINE_BUILD_X11
+  selected.reset().set(source::index(source::source_e::X11));
+  EXPECT_FALSE(source::can_release_idle_resources(window_system_e::X11, selected, "x11"));
+  selected.set(source::index(source::source_e::NVFBC));
+  EXPECT_FALSE(source::can_release_idle_resources(window_system_e::X11, selected, ""));
+    #endif
+}
+  #endif
 
   #ifdef SUNSHINE_BUILD_DRM
 // No display lit when the capture method is chosen at startup (every screen blanked by power saving): once a display

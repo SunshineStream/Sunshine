@@ -109,6 +109,14 @@ namespace cuda {
     return ptr;
   }
 
+  /**
+   * @brief Reset the current device's CUDA runtime state while capture is idle.
+   * @return Numeric CUDA runtime status from the reset call.
+   */
+  int reset_idle_runtime_context() {
+    return static_cast<int>(cudaDeviceReset());
+  }
+
   void freeCudaPtr_t::operator()(void *ptr) {
     CU_CHECK_IGNORE(cudaFree(ptr), "Couldn't free cuda device pointer");
   }

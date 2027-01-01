@@ -915,6 +915,30 @@ namespace video {
    */
   int probe_encoders();
 
+  class capture_resource_gate_t;
+
+  /**
+   * @brief Cached encoder pointers swapped by unit tests exercising `probe_encoders()`.
+   */
+  struct probe_cache_state_for_testing_t {
+    encoder_t *chosen_encoder = nullptr;  ///< Published modern encoder, or null when empty.
+    encoder_t *mpeg2_encoder = nullptr;  ///< Published legacy MPEG-2 encoder, or null when empty.
+    encoder_t *h263p_encoder = nullptr;  ///< Published legacy H.263+ encoder, or null when empty.
+  };
+
+  /**
+   * @brief Access the capture resource gate shared by `probe_encoders()` and capture workers for tests.
+   * @return Reference to the process-wide capture resource gate.
+   */
+  capture_resource_gate_t &capture_resource_gate_for_testing();
+
+  /**
+   * @brief Replace published encoder selections for tests and return the previous snapshot.
+   * @param state Replacement encoder pointers.
+   * @return Previously published encoder pointers for restoration on test exit.
+   */
+  probe_cache_state_for_testing_t swap_probe_cache_for_testing(const probe_cache_state_for_testing_t &state);
+
   // Several NTSC standard refresh rates are hardcoded here, because their
   // true rate requires a denominator of 1001. ffmpeg's av_d2q() would assume it could
   // reduce 29.97 to 2997/100 but this would be slightly wrong. We also include

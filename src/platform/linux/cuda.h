@@ -62,6 +62,21 @@ namespace platf {
 
 namespace cuda {
 
+  /**
+   * @brief Release a CUDA primary context retained by probing or streaming.
+   * @warning Call only after probe or stream resources are destroyed and while new users are excluded.
+   */
+  void release_idle_context();
+
+  /**
+   * @brief Release a retained primary context using an injected CUDA driver table.
+   * @param functions Loaded driver table, or null when CUDA was not used.
+   * @param reset Runtime reset operation, invoked only with the primary context bound.
+   * @return True when reset and balanced cleanup succeeded; false when skipped or failed.
+   * @warning The caller must ensure no CUDA resources or workers remain live.
+   */
+  bool release_idle_context(const CudaFunctions *functions, const std::function<int()> &reset);
+
   namespace nvfbc {
     std::vector<std::string> display_names();
   }

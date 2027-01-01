@@ -10,6 +10,7 @@
 #include <cmath>
 #include <deque>
 #include <list>
+#include <mutex>
 #include <thread>
 #include <utility>
 
@@ -38,6 +39,10 @@ extern "C" {
 #include "sync.h"
 #include "video.h"
 #include "video_capture_groups.h"
+
+#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
+  #include "platform/linux/misc.h"
+#endif
 
 #ifdef _WIN32
 extern "C" {
@@ -79,6 +84,27 @@ namespace video {
   }
 
   namespace {
+    /**
+     * @brief Access the gate shared by encoder probes and all capture groups.
+     * @return Gate tracking capture resource use independently of monitor switches.
+     */
+    capture_resource_gate_t &capture_resource_gate() {
+      static capture_resource_gate_t gate;
+      return gate;
+    }
+
+    /**
+     * @brief Get the platform cleanup callback, if supported by the build.
+     * @return Callback to release capture resources while the gate is idle, or an empty callback.
+     */
+    capture_resource_gate_t::idle_callback_t idle_capture_cleanup() {
+#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
+      return platf::release_idle_capture_resources;
+#else
+      return {};
+#endif
+    }
+
     /**
      * @brief Identify the legacy video formats supported for compatibility clients.
      *
@@ -800,19 +826,23 @@ namespace video {
      */
     template<class Context, int (*Start)(Context &), void (*Stop)(Context &)>
     capture_group_pool_t<Context> &capture_groups() {
+      auto &gate = capture_resource_gate();
       auto &switches = capture_display_switches();
       static capture_group_pool_t<Context> groups {
-        [&switches](Context &context) {
+        [&gate, &switches](Context &context) {
+          gate.acquire_worker();
           switches.start_worker();
           const auto status = Start(context);
           if (status != 0) {
             switches.stop_worker();
+            gate.release_worker(idle_capture_cleanup());
           }
           return status;
         },
-        [&switches](Context &context) {
+        [&gate, &switches](Context &context) {
           Stop(context);
           switches.stop_worker();
+          gate.release_worker(idle_capture_cleanup());
         },
       };
       return groups;
@@ -3740,19 +3770,53 @@ namespace video {
     return encoder && !(encoder->flags & ALWAYS_REPROBE);
   }
 
+  capture_resource_gate_t &capture_resource_gate_for_testing() {
+    return capture_resource_gate();
+  }
+
+  probe_cache_state_for_testing_t swap_probe_cache_for_testing(const probe_cache_state_for_testing_t &state) {
+    auto &codec_encoders = encoder_probe_state().encoders_by_format;
+    probe_cache_state_for_testing_t previous {
+      .chosen_encoder = chosen_encoder,
+      .mpeg2_encoder = codec_encoders[format_mpeg2],
+      .h263p_encoder = codec_encoders[format_h263p],
+    };
+    chosen_encoder = state.chosen_encoder;
+    codec_encoders[format_mpeg2] = state.mpeg2_encoder;
+    codec_encoders[format_h263p] = state.h263p_encoder;
+    return previous;
+  }
+
+  /**
+   * @brief Discover available encoders without overlapping capture workers or idle cleanup.
+   * @return Zero if usable encoder results are available, otherwise nonzero.
+   */
   int probe_encoders() {
+    // Serialize access to the probe cache without waiting for workers on a cache hit.
+    static std::mutex probe_mutex;
+    std::lock_guard probe_lock {probe_mutex};
     if (!allow_encoder_probing(display_device::enumerate_devices())) {
       // Error already logged
       return -1;
     }
 
-    auto encoder_list = encoders;
     auto &[codec_encoders, modes] = encoder_probe_state();
+    auto probe = capture_resource_gate().try_acquire_probe();
+    if (!probe) {
+      // A stream started after the session count check. Keep its published encoder choices.
+      return (chosen_encoder || codec_encoders[format_mpeg2] || codec_encoders[format_h263p]) ? 0 : -1;
+    }
 
     // Legacy settings are read at startup. Cache their results alongside the modern probe.
     if (is_encoder_probe_cacheable(chosen_encoder) && !platf::needs_encoder_reenumeration()) {
       return 0;
     }
+
+    auto release_probe = util::fail_guard([&probe] {
+      probe->release(true, idle_capture_cleanup());
+    });
+
+    auto encoder_list = encoders;
 
     // Restart encoder selection
     auto previous_encoder = chosen_encoder;

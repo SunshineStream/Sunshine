@@ -7,6 +7,7 @@
 
   // test includes
   #include "../../../tests_common.h"
+  #include "../../../tests_log_checker.h"
 
   // standard includes
   #include <algorithm>
@@ -21,6 +22,7 @@
   #include <latch>
   #include <map>
   #include <memory>
+  #include <optional>
   #include <ranges>
   #include <set>
   #include <string>
@@ -2525,6 +2527,230 @@ TEST(CudaInitTest, CallersStartingTogetherLoadTheTableOnce) {
   EXPECT_EQ(results, (std::array<int, callers> {}));
   EXPECT_EQ(init_driver().table_loads.load(), 1);
   EXPECT_EQ(init_driver().cu_inits.load(), callers);
+}
+
+namespace {
+  /**
+   * @brief Fake driver state for cleanup of an idle primary context.
+   */
+  struct idle_context_driver_t {
+    int count = 1;  ///< Visible CUDA devices.
+    int active = 1;  ///< Whether the primary context is active.
+    CUcontext current = nullptr;  ///< Context initially bound to the calling thread.
+    CUcontext primary = reinterpret_cast<CUcontext>(1);  ///< Fake primary context.
+    std::optional<CUcontext> popped_override;  ///< Override the context returned by a successful pop.
+    std::vector<CUcontext> stack;  ///< Saved context bindings from successful pushes.
+    int retains = 0;  ///< Outstanding driver retains owned by the helper.
+    std::string failure;  ///< Operation to fail.
+    std::vector<std::string> calls;  ///< Driver operations in call order.
+
+    /**
+     * @brief Record an operation and inject an error when requested.
+     * @param name Operation being executed.
+     * @return CUDA_SUCCESS or the injected failure.
+     */
+    CUresult call(const char *name) {
+      calls.emplace_back(name);
+      return failure == name ? CUDA_ERROR_UNKNOWN : CUDA_SUCCESS;
+    }
+  };
+
+  /**
+   * @brief Return state shared by fake CUDA function pointers.
+   * @return Mutable fake driver state.
+   */
+  idle_context_driver_t &idle_driver() {
+    static idle_context_driver_t driver;
+    return driver;
+  }
+
+  /**
+   * @brief Construct an injected function table for the context cleanup tests.
+   * @return The fake CUDA driver table.
+   */
+  CudaFunctions idle_context_functions() {
+    CudaFunctions functions {};
+    functions.cuDeviceGetCount = [](int *count) {
+      *count = idle_driver().count;
+      return idle_driver().call("count");
+    };
+    functions.cuDeviceGet = [](CUdevice *device, int index) {
+      *device = index;
+      return idle_driver().call("device");
+    };
+    functions.cuDevicePrimaryCtxGetState = [](CUdevice, unsigned int *flags, int *active) {
+      *flags = 0;
+      *active = idle_driver().active;
+      return idle_driver().call("state");
+    };
+    functions.cuCtxGetCurrent = [](CUcontext *current) {
+      *current = idle_driver().current;
+      return idle_driver().call("current");
+    };
+    functions.cuDevicePrimaryCtxRetain = [](CUcontext *context, CUdevice) {
+      auto &driver = idle_driver();
+      auto result = driver.call("retain");
+      if (result == CUDA_SUCCESS) {
+        *context = driver.primary;
+        ++driver.retains;
+      }
+      return result;
+    };
+    functions.cuCtxPushCurrent = [](CUcontext context) {
+      auto &driver = idle_driver();
+      EXPECT_EQ(context, driver.primary);
+      auto result = driver.call("push");
+      if (result == CUDA_SUCCESS) {
+        driver.stack.push_back(std::exchange(driver.current, context));
+      }
+      return result;
+    };
+    functions.cuCtxPopCurrent = [](CUcontext *context) {
+      auto &driver = idle_driver();
+      auto result = driver.call("pop");
+      if (result == CUDA_SUCCESS && !driver.stack.empty()) {
+        *context = driver.popped_override.value_or(driver.current);
+        driver.current = driver.stack.back();
+        driver.stack.pop_back();
+      }
+      return result;
+    };
+    functions.cuDevicePrimaryCtxRelease = [](CUdevice) {
+      auto &driver = idle_driver();
+      auto result = driver.call("release");
+      if (result == CUDA_SUCCESS) {
+        --driver.retains;
+      }
+      return result;
+    };
+    return functions;
+  }
+
+  /**
+   * @brief Run the production cleanup with the fake driver and runtime reset.
+   * @param functions The injected driver table.
+   * @return Whether the production cleanup succeeded.
+   */
+  bool run_idle_context_cleanup(const CudaFunctions *functions) {
+    return cuda::release_idle_context(functions, [] {
+      auto &driver = idle_driver();
+      EXPECT_EQ(driver.current, driver.primary);
+      const auto result = driver.call("reset");
+      if (result == CUDA_SUCCESS) {
+        driver.active = 0;
+      }
+      return static_cast<int>(result);
+    });
+  }
+}  // namespace
+
+/**
+ * @brief Reset only after binding the primary context and balance the retain.
+ */
+TEST(CudaIdleContextTest, BindsAndReleasesPrimaryContext) {
+  auto functions = idle_context_functions();
+  for (auto current : {static_cast<CUcontext>(nullptr), idle_driver().primary}) {
+    auto &driver = idle_driver();
+    driver = {};
+    driver.current = current;
+    EXPECT_TRUE(run_idle_context_cleanup(&functions));
+    EXPECT_EQ(driver.calls, (std::vector<std::string> {"count", "device", "state", "current", "retain", "push", "reset", "pop", "release"}));
+    EXPECT_EQ(driver.current, current);
+    EXPECT_TRUE(driver.stack.empty());
+    EXPECT_EQ(driver.retains, 0);
+  }
+  EXPECT_TRUE(log_checker::line_equals("test_sunshine.log", "Debug: Idle CUDA context released (reset=0, pop=0, popped_primary=yes, release=0)"));
+}
+
+/**
+ * @brief Skip absent, inactive, ambiguous, or unrelated contexts.
+ */
+TEST(CudaIdleContextTest, SkipsUnsafeContexts) {
+  auto functions = idle_context_functions();
+  auto &driver = idle_driver();
+  driver = {};
+  EXPECT_FALSE(run_idle_context_cleanup(nullptr));
+  EXPECT_TRUE(driver.calls.empty());
+
+  for (int count : {0, 2}) {
+    driver = {};
+    driver.count = count;
+    EXPECT_FALSE(run_idle_context_cleanup(&functions));
+    EXPECT_EQ(driver.calls, (std::vector<std::string> {"count"}));
+  }
+
+  driver = {};
+  driver.active = 0;
+  EXPECT_FALSE(run_idle_context_cleanup(&functions));
+  EXPECT_EQ(driver.calls, (std::vector<std::string> {"count", "device", "state"}));
+
+  driver = {};
+  const auto foreign = reinterpret_cast<CUcontext>(2);
+  driver.current = foreign;
+  EXPECT_FALSE(run_idle_context_cleanup(&functions));
+  EXPECT_EQ(driver.calls, (std::vector<std::string> {"count", "device", "state", "current", "retain", "release"}));
+  EXPECT_EQ(driver.current, foreign);
+  EXPECT_EQ(driver.retains, 0);
+}
+
+/**
+ * @brief Cleanup remains balanced on driver and runtime failures.
+ */
+TEST(CudaIdleContextTest, BalancesResourcesOnFailure) {
+  auto functions = idle_context_functions();
+  auto &driver = idle_driver();
+  for (const std::string operation : {"count", "device", "state", "current", "retain", "push", "reset", "pop", "release"}) {
+    SCOPED_TRACE(operation);
+    driver = {};
+    driver.failure = operation;
+    EXPECT_FALSE(run_idle_context_cleanup(&functions));
+
+    const auto &calls = driver.calls;
+    if (operation == "push") {
+      EXPECT_EQ(calls.back(), "release");
+      EXPECT_EQ(std::ranges::count(calls, "reset"), 0);
+    } else if (operation == "reset" || operation == "pop" || operation == "release") {
+      EXPECT_EQ(calls.back(), "release");
+      EXPECT_EQ(std::ranges::count(calls, "pop"), 1);
+    } else {
+      EXPECT_EQ(calls.back(), operation);
+      EXPECT_EQ(std::ranges::count(calls, "reset"), 0);
+    }
+  }
+}
+
+/**
+ * @brief A successful pop with the wrong context is a cleanup failure, but still balances the retain.
+ */
+TEST(CudaIdleContextTest, RejectsUnexpectedPoppedContextAndReleasesRetain) {
+  auto functions = idle_context_functions();
+  auto &driver = idle_driver();
+  for (auto popped : {static_cast<CUcontext>(nullptr), reinterpret_cast<CUcontext>(2)}) {
+    driver = {};
+    driver.popped_override = popped;
+    EXPECT_FALSE(run_idle_context_cleanup(&functions));
+    EXPECT_EQ(driver.calls, (std::vector<std::string> {"count", "device", "state", "current", "retain", "push", "reset", "pop", "release"}));
+    EXPECT_EQ(driver.retains, 0);
+  }
+  EXPECT_TRUE(log_checker::line_equals("test_sunshine.log", "Warning: Idle CUDA context cleanup failed (reset=0, pop=0, popped_primary=no, release=0)"));
+}
+
+/**
+ * @brief An inactive context is skipped until another stream or probe reactivates it.
+ */
+TEST(CudaIdleContextTest, RepeatsCleanupAfterReactivation) {
+  auto functions = idle_context_functions();
+  auto &driver = idle_driver();
+  driver = {};
+  EXPECT_TRUE(run_idle_context_cleanup(&functions));
+  EXPECT_FALSE(run_idle_context_cleanup(&functions));
+  EXPECT_EQ(std::ranges::count(driver.calls, "reset"), 1);
+  driver.active = 1;
+  EXPECT_TRUE(run_idle_context_cleanup(&functions));
+  EXPECT_EQ(std::ranges::count(driver.calls, "reset"), 2);
+  EXPECT_EQ(std::ranges::count(driver.calls, "release"), 2);
+  EXPECT_TRUE(driver.stack.empty());
+  EXPECT_EQ(driver.retains, 0);
 }
 
 namespace {

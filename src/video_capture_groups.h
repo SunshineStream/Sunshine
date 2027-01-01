@@ -6,8 +6,10 @@
 
 // standard includes
 #include <algorithm>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -19,6 +21,181 @@
 
 namespace video {
   struct encoder_t;
+
+  /**
+   * @brief Keep encoder probes and idle cleanup exclusive with capture workers.
+   */
+  class capture_resource_gate_t {
+  public:
+    using idle_callback_t = std::function<void()>;  ///< Cleanup to run before admitting new users of capture resources.
+
+    /**
+     * @brief Hold exclusive probe access until explicitly released or the guard leaves scope.
+     */
+    class probe_guard {
+    public:
+      /**
+       * @brief Transfer ownership of the probe slot.
+       * @param other Guard giving up its slot.
+       */
+      probe_guard(probe_guard &&other) noexcept:
+          gate_ {std::exchange(other.gate_, nullptr)} {
+      }
+
+      /**
+       * @brief Release an unused probe slot without cleanup.
+       */
+      ~probe_guard() {
+        if (auto *gate = std::exchange(gate_, nullptr)) {
+          gate->cancel_probe();
+        }
+      }
+
+      /**
+       * @brief Release the probe slot, running cleanup before new users enter if a probe ran.
+       * @param ran_probe True if the holder actually probed encoders, even if the probe failed.
+       * @param on_idle Optional cleanup callback, run without the gate mutex held.
+       */
+      void release(bool ran_probe, const idle_callback_t &on_idle = {}) {
+        if (auto *gate = std::exchange(gate_, nullptr)) {
+          gate->release_probe(ran_probe, on_idle);
+        }
+      }
+
+    private:
+      friend class capture_resource_gate_t;
+
+      /**
+       * @brief Adopt a probe slot already reserved by the gate.
+       * @param gate Gate that reserved the slot and must outlive this guard.
+       */
+      explicit probe_guard(capture_resource_gate_t &gate):
+          gate_ {&gate} {
+      }
+
+      capture_resource_gate_t *gate_;  ///< Null after releasing or transferring the slot.
+    };
+
+    /**
+     * @brief Wait for probes and cleanup before reserving a worker slot.
+     */
+    void acquire_worker() {
+      std::unique_lock lock {mutex_};
+      ready_.wait(lock, [this] {
+        return !probing_ && !releasing_;
+      });
+      ++workers_;
+    }
+
+    /**
+     * @brief Release a stopped worker or roll back a failed start.
+     * @param on_idle Optional cleanup callback, run if this is the last worker.
+     */
+    void release_worker(const idle_callback_t &on_idle = {}) {
+      bool run_cleanup = false;
+      {
+        std::lock_guard lock {mutex_};
+        if (--workers_ == 0) {
+          if (on_idle) {
+            releasing_ = true;
+            run_cleanup = true;
+          } else {
+            ready_.notify_all();
+          }
+        }
+      }
+      if (run_cleanup) {
+        run_idle_cleanup(on_idle);
+      }
+    }
+
+    /**
+     * @brief Reserve a probe slot without waiting for active workers, probing, or cleanup.
+     * @return Probe guard if resources are idle; otherwise an empty optional.
+     */
+    std::optional<probe_guard> try_acquire_probe() {
+      std::lock_guard lock {mutex_};
+      if (!can_probe()) {
+        return std::nullopt;
+      }
+      probing_ = true;
+      return probe_guard {*this};
+    }
+
+    /**
+     * @brief Wait for exclusive access before reserving a probe slot.
+     * @return Guard holding exclusive probe access.
+     */
+    probe_guard acquire_probe() {
+      std::unique_lock lock {mutex_};
+      ready_.wait(lock, [this] {
+        return can_probe();
+      });
+      probing_ = true;
+      return probe_guard {*this};
+    }
+
+  private:
+    /**
+     * @brief Check whether a probe can enter, with the gate mutex held.
+     * @return True when there are no capture workers, probes, or cleanup in progress.
+     */
+    bool can_probe() const {
+      return workers_ == 0 && !probing_ && !releasing_;
+    }
+
+    /**
+     * @brief Release an unused probe slot without running cleanup.
+     */
+    void cancel_probe() {
+      std::lock_guard lock {mutex_};
+      probing_ = false;
+      ready_.notify_all();
+    }
+
+    /**
+     * @brief Release a probe slot and optionally clean up its resources.
+     * @param ran_probe True if the probe used capture resources.
+     * @param on_idle Optional cleanup callback.
+     */
+    void release_probe(bool ran_probe, const idle_callback_t &on_idle) {
+      bool run_cleanup = false;
+      {
+        std::lock_guard lock {mutex_};
+        probing_ = false;
+        if (ran_probe && workers_ == 0 && on_idle) {
+          releasing_ = true;
+          run_cleanup = true;
+        } else {
+          ready_.notify_all();
+        }
+      }
+      if (run_cleanup) {
+        run_idle_cleanup(on_idle);
+      }
+    }
+
+    /**
+     * @brief Run idle cleanup with the gate mutex unlocked and notify waiters afterward.
+     * @tparam Callback Callable invoked with no arguments to release idle resources.
+     * @param on_idle Cleanup callback. Must not acquire a worker or probe slot on this gate.
+     */
+    template<typename Callback>
+    void run_idle_cleanup(const Callback &on_idle) {
+      auto done = util::fail_guard([this] {
+        std::lock_guard lock {mutex_};
+        releasing_ = false;
+        ready_.notify_all();
+      });
+      on_idle();
+    }
+
+    std::mutex mutex_;  ///< Protects admission to the gate, independently of monitor switches.
+    std::condition_variable ready_;  ///< Signals that a probe or worker can enter.
+    std::size_t workers_ = 0;  ///< Worker slots held from before start until after join.
+    bool probing_ = false;  ///< An encoder probe holds the gate exclusively.
+    bool releasing_ = false;  ///< Cleanup is running with the gate mutex unlocked.
+  };
 
   /**
    * @brief Broadcast the latest monitor request to every active capture group.
