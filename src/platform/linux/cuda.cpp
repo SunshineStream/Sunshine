@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
@@ -1600,15 +1601,15 @@ namespace cuda {
        *
        * @return Stop status.
        */
-      int stop() {
+      int stop() noexcept {
         if (!capturing) {
           return 0;
         }
 
         NVFBC_DESTROY_CAPTURE_SESSION_PARAMS params {NVFBC_DESTROY_CAPTURE_SESSION_PARAMS_VER};
 
-        if (func.nvFBCDestroyCaptureSession(handle, &params)) {
-          BOOST_LOG(error) << "Couldn't destroy capture session: "sv << last_error();
+        if (const auto status = func.nvFBCDestroyCaptureSession(handle, &params)) {
+          log_cleanup_error("capture session"sv, status);
 
           return -1;
         }
@@ -1621,7 +1622,7 @@ namespace cuda {
       /**
        * @brief Stop capture and let NvFBC destroy the handle and release its context together.
        */
-      ~handle_t() {
+      ~handle_t() noexcept {
         stop();
 
         // NvFBCDestroyHandle implicitly releases the context. Even an error must be
@@ -1629,13 +1630,27 @@ namespace cuda {
         NVFBC_DESTROY_HANDLE_PARAMS params {NVFBC_DESTROY_HANDLE_PARAMS_VER};
         const auto status = func.nvFBCDestroyHandle(handle, &params);
         if (status) {
-          BOOST_LOG(error) << "Couldn't destroy session handle: NvFBC status "sv << status;
+          log_cleanup_error("session handle"sv, status);
         }
       }
 
       const NVFBC_SESSION_HANDLE handle;  ///< Handle bound to this thread.
 
     private:
+      /**
+       * @brief Report cleanup failures without interrupting the remaining driver calls.
+       * @param resource NvFBC resource being destroyed.
+       * @param status Error returned by the driver.
+       */
+      static void log_cleanup_error(std::string_view resource, NVFBCSTATUS status) noexcept {
+        try {
+          BOOST_LOG(error) << "Couldn't destroy "sv << resource << ": NvFBC status "sv << status;
+        } catch (...) {
+          // A failing log sink must not prevent handle destruction or terminate Sunshine.
+          std::fputs("Failed to log an NvFBC cleanup error.\n", stderr);
+        }
+      }
+
       bool capturing = false;  ///< Whether a session must be stopped before destroying the handle.
     };
 

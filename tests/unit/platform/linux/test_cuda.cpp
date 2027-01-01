@@ -2668,6 +2668,13 @@ TEST(NvFbcCaptureSessionTest, NeverQueriesHandleAfterFailedDestruction) {
   EXPECT_EQ(driver.calls, (std::vector<std::string> {"create", "status", "destroy"}));
 }
 
+TEST(NvFbcCaptureSessionTest, StillDestroysHandleWhenStoppingTheSessionFails) {
+  fake_nvfbc_driver_t driver;
+  driver.fail_at = "stop";
+  EXPECT_EQ(driver.run(true), platf::capture_e::interrupted);
+  EXPECT_EQ(driver.calls, (std::vector<std::string> {"create", "status", "destroy", "reopen", "start", "setup", "grab", "stop", "destroy"}));
+}
+
 TEST(NvFbcCaptureSessionTest, StopsSessionWhenCudaSetupFails) {
   fake_nvfbc_driver_t driver;
   driver.fail_at = "setup";
