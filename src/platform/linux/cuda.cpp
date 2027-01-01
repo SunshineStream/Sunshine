@@ -5,7 +5,6 @@
 // standard includes
 #include <algorithm>
 #include <array>
-#include <bitset>
 #include <cctype>
 #include <cstring>
 #include <fcntl.h>
@@ -1501,42 +1500,22 @@ namespace cuda {
     }
 
     /**
-     * @brief Own an NvFBC handle and its capture session across the handoff to the capture thread.
+     * @brief Own one NvFBC context from creation to destruction on the same thread.
      */
     class handle_t {
-      enum flag_e {
-        SESSION_HANDLE,
-        CONTEXT_BOUND,
-        SESSION_CAPTURE,
-        MAX_FLAGS,
-      };
-
     public:
-      handle_t() = default;
-
       /**
-       * @brief Move an NvFBC API handle and its resolved function table.
-       *
-       * @param other Source object whose state is copied or moved into this object.
+       * @brief Adopt a handle bound to the calling thread by NvFBCCreateHandle.
+       * @param session Newly created NvFBC handle.
        */
-      handle_t(handle_t &&other):
-          handle_flags {other.handle_flags},
-          handle {other.handle} {
-        other.handle_flags.reset();
+      explicit handle_t(NVFBC_SESSION_HANDLE session):
+          handle {session} {
       }
 
-      /**
-       * @brief Assign state from another instance while preserving ownership semantics.
-       *
-       * @param other Source object whose state is copied or moved into this object.
-       * @return Reference or value produced by the operator.
-       */
-      handle_t &operator=(handle_t &&other) {
-        std::swap(handle_flags, other.handle_flags);
-        std::swap(handle, other.handle);
-
-        return *this;
-      }
+      handle_t(const handle_t &) = delete;
+      handle_t &operator=(const handle_t &) = delete;
+      handle_t(handle_t &&) = delete;
+      handle_t &operator=(handle_t &&) = delete;
 
       /**
        * @brief Allocate the underlying object and wrap it in the owning handle.
@@ -1552,52 +1531,15 @@ namespace cuda {
         params.privateData = MAGIC_PRIVATE_DATA.data();
         params.privateDataSize = sizeof(MAGIC_PRIVATE_DATA);
 
-        handle_t handle;
-        const auto status = func.nvFBCCreateHandle(&handle.handle, &params);
+        NVFBC_SESSION_HANDLE session {};
+        const auto status = func.nvFBCCreateHandle(&session, &params);
         if (status) {
           BOOST_LOG(error) << "Failed to create session: NvFBC status "sv << status;
 
           return std::nullopt;
         }
 
-        handle.handle_flags[SESSION_HANDLE] = true;
-        handle.handle_flags[CONTEXT_BOUND] = true;  // NvFBCCreateHandle binds the calling thread.
-
-        return handle;
-      }
-
-      /**
-       * @brief Release the initialization thread's context before handing off the display.
-       * @return True if the context can be bound by the capture thread.
-       */
-      bool release_context() {
-        NVFBC_RELEASE_CONTEXT_PARAMS params {NVFBC_RELEASE_CONTEXT_PARAMS_VER};
-        if (func.nvFBCReleaseContext(handle, &params)) {
-          BOOST_LOG(error) << "Couldn't release NvFBC context from current thread: "sv << last_error();
-          return false;
-        }
-
-        handle_flags[CONTEXT_BOUND] = false;
-        return true;
-      }
-
-      /**
-       * @brief Bind a released context for capture or for cleanup of an unused display.
-       * @return True when the context is bound to the calling thread.
-       */
-      bool bind_context() {
-        if (handle_flags[CONTEXT_BOUND]) {
-          return true;
-        }
-
-        NVFBC_BIND_CONTEXT_PARAMS params {NVFBC_BIND_CONTEXT_PARAMS_VER};
-        if (func.nvFBCBindContext(handle, &params)) {
-          BOOST_LOG(error) << "Couldn't bind NvFBC context to current thread: "sv << last_error();
-          return false;
-        }
-
-        handle_flags[CONTEXT_BOUND] = true;
-        return true;
+        return std::make_optional<handle_t>(session);
       }
 
       /**
@@ -1639,7 +1581,7 @@ namespace cuda {
           return -1;
         }
 
-        handle_flags[SESSION_CAPTURE] = true;
+        capturing = true;
 
         NVFBC_TOCUDA_SETUP_PARAMS setup_params {
           NVFBC_TOCUDA_SETUP_PARAMS_VER,
@@ -1659,7 +1601,7 @@ namespace cuda {
        * @return Stop status.
        */
       int stop() {
-        if (!handle_flags[SESSION_CAPTURE]) {
+        if (!capturing) {
           return 0;
         }
 
@@ -1671,7 +1613,7 @@ namespace cuda {
           return -1;
         }
 
-        handle_flags[SESSION_CAPTURE] = false;
+        capturing = false;
 
         return 0;
       }
@@ -1679,32 +1621,22 @@ namespace cuda {
       /**
        * @brief Stop capture and let NvFBC destroy the handle and release its context together.
        */
-      void reset() {
-        if (!handle_flags[SESSION_HANDLE]) {
-          return;
-        }
-
-        if (bind_context()) {
-          stop();
-        }
+      ~handle_t() {
+        stop();
 
         // NvFBCDestroyHandle implicitly releases the context. Even an error must be
         // reported from the return code because no further calls may use this handle.
         NVFBC_DESTROY_HANDLE_PARAMS params {NVFBC_DESTROY_HANDLE_PARAMS_VER};
         const auto status = func.nvFBCDestroyHandle(handle, &params);
-        handle_flags.reset();
         if (status) {
           BOOST_LOG(error) << "Couldn't destroy session handle: NvFBC status "sv << status;
         }
       }
 
-      ~handle_t() {
-        reset();
-      }
+      const NVFBC_SESSION_HANDLE handle;  ///< Handle bound to this thread.
 
-      std::bitset<MAX_FLAGS> handle_flags;  ///< Handle flags.
-
-      NVFBC_SESSION_HANDLE handle {};  ///< NVIDIA FBC capture session handle.
+    private:
+      bool capturing = false;  ///< Whether a session must be stopped before destroying the handle.
     };
 
     /**
@@ -1774,11 +1706,8 @@ namespace cuda {
         env_width = status_params->screenSize.w;
         env_height = status_params->screenSize.h;
 
-        if (!handle->release_context()) {
-          return -1;
-        }
-
-        this->handle = std::move(*handle);
+        // Encoder probes may never start capture. Keep only the display metadata
+        // and let this thread destroy its bound context before returning.
         return 0;
       }
 
@@ -1795,12 +1724,11 @@ namespace cuda {
         // Force display_t::capture to initialize handle_t::capture
         cursor_visible = !*cursor;
 
-        if (!handle.bind_context()) {
+        // A session local to the capture thread needs no context handoff.
+        auto handle = handle_t::make();
+        if (!handle) {
           return platf::capture_e::capture_error;
         }
-        auto fg = util::fail_guard([&]() {
-          handle.reset();
-        });
 
         sleep_overshoot_logger.reset();
 
@@ -1808,7 +1736,7 @@ namespace cuda {
           platf::handle_pacing(next_frame, delay, sleep_overshoot_logger);
 
           std::shared_ptr<platf::img_t> img_out;
-          auto status = snapshot(pull_free_image_cb, img_out, 150ms, *cursor);
+          auto status = snapshot(*handle, pull_free_image_cb, img_out, 150ms, *cursor);
           switch (status) {
             case platf::capture_e::reinit:
             case platf::capture_e::capture_error:
@@ -1840,10 +1768,11 @@ namespace cuda {
        * can attach to a fullscreen application after startup. The driver supplies
        * desktop frames on damage events while direct capture is inactive.
        *
+       * @param handle NvFBC handle owned by the capture thread.
        * @param cursor Whether to composite the mouse cursor into captured frames.
        * @return Capture status for session creation.
        */
-      platf::capture_e reinit(bool cursor) {
+      platf::capture_e reinit(handle_t &handle, bool cursor) {
         if (handle.stop()) {
           return platf::capture_e::capture_error;
         }
@@ -1869,15 +1798,16 @@ namespace cuda {
       /**
        * @brief Capture a display frame into the provided image object.
        *
+       * @param handle NvFBC handle owned by the capture thread.
        * @param pull_free_image_cb Callback that provides an available image buffer.
        * @param img_out Captured CUDA image returned to the streaming pipeline.
        * @param timeout Maximum time to wait for the operation.
        * @param cursor Cursor image or visibility state to composite.
        * @return Capture status reported to the streaming pipeline.
        */
-      platf::capture_e snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor) {
+      platf::capture_e snapshot(handle_t &handle, const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor) {
         if (cursor != cursor_visible) {
-          auto status = reinit(cursor);
+          auto status = reinit(handle, cursor);
           if (status != platf::capture_e::ok) {
             return status;
           }
@@ -1961,7 +1891,6 @@ namespace cuda {
       std::chrono::nanoseconds delay;  ///< Delay before the timer task becomes eligible to run.
 
       bool cursor_visible;  ///< Whether the cursor should be included in the capture.
-      handle_t handle;  ///< NvFBC capture handle owning the active capture session.
 
       NVFBC_CREATE_CAPTURE_SESSION_PARAMS capture_params;  ///< NvFBC capture-session parameters used for frame grabs.
     };
@@ -1990,7 +1919,7 @@ namespace cuda {
         return platf::capture_e::ok;
       }
 
-      const std::atomic<bool> cursor {false};
+      const std::atomic cursor {false};
       const auto interrupt = [](std::shared_ptr<platf::img_t> &) {
         return false;
       };
@@ -2011,14 +1940,13 @@ namespace cuda {
       });
       nvfbc::func = funcs;
 
+      auto handle = nvfbc::handle_t::make();
+      if (!handle) {
+        return platf::capture_e::capture_error;
+      }
       nvfbc::display_t display;
-      display.handle.handle = 1;
       display.capture_params = NVFBC_CREATE_CAPTURE_SESSION_PARAMS {.dwVersion = NVFBC_CREATE_CAPTURE_SESSION_PARAMS_VER};
-      auto stop_session = util::fail_guard([&display] {
-        display.handle.stop();
-      });
-
-      return display.reinit(cursor);
+      return display.reinit(*handle, cursor);
     }
   }  // namespace test
 #endif
