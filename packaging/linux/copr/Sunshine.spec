@@ -228,6 +228,13 @@ cmake_args=(
 %if 0%{?fedora}
 cmake_args+=("-DSUNSHINE_CLOUDSMITH_TARGET=fedora/%{fedora}/${architecture}")
 cmake_args+=("-DSUNSHINE_DEFAULT_UPDATE_COMMAND=%{_bindir}/dnf --refresh -y upgrade %{name}")
+%ifarch x86_64
+%if 0%{fedora} >= 44
+# GCC 15 LTO fails to link the bundled logging archives in these Fedora builds.
+cmake_args+=("-DSUNSHINE_DISABLE_LOGGING_LTO=ON")
+%endif
+%endif
+
 # uv installs Python and glad's Python dependencies into .venv before CMake runs.
 cmake_args+=("-DGLAD_SKIP_PIP_INSTALL=ON")
 cmake_args+=("-DPython_EXECUTABLE=%{_builddir}/Sunshine/.venv/bin/python")
