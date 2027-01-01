@@ -382,6 +382,8 @@ namespace input {
 
     /**
      * @brief Group a pairing's input sessions together for certificate-wide cleanup.
+     *
+     * @return The ordering of the certificates, or of the unique IDs if the certificates match.
      */
     auto operator<=>(const session_key_t &) const = default;
   };
