@@ -220,6 +220,10 @@ line you added, then restart Sunshine.
 Portal capture requires you to approve Remote Desktop permissions using an on-screen prompt on the host. Sunshine saves the
 resulting restore token so the XDG Desktop Portal can reauthorize capture automatically on subsequent starts.
 
+When the last client sharing a capture worker disconnects, Sunshine cancels any pending portal request to reopen
+the stream. You can reconnect without resetting the saved permission. The initial permission prompt runs separately
+and can stay open while you use a fallback capture method.
+
 If a restore token doesn't yet exist or becomes stale (for example, after a Sunshine crash, switching desktop environments,
 changing portal implementations, or changing the monitor associated with the Portal session), Sunshine will attempt to run
 in fallback capture mode. While in this mode, Sunshine will temporarily select another working capture method so that you
