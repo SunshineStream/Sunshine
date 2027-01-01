@@ -1421,17 +1421,16 @@ namespace platf {
   }
 
   bool choose_kms_capture_if_none() {
-    auto &sources = capture_sources();
-    if (sources.any()) {
+    if (capture_sources().any()) {
       return true;
     }
 #ifdef SUNSHINE_BUILD_DRM
     if (kms_retry_allowed() && (kms_verifier_for_testing() ? kms_verifier_for_testing()() : verify_kms())) {
       BOOST_LOG(info) << "A display is lit now: screencasting with KMS"sv;
-      sources[source::index(source::source_e::KMS)] = true;
+      capture_sources()[source::index(source::source_e::KMS)] = true;
     }
 #endif
-    return sources.any();
+    return capture_sources().any();
   }
 
 #ifdef SUNSHINE_BUILD_DRM
