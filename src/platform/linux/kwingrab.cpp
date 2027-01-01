@@ -678,7 +678,11 @@ namespace kwin {
   public:
     int configure_stream(const std::string &display_name, int &out_pipewire_fd, uint32_t &out_pipewire_node, uint64_t &out_pipewire_objectserial) override {
       screencast = std::make_unique<screencast_t>();
-      if (screencast->init(true) < 0) {
+      if (screencast->init(!kms_fallback) < 0) {
+        return -1;
+      }
+      // A hotplug between enumeration and opening must not redirect a fallback to another output.
+      if (kms_fallback && screencast->get_output_names() != std::vector {display_name}) {
         return -1;
       }
       if (screencast->start(display_name) < 0) {
@@ -702,6 +706,7 @@ namespace kwin {
       return -1;
     }
 
+    bool kms_fallback = false;  ///< Use only the already authorized output selected after KMS went dark.
     std::unique_ptr<screencast_t> screencast;  ///< Screencast.
   };
 }  // namespace kwin
@@ -714,15 +719,17 @@ namespace platf {
    * @param hwdevice_type Hardware device type requested for capture or encode.
    * @param display_name Display name.
    * @param config Configuration values to apply.
+   * @param kms_fallback Require an existing permission and the sole matching output.
    * @return KWin/PipeWire display backend, or nullptr when initialization fails.
    */
-  std::shared_ptr<display_t> kwin_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config) {
+  std::shared_ptr<display_t> kwin_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config, bool kms_fallback) {
     if (!pipewire::pipewire_display_t::init_pipewire_and_check_hwdevice_type(hwdevice_type)) {
       BOOST_LOG(error) << "[kwingrab] Could not initialize pipewire-based display with the given hw device type."sv;
       return nullptr;
     }
 
     auto display = std::make_shared<kwin::kwin_t>();
+    display->kms_fallback = kms_fallback;
     if (display->init(hwdevice_type, display_name, config)) {
       return nullptr;
     }
@@ -744,15 +751,15 @@ namespace platf {
   }
 
   /**
-   * @brief Check whether KWin screencast capture is available.
+   * @brief Look for a KWin fallback without creating desktop files or requesting new permissions.
    *
-   * @return True when KWin capture support is available.
+   * @return Available KWin outputs, or an empty list if ScreenCast is unavailable.
    */
-  bool kwin_available() {
-    // Init screencast without permission setup (to not cause unneeded logs / temporary desktop files) and check KWin availability
-    if (const auto screencast = std::make_unique<kwin::screencast_t>(); screencast->init(false) < 0 || !screencast->kwin_available()) {
-      return false;
+  std::vector<std::string> kwin_fallback_display_names() {
+    const auto screencast = std::make_unique<kwin::screencast_t>();
+    if (screencast->init(false) < 0 || !screencast->kwin_available()) {
+      return {};
     }
-    return true;
+    return screencast->get_output_names();
   }
 }  // namespace platf
