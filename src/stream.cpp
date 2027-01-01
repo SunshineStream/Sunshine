@@ -569,7 +569,7 @@ namespace stream {
 
     std::uint32_t launch_session_id;  ///< RTSP launch-session ID associated with this stream.
     std::string client_cert;  ///< PEM certificate for the paired client owning the stream.
-    std::string input_session_id;  ///< Stable client identity used to retain input devices across resume.
+    std::string unique_id;  ///< Moonlight client ID distinguishing streams under the same pairing.
 
     safe::mail_raw_t::event_t<bool> shutdown_event;  ///< Event raised when the stream should shut down.
     safe::signal_t controlEnd;  ///< Signal raised when the control channel exits.
@@ -2420,7 +2420,7 @@ namespace stream {
       }
 
       const auto addr = boost::asio::ip::make_address(addr_string);
-      session.input = input::alloc(session.mail, session.input_session_id, running_sessions == 0, session.config.gcmap);
+      session.input = input::alloc(session.mail, session.client_cert, running_sessions == 0, session.config.gcmap, session.unique_id);
       session.control.expected_peer_address = addr_string;
       BOOST_LOG(debug) << "Expecting incoming session connections from "sv << addr_string;
 
@@ -2465,7 +2465,7 @@ namespace stream {
       session->shutdown_event = mail->event<bool>(mail::shutdown);
       session->launch_session_id = launch_session.id;
       session->client_cert = launch_session.client_cert;
-      session->input_session_id = launch_session.client_cert.empty() ? launch_session.unique_id : launch_session.client_cert;
+      session->unique_id = launch_session.unique_id;
 
       session->config = config;
       session->config.gcmap = launch_session.gcmap;

@@ -1120,6 +1120,76 @@ TEST_F(InputGamepadSessionTest, CancelsNativeTouchAndPenOnDisconnect) {
 }
 
 /**
+ * @brief Two Moonlight clients behind one pairing must both keep accepting input.
+ */
+TEST_F(InputGamepadSessionTest, RoutesConcurrentInputByUniqueIdWithinOnePairing) {
+  input::testing::set_input_task_sink([](auto) {
+  });
+  const auto first_mail = std::make_shared<safe::mail_raw_t>();
+  const auto second_mail = std::make_shared<safe::mail_raw_t>();
+  auto first = input::alloc(first_mail, "shared-cert", true, std::nullopt, "first");
+  auto second = input::alloc(second_mail, "shared-cert", false, std::nullopt, "second");
+
+  EXPECT_NE(first, second);
+  NV_KEYBOARD_PACKET key {};
+  key.keyCode = 'W';
+  queue_input_packet(first, key, KEY_DOWN_EVENT_MAGIC, first_mail);
+  NV_REL_MOUSE_MOVE_PACKET motion {};
+  motion.deltaX = util::endian::big<std::int16_t>(3);
+  queue_input_packet(second, motion, MOUSE_MOVE_REL_MAGIC, second_mail);
+  EXPECT_EQ(input::testing::queued_input_packet_count(first), 1);
+  EXPECT_EQ(input::testing::queued_input_packet_count(second), 1);
+  input::testing::process_queued_messages(second);
+  ASSERT_NE(context().mouse, nullptr);
+  EXPECT_EQ(context().mouse->submit_count(), 1);
+
+  input::reset(second, second_mail);
+  queue_input_packet(first, key, KEY_UP_EVENT_MAGIC, first_mail);
+  EXPECT_EQ(input::testing::queued_input_packet_count(first), 2);
+  input::testing::process_queued_messages(first);
+  ASSERT_NE(context().keyboard, nullptr);
+  EXPECT_EQ(context().keyboard->submit_count(), 2);
+  input::reset(first, first_mail);
+}
+
+/**
+ * @brief A client without a certificate can still reconnect using its Moonlight ID.
+ */
+TEST_F(InputGamepadSessionTest, RetainsUnpairedInputByUniqueId) {
+  auto first = input::alloc(std::make_shared<safe::mail_raw_t>(), "", true, std::nullopt, "first");
+  auto second = input::alloc(std::make_shared<safe::mail_raw_t>(), "", false, std::nullopt, "second");
+  EXPECT_NE(first, second);
+  input::reset(first);
+  auto resumed = input::alloc(std::make_shared<safe::mail_raw_t>(), "", false, std::nullopt, "first");
+  EXPECT_EQ(first, resumed);
+  input::reset(resumed);
+  input::reset(second);
+}
+
+/**
+ * @brief Unpairing removes every retained controller for that certificate and no others.
+ */
+TEST_F(InputGamepadSessionTest, ReleasesAllUniqueIdsForOnlyTheUnpairedClient) {
+  const platf::gamepad_arrival_t metadata {LI_CTYPE_XBOX, 0, 0};
+  auto first = input::alloc(std::make_shared<safe::mail_raw_t>(), "shared-cert", false, std::nullopt, "first");
+  auto second = input::alloc(std::make_shared<safe::mail_raw_t>(), "shared-cert", false, std::nullopt, "second");
+  auto other = input::alloc(std::make_shared<safe::mail_raw_t>(), "other-cert", false, std::nullopt, "first");
+  ASSERT_NE(first, second);
+  ASSERT_GE(input::testing::alloc_gamepad(first, 0, metadata), 0);
+  ASSERT_GE(input::testing::alloc_gamepad(second, 0, metadata), 0);
+  const auto other_id = input::testing::alloc_gamepad(other, 0, metadata);
+  ASSERT_GE(other_id, 0);
+  input::reset(first);
+  input::reset(second);
+
+  input::terminate_gamepads("shared-cert");
+  EXPECT_EQ(input::testing::gamepad_id(first, 0), -1);
+  EXPECT_EQ(input::testing::gamepad_id(second, 0), -1);
+  EXPECT_EQ(input::testing::gamepad_id(other, 0), other_id);
+  input::reset(other);
+}
+
+/**
  * @brief A previous transport timing out must not discard packets from the same client's new transport.
  */
 TEST_F(InputGamepadSessionTest, PreservesQueuedInputAcrossOverlappingConnectionsForOneClient) {
@@ -1127,11 +1197,11 @@ TEST_F(InputGamepadSessionTest, PreservesQueuedInputAcrossOverlappingConnections
   });
   const auto previous_mail = std::make_shared<safe::mail_raw_t>();
   const auto current_mail = std::make_shared<safe::mail_raw_t>();
-  auto previous = input::alloc(previous_mail, "same-client");
+  auto previous = input::alloc(previous_mail, "same-client", true, std::nullopt, "browser");
   NV_KEYBOARD_PACKET packet {};
   packet.keyCode = 'W';
   queue_input_packet(previous, packet, KEY_DOWN_EVENT_MAGIC, previous_mail);
-  auto current = input::alloc(current_mail, "same-client");
+  auto current = input::alloc(current_mail, "same-client", false, std::nullopt, "browser");
   ASSERT_EQ(previous, current);
   ASSERT_NE(context().keyboard, nullptr);
   const auto keyboard_id = context().keyboard->device_id();
