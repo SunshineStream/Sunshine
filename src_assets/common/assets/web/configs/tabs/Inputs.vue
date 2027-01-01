@@ -348,6 +348,15 @@ watch(
               v-model="config.native_pen_touch"
               default="true"
     ></Checkbox>
+
+    <!-- Native macOS gestures -->
+    <Checkbox v-if="config.mouse === 'enabled' && platform === 'macos'"
+              class="mb-3"
+              id="mac_gestures"
+              locale-prefix="config"
+              v-model="config.mac_gestures"
+              default="false"
+    ></Checkbox>
   </div>
 </template>
 

@@ -1034,6 +1034,39 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
 </table>
 
+### mac_gestures
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            When enabled, Sunshine replays native trackpad gestures, such as pinch, rotate, smooth scrolling and
+            swipes between spaces, from Moonlight clients running on macOS.
+            <br>
+            The client must also support and enable native gestures. [mouse](#mouse) must be enabled, and Sunshine
+            needs the Accessibility permission in macOS. If any of these is missing, Sunshine does not offer native
+            gestures and the client keeps handling them locally.
+            @note{This option only applies when using macOS.}
+            @warning{This feature relies on private macOS functions and undocumented event fields that Apple can
+            change in any macOS update. Sunshine does not offer native gestures when a required function is missing,
+            but it cannot detect a function or field that changed its behavior. Disable this option if gestures
+            misbehave after a macOS update.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            mac_gestures = enabled
+            @endcode</td>
+    </tr>
+</table>
+
 ### keybindings
 
 <table>
