@@ -7,12 +7,14 @@
 // standard includes
 #include <bitset>
 #include <chrono>
+#include <cstddef>
 #include <fcntl.h>
 #include <filesystem>
 #include <functional>
 #include <string_view>
 #include <thread>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 // local includes
@@ -155,10 +157,10 @@ namespace platf {
     /**
      * @brief Convert a capture source enumerator into its bitset index.
      * @param value Capture source enumerator.
-     * @return Zero-based index for use with @ref bitset_t.
+     * @return Zero-based index for use with `bitset_t`.
      */
     constexpr std::size_t index(source_e value) noexcept {
-      return static_cast<std::size_t>(value);
+      return std::to_underlying(value);
     }
 
     using bitset_t = std::bitset<index(source_e::MAX_FLAGS)>;  ///< Enabled Linux capture sources.

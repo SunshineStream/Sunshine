@@ -177,9 +177,11 @@ namespace video {
 
     /**
      * @brief Run idle cleanup with the gate mutex unlocked and notify waiters afterward.
+     * @tparam Callback Callable invoked with no arguments to release idle resources.
      * @param on_idle Cleanup callback. Must not acquire a worker or probe slot on this gate.
      */
-    void run_idle_cleanup(const idle_callback_t &on_idle) {
+    template<typename Callback>
+    void run_idle_cleanup(const Callback &on_idle) {
       auto done = util::fail_guard([this] {
         std::lock_guard lock {mutex_};
         releasing_ = false;

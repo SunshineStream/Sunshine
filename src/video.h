@@ -918,7 +918,7 @@ namespace video {
   class capture_resource_gate_t;
 
   /**
-   * @brief Cached encoder pointers swapped by unit tests exercising @ref probe_encoders.
+   * @brief Cached encoder pointers swapped by unit tests exercising `probe_encoders()`.
    */
   struct probe_cache_state_for_testing_t {
     encoder_t *chosen_encoder = nullptr;  ///< Published modern encoder, or null when empty.
@@ -927,7 +927,7 @@ namespace video {
   };
 
   /**
-   * @brief Access the capture resource gate shared by @ref probe_encoders and capture workers for tests.
+   * @brief Access the capture resource gate shared by `probe_encoders()` and capture workers for tests.
    * @return Reference to the process-wide capture resource gate.
    */
   capture_resource_gate_t &capture_resource_gate_for_testing();

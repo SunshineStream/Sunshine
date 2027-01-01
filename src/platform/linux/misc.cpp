@@ -1159,7 +1159,16 @@ namespace platf {
     }
   }
 
-  static source::bitset_t sources;
+  namespace {
+    /**
+     * @brief Access the process-wide bitset of enabled Linux capture sources.
+     * @return Reference to the active capture source bitset.
+     */
+    source::bitset_t &capture_sources() {
+      static source::bitset_t active_sources;
+      return active_sources;
+    }
+  }  // namespace
 
 #ifdef SUNSHINE_BUILD_CUDA
   bool source::can_release_idle_resources([[maybe_unused]] window_system_e session, [[maybe_unused]] const bitset_t &selected, [[maybe_unused]] std::string_view configured_capture) {
@@ -1188,13 +1197,13 @@ namespace platf {
   }
 
   void release_startup_capture_resources() {
-    if (source::can_release_startup_resources(window_system, sources, config::video.capture)) {
+    if (source::can_release_startup_resources(window_system, capture_sources(), config::video.capture)) {
       cuda::release_idle_context();
     }
   }
 
   void release_idle_capture_resources() {
-    if (source::can_release_idle_resources(window_system, sources, config::video.capture)) {
+    if (source::can_release_idle_resources(window_system, capture_sources(), config::video.capture)) {
       cuda::release_idle_context();
     }
   }
@@ -1207,7 +1216,7 @@ namespace platf {
    */
   [[maybe_unused]] static bool verify_outputs(const std::vector<std::string> &names) {
     // An additional X11 fallback probe must not replace the preferred backend's names.
-    if (sources.none()) {
+    if (capture_sources().none()) {
       display_device::set_capture_outputs(names);
     }
     return !names.empty();
@@ -1283,7 +1292,7 @@ namespace platf {
    * @return Whether RandR found outputs in the current X11 session.
    */
   bool verify_x11() {
-    return window_system == window_system_e::X11 && !x11::query_outputs().take_names(sources.none()).empty();
+    return window_system == window_system_e::X11 && !x11::query_outputs().take_names(capture_sources().none()).empty();
   }
 #endif
 
@@ -1412,6 +1421,7 @@ namespace platf {
   }
 
   bool choose_kms_capture_if_none() {
+    auto &sources = capture_sources();
     if (sources.any()) {
       return true;
     }
@@ -1426,6 +1436,7 @@ namespace platf {
 
 #ifdef SUNSHINE_BUILD_DRM
   bool kms_waiting_for_display() {
+    const auto &sources = capture_sources();
     if (!sources[source::index(source::source_e::KMS)] && (sources.any() || !kms_retry_allowed())) {
       return false;
     }
@@ -1441,7 +1452,7 @@ namespace platf {
   }
 
   void reset_capture_sources_for_testing() {
-    sources.reset();
+    capture_sources().reset();
   }
 
   bool choose_other_capture_for_testing() {
@@ -1455,13 +1466,13 @@ namespace platf {
     if (index >= source::index(source::source_e::MAX_FLAGS)) {
       return false;
     }
-    sources[index] = true;
+    capture_sources()[index] = true;
     return true;
   }
 
   bool kms_capture_chosen_for_testing() {
 #ifdef SUNSHINE_BUILD_DRM
-    return sources[source::index(source::source_e::KMS)];
+    return capture_sources()[source::index(source::source_e::KMS)];
 #else
     return false;
 #endif
@@ -1479,6 +1490,7 @@ namespace platf {
 
   std::vector<std::string> display_names([[maybe_unused]] mem_type_e hwdevice_type) {
     choose_kms_capture_if_none();
+    [[maybe_unused]] const auto &sources = capture_sources();
 #ifdef SUNSHINE_BUILD_CUDA
     // display using NvFBC only supports mem_type_e::cuda
     if (sources[source::index(source::source_e::NVFBC)] && hwdevice_type == mem_type_e::cuda) {
@@ -1536,6 +1548,8 @@ namespace platf {
       // Nothing to capture yet: keep the privileges dropped below, which KMS needs once a display is lit.
       return nullptr;
     }
+
+    [[maybe_unused]] const auto &sources = capture_sources();
 
     // Please ensure that KMS followed by CUDA remains at the top so that we can
     // drop DRM worker privileges once neither backend requires it.
@@ -1627,6 +1641,7 @@ namespace platf {
 
     // Avoid mutating config directly if Portal needs to run in fallback capture mode.
     std::string selected_capture = config::video.capture;
+    auto &sources = capture_sources();
 
     // When Portal is explicitly selected, probe it first so other capture methods can be considered for fallback capture.
 #ifdef SUNSHINE_BUILD_PORTAL
