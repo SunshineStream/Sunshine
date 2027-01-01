@@ -53,13 +53,13 @@ namespace safe {
     }
 
     /**
-     * @brief Try to remove and return the next queued item without any further wait
+     * @brief Consume a pending event without waiting for a new value.
      *
-     * @return Removed queue item, or empty result when the queue is stopped or empty.
+     * @return Pending value, or an empty result when the event is stopped or empty.
      */
     status_t try_pop() {
       std::lock_guard lg {_lock};
-      if (!_status) {
+      if (!_continue || !_status) {
         return util::false_v<status_t>;
       }
       auto val = std::move(_status);
@@ -170,6 +170,7 @@ namespace safe {
      * @return True when a value is available to inspect.
      */
     bool peek() const {
+      std::lock_guard lg {_lock};
       return _continue && (bool) _status;
     }
 
@@ -201,6 +202,7 @@ namespace safe {
      * @return True while the queue accepts producers and consumers.
      */
     [[nodiscard]] bool running() const {
+      std::lock_guard lg {_lock};
       return _continue;
     }
 
@@ -209,7 +211,7 @@ namespace safe {
     status_t _status {util::false_v<status_t>};
 
     std::condition_variable _cv;
-    std::mutex _lock;
+    mutable std::mutex _lock;
   };
 
   /**
@@ -452,7 +454,22 @@ namespace safe {
      * @return True when a value is available to inspect.
      */
     bool peek() {
+      std::lock_guard lg {_lock};
       return _continue && !_queue.empty();
+    }
+
+    /**
+     * @brief Remove the oldest queued item without waiting for a producer.
+     *
+     * @return The item, or an empty result when the queue is stopped or empty.
+     */
+    status_t try_pop() {
+      std::lock_guard lg {_lock};
+      if (!_continue || _queue.empty()) {
+        return util::false_v<status_t>;
+      }
+
+      return pop_front_locked();
     }
 
     /**
@@ -475,10 +492,7 @@ namespace safe {
         }
       }
 
-      auto val = std::move(_queue.front());
-      _queue.erase(std::begin(_queue));
-
-      return val;
+      return pop_front_locked();
     }
 
     /**
@@ -501,10 +515,7 @@ namespace safe {
         }
       }
 
-      auto val = std::move(_queue.front());
-      _queue.erase(std::begin(_queue));
-
-      return val;
+      return pop_front_locked();
     }
 
     /**
@@ -546,14 +557,27 @@ namespace safe {
      * @return True while the queue accepts producers and consumers.
      */
     [[nodiscard]] bool running() const {
+      std::lock_guard lg {_lock};
       return _continue;
     }
 
   private:
+    /**
+     * @brief Remove the front item while holding the lock on a nonempty queue.
+     *
+     * @return The oldest queued item.
+     */
+    status_t pop_front_locked() {
+      auto val = std::move(_queue.front());
+      _queue.erase(std::begin(_queue));
+
+      return val;
+    }
+
     bool _continue {true};
     std::uint32_t _max_elements;
 
-    std::mutex _lock;
+    mutable std::mutex _lock;
     std::condition_variable _cv;
 
     std::vector<T> _queue;
