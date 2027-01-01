@@ -58,6 +58,9 @@
 #endif
 
 // local includes
+#ifdef SUNSHINE_BUILD_CUDA
+  #include "cuda.h"
+#endif
 #include "graphics.h"
 #include "misc.h"
 #include "src/compat/boost_process.h"
@@ -1156,34 +1159,26 @@ namespace platf {
     }
   }
 
-  namespace source {
-    /**
-     * @brief Enumerates supported source options.
-     */
-    enum source_e : std::size_t {
-#ifdef SUNSHINE_BUILD_CUDA
-      NVFBC,  ///< NvFBC
-#endif
-#ifdef SUNSHINE_BUILD_WAYLAND
-      WAYLAND,  ///< Wayland
-#endif
-#ifdef SUNSHINE_BUILD_DRM
-      KMS,  ///< KMS
-#endif
-#ifdef SUNSHINE_BUILD_X11
-      X11,  ///< X11
-#endif
-#ifdef SUNSHINE_BUILD_KWIN
-      KWIN,  ///< KWin ScreenCast
-#endif
-#ifdef SUNSHINE_BUILD_PORTAL
-      PORTAL,  ///< XDG PORTAL
-#endif
-      MAX_FLAGS  ///< The maximum number of flags
-    };
-  }  // namespace source
-
   static std::bitset<source::MAX_FLAGS> sources;
+
+#ifdef SUNSHINE_BUILD_CUDA
+  bool source::can_release_startup_resources(window_system_e session, const std::bitset<MAX_FLAGS> &selected) {
+    // Restrict cleanup to the capture backends whose probe resources are
+    // entirely temporary. Other backends may retain interop resources.
+    auto other_sources = selected;
+    other_sources.reset(source::NVFBC);
+  #ifdef SUNSHINE_BUILD_X11
+    other_sources.reset(source::X11);
+  #endif
+    return session == window_system_e::X11 && selected.any() && other_sources.none();
+  }
+
+  void release_startup_capture_resources() {
+    if (source::can_release_startup_resources(window_system, sources)) {
+      cuda::release_startup_context();
+    }
+  }
+#endif
 
   /**
    * @brief Retain selectors from the preferred capture probe for the Web UI.
