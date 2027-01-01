@@ -173,6 +173,36 @@ TEST(LinuxCaptureSessionHint, LogsOnlyWithoutSessionVariablesAndWithoutKms) {
 }
 
   #ifdef SUNSHINE_BUILD_DRM
+// KMS accepts "1" during the probe even though it lists the outputs by connector name.
+TEST_F(CaptureSources, ResolvesLegacyIndexOnlyForTheActiveCaptureBackend) {
+  const std::array<std::string, 2> outputs {"HDMI-A-1", "DP-2"};
+  EXPECT_EQ(video::initial_display_index(outputs, "1"), 0);
+  platf::set_kms_verifier_for_testing([] {
+    return true;
+  });
+  ASSERT_TRUE(platf::choose_kms_capture_if_none());
+  EXPECT_EQ(video::initial_display_index(outputs, "1"), 1);
+  EXPECT_EQ(video::initial_display_index(outputs, "01"), 1);
+  EXPECT_EQ(video::initial_display_index(outputs, "DP-2"), 1);
+
+  const std::array<std::string, 2> numeric_names {"1", "0"};
+  EXPECT_EQ(video::initial_display_index(numeric_names, "1"), 0);
+  EXPECT_EQ(video::initial_display_index(numeric_names, "0"), 1);
+}
+
+// Invalid or stale settings must not select another display or index past the list.
+TEST_F(CaptureSources, RejectsInvalidLegacyDisplayIndices) {
+  platf::set_kms_verifier_for_testing([] {
+    return true;
+  });
+  ASSERT_TRUE(platf::choose_kms_capture_if_none());
+  const std::array<std::string, 2> outputs {"HDMI-A-1", "DP-2"};
+  for (const auto *name : {"", "DP-3", "-1", "+1", "1x", " 1", "1 ", "2", "99999999999999999999"}) {
+    EXPECT_EQ(video::initial_display_index(outputs, name), 0) << name;
+  }
+  EXPECT_EQ(video::initial_display_index({}, "1"), 0);
+}
+
 // No display lit when the capture method is chosen at startup (every screen blanked by power saving): once a display
 // is lit, KMS is chosen instead of keeping no capture method for the life of the process.
 TEST_F(CaptureSources, ChoosesKmsOnceADisplayIsLit) {
