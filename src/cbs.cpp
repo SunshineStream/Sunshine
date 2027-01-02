@@ -210,8 +210,12 @@ namespace cbs {
       return {};
     }
 
-    auto vps_p = ((CodedBitstreamH265Context *) ctx->priv_data)->active_vps;
-    auto sps_p = ((CodedBitstreamH265Context *) ctx->priv_data)->active_sps;
+    const auto *hevc = static_cast<const CodedBitstreamH265Context *>(ctx->priv_data);
+    const auto *vps_p = hevc->active_vps;
+    const auto *sps_p = hevc->active_sps;
+    if (!vps_p || !sps_p) {
+      return {};
+    }
 
     // These are very large structs that cannot safely be stored on the stack
     auto sps = std::make_unique<H265RawSPS>(*sps_p);
@@ -271,7 +275,7 @@ namespace cbs {
    *
    * @param packet Encoded packet to parse with FFmpeg's coded bitstream reader.
    * @param codec_id FFmpeg codec identifier; expected to be AV_CODEC_ID_H264 or AV_CODEC_ID_H265.
-   * @return `true` when the packet's active SPS advertises VUI parameters.
+   * @return `true` when the active SPS advertises VUI parameters. An HEVC packet without an active SPS returns `false`.
    */
   bool validate_sps(const AVPacket *packet, int codec_id) {
     cbs::ctx_t ctx;
@@ -299,6 +303,8 @@ namespace cbs {
       return true;
     }
 
-    return ((CodedBitstreamH265Context *) ctx->priv_data)->active_sps->vui_parameters_present_flag;
+    // A valid HEVC packet can contain only non-slice units and activate no SPS.
+    const auto *sps = static_cast<const CodedBitstreamH265Context *>(ctx->priv_data)->active_sps;
+    return sps && sps->vui_parameters_present_flag;
   }
 }  // namespace cbs

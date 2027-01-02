@@ -40,7 +40,7 @@ namespace cbs {
    *
    * @param ctx FFmpeg codec context that provides colorimetry and reference-frame metadata.
    * @param packet Encoded packet containing the original VPS and SPS.
-   * @return Original and rewritten VPS/SPS bytes.
+   * @return Original and rewritten VPS/SPS bytes, or empty buffers if either parameter set is inactive.
    */
   hevc_t make_sps_hevc(const AVCodecContext *ctx, const AVPacket *packet);
   /**
@@ -57,7 +57,7 @@ namespace cbs {
    *
    * @param packet Encoded packet to parse with FFmpeg's coded bitstream reader.
    * @param codec_id FFmpeg codec identifier; expected to be AV_CODEC_ID_H264 or AV_CODEC_ID_H265.
-   * @return `true` when the packet's active SPS advertises VUI parameters.
+   * @return `true` when the active SPS advertises VUI parameters. An HEVC packet without an active SPS returns `false`.
    */
   bool validate_sps(const AVPacket *packet, int codec_id);
 }  // namespace cbs
