@@ -1765,7 +1765,7 @@ namespace cuda {
         if (!expected_selector.empty()) {
           // A numeric slot may have changed owners since the worker enumerated it.
           const auto monitor = resolve_selector(*status_params, expected_selector);
-          if (!monitor) {
+          if (!monitor.has_value()) {
             return -1;
           }
           streamedMonitor = *monitor;
