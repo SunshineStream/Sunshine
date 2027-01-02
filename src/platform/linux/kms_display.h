@@ -110,6 +110,7 @@ namespace platf::kms {
   struct display_enumeration_t {
     std::vector<output_t> outputs;  ///< Displays in capture order.
     std::vector<card_descriptor_t> cards;  ///< DRM cards in capture order.
+    std::vector<std::string> active_connectors;  ///< Names of lit connectors on all cards, including those excluded for this backend.
     desktop_geometry_t desktop;  ///< Desktop that absolute input is mapped across.
 
     /**
@@ -152,7 +153,22 @@ namespace platf::kms {
      * @return True if fallback is allowed or the requested connector is still unambiguous.
      */
     bool accepts_selection(std::string_view name, std::string_view expected_selector) const {
-      return expected_selector.empty() || (name == expected_selector && std::ranges::count(outputs, expected_selector, &output_t::name) == 1);
+      return expected_selector.empty() ||
+             (name == expected_selector && std::ranges::count(outputs, name, &output_t::name) == 1 &&
+              std::ranges::count(active_connectors, name) < 2);
+    }
+
+    /**
+     * @brief Keep native hotkey positions while hiding ambiguous connectors from clients.
+     * @return Native names and client selectors in the same capture order.
+     */
+    capture_outputs_t capture_outputs() const {
+      capture_outputs_t result;
+      for (const auto &output : outputs) {
+        result.names.push_back(output.name);
+        result.selectors.push_back(accepts_selection(output.name, output.name) ? output.name : std::string {});
+      }
+      return result;
     }
 
     /**

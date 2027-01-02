@@ -7,23 +7,11 @@
 #include "../tests_common.h"
 
 // standard includes
-#include <memory>
 #include <optional>
 #include <string>
 
 // local includes
 #include <src/nvhttp.h>
-#include <src/rtsp.h>
-
-namespace nvhttp {
-  /**
-   * @brief Build the session shared by the launch and resume handlers.
-   * @param host_audio Whether the host plays audio locally.
-   * @param args Parsed HTTP query parameters.
-   * @return The session passed to the streaming and application layers.
-   */
-  std::shared_ptr<rtsp_stream::launch_session_t> make_launch_session(bool host_audio, const SimpleWeb::CaseInsensitiveMultimap &args);
-}  // namespace nvhttp
 
 namespace {
   /**
@@ -33,7 +21,7 @@ namespace {
    */
   std::optional<int> launch_mask(const std::string &query) {
     const auto args = SimpleWeb::QueryString::parse("rikey=00112233445566778899aabbccddeeff&rikeyid=1&appid=1&" + query);
-    return nvhttp::make_launch_session(false, args)->gcmap;
+    return nvhttp::test_support::launch_controller_mask(args);
   }
 }  // namespace
 

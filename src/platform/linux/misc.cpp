@@ -1245,11 +1245,11 @@ namespace platf {
 #endif
 
 #ifdef SUNSHINE_BUILD_DRM
-  std::vector<std::string> kms_display_names(mem_type_e hwdevice_type);
+  capture_outputs_t kms_capture_outputs(mem_type_e hwdevice_type);
   std::shared_ptr<display_t> kms_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config, std::string_view expected_selector);
 
   bool verify_kms() {
-    return verify_outputs(kms_display_names(mem_type_e::unknown));
+    return verify_outputs(kms_capture_outputs(mem_type_e::unknown).names);
   }
 #endif
 
@@ -1417,7 +1417,7 @@ namespace platf {
     if (kms_verifier_for_testing()) {
       return !kms_verifier_for_testing()();
     }
-    return kms_display_names(mem_type_e::system).empty();
+    return kms_capture_outputs(mem_type_e::system).names.empty();
   }
 #endif
 
@@ -1477,7 +1477,7 @@ namespace platf {
 #endif
 #ifdef SUNSHINE_BUILD_DRM
     if (sources[source::KMS]) {
-      return cache_outputs(capture_outputs_t::named(kms_display_names(hwdevice_type)));
+      return cache_outputs(kms_capture_outputs(hwdevice_type));
     }
 #endif
 #ifdef SUNSHINE_BUILD_X11

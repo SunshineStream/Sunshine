@@ -12,6 +12,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 // local includes
 #include "src/platform/linux/display_geometry.h"
@@ -153,6 +154,64 @@ TEST(KmsDisplayEnumerationTest, KeepsNativeCaptureWhenCardsShareAConnectorName) 
   EXPECT_TRUE(worker.try_open(probe, "", {2, 0, {}}, open));
   EXPECT_EQ(worker.index, 0);
   EXPECT_TRUE(worker.identity.empty());
+}
+
+/**
+ * @brief Two backends can each have one DP-1 and still capture different monitors.
+ */
+TEST(KmsDisplayEnumerationTest, HidesSharedConnectorNamesAcrossFilteredCards) {
+  platf::kms::display_enumeration_t cuda;
+  platf::kms::display_enumeration_t vaapi;
+  cuda.cards.push_back({"/dev/dri/card0", {}});
+  vaapi.cards.push_back({"/dev/dri/card1", {}});
+  cuda.outputs.emplace_back("DP-1", 0U, 31U, 51U);
+  vaapi.outputs.emplace_back("DP-1", 0U, 32U, 52U);
+  cuda.active_connectors = {"DP-1", "DP-1"};
+  vaapi.active_connectors = cuda.active_connectors;
+
+  video::display_switch_state_t state;
+  video::encoder_t modern {};
+  video::encoder_t legacy {};
+  state.start_worker();
+  state.start_worker();
+  state.publish(modern, cuda.capture_outputs().selectors, 0);
+  state.publish(legacy, vaapi.capture_outputs().selectors, 0);
+  EXPECT_TRUE(state.displays().empty());
+  EXPECT_FALSE(state.select("DP-1"));
+  EXPECT_FALSE(cuda.accepts_selection("DP-1", "DP-1"));
+  EXPECT_FALSE(vaapi.accepts_selection("DP-1", "DP-1"));
+  state.stop_worker();
+  state.stop_worker();
+}
+
+/**
+ * @brief A duplicate on a filtered card blocks a pending switch without changing native slots.
+ */
+TEST(KmsDisplayEnumerationTest, RechecksAllCardsAtOpenAndPreservesHotkeys) {
+  platf::kms::display_enumeration_t current;
+  current.outputs.emplace_back("DP-1", 0U, 31U, 51U);
+  current.outputs.emplace_back("DP-2", 0U, 32U, 52U);
+  current.active_connectors = {"DP-1", "DP-2"};
+  const auto probe = current.capture_outputs();
+  EXPECT_EQ(probe.selectors, probe.names);
+  video::capture_selection_t worker;
+  const auto open = [&current](const std::string &name, std::string_view selector) {
+    return current.accepts_selection(name, selector) && current.display_index(name).has_value();
+  };
+  ASSERT_TRUE(worker.try_open(probe, "DP-2", {}, open));
+  current.active_connectors.push_back("DP-1");
+  const video::display_switch_state_t::request_t request {1, {}, std::make_shared<const std::string>("DP-1")};
+  EXPECT_FALSE(worker.try_open(probe, "", request, open));
+  EXPECT_EQ(worker.identity, "DP-2");
+
+  const auto refreshed = current.capture_outputs();
+  EXPECT_EQ(refreshed.names, probe.names);
+  EXPECT_EQ(refreshed.selectors, (std::vector<std::string> {"", "DP-2"}));
+  ASSERT_TRUE(worker.try_open(refreshed, "", {2, 0, {}}, open));
+  EXPECT_EQ(worker.index, 0);
+  EXPECT_TRUE(worker.identity.empty());
+  ASSERT_TRUE(worker.try_open(refreshed, "", {3, 1, {}}, open));
+  EXPECT_EQ(worker.identity, "DP-2");
 }
 
 /**

@@ -617,18 +617,14 @@ namespace nvhttp {
   }
 
   /**
-   * @brief Create a launch session owned by the requesting client.
+   * @brief Build the session parameters for a paired client.
    *
-   * @param host_audio Host audio.
-   * @param args Arguments forwarded to the callable or parser.
-   * @param request Request that launched or resumed this session.
-   * @return Constructed launch session, or null when the client is no longer paired.
+   * @param host_audio Whether the host plays audio locally.
+   * @param args Parsed launch or resume query parameters.
+   * @param client Paired client that owns the session.
+   * @return Session passed to the streaming and application layers.
    */
-  std::shared_ptr<rtsp_stream::launch_session_t> make_launch_session(bool host_audio, const args_t &args, const req_https_t &request) {
-    auto client = request_client(request);
-    if (!client) {
-      return nullptr;
-    }
+  static std::shared_ptr<rtsp_stream::launch_session_t> build_launch_session(bool host_audio, const args_t &args, named_cert_t client) {
     auto launch_session = std::make_shared<rtsp_stream::launch_session_t>();
 
     launch_session->id = ++session_id_counter;
@@ -686,8 +682,8 @@ namespace nvhttp {
       launch_session->rtsp_iv_counter = 0;
     }
     launch_session->rtsp_url_scheme = launch_session->rtsp_cipher ? "rtspenc://"s : "rtsp://"s;
-    launch_session->client_cert = std::move(client->cert);
-    launch_session->client_name = std::move(client->name);
+    launch_session->client_cert = std::move(client.cert);
+    launch_session->client_name = std::move(client.name);
 
     // Generate the unique identifiers for this connection that we will send later during RTSP handshake
     std::array<unsigned char, 8> raw_payload;
@@ -700,6 +696,22 @@ namespace nvhttp {
     auto prepend_iv_p = (uint8_t *) &prepend_iv;
     std::copy(prepend_iv_p, prepend_iv_p + sizeof(prepend_iv), std::begin(launch_session->iv));
     return launch_session;
+  }
+
+  /**
+   * @brief Create a launch session owned by the requesting client.
+   *
+   * @param host_audio Host audio.
+   * @param args Arguments forwarded to the callable or parser.
+   * @param request Request that launched or resumed this session.
+   * @return Constructed launch session, or null when the client is no longer paired.
+   */
+  std::shared_ptr<rtsp_stream::launch_session_t> make_launch_session(bool host_audio, const args_t &args, const req_https_t &request) {
+    auto client = request_client(request);
+    if (!client) {
+      return nullptr;
+    }
+    return build_launch_session(host_audio, args, std::move(*client));
   }
 
   /**
@@ -2139,6 +2151,10 @@ namespace nvhttp {
 
 #ifdef SUNSHINE_TESTS
   namespace test_support {
+    std::optional<int> launch_controller_mask(const SimpleWeb::CaseInsensitiveMultimap &args) {
+      return build_launch_session(false, args, {})->gcmap;
+    }
+
     std::unique_ptr<SimpleWeb::ServerBase<SunshineHTTPS>> make_https_server(
       const std::string &certificate_file,
       const std::string &private_key_file,

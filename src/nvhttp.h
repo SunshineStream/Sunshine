@@ -488,9 +488,17 @@ namespace nvhttp {
 
 #ifdef SUNSHINE_TESTS
   /**
-   * @brief Test-only accessors for paired-client authorization state.
+   * @brief Test-only accessors for paired clients and launch sessions.
    */
   namespace test_support {
+    /**
+     * @brief Read the controller mask from a launch session built with a test client.
+     *
+     * @param args Parsed launch or resume query parameters.
+     * @return The controller mask, or no value for a missing or invalid mask.
+     */
+    std::optional<int> launch_controller_mask(const SimpleWeb::CaseInsensitiveMultimap &args);
+
     /**
      * @brief Create the HTTPS server with app asset and display endpoints and expose its callback lifetime guard.
      *
