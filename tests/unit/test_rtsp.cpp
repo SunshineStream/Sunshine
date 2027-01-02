@@ -1,6 +1,6 @@
 /**
  * @file tests/unit/test_rtsp.cpp
- * @brief Verify RTSP response handlers through their common dispatcher signature.
+ * @brief Verify pending RTSP launches and response handlers.
  */
 
 // local includes
@@ -12,10 +12,13 @@
 
 // standard includes
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <format>
+#include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -30,6 +33,143 @@ extern "C" {
 #include <src/config.h>
 #include <src/rtsp.h>
 #include <src/video.h>
+
+/**
+ * @brief A delayed control connection cannot consume a resume after the first handshake expires.
+ */
+TEST(RtspLaunchTest, ExpiredLaunchCannotClearResume) {
+  using namespace std::chrono_literals;
+  boost::asio::io_context io;
+  rtsp_stream::pending_launch_t pending {io};
+  auto first = std::make_shared<rtsp_stream::launch_session_t>();
+  first->id = 1;
+  auto resume = std::make_shared<rtsp_stream::launch_session_t>();
+  resume->id = 2;
+
+  pending.reserve()->raise(first, 0ms);
+  const auto accepted = pending.current();
+  ASSERT_EQ(accepted, first);
+  ASSERT_EQ(io.run_one_for(1s), 1U);
+  EXPECT_FALSE(pending.current());
+  EXPECT_FALSE(pending.clear(accepted->id));
+
+  io.restart();
+  pending.reserve()->raise(resume, 0ms);
+  EXPECT_FALSE(pending.clear(accepted->id));
+  EXPECT_EQ(pending.current(), resume);
+  ASSERT_EQ(io.run_one_for(1s), 1U);
+  EXPECT_FALSE(pending.current());
+}
+
+/**
+ * @brief A canceled wait cannot expire the next launch when its callback runs later.
+ */
+TEST(RtspLaunchTest, CanceledTimeoutLeavesResumePending) {
+  using namespace std::chrono_literals;
+  boost::asio::io_context io;
+  rtsp_stream::pending_launch_t pending {io};
+  auto first = std::make_shared<rtsp_stream::launch_session_t>();
+  first->id = 1;
+  auto resume = std::make_shared<rtsp_stream::launch_session_t>();
+  resume->id = 2;
+
+  pending.reserve()->raise(first, 1min);
+  EXPECT_FALSE(pending.reserve());
+  EXPECT_EQ(pending.current(), first);
+  ASSERT_EQ(pending.clear(first->id), first);
+  pending.reserve()->raise(resume, 1min);
+  ASSERT_EQ(io.run_one_for(1s), 1U);
+  EXPECT_EQ(pending.current(), resume);
+  EXPECT_EQ(pending.clear(resume->id), resume);
+  EXPECT_FALSE(pending.current());
+
+  // The final wait must complete promptly even without another launch to reset the timer.
+  EXPECT_EQ(io.run_one_for(1s), 1U);
+}
+
+/**
+ * @brief A failed preparation frees its slot, and only its owner may publish a handshake.
+ */
+TEST(RtspLaunchTest, OnlyOneRequestCanPrepareTheDisplay) {
+  using namespace std::chrono_literals;
+  boost::asio::io_context io;
+  rtsp_stream::pending_launch_t pending {io};
+  {
+    const auto first = pending.reserve();
+    ASSERT_TRUE(first);
+    EXPECT_FALSE(pending.current());
+    std::jthread competitor {[&] {
+      EXPECT_FALSE(pending.reserve());
+    }};
+  }
+  const auto retry = pending.reserve();
+  ASSERT_TRUE(retry);
+  auto launch = std::make_shared<rtsp_stream::launch_session_t>();
+  launch->id = 7;
+  retry->raise(launch, 1min);
+  EXPECT_FALSE(pending.reserve());
+  EXPECT_EQ(pending.clear(7), launch);
+  auto next = pending.reserve();
+  ASSERT_TRUE(next);
+  retry->raise(launch, 0ms);
+  EXPECT_FALSE(pending.current());
+  EXPECT_FALSE(pending.reserve());
+}
+
+/**
+ * @brief Neither queued cleanup nor a stale timeout may revert a newer display.
+ */
+TEST(RtspLaunchTest, CleanupOwnsTheSlotUntilUndoReturns) {
+  using namespace std::chrono_literals;
+  boost::asio::io_context io;
+  rtsp_stream::pending_launch_t pending {io};
+  auto first = std::make_shared<rtsp_stream::launch_session_t>();
+  first->id = 12;
+  int undos = 0;
+  first->on_abandoned = [&pending, &undos] {
+    ++undos;
+    EXPECT_FALSE(pending.reserve());
+  };
+  pending.reserve()->raise(first, 1min);
+  auto cleanup = pending.expire(first->id);
+  ASSERT_TRUE(cleanup);
+  EXPECT_FALSE(pending.current());
+  EXPECT_FALSE(pending.reserve());
+  EXPECT_FALSE(pending.clear(first->id));
+  cleanup();
+
+  auto second = std::make_shared<rtsp_stream::launch_session_t>();
+  second->id = 13;
+  const auto retry = pending.reserve();
+  ASSERT_TRUE(retry);
+  retry->raise(second, 1min);
+  cleanup();
+  EXPECT_FALSE(pending.expire(first->id));
+  EXPECT_EQ(undos, 1);
+  EXPECT_EQ(pending.current(), second);
+  EXPECT_EQ(pending.clear(second->id), second);
+}
+
+/**
+ * @brief A successful ANNOUNCE disarms cleanup even if its control connection times out.
+ */
+TEST(RtspLaunchTest, ControlTimeoutDoesNotUndoStartedStream) {
+  using namespace std::chrono_literals;
+  boost::asio::io_context io;
+  rtsp_stream::pending_launch_t pending {io};
+  auto launch = std::make_shared<rtsp_stream::launch_session_t>();
+  launch->on_abandoned = [] {
+    ADD_FAILURE() << "Unexpected display rollback";
+  };
+  const auto desktop = std::make_shared<std::atomic_bool>(false);
+  launch->desktop_expired = desktop;
+  pending.reserve()->raise(launch, 0ms);
+  launch->stream_started();
+  ASSERT_EQ(io.run_one_for(1s), 1U);
+  EXPECT_FALSE(desktop->load());
+  EXPECT_FALSE(pending.current());
+  EXPECT_TRUE(pending.reserve());
+}
 
 /**
  * @brief The Moonlight compatibility header can be included first before using the C RTSP parser.
@@ -258,6 +398,38 @@ TEST(RtspDescribeTest, SurroundParamsCompensateClientRotationForEveryStreamConfi
   for (std::size_t x = 0; x < expected.size(); ++x) {
     EXPECT_EQ(advertised[x], expected[x].second) << "stream config " << expected[x].first;
   }
+}
+
+/**
+ * @brief An accepted socket cannot start a Desktop after its handshake expired.
+ */
+TEST(RtspAnnounceTest, RejectsLateDesktopAnnounceBeforeStartingAStream) {
+  using boost::asio::ip::tcp;
+  boost::asio::io_context io;
+  tcp::acceptor acceptor {io, {boost::asio::ip::address_v4::loopback(), 0}};
+  tcp::socket client {io};
+  client.connect(acceptor.local_endpoint());
+  auto server_socket = acceptor.accept();
+
+  using namespace std::chrono_literals;
+  rtsp_stream::pending_launch_t pending {io};
+  auto launch = std::make_shared<rtsp_stream::launch_session_t>();
+  launch->desktop_expired = std::make_shared<std::atomic_bool>(false);
+  pending.reserve()->raise(launch, 0ms);
+  const auto accepted = pending.current();
+  ASSERT_EQ(io.run_one_for(1s), 1U);
+  ASSERT_TRUE(accepted->desktop_expired->load());
+  rtsp_stream::msg_t request {new RTSP_MESSAGE {}};
+  request->sequenceNumber = 42;
+  rtsp_stream::cmd_announce(nullptr, server_socket, *accepted, std::move(request));
+  server_socket.shutdown(tcp::socket::shutdown_send);
+
+  std::string response;
+  boost::system::error_code read_error;
+  boost::asio::read(client, boost::asio::dynamic_buffer(response), read_error);
+  ASSERT_EQ(read_error, boost::asio::error::eof);
+  EXPECT_TRUE(response.starts_with("RTSP/1.0 454 Session Not Found\r\n")) << response;
+  EXPECT_NE(response.find("CSeq: 42\r\n"), std::string::npos);
 }
 
 /**

@@ -7,10 +7,17 @@
 // standard includes
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
+
+// lib includes
+#include <boost/asio/steady_timer.hpp>
 
 // local includes
 #include "crypto.h"
@@ -109,14 +116,116 @@ namespace rtsp_stream {
     std::string rtsp_url_scheme;  ///< URL scheme selected by the RTSP SETUP flow.
     uint32_t rtsp_iv_counter;  ///< Counter value mixed into encrypted RTSP IVs.
     std::string client_cert;  ///< PEM certificate for the paired Moonlight client.
+    bool handshake_ended {};  ///< Only the RTSP loop can accept or expire ANNOUNCE.
+    std::shared_ptr<std::atomic_bool> desktop_expired;  ///< Shared only with the process created by this launch.
+    std::function<void()> on_abandoned;  ///< Undo display setup when a handshake expires before streaming.
+
+    /**
+     * @brief Let the next process poll reap this Desktop without blocking the RTSP loop.
+     */
+    void expire_pending_desktop() const {
+      if (desktop_expired) {
+        desktop_expired->store(true);
+      }
+    }
+
+    /**
+     * @brief A control connection can arrive after streaming starts. Its timeout must not undo the stream.
+     */
+    void stream_started() {
+      handshake_ended = true;
+      desktop_expired.reset();
+      on_abandoned = {};
+    }
   };
 
   /**
-   * @brief Queue a launch session until the RTSP client connects.
-   *
-   * @param launch_session Session state prepared by the GameStream launch handler.
+   * @brief The single launch or resume waiting for its control connection.
+   * @note The RTSP server keeps this object alive until its event loop has stopped.
    */
-  void launch_session_raise(std::shared_ptr<launch_session_t> launch_session);
+  class pending_launch_t {
+  public:
+    /**
+     * @brief Run launch timeouts on the RTSP event loop.
+     * @param io_context Event loop that dispatches the timer.
+     */
+    explicit pending_launch_t(boost::asio::io_context &io_context):
+        timer {io_context} {
+    }
+
+    /**
+     * @brief Exclusive ownership of display preparation, released automatically on failure.
+     */
+    class reservation_t {
+    public:
+      /**
+       * @brief Publish this attempt to the RTSP loop and start its handshake deadline.
+       * @param launch Prepared session, shared with accepted sockets.
+       * @param timeout Handshake timeout.
+       */
+      void raise(std::shared_ptr<launch_session_t> launch, std::chrono::milliseconds timeout);
+
+    private:
+      friend class pending_launch_t;
+
+      explicit reservation_t(pending_launch_t &slot):
+          slot {slot} {
+      }
+
+      pending_launch_t &slot;  ///< Server that issued the reservation.
+    };
+
+    /**
+     * @brief Reserve before inspecting process state or preparing displays.
+     * @return A handle, or null while setup, a handshake or its cleanup owns the slot.
+     */
+    [[nodiscard]] std::shared_ptr<reservation_t> reserve();
+
+    /**
+     * @brief Expire only the matching handshake on the RTSP event loop.
+     * @param id ID captured when the timer was armed.
+     * @return Deferred cleanup holding the slot, or an empty function when no undo is needed.
+     */
+    [[nodiscard]] std::function<void()> expire(uint32_t id);
+
+    /**
+     * @brief Keep the current launch alive for an accepted RTSP socket.
+     * @return Pending session, or an empty pointer if no launch is pending.
+     */
+    std::shared_ptr<launch_session_t> current();
+
+    /**
+     * @brief Remove only the matching launch without waiting for another one.
+     * @param id Session that connected or timed out.
+     * @return Removed session, or an empty pointer if it is no longer pending.
+     */
+    std::shared_ptr<launch_session_t> clear(uint32_t id);
+
+  private:
+    /**
+     * @brief Remove the current handshake under the caller's lock.
+     * @param id ID of the handshake to remove.
+     * @return Matching session or null.
+     */
+    std::shared_ptr<launch_session_t> take_locked(uint32_t id);
+
+    /**
+     * @brief Hand the unoccupied slot to setup or cleanup under the caller's lock.
+     * @return Sole owner of this reservation.
+     */
+    std::shared_ptr<reservation_t> reserve_locked();
+
+    std::weak_ptr<reservation_t> owner;  ///< Setup or cleanup owns the slot without holding the mutex during I/O.
+    std::mutex mutex;  ///< Serializes session changes and operations on the shared timer.
+    std::shared_ptr<launch_session_t> session;  ///< Launch shared by the RTSP handshake sockets.
+    boost::asio::steady_timer timer;  ///< Expiration of the current handshake.
+  };
+
+  /**
+   * @brief Claim the shared launch slot before any display or application changes.
+   * @return Reservation, or null if a launch is already in progress.
+   */
+  [[nodiscard]] std::shared_ptr<pending_launch_t::reservation_t> reserve_launch();
 
   /**
    * @brief Clear state for the specified launch session.

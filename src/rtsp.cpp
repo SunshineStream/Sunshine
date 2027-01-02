@@ -436,6 +436,82 @@ namespace rtsp_stream {
     std::shared_ptr<launch_session_t> session;  ///< Launch session claimed by this RTSP socket.
   };
 
+  std::shared_ptr<pending_launch_t::reservation_t> pending_launch_t::reserve() {
+    std::lock_guard lock {mutex};
+    if (session || !owner.expired()) {
+      return {};
+    }
+
+    return reserve_locked();
+  }
+
+  std::shared_ptr<pending_launch_t::reservation_t> pending_launch_t::reserve_locked() {
+    auto reservation = std::make_shared<reservation_t>(reservation_t {*this});
+    owner = reservation;
+    return reservation;
+  }
+
+  void pending_launch_t::reservation_t::raise(std::shared_ptr<launch_session_t> launch, std::chrono::milliseconds timeout) {
+    std::lock_guard lock {slot.mutex};
+    if (slot.owner.lock().get() != this) {
+      return;
+    }
+
+    slot.owner.reset();
+    slot.session = std::move(launch);
+    slot.timer.expires_after(timeout);
+    // Cancellation cannot recall a successful completion already queued for dispatch.
+    slot.timer.async_wait([pending = &slot, id = slot.session->id](const boost::system::error_code &ec) {
+      if (!ec) {
+        if (auto cleanup = pending->expire(id)) {
+          task_pool.push(std::move(cleanup));
+        }
+      }
+    });
+  }
+
+  std::function<void()> pending_launch_t::expire(uint32_t id) {
+    std::lock_guard lock {mutex};
+    auto expired = take_locked(id);
+    if (!expired || expired->handshake_ended) {
+      return {};
+    }
+
+    BOOST_LOG(debug) << "Event timeout: "sv << expired->unique_id;
+    expired->handshake_ended = true;
+    expired->expire_pending_desktop();
+    if (!expired->on_abandoned) {
+      return {};
+    }
+
+    // Transfer the slot directly to the worker. There is no gap for a new display setup.
+    return [hold = reserve_locked(), undo = std::move(expired->on_abandoned)]() mutable {
+      const auto guard = std::move(hold);
+      if (guard) {
+        undo();
+      }
+    };
+  }
+
+  std::shared_ptr<launch_session_t> pending_launch_t::current() {
+    std::lock_guard lock {mutex};
+    return session;
+  }
+
+  std::shared_ptr<launch_session_t> pending_launch_t::clear(uint32_t id) {
+    std::lock_guard lock {mutex};
+    return take_locked(id);
+  }
+
+  std::shared_ptr<launch_session_t> pending_launch_t::take_locked(uint32_t id) {
+    if (!session || session->id != id) {
+      return {};
+    }
+
+    timer.cancel();
+    return std::exchange(session, nullptr);
+  }
+
   /**
    * @brief RTSP listener that matches incoming clients to pending launch sessions.
    */
@@ -527,10 +603,8 @@ namespace rtsp_stream {
       retry_delay = initial_retry_delay;
       auto socket = std::move(next_socket);
 
-      auto launch_session {launch_event.view(0s)};
-      if (launch_session) {
-        // Associate the current RTSP session with this socket and start reading
-        socket->session = launch_session;
+      socket->session = pending_launch.current();
+      if (socket->session) {
         socket->read();
       } else {
         // This can happen due to normal things like port scanning, so let's not make these visible by default
@@ -567,48 +641,19 @@ namespace rtsp_stream {
     }
 
     /**
-     * @brief Launch a new streaming session.
-     * @note If the client does not begin streaming within the ping_timeout,
-     *       the session will be discarded.
-     * @param launch_session Streaming session information.
+     * @brief Claim the launch slot for an incoming HTTP request.
+     * @return Reservation or null if another attempt owns the slot.
      */
-    void session_raise(std::shared_ptr<launch_session_t> launch_session) {
-      // If a launch event is still pending, don't overwrite it.
-      if (launch_event.view(0s)) {
-        return;
-      }
-
-      // Raise the new launch session to prepare for the RTSP handshake
-      launch_event.raise(std::move(launch_session));
-
-      // Arm the timer to expire this launch session if the client times out
-      raised_timer.expires_after(config::stream.ping_timeout);
-      raised_timer.async_wait([this](const boost::system::error_code &ec) {
-        if (!ec) {
-          auto discarded = launch_event.pop(0s);
-          if (discarded) {
-            BOOST_LOG(debug) << "Event timeout: "sv << discarded->unique_id;
-          }
-        }
-      });
+    [[nodiscard]] auto reserve_launch() {
+      return pending_launch.reserve();
     }
 
     /**
-     * @brief Clear state for the oldest launch session.
+     * @brief Release a pending handshake when its control connection arrives.
      * @param launch_session_id The ID of the session to clear.
      */
     void session_clear(uint32_t launch_session_id) {
-      // We currently only support a single pending RTSP session,
-      // so the ID should always match the one for that session.
-      auto launch_session = launch_event.view(0s);
-      if (launch_session) {
-        if (launch_session->id != launch_session_id) {
-          BOOST_LOG(error) << "Attempted to clear unexpected session: "sv << launch_session_id << " vs "sv << launch_session->id;
-        } else {
-          raised_timer.cancel();
-          launch_event.pop();
-        }
-      }
+      pending_launch.clear(launch_session_id);
     }
 
     /**
@@ -619,8 +664,6 @@ namespace rtsp_stream {
       auto lg = _session_slots.lock();
       return (int) _session_slots->size();
     }
-
-    safe::event_t<std::shared_ptr<launch_session_t>> launch_event;  ///< Launch event.
 
     /**
      * @brief Clear launch sessions.
@@ -726,7 +769,7 @@ namespace rtsp_stream {
     static constexpr auto initial_retry_delay = 100ms;  ///< First retry after an accept error.
     std::chrono::milliseconds retry_delay {initial_retry_delay};  ///< Backoff reset by a successful accept.
     asio::steady_timer retry_timer {io_context};  ///< Independent of the launch timeout.
-    boost::asio::steady_timer raised_timer {io_context};
+    pending_launch_t pending_launch {io_context};
 
     std::shared_ptr<socket_t> next_socket;
   };
@@ -771,8 +814,8 @@ namespace rtsp_stream {
   /**
    * @brief Queue a launch session until the RTSP client connects.
    */
-  void launch_session_raise(std::shared_ptr<launch_session_t> launch_session) {
-    server.session_raise(std::move(launch_session));
+  std::shared_ptr<pending_launch_t::reservation_t> reserve_launch() {
+    return server.reserve_launch();
   }
 
   void launch_session_clear(uint32_t launch_session_id) {
@@ -1102,6 +1145,12 @@ namespace rtsp_stream {
     auto seqn_str = std::to_string(req->sequenceNumber);
     option.content = const_cast<char *>(seqn_str.c_str());
 
+    // A socket accepted before the deadline may finish reading after expiry.
+    if (session.handshake_ended) {
+      respond(sock, session, &option, 454, "Session Not Found", req->sequenceNumber, {});
+      return;
+    }
+
     std::string_view payload {req->payload, (size_t) req->payloadLength};
 
     std::vector<std::string_view> lines;
@@ -1356,6 +1405,7 @@ namespace rtsp_stream {
       return;
     }
 
+    session.stream_started();
     respond(sock, session, &option, 200, "OK", req->sequenceNumber, {});
   }
 
