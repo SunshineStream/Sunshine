@@ -26,6 +26,7 @@
 #include "capture_loop.h"
 #include "cuda.h"
 #include "graphics.h"
+#include "kms_cursor.h"
 #include "kms_display.h"
 #include "kms_plane.h"
 #include "kms_rotation.h"
@@ -543,6 +544,7 @@ namespace platf {
       std::uint32_t src_h;  ///< Src h.
       std::vector<std::uint8_t> pixels;  ///< Pixels.
       unsigned long serial;  ///< Serial.
+      cursor_half_turn_t half_turn {};  ///< How the cursor is drawn onto a plane the hardware turns by a half turn.
 
       // Private properties used for tracking cursor changes
       std::uint64_t prop_src_x;  ///< Prop src x.
@@ -1181,6 +1183,8 @@ namespace platf {
           BOOST_LOG(warning) << "Couldn't follow the compositor's output "sv << viewport.output_name << ": turning the screen while streaming won't be noticed"sv;
         }
 
+        note_half_turn(plane->plane_id, crtc->width, crtc->height);
+
         switch (plane_rotation) {
           case DRM_MODE_ROTATE_270:
             BOOST_LOG(debug) << "Detected panel orientation at 90, swapping width and height.";
@@ -1188,7 +1192,6 @@ namespace platf {
             height = viewport.width;
             break;
           case DRM_MODE_ROTATE_90:
-          case DRM_MODE_ROTATE_180:
             BOOST_LOG(warning) << "Panel orientation is unsupported, screen capture may not work correctly.";
             break;
         }
@@ -1527,6 +1530,53 @@ namespace platf {
       }
 
       /**
+       * @brief Note whether the hardware turns the captured plane by a half turn, for the cursor.
+       *
+       * Planes are placed on the CRTC in the coordinates of the screen. A framebuffer the hardware
+       * turns by a half turn is captured from before the turn, so the cursor is drawn onto it
+       * turned back (see update_cursor()).
+       *
+       * @param captured_plane_id The plane that is captured, its rotation already in plane_rotation.
+       * @param crtc_width Width of the CRTC the plane is on.
+       * @param crtc_height Height of the CRTC the plane is on.
+       */
+      void note_half_turn(std::uint32_t captured_plane_id, std::uint32_t crtc_width, std::uint32_t crtc_height) {
+        captured_cursor.half_turn = {.plane = kms::is_half_turn(plane_rotation), .crtc_width = crtc_width, .crtc_height = crtc_height};
+        for (const auto &[prop, value] : card.plane_props(captured_plane_id)) {
+          if (prop->name == "rotation"sv) {
+            captured_cursor.half_turn.rotation_id = prop->prop_id;
+            break;
+          }
+        }
+      }
+
+      /**
+       * @brief Whether the captured plane gained or lost its half turn since capture started.
+       *
+       * The cursor is placed by that turn, and it can change with the plane, its framebuffer's size
+       * and HDR state all staying as they are. Only asked while there is a cursor to place.
+       *
+       * @return `true` if the capture has to start over.
+       */
+      bool captured_plane_turned() {
+        const auto &turn = captured_cursor.half_turn;
+        if (cursor_plane_id < 0 || !turn.rotation_id) {
+          return false;
+        }
+        obj_prop_t current {drmModeObjectGetProperties(card.fd.el, plane_id, DRM_MODE_OBJECT_PLANE)};
+        if (!current) {
+          return false;
+        }
+        const auto current_rotation = kms::property_value(
+          {current->props, current->count_props},
+          {current->prop_values, current->count_props},
+          turn.rotation_id,
+          turn.plane ? DRM_MODE_ROTATE_180 : DRM_MODE_ROTATE_0
+        );
+        return turn.plane_changed(current_rotation);
+      }
+
+      /**
        * @brief Update cached cursor-plane image and position.
        */
       void update_cursor() {
@@ -1587,6 +1637,13 @@ namespace platf {
         captured_cursor.y = *prop_crtc_y;
         captured_cursor.dst_w = *prop_crtc_w;
         captured_cursor.dst_h = *prop_crtc_h;
+        captured_cursor.half_turn.place(captured_cursor.x, captured_cursor.y, captured_cursor.dst_w, captured_cursor.dst_h);
+
+        // The cursor plane's rotation can change while capturing (set when the cursor is first
+        // shown, for one): an image read under the other rotation is read again.
+        if (captured_cursor.half_turn.cursor_rotated(card.prop_value_by_name(props, "rotation"sv).value_or(DRM_MODE_ROTATE_0))) {
+          captured_cursor.fb_id = 0;
+        }
 
         // We're technically cheating a bit here by assuming that we can detect
         // changes to the cursor plane via property adjustments. If this isn't
@@ -1706,6 +1763,10 @@ namespace platf {
             }
           }
 
+          if (captured_cursor.half_turn.image) {
+            kms::half_turn_pixels(captured_cursor.pixels);
+          }
+
           captured_cursor.visible = true;
           captured_cursor.src_w = src_w;
           captured_cursor.src_h = src_h;
@@ -1809,6 +1870,10 @@ namespace platf {
           fb->width != img_width ||
           fb->height != img_height
         ) {
+          return capture_e::reinit;
+        }
+
+        if (captured_plane_turned()) {
           return capture_e::reinit;
         }
 
