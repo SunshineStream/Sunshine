@@ -16,9 +16,13 @@
 // local includes
 #include "src/platform/linux/display_geometry.h"
 #include "src/platform/linux/kms_display.h"
-#include "src/platform/linux/misc.h"
 #include "src/video.h"
 #include "src/video_capture_groups.h"
+
+#if defined(__linux__) || defined(__FreeBSD__)
+  // local includes
+  #include "src/platform/linux/misc.h"
+#endif
 
 namespace {
   /**
@@ -128,6 +132,7 @@ TEST(KmsDisplayEnumerationTest, DistinguishesNamedSwitchesFromLegacyFallback) {
   EXPECT_TRUE(current.accepts_selection({}, {}));
 }
 
+#if defined(__linux__) || defined(__FreeBSD__)
 /**
  * @brief A backend returning its first output cannot satisfy a switch to a different connector.
  */
@@ -139,6 +144,7 @@ TEST(DisplaySelectionTest, RejectsAReplacementOutputButAllowsLegacyFallback) {
   EXPECT_EQ(platf::checked_display(opened, "DP-1"), opened);
   EXPECT_EQ(platf::checked_display(opened, {}), opened);
 }
+#endif
 
 /**
  * @brief Outputs on cards skipped for the memory type still belong to the compositor desktop.
