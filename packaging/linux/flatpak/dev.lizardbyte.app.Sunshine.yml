@@ -83,9 +83,10 @@ modules:
       - -DBUILD_WERROR=ON
       - -DCMAKE_BUILD_TYPE=Release
       - -DCMAKE_CUDA_COMPILER=/app/cuda/bin/nvcc
+      # Prevent Xvfb from resetting between the RandR probe and capture.
       # Run npm in its own process group so cleanup also stops the HTTP server it spawns.
       - >-
-        -DCMAKE_TEST_LAUNCHER=xvfb-run;-a;bash;-c;
+        -DCMAKE_TEST_LAUNCHER=xvfb-run;-a;-s;-screen 0 1280x1024x24 -noreset;bash;-c;
         NO_UPDATE_CHECK=1 setsid npm run serve --prefix /run/build/sunshine -- --listen tcp://127.0.0.1:3000 >&2 &
         server=$! &&
         trap 'kill -- "-$server" && wait "$server"' EXIT &&

@@ -132,6 +132,52 @@ TEST(KmsDisplayEnumerationTest, DistinguishesNamedSwitchesFromLegacyFallback) {
   EXPECT_TRUE(current.accepts_selection({}, {}));
 }
 
+/**
+ * @brief A native display name shared by two cards must still work at startup and on a hotkey.
+ */
+TEST(KmsDisplayEnumerationTest, KeepsNativeCaptureWhenCardsShareAConnectorName) {
+  platf::kms::display_enumeration_t current;
+  current.outputs.emplace_back("DP-1", 0U, 31U, 51U);
+  current.outputs.emplace_back("DP-1", 1U, 32U, 52U);
+  current.outputs.emplace_back("DP-2", 1U, 33U, 53U);
+  const auto probe = platf::capture_outputs_t::named({"DP-1", "DP-1", "DP-2"});
+  const auto open = [&current](const std::string &name, std::string_view selector) {
+    return current.accepts_selection(name, selector) && current.display_index(name).has_value();
+  };
+
+  video::capture_selection_t worker;
+  EXPECT_TRUE(worker.try_open(probe, "", {}, open));
+  EXPECT_TRUE(worker.identity.empty());
+  ASSERT_TRUE(worker.try_open(probe, "", {1, 2, {}}, open));
+  EXPECT_EQ(worker.identity, "DP-2");
+  EXPECT_TRUE(worker.try_open(probe, "", {2, 0, {}}, open));
+  EXPECT_EQ(worker.index, 0);
+  EXPECT_TRUE(worker.identity.empty());
+}
+
+/**
+ * @brief A connector that becomes ambiguous during open cannot satisfy a client switch.
+ */
+TEST(KmsDisplayEnumerationTest, RejectsASecondConnectorAppearingDuringOpen) {
+  video::capture_selection_t worker;
+  const auto probe = platf::capture_outputs_t::named({"DP-1", "DP-2"});
+  worker.refresh(probe, "DP-2", {});
+  const video::display_switch_state_t::request_t request {1, {}, std::make_shared<const std::string>("DP-1")};
+
+  platf::kms::display_enumeration_t current;
+  current.outputs.emplace_back("DP-1", 0U, 31U, 51U);
+  current.outputs.emplace_back("DP-1", 1U, 32U, 52U);
+  current.outputs.emplace_back("DP-2", 1U, 33U, 53U);
+  const auto open = [&current](const std::string &name, std::string_view selector) {
+    return current.accepts_selection(name, selector);
+  };
+  EXPECT_FALSE(worker.try_open(probe, "", request, open));
+  EXPECT_EQ(worker.identity, "DP-2");
+  EXPECT_TRUE(worker.try_open(platf::capture_outputs_t::named({"DP-1", "DP-1", "DP-2"}), "", request, open));
+  EXPECT_EQ(worker.index, 2);
+  EXPECT_EQ(worker.identity, "DP-2");
+}
+
 #if defined(__linux__) || defined(__FreeBSD__)
 /**
  * @brief A backend returning its first output cannot satisfy a switch to a different connector.

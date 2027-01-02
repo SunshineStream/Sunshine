@@ -225,7 +225,7 @@ namespace video {
     }
 
     /**
-     * @brief Resolve a request against this probe while preserving local shortcut positions.
+     * @brief Resolve a request while retaining native selection for ambiguous local outputs.
      * @param probe Fresh outputs from the capture backend.
      * @param configured Native display name configured for startup.
      * @param request Latest switch observed by this worker.
@@ -252,8 +252,11 @@ namespace video {
       const auto match = std::ranges::find(keys, wanted);
       index = match == keys.end() ? 0 : static_cast<int>(match - keys.begin());
       outputs = std::move(probe);
+      // Native startup and hotkeys can use a connector name shared by multiple cards.
+      const bool native_selection = identity.empty() || (request.index.has_value() && request.generation != generation);
       request.apply(index, outputs.selectors, generation);
-      identity = outputs.selectors[index];
+      const auto &selector = outputs.selectors[index];
+      identity = native_selection && std::ranges::count(outputs.selectors, selector) > 1 ? std::string {} : selector;
     }
   };
 
