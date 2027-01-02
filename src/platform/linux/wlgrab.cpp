@@ -3,7 +3,6 @@
  * @brief Definitions for wlgrab capture.
  */
 // standard includes
-#include <charconv>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -22,6 +21,7 @@
 // local includes
 #include "cuda.h"
 #include "display_geometry.h"
+#include "drm_pci.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/video.h"
@@ -135,47 +135,6 @@ namespace wl {
     return canonical.string();
   }
 
-  /**
-   * @brief Parse one hexadecimal PCI address component with full consumption.
-   *
-   * @param token Component text to parse, without any 0x prefix.
-   * @param max_digits Maximum accepted component width.
-   * @return Parsed value, or no value when the token is empty, too wide, or not plain hex.
-   */
-  static std::optional<std::uint32_t> parse_pci_component(std::string_view token, std::size_t max_digits) {
-    if (token.empty() || token.size() > max_digits) {
-      return std::nullopt;
-    }
-    std::uint32_t value {};
-    if (const auto result = std::from_chars(token.data(), token.data() + token.size(), value, 16); result.ec == std::errc {} && result.ptr == token.data() + token.size()) {
-      return value;
-    }
-    return std::nullopt;
-  }
-
-  std::optional<pci_bus_id> parse_pci_bus_id(std::string_view bus_id) {
-    const auto first = bus_id.find(':');
-    if (first == std::string_view::npos) {
-      return std::nullopt;
-    }
-    const auto second = bus_id.find(':', first + 1);
-    if (second == std::string_view::npos) {
-      return std::nullopt;
-    }
-    const auto dot = bus_id.find('.', second + 1);
-    if (dot == std::string_view::npos) {
-      return std::nullopt;
-    }
-    const auto domain = parse_pci_component(bus_id.substr(0, first), 8);
-    const auto bus = parse_pci_component(bus_id.substr(first + 1, second - first - 1), 2);
-    const auto device = parse_pci_component(bus_id.substr(second + 1, dot - second - 1), 2);
-    const auto function = parse_pci_component(bus_id.substr(dot + 1), 1);
-    if (!domain.has_value() || !bus.has_value() || !device.has_value() || !function.has_value() || *function > 0x7) {
-      return std::nullopt;
-    }
-    return pci_bus_id {*domain, static_cast<std::uint8_t>(*bus), static_cast<std::uint8_t>(*device), static_cast<std::uint8_t>(*function)};
-  }
-
   std::optional<std::string> render_node_pci_bus_id(const std::string &render_path) {
     return render_node_pci_bus_id(render_path, drm_device_accessors);
   }
@@ -224,8 +183,8 @@ namespace wl {
       BOOST_LOG(warning) << "[wlgrab] Could not read PCI bus id for CUDA device ["sv << cuda_index << "], assuming cross-GPU capture"sv;
       return false;
     }
-    const auto render_id = parse_pci_bus_id(*render_pci);
-    const auto cuda_id = parse_pci_bus_id(*cuda_pci);
+    const auto render_id = platf::parse_pci_bus_id(*render_pci);
+    const auto cuda_id = platf::parse_pci_bus_id(*cuda_pci);
     if (!render_id || !cuda_id) {
       BOOST_LOG(warning) << "[wlgrab] Could not parse PCI bus ids (capture ["sv << *render_pci << "], CUDA ["sv << *cuda_pci << "]), assuming cross-GPU capture"sv;
       return false;
