@@ -326,6 +326,7 @@ namespace config {
 
     bool high_resolution_scrolling;  ///< Enable high-resolution mouse-wheel events.
     bool native_pen_touch;  ///< Enable native pen and touch injection.
+    int scroll_speed = 100;  ///< Percentage of client scroll distance to send to the host.
   };
 
   namespace flag {
