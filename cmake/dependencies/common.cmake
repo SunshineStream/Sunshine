@@ -37,6 +37,14 @@ sunshine_forward_dependency_headers("${simple_web_server_SOURCE_DIR}" "Simple-We
 set(LIZARDBYTE_COMMON_BUILD_TEST_SUPPORT ${BUILD_TESTS}
         CACHE BOOL "Build lizardbyte-common GoogleTest support helpers" FORCE)
 add_subdirectory("${CMAKE_SOURCE_DIR}/third-party/lizardbyte-common")
+# The bundled fmt headers vary their type layout with the C++ standard.
+# Build the logging libraries with the same standard as their Sunshine callers.
+set_target_properties(lizardbyte_common spdlog PROPERTIES CXX_STANDARD "${CMAKE_CXX_STANDARD}")
+option(SUNSHINE_DISABLE_LOGGING_LTO "Disable GNU LTO for the bundled logging libraries." OFF)
+if(SUNSHINE_DISABLE_LOGGING_LTO AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(lizardbyte_common PRIVATE -fno-lto)
+    target_compile_options(spdlog PRIVATE -fno-lto)
+endif()
 
 # libdisplaydevice
 CPMGetPackage(libdisplaydevice)

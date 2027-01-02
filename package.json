@@ -25,11 +25,11 @@
   "type": "module",
   "dependencies": {
     "@intlify/message-compiler": "11.7.3",
-    "@lucide/vue": "1.97.0",
+    "@lucide/vue": "1.98.0",
     "bootstrap": "5.3.9",
     "date-fns": "4.4.0",
     "marked": "18.0.12",
-    "vue": "3.5.48",
+    "vue": "3.5.49",
     "vue-i18n": "11.7.3",
     "vue-router": "5.7.7",
     "vue3-simple-icons": "16.10.0"
