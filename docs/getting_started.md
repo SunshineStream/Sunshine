@@ -543,7 +543,15 @@ overflow menu. Different versions of Windows may provide slightly different step
 
 ##### Change when Sunshine starts
 
-Windows runs an installed copy of Sunshine as a service. To turn off automatic startup, press
+Windows runs an installed copy of Sunshine as a service. On the host, open **Configuration → General → Windows service startup**
+and choose **Change startup…**. You can also right-click the Sunshine tray icon and choose **Start with Windows...**.
+The Windows dialog shows the current and proposed startup types. Choose **Yes** to switch between automatic and manual
+startup. If Windows requires administrator approval, approve the prompt and confirm the setting in the new dialog.
+
+The change applies to all users at the next boot. It preserves delayed startup and leaves your current stream running.
+You can refresh the status on the General tab without saving the rest of your configuration.
+
+If the service is disabled or you cannot use the dialog, press
 `Win+R` on the host, enter `services.msc`, and open **Sunshine Service**. Set **Startup type**
 to **Manual** and select **Apply**. This leaves the current session running. After the next boot,
 start Sunshine from the Start menu when you need it. Choose **Automatic** to restore startup at boot.

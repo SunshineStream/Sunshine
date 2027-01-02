@@ -256,7 +256,7 @@
             });
           });
         });
-        // Windows manages this setting. Index the instructions without saving a config key.
+        // Windows manages this setting. Index the control without saving a config key.
         if (this.platform === "windows") {
           options.push({
             key: "windows_autostart",

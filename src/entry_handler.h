@@ -130,6 +130,24 @@ bool is_gamestream_enabled();
  */
 namespace service_ctrl {
   /**
+   * @brief Read Windows' current startup setting for the installed Sunshine service.
+   * @return Status for the configuration page.
+   */
+  std::string_view startup_status();
+
+  /**
+   * @brief Open the local startup prompt in the interactive user's session.
+   * @return True when the prompt process was launched, without implying any configuration change.
+   */
+  bool open_startup_dialog();
+
+  /**
+   * @brief Show the Windows startup dialog in an interactive user process.
+   * @return Zero on completion or cancellation, nonzero on failure.
+   */
+  int startup_dialog();
+
+  /**
    * @brief Check if the service is running.
    * @examples
    * is_service_running();

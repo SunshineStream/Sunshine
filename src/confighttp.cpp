@@ -33,6 +33,7 @@
 #endif
 
 #ifdef _WIN32
+  #include "entry_handler.h"
   #include "platform/windows/misc.h"
   #include "platform/windows/utf_utils.h"
 
@@ -2189,6 +2190,32 @@ namespace confighttp {
     }
   }
 
+#ifdef _WIN32
+  /**
+   * @brief Read service startup or ask the signed-in Windows user to open the settings dialog.
+   * @param response HTTP response.
+   * @param request Authenticated local request. No client-supplied setting is accepted.
+   * @api_examples{/api/windows-service-startup|:| GET|:| null}
+   */
+  void windowsServiceStartup(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+    if (!net::normalize_address(request->remote_endpoint().address()).is_loopback()) {
+      response->write(SimpleWeb::StatusCode::client_error_forbidden);
+      return;
+    }
+    if (request->method == "POST") {
+      if (!validate_csrf_token(response, request, get_client_id(request))) {
+        return;
+      }
+      send_response(response, {{"status", service_ctrl::open_startup_dialog()}});
+      return;
+    }
+    send_response(response, {{"status", true}, {"startup", service_ctrl::startup_status()}});
+  }
+#endif
+
   /**
    * @brief Reset the display device persistence.
    * @param response The HTTP response object.
@@ -2756,6 +2783,10 @@ namespace confighttp {
     server.resource[web_ui_route("^/api/pin$")]["GET"] = getPendingPairings;
     server.resource[web_ui_route("^/api/pin$")]["POST"] = savePin;
     server.resource[web_ui_route("^/api/logs$")]["GET"] = getLogs;
+#ifdef _WIN32
+    server.resource[web_ui_route("^/api/windows-service-startup$")]["GET"] = windowsServiceStartup;
+    server.resource[web_ui_route("^/api/windows-service-startup$")]["POST"] = windowsServiceStartup;
+#endif
     server.resource[web_ui_route("^/api/reset-display-device-persistence$")]["POST"] = resetDisplayDevicePersistence;
     server.resource[web_ui_route("^/api/reset-portal-token$")]["POST"] = resetPortalToken;
     server.resource[web_ui_route("^/api/restart$")]["POST"] = restart;

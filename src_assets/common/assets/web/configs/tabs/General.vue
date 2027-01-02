@@ -1,5 +1,6 @@
 <script setup>
 import Checkbox from '../../Checkbox.vue'
+import WindowsStartup from './WindowsStartup.vue'
 import { ref } from 'vue'
 import { parseBooleanSetting } from '../boolean.js'
 import {
@@ -215,9 +216,6 @@ function removeCmd(index) {
               default="true"
     ></Checkbox>
 
-    <div v-if="platform === 'windows'" id="windows_autostart" class="mb-3">
-      <div class="form-label">{{ $t('config.windows_startup') }}</div>
-      <div class="form-text">{{ $t('config.windows_startup_desc') }}</div>
-    </div>
+    <WindowsStartup v-if="platform === 'windows'" />
   </div>
 </template>

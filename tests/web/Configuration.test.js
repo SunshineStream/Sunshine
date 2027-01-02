@@ -6,6 +6,7 @@ import configTabs from '../../src_assets/common/assets/web/configs/config_tabs.j
 import DisplayDeviceOptions from '../../src_assets/common/assets/web/configs/tabs/audiovideo/DisplayDeviceOptions.vue'
 import Advanced from '../../src_assets/common/assets/web/configs/tabs/Advanced.vue'
 import General from '../../src_assets/common/assets/web/configs/tabs/General.vue'
+import WindowsStartup from '../../src_assets/common/assets/web/configs/tabs/WindowsStartup.vue'
 import Inputs from '../../src_assets/common/assets/web/configs/tabs/Inputs.vue'
 import Network from '../../src_assets/common/assets/web/configs/tabs/Network.vue'
 import createSunshineI18n from '../../src_assets/common/assets/web/locale.js'
@@ -456,8 +457,63 @@ describe('configuration accessibility', () => {
   })
 })
 
-describe('Windows startup help', () => {
-  it.each(['windows', 'linux', 'macos'])('indexes service instructions only on Windows (%s)', async platform => {
+describe('Windows service startup', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  async function mountStartup(startup, status = 200) {
+    const fetch = vi.fn(async () => ({ status, json: async () => ({ startup }) }))
+    vi.stubGlobal('fetch', fetch)
+    const wrapper = mount(WindowsStartup, { global: globalOptions })
+    await flushPromises()
+    return { wrapper, fetch }
+  }
+
+  it.each(['manual', 'automatic', 'delayed'])('opens local confirmation for %s and reads back the result', async mode => {
+    const { wrapper, fetch } = await mountStartup(mode)
+    const startup = wrapper.get('#windows_autostart')
+    expect(startup.text()).toContain('config.windows_startup_' + mode)
+    fetch.mockResolvedValueOnce({ status: 200, json: async () => ({ status: true }) })
+    await startup.get('button.change-startup').trigger('click')
+    await flushPromises()
+    expect(fetch).toHaveBeenLastCalledWith('./api/windows-service-startup', { method: 'POST' })
+    expect(startup.text()).toContain('config.windows_startup_prompt')
+    expect(startup.text()).toContain('config.windows_startup_' + mode)
+    const next = mode === 'manual' ? 'automatic' : 'manual'
+    fetch.mockResolvedValueOnce({ status: 200, json: async () => ({ startup: next }) })
+    window.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    expect(startup.text()).toContain('config.windows_startup_' + next)
+    expect(startup.text()).not.toContain('config.windows_startup_prompt')
+    wrapper.unmount()
+  })
+
+  it.each([['missing', 200], ['disabled', 200], ['unavailable', 500], ['remote', 403]])(
+    'shows %s without offering a change', async (mode, status) => {
+      const { wrapper } = await mountStartup(mode, status)
+      const startup = wrapper.get('#windows_autostart')
+      expect(startup.text()).toContain('config.windows_startup_' + mode)
+      expect(startup.find('button.change-startup').exists()).toBe(false)
+      wrapper.unmount()
+    })
+
+  it('keeps the reported setting on failure and allows a manual refresh', async () => {
+    const { wrapper, fetch } = await mountStartup('manual')
+    const startup = wrapper.get('#windows_autostart')
+    fetch.mockRejectedValueOnce(new Error('offline'))
+    await startup.get('button.change-startup').trigger('click')
+    await flushPromises()
+    expect(startup.text()).toContain('config.windows_startup_error')
+    expect(startup.text()).toContain('config.windows_startup_manual')
+    fetch.mockResolvedValueOnce({ status: 200, json: async () => ({ startup: 'disabled' }) })
+    await startup.get('button.refresh-startup').trigger('click')
+    await flushPromises()
+    expect(startup.text()).toContain('config.windows_startup_disabled')
+    wrapper.unmount()
+  })
+})
+
+describe('Windows startup search', () => {
+  it.each(['windows', 'linux', 'macos'])('indexes the startup control only on Windows (%s)', async platform => {
     vi.stubGlobal('fetch', async () => ({ json: async () => ({ platform, locale: 'en' }) }))
     let wrapper
     try {
@@ -471,6 +527,7 @@ describe('Windows startup help', () => {
         platform === 'windows' ? ['windows_autostart'] : [],
       )
       if (platform === 'windows') {
+        expect(help.text()).toContain('Start with Windows')
         expect(help.text()).toContain('services.msc')
         expect(help.text()).toContain('Sunshine Service')
         expect(wrapper.vm.searchResults[0].label).toBe('Windows service startup')

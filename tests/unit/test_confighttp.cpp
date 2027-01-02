@@ -1508,6 +1508,31 @@ TEST_F(WebUiProductionRoutesTest, WelcomeBasePathRedirectsToPrefixedWelcomeWitho
   expect_redirect("/pin", "/welcome", false);
 }
 
+#ifdef _WIN32
+/**
+ * @brief A request without authentication or a valid origin cannot open the startup dialog.
+ */
+TEST_F(WebUiProductionRoutesTest, WindowsStartupRequiresAuthenticationAndCsrfValidation) {
+  ASSERT_NO_FATAL_FAILURE(start_production_server("/proxy/config"));
+  const std::string path = "/proxy/config/api/windows-service-startup";
+  EXPECT_EQ(get(path, false)->status_code, "401 Unauthorized");
+  EXPECT_EQ(production_client->request("POST", path, "")->status_code, "401 Unauthorized");
+
+  SimpleWeb::CaseInsensitiveMultimap headers;
+  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  headers.emplace("Origin", "https://example.invalid");
+  const auto blocked = production_client->request("POST", path, "", headers);
+  EXPECT_EQ(blocked->status_code, "400 Bad Request");
+  EXPECT_TRUE(blocked->content.string().contains("Missing CSRF token"));
+
+  const auto response = get(path);
+  ASSERT_EQ(response->status_code, "200 OK");
+  const auto status = nlohmann::json::parse(response->content.string());
+  EXPECT_TRUE(status.at("startup").is_string());
+  EXPECT_EQ(status.at("status"), true);
+}
+#endif
+
 // Only authenticated users may view display names, including behind a reverse proxy.
 TEST_F(WebUiProductionRoutesTest, DisplayOptionsRespectAuthenticationAndBasePaths) {
   ASSERT_NO_FATAL_FAILURE(start_production_server("/proxy/config"));
