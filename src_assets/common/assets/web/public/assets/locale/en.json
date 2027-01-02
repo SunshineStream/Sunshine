@@ -523,7 +523,21 @@
     "wan_encryption_mode_2": "Required for all clients",
     "wan_encryption_mode_desc": "This determines when encryption will be used when streaming over the Internet. Encryption can reduce streaming performance, particularly on less powerful hosts and clients.",
     "web_ui_base_path": "Web UI Base Path",
-    "web_ui_base_path_desc": "Path prefix under which a reverse proxy serves the Web UI, for example /sunshine/. The proxy must forward the prefix unchanged. Direct access without the prefix keeps working. Leave empty to serve the Web UI only from the root."
+    "web_ui_base_path_desc": "Path prefix under which a reverse proxy serves the Web UI, for example /sunshine/. The proxy must forward the prefix unchanged. Direct access without the prefix keeps working. Leave empty to serve the Web UI only from the root.",
+    "windows_startup": "Windows service startup",
+    "windows_startup_desc": "Choose Change startup on the host or select Start with Windows... from the Sunshine tray. Confirm the change in Windows. Manual keeps Sunshine available from the Start menu. This affects all users at the next boot.",
+    "windows_startup_change": "Change startup…",
+    "windows_startup_refresh": "Refresh status",
+    "windows_startup_automatic": "Automatic",
+    "windows_startup_delayed": "Automatic (Delayed Start)",
+    "windows_startup_manual": "Manual",
+    "windows_startup_disabled": "Disabled. To enable Sunshine Service, open services.msc.",
+    "windows_startup_missing": "Sunshine Service is not installed.",
+    "windows_startup_unavailable": "Could not read Sunshine Service. Check services.msc on the host.",
+    "windows_startup_remote": "Open the Web UI on the Windows host to change startup.",
+    "windows_startup_prompt": "Finish in the Windows dialog, then refresh the status.",
+    "windows_startup_error": "Could not open the Windows dialog. Try Start with Windows... in the Sunshine tray.",
+    "windows_startup_loading": "Checking Windows startup…"
   },
   "index": {
     "permissions_missing_title": "Sunshine needs permissions",

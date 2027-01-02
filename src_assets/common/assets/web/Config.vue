@@ -256,6 +256,15 @@
             });
           });
         });
+        // Windows manages this setting. Index the control without saving a config key.
+        if (this.platform === "windows") {
+          options.push({
+            key: "windows_autostart",
+            label: this.$t("config.windows_startup"),
+            tab: this.$t("config.category_general"),
+            tabId: "general"
+          });
+        }
         return options;
       },
       searchResults() {

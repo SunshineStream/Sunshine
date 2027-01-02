@@ -180,6 +180,12 @@ void mainThreadLoop(const std::shared_ptr<safe::event_t<bool>> &shutdown_event) 
  * @return Process or platform callback exit code.
  */
 int main(int argc, char *argv[]) {
+#ifdef _WIN32
+  // Start the local settings dialog in the interactive user session. Do not initialize a second host.
+  if (argc == 2 && argv[1] == "--service-startup"sv) {
+    return service_ctrl::startup_dialog();
+  }
+#endif
 #ifdef __linux__
   const bool privileged_execution = getauxval(AT_SECURE) != 0 || platf::has_elevated_privileges(true);
   if (privileged_execution && !platf::sanitize_process_environment()) {

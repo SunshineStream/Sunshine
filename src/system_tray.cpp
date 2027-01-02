@@ -247,6 +247,19 @@ namespace system_tray {
     }
   }
 
+  #ifdef _WIN32
+  /**
+   * @brief Open the local startup dialog through the regular user launcher.
+   * @param item Selected tray entry.
+   */
+  void tray_startup_cb([[maybe_unused]] struct tray_menu *item) {
+    if (service_ctrl::open_startup_dialog()) {
+      return;
+    }
+    MessageBoxW(nullptr, L"Could not open startup settings. Open Sunshine Service in services.msc.", L"Sunshine", MB_OK | MB_ICONWARNING);
+  }
+  #endif
+
   void tray_reset_display_device_config_cb([[maybe_unused]] struct tray_menu *item) {
     BOOST_LOG(info) << "Resetting display device config from system tray"sv;
 
@@ -335,9 +348,9 @@ namespace system_tray {
              {.text = nullptr}
            }},
         {.text = "-"},
-  // Currently display device settings are only supported on Windows
   #ifdef _WIN32
         {.text = "Reset Display Device Config", .cb = tray_reset_display_device_config_cb},
+        {.text = "Start with Windows...", .cb = tray_startup_cb},
   #endif
         {.text = "Check for Updates", .cb = [](struct tray_menu *) {
            updates::request_check();

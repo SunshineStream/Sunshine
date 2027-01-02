@@ -1,5 +1,6 @@
 <script setup>
 import Checkbox from '../../Checkbox.vue'
+import WindowsStartup from './WindowsStartup.vue'
 import { ref } from 'vue'
 import { parseBooleanSetting } from '../boolean.js'
 import {
@@ -214,5 +215,7 @@ function removeCmd(index) {
               v-model="config.system_tray"
               default="true"
     ></Checkbox>
+
+    <WindowsStartup v-if="platform === 'windows'" />
   </div>
 </template>
