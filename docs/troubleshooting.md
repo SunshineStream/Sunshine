@@ -215,6 +215,27 @@ hevc_mode = 1
 Start Sunshine normally. To try HEVC again after a driver update, restore the previous setting or remove the
 line you added, then restart Sunshine.
 
+### Keyboard and mouse control the login screen during GNOME Remote Login
+
+In a headless GNOME session, Linux may send virtual hardware input to the physical login screen. To keep
+Moonlight keyboard and pointer events in the captured session, set `capture = portal` in Sunshine and start it
+inside the remote session with `SUNSHINE_PORTAL_INPUT=1`. For a systemd user service, add this override and
+restart the service from the remote desktop.
+
+```ini
+[Service]
+Environment=SUNSHINE_PORTAL_INPUT=1
+```
+
+Approve keyboard and pointer control in the Remote Desktop dialog. If an earlier grant allowed only screen
+sharing, reset the saved portal permission as described below. Check pointer movement and typing in an empty
+text editor in the remote session before entering sensitive information.
+
+With this option enabled, Sunshine drops keyboard or pointer events when the corresponding permission or the
+capture session is missing. A screen-sharing-only session can still show video. A build without portal support
+cannot forward these events. Native pen and touchscreen devices are disabled in this mode. Gamepads still use
+virtual hardware. Remove the environment variable and restart Sunshine to return to the default input devices.
+
 ### XDG Portal Capture Permissions
 
 Portal capture requires you to approve Remote Desktop permissions using an on-screen prompt on the host. Sunshine saves the

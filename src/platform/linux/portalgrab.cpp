@@ -12,6 +12,9 @@
 
 // local includes
 #include "pipewire.cpp"
+#ifdef __linux__
+  #include "portal_input.h"
+#endif
 #include "src/globals.h"
 
 namespace {
@@ -584,6 +587,22 @@ namespace portal {
       return false;
     }
 
+#ifdef __linux__
+    /**
+     * @brief Allow input only on the capture session, never on a display enumeration.
+     * @param node Node selected for the active stream.
+     */
+    void attach_input(std::uint32_t node) {
+      if (!input::enabled()) {
+        return;
+      }
+      if ((granted_devices & (TYPE_KEYBOARD | TYPE_POINTER)) != (TYPE_KEYBOARD | TYPE_POINTER)) {
+        BOOST_LOG(warning) << "[portalgrab] RemoteDesktop did not grant both keyboard and pointer access. Unapproved events will be dropped."sv;
+      }
+      input::attach(remote_desktop_proxy, session_handle, granted_devices, node);
+    }
+#endif
+
     std::vector<pipewire_streaminfo_t> pipewire_streams;  ///< Pipewire streams.
     int pipewire_fd = -1;  ///< Pipewire fd.
 
@@ -592,11 +611,15 @@ namespace portal {
     GDBusProxy *screencast_proxy = nullptr;
     GDBusProxy *remote_desktop_proxy = nullptr;
     std::string session_handle;
+    std::uint32_t granted_devices = 0;  ///< RemoteDesktop grants for the current session only.
 
     /**
      * @brief Close the portal session created for the current connection.
      */
     void close_session() {
+#ifdef __linux__
+      input::detach(remote_desktop_proxy);
+#endif
       if (!conn || session_handle.empty()) {
         return;
       }
@@ -823,6 +846,11 @@ namespace portal {
       if (response_code != 0) {
         BOOST_LOG(error) << "[portalgrab] " << session_type << " Start failed with response code: "sv << response_code;
         return portal_start_e::failure;
+      }
+
+      granted_devices = 0;
+      if (!use_screencast) {
+        g_variant_lookup(dict, "devices", "u", &granted_devices);
       }
 
       streams = g_variant_lookup_value(dict, "streams", G_VARIANT_TYPE("a(ua{sv})"));
@@ -1154,6 +1182,10 @@ namespace portal {
         stream = dbus.pipewire_streams.at(0);
       }
 
+#ifdef __linux__
+      dbus.attach_input(stream.pipewire_node);
+#endif
+
       // Restore global maxframerate negotiation state
       pipewire.set_negotiate_maxframerate(negotiate_maxframerate.load());
 
@@ -1206,6 +1238,17 @@ namespace portal {
   };
 
 #ifdef SUNSHINE_TESTS
+  #ifdef __linux__
+  std::shared_ptr<void> input::connect_for_testing() {
+    auto dbus = std::make_shared<dbus_t>();
+    if (dbus->init() < 0 || dbus->connect_to_portal(true) < 0 || dbus->pipewire_streams.empty()) {
+      return {};
+    }
+    dbus->attach_input(dbus->pipewire_streams.front().pipewire_node);
+    return dbus;
+  }
+  #endif
+
   /**
    * @brief Exercise the portal's dead-stream handling without opening a real portal session.
    *
