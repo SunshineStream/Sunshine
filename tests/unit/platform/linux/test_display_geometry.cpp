@@ -252,14 +252,15 @@ TEST(KmsDisplayEnumerationTest, ReopensTheSameCardAndRejectsStaleTargets) {
   current.active_connectors = {"DP-2"};
   const auto open = [&current](const std::string &name, std::string_view selector) {
     const auto index = current.display_index(name);
-    return current.accepts_selection(name, selector) && index && current.outputs.at(*index).plane_id == 31U;
+    return current.accepts_selection(name, selector) && index.has_value() && current.outputs.at(*index).plane_id == 31U;
   };
   video::capture_selection_t worker;
   const auto initial = current.capture_outputs();
   ASSERT_TRUE(worker.try_open(initial, "", {}, open));
+  EXPECT_TRUE(current.accepts_selection("/dev/dri/card0/DP-2", "DP-2"));
   current.cards.insert(current.cards.begin(), {"/dev/dri/card1", {}});
   current.outputs.front().card_index = 1;
-  current.outputs.insert(current.outputs.begin(), {"DP-2", 0U, 32U, 52U});
+  current.outputs.emplace(current.outputs.begin(), "DP-2", 0U, 32U, 52U);
   current.active_connectors.emplace_back("DP-2");
   EXPECT_FALSE(worker.try_open(initial, "", {}, open));
   const auto ambiguous = current.capture_outputs();

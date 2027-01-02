@@ -204,7 +204,7 @@ namespace video {
     std::string identity;  ///< Expected client selector, retained across a failed probe.
 
     /**
-     * @brief Commit a display switch only after the backend opens the selected output.
+     * @brief Keep a resolved hotkey target for retries and roll back a failed client switch.
      * @param probe Fresh outputs from the capture backend.
      * @param configured Native display name configured for startup.
      * @param request Latest switch observed by this worker.
@@ -215,10 +215,11 @@ namespace video {
       auto candidate = *this;
       candidate.refresh(std::move(probe), configured, request);
       auto display = open_display(candidate.outputs.target(candidate.index), candidate.identity);
-      if (display) {
+      // Resolve a hotkey once. The same slot may belong to another monitor on the next probe.
+      const bool new_hotkey = request.index.has_value() && candidate.generation != generation;
+      if (display || new_hotkey) {
         *this = std::move(candidate);
       } else if (request.name) {
-        // Fall back after a failed client switch. Local hotkeys stay pending until capture opens.
         generation = candidate.generation;
       }
       return display;

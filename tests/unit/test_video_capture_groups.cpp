@@ -260,7 +260,7 @@ TEST(VideoCaptureMonitorTest, ResolvesStableSelectorsBeforeOpeningNumericSlots) 
 }
 
 /**
- * @brief A transient open failure must leave a local hotkey pending until its output opens.
+ * @brief Retry the monitor selected by a hotkey even if the next probe lists it in a different slot.
  */
 TEST(VideoCaptureMonitorTest, RetriesHotkeyAfterFailedOpen) {
   video::capture_selection_t worker;
@@ -272,12 +272,11 @@ TEST(VideoCaptureMonitorTest, RetriesHotkeyAfterFailedOpen) {
     EXPECT_EQ(selector, "Right");
     return false;
   }));
-  EXPECT_EQ(worker.generation, 0U);
-  EXPECT_EQ(worker.identity, "Left");
-
-  ASSERT_TRUE(worker.try_open(probe, "", hotkey, [](const auto &name, const auto &selector) {
+  const auto reordered = platf::capture_outputs_t::named({"Right", "Left"});
+  ASSERT_TRUE(worker.try_open(reordered, "", hotkey, [](const auto &name, const auto &selector) {
     return name == "Right" && selector == "Right";
   }));
+  EXPECT_EQ(worker.index, 0);
   EXPECT_EQ(worker.generation, 1U);
   EXPECT_EQ(worker.identity, "Right");
 }

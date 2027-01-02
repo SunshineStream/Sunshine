@@ -162,12 +162,12 @@ namespace platf::kms {
      *
      * @param name Native display name or card-qualified capture target.
      * @param expected_selector Connector selected by the worker, or empty for legacy fallback.
-     * @return True if fallback is allowed or the requested connector is still unambiguous.
+     * @return False for a missing card-qualified target, otherwise true if fallback is allowed or the connector is unambiguous.
      */
     bool accepts_selection(std::string_view name, std::string_view expected_selector) const {
       if (name.starts_with('/')) {
         const auto index = display_index(name);
-        if (!index) {
+        if (!index.has_value()) {
           return false;
         }
         name = outputs[*index].name;
