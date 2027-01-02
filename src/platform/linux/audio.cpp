@@ -584,15 +584,19 @@ namespace platf {
         auto sink_name = get_default_sink_name();
         sink.host = sink_name;
 
-        sink.null = ensure_null_sinks(found, index, [this](const char *name, std::span<const std::uint8_t> channel_mapping) {
-          auto module_index = static_cast<std::uint32_t>(load_null(name, channel_mapping.data(), static_cast<int>(channel_mapping.size())));
-          if (module_index == PA_INVALID_INDEX) {
-            BOOST_LOG(warning) << "Couldn't create virtual sink "sv << name << ": "sv << pa_strerror(pa_context_errno(ctx.get()));
-          }
-          return module_index;
-        });
+        if (!config::audio.no_virtual_sinks) {
+          sink.null = ensure_null_sinks(found, index, [this](const char *name, std::span<const std::uint8_t> channel_mapping) {
+            auto module_index = static_cast<std::uint32_t>(load_null(name, channel_mapping.data(), static_cast<int>(channel_mapping.size())));
+            if (module_index == PA_INVALID_INDEX) {
+              BOOST_LOG(warning) << "Couldn't create virtual sink "sv << name << ": "sv << pa_strerror(pa_context_errno(ctx.get()));
+            }
+            return module_index;
+          });
+        }
 
-        if (sink_name.empty()) {
+        if (config::audio.no_virtual_sinks) {
+          BOOST_LOG(info) << "Virtual sinks were been disabled. Continuing with virtual audio only."sv;
+        } else if (sink_name.empty()) {
           BOOST_LOG(warning) << "Couldn't find an active default sink. Continuing with virtual audio only."sv;
         }
 
@@ -690,7 +694,8 @@ namespace platf {
           sink_name = get_default_sink_name();
         }
 
-        return ::platf::microphone(channels, sample_rate, frame_size, get_monitor_name(sink_name));
+        auto monitor_name = config::audio.source.empty() ? get_monitor_name(sink_name) : config::audio.source;
+        return ::platf::microphone(channels, sample_rate, frame_size, monitor_name);
       }
 
       bool is_sink_available(const std::string &sink) override {

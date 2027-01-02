@@ -806,10 +806,12 @@ namespace config {
    */
   audio_t audio {
     {},  // audio_sink
+    {},  // audio_source
     {},  // virtual_sink
     true,  // stream audio
     true,  // install_steam_drivers
     false,  // external_audio
+    true, // no_virtual_sinks
   };
 
   /**
@@ -1899,10 +1901,12 @@ namespace config {
     list_prep_cmd_f(vars, "global_prep_cmd", config::sunshine.prep_cmds);
 
     string_f(vars, "audio_sink", audio.sink);
+    string_f(vars, "audio_source", audio.source);
     string_f(vars, "virtual_sink", audio.virtual_sink);
     bool_f(vars, "stream_audio", audio.stream);
     bool_f(vars, "install_steam_audio_drivers", audio.install_steam_drivers);
     bool_f(vars, "external_audio", audio.external_audio);
+    bool_f(vars, "no_virtual_sinks", audio.no_virtual_sinks);
 
     string_restricted_f(vars, "origin_web_ui_allowed", nvhttp.origin_web_ui_allowed, {"pc"sv, "lan"sv, "wan"sv});
 
