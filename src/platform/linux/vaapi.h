@@ -14,6 +14,16 @@ namespace egl {
 
 namespace va {
   /**
+   * @brief Set FFmpeg rate control and buffer options for a VA-API encoder.
+   * @param codec_ctx Encoder context with the target bitrate and frame rate.
+   * @param options FFmpeg dictionary to receive the selected mode and any quantizer.
+   * @param vendor Driver vendor string, or nullptr when unavailable.
+   * @param supported_modes Rate control capabilities reported by the driver.
+   * @param video Encoder settings, including the optional buffer override.
+   */
+  void apply_rate_control(AVCodecContext &codec_ctx, AVDictionary **options, const char *vendor, unsigned int supported_modes, const config::video_t &video);
+
+  /**
    * Width --> Width of the image
    * Height --> Height of the image
    * offset_x --> Horizontal offset of the image in the texture
