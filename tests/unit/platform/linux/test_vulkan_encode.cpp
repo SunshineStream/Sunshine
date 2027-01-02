@@ -140,7 +140,12 @@ namespace {
   struct quality_context_t {
     decltype(config::video.vk) saved_settings = config::video.vk;  ///< Settings restored after each scenario.
     quality_driver_t driver;  ///< Fake driver and query observations.
-    std::array<const char *, 1> video_encode_extensions {VK_KHR_VIDEO_ENCODE_QUEUE_EXTENSION_NAME};  ///< Device extensions FFmpeg enabled.
+    std::array<const char *, 4> video_encode_extensions {
+      VK_KHR_VIDEO_ENCODE_QUEUE_EXTENSION_NAME,
+      VK_KHR_VIDEO_ENCODE_H264_EXTENSION_NAME,
+      VK_KHR_VIDEO_ENCODE_H265_EXTENSION_NAME,
+      VK_KHR_VIDEO_ENCODE_AV1_EXTENSION_NAME,
+    };  ///< Device extensions FFmpeg enabled.
     AVVulkanDeviceContext vulkan {};  ///< Vulkan handles and fake entry point resolver.
     AVHWDeviceContext hardware {};  ///< FFmpeg hardware device wrapping Vulkan.
     AVBufferRef device_buffer {};  ///< Non-owning reference to the hardware device.
@@ -351,6 +356,47 @@ TEST(VulkanEncodeDeviceTest, ClearsMinimumBitrateOnlyForVbr) {
     context.codec.rc_min_rate = 1000000;
     EXPECT_EQ(context.initialize(), std::nullopt);
     EXPECT_EQ(context.codec.rc_min_rate, rc_mode == 4 ? 0 : 1000000);
+  }
+}
+
+/**
+ * @brief H.264 and HEVC encoding plus AV1 decoding do not imply AV1 encoding support.
+ */
+TEST(VulkanEncodeDeviceTest, SkipsAv1QualityQueryOnH264AndHevcDevice) {
+  for (const auto &codec : quality_codecs) {
+    SCOPED_TRACE(codec.codec);
+    quality_context_t context {codec};
+    context.video_encode_extensions = {
+      VK_KHR_VIDEO_ENCODE_H264_EXTENSION_NAME,
+      VK_KHR_VIDEO_ENCODE_H265_EXTENSION_NAME,
+      VK_KHR_VIDEO_ENCODE_QUEUE_EXTENSION_NAME,
+      VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME,
+    };
+    if (codec.codec == AV_CODEC_ID_AV1) {
+      EXPECT_EQ(context.initialize(), std::nullopt);
+      EXPECT_EQ(context.driver.capability_calls, 0);
+      EXPECT_TRUE(context.driver.queried_levels.empty());
+    } else {
+      EXPECT_EQ(context.initialize(), 1);
+      EXPECT_TRUE(context.driver.valid_chains);
+    }
+  }
+}
+
+/**
+ * @brief Only the reported extensions count, even if the backing array contains more entries.
+ */
+TEST(VulkanEncodeDeviceTest, SkipsQualityQueryWhenCodecExtensionIsOutsideReportedCount) {
+  for (const auto &codec : quality_codecs) {
+    SCOPED_TRACE(codec.codec);
+    for (int extension_count : {0, 1}) {
+      SCOPED_TRACE(extension_count);
+      quality_context_t context {codec};
+      context.vulkan.nb_enabled_dev_extensions = extension_count;
+      EXPECT_EQ(context.initialize(), std::nullopt);
+      EXPECT_EQ(context.driver.capability_calls, 0);
+      EXPECT_TRUE(context.driver.queried_levels.empty());
+    }
   }
 }
 

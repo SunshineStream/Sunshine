@@ -10,6 +10,8 @@
 #include <drm_fourcc.h>
 #include <map>
 #include <optional>
+#include <span>
+#include <string_view>
 #include <sys/stat.h>
 #if defined(__FreeBSD__)
   #include <sys/types.h>
@@ -169,6 +171,23 @@ namespace vk {
   }
 
   /**
+   * @brief Check the device extensions enabled by FFmpeg for this encoder.
+   * @param device FFmpeg Vulkan device being probed.
+   * @param name Exact Vulkan extension name to find.
+   * @return True if the device has the requested extension enabled.
+   */
+  static bool has_device_extension(const AVVulkanDeviceContext &device, std::string_view name) {
+    if (!device.enabled_dev_extensions || device.nb_enabled_dev_extensions <= 0) {
+      return false;
+    }
+
+    const std::span extensions {device.enabled_dev_extensions, static_cast<std::size_t>(device.nb_enabled_dev_extensions)};
+    return std::ranges::any_of(extensions, [name](const char *extension) {
+      return extension && name == extension;
+    });
+  }
+
+  /**
    * @brief Query and validate encoder quality level for a given codec.
    *
    * This uses FFmpeg's Vulkan context to query maxQualityLevels and validate
@@ -188,15 +207,8 @@ namespace vk {
       return std::nullopt;
     }
 
-    // Only a device FFmpeg created with video encode support can be queried. The loader resolves
-    // vkGetPhysicalDeviceVideoCapabilitiesKHR for any instance, but on a device whose driver lacks video
-    // encode (Mesa's lavapipe, the only Vulkan device on GPUs without a Vulkan driver) the call reaches a
-    // null driver entry point and crashes Sunshine during encoder probing.
-    const auto *extensions_begin = vk_ctx->enabled_dev_extensions;
-    const auto *extensions_end = extensions_begin + std::max(vk_ctx->nb_enabled_dev_extensions, 0);
-    if (!extensions_begin || std::none_of(extensions_begin, extensions_end, [](const char *extension) {
-          return extension && std::strcmp(extension, VK_KHR_VIDEO_ENCODE_QUEUE_EXTENSION_NAME) == 0;
-        })) {
+    // The loader can resolve the entry point even on devices without video encode support.
+    if (!has_device_extension(*vk_ctx, VK_KHR_VIDEO_ENCODE_QUEUE_EXTENSION_NAME)) {
       BOOST_LOG(debug) << "[vulkan] Device has no video encode support; keeping the driver's default quality"sv;
       return std::nullopt;
     }
@@ -263,20 +275,24 @@ namespace vk {
     enc_caps.sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_CAPABILITIES_KHR;
 
     // Set codec operation and chain codec-specific profile, capabilities, and quality properties.
+    std::string_view codec_extension;
     switch (codec_id) {
       case AV_CODEC_ID_H264:
+        codec_extension = VK_KHR_VIDEO_ENCODE_H264_EXTENSION_NAME;
         profile.videoCodecOperation = VK_VIDEO_CODEC_OPERATION_ENCODE_H264_BIT_KHR;
         usage_info.pNext = &h264_profile;
         enc_caps.pNext = &h264_caps;
         quality_props.pNext = &h264_quality;
         break;
       case AV_CODEC_ID_HEVC:
+        codec_extension = VK_KHR_VIDEO_ENCODE_H265_EXTENSION_NAME;
         profile.videoCodecOperation = VK_VIDEO_CODEC_OPERATION_ENCODE_H265_BIT_KHR;
         usage_info.pNext = &h265_profile;
         enc_caps.pNext = &h265_caps;
         quality_props.pNext = &h265_quality;
         break;
       case AV_CODEC_ID_AV1:
+        codec_extension = VK_KHR_VIDEO_ENCODE_AV1_EXTENSION_NAME;
         profile.videoCodecOperation = VK_VIDEO_CODEC_OPERATION_ENCODE_AV1_BIT_KHR;
         usage_info.pNext = &av1_profile;
         enc_caps.pNext = &av1_caps;
@@ -284,6 +300,12 @@ namespace vk {
         break;
       default:
         return std::nullopt;
+    }
+
+    // A driver can support H.264 and HEVC but treat an AV1 encode query as an invalid operation.
+    if (!has_device_extension(*vk_ctx, codec_extension)) {
+      BOOST_LOG(debug) << "[vulkan] Skipping quality query without "sv << codec_extension;
+      return std::nullopt;
     }
 
     // Main capabilities output
