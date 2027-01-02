@@ -27,16 +27,17 @@ extern "C" {
 
 namespace {
   /**
-   * @brief Check H.264 options in a fresh context at 30,988,000 bits per second and 60 fps.
+   * @brief Check encoder options in a fresh context at 30,988,000 bits per second and 60 fps.
    * @param video Encoder settings for this case.
    * @param vendor Simulated driver name.
    * @param supported_modes Rate control capabilities of the simulated driver.
    * @param expected_mode Expected FFmpeg rate control name.
    * @param expected_size Expected buffer size in bits, or zero for the FFmpeg default.
+   * @param codec_id Codec to simulate, defaulting to H.264.
    */
-  void check_h264_options(const config::video_t &video, const char *vendor, unsigned int supported_modes, const char *expected_mode, int expected_size) {
+  void check_codec_options(const config::video_t &video, const char *vendor, unsigned int supported_modes, const char *expected_mode, int expected_size, AVCodecID codec_id = AV_CODEC_ID_H264) {
     AVCodecContext codec {};
-    codec.codec_id = AV_CODEC_ID_H264;
+    codec.codec_id = codec_id;
     codec.bit_rate = 30988000;
     codec.framerate = {60, 1};
     AVDictionary *options = nullptr;
@@ -54,7 +55,7 @@ namespace {
 }  // namespace
 
 /**
- * @brief Disabling the one-frame buffer on Intel must keep automatic H.264 rate control in VBR.
+ * @brief Intel H.264 and non-Intel AV1 keep VBR regardless of the one-frame buffer setting.
  */
 TEST(VaapiRateControlTest, HonorsBufferOverride) {
   constexpr std::array cases {
@@ -67,22 +68,24 @@ TEST(VaapiRateControlTest, HonorsBufferOverride) {
     SCOPED_TRACE(::testing::PrintToString(setting));
     config::video_t video {};
     video.vaapi.strict_rc_buffer = setting;
-    check_h264_options(video, "Intel Arc", VA_RC_VBR | VA_RC_CBR, "VBR", expected_size);
+    check_codec_options(video, "Intel Arc", VA_RC_VBR | VA_RC_CBR, "VBR", expected_size);
+    check_codec_options(video, "AMD", VA_RC_VBR | VA_RC_CBR, "VBR", expected_size, AV_CODEC_ID_AV1);
   }
 }
 
 /**
- * @brief Only an explicit, supported mode overrides the Intel one-frame default.
+ * @brief Respect supported rate control modes and use the standard buffer for non-Intel H.264 by default.
  */
 TEST(VaapiRateControlTest, RespectsDriverCapabilities) {
   config::video_t video {};
   video.vaapi.vaapi_rc = VA_RC_CBR;
   video.vaapi.vaapi_rc_str = "cbr";
-  check_h264_options(video, "Intel Arc", VA_RC_VBR | VA_RC_CBR, "CBR", 0);
-  check_h264_options(video, "Intel Arc", VA_RC_VBR, "VBR", 516466);
+  check_codec_options(video, "Intel Arc", VA_RC_VBR | VA_RC_CBR, "CBR", 0);
+  check_codec_options(video, "Intel Arc", VA_RC_VBR, "VBR", 516466);
 
   video.vaapi = {};
-  check_h264_options(video, nullptr, VA_RC_VBR | VA_RC_CBR, "CBR", 0);
-  check_h264_options(video, nullptr, VA_RC_CQP, "CQP", 0);
+  check_codec_options(video, "AMD", VA_RC_VBR | VA_RC_CBR, "CBR", 0);
+  check_codec_options(video, nullptr, VA_RC_VBR | VA_RC_CBR, "CBR", 0);
+  check_codec_options(video, nullptr, VA_RC_CQP, "CQP", 0);
 }
 #endif
