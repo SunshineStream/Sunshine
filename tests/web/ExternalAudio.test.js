@@ -212,7 +212,20 @@ describe('externally managed audio configuration', () => {
     wrapper.unmount()
   })
 
-  it.each(['linux', 'freebsd', 'macos'])('keeps the Windows-only option hidden on %s', platform => {
+  it('lets Linux capture an existing mix without enabling Windows routing controls', async () => {
+    const { wrapper, config } = mountAudioVideo('linux', { audio_sink: 'effect_input.eq10' })
+    const external = wrapper.get('#external_audio')
+    expect(external.element.checked).toBe(false)
+    expect(wrapper.text()).toContain('config.external_audio_desc_linux')
+    expect(wrapper.find('#virtual_sink').exists()).toBe(false)
+    expect(wrapper.find('#install_steam_audio_drivers').exists()).toBe(false)
+    await external.setValue(true)
+    expect(config.external_audio).toBe('enabled')
+    expect(config.audio_sink).toBe('effect_input.eq10')
+    wrapper.unmount()
+  })
+
+  it.each(['freebsd', 'macos'])('keeps externally managed audio hidden on %s', platform => {
     const { wrapper } = mountAudioVideo(platform)
     expect(wrapper.find('#external_audio').exists()).toBe(false)
     expect(wrapper.find('#stream_audio').exists()).toBe(true)
@@ -226,7 +239,8 @@ describe('externally managed audio configuration', () => {
       + '<h2>external_audio</h2>' + section.replace('<table>', '<table class="doxtable">')
     const rows = [...document.querySelectorAll('tr')]
     expect(rows.map(row => row.cells[0].textContent.trim())).toEqual(['Description', 'Default', 'Example'])
-    expect(rows[0].textContent).toContain('This option is only supported on Windows.')
+    expect(rows[0].textContent).toContain('Windows and Linux')
+    expect(rows[0].textContent).toContain('PulseAudio')
     expect(rows[1].textContent).toContain('disabled')
     expect(rows[2].textContent).toContain('external_audio = enabled')
 
