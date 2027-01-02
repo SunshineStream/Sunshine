@@ -329,6 +329,8 @@
     "locale_desc": "The locale used for Sunshine's user interface.",
     "log_path": "Logfile Path",
     "log_path_desc": "The file where the current Sunshine log is stored. At startup, up to five previous logs are retained with .1 through .5 suffixes.",
+    "mac_gestures": "Enable Native macOS Gestures (Experimental)",
+    "mac_gestures_desc": "Replay trackpad gestures from compatible Mac clients. Sunshine needs Accessibility permission. This feature uses private macOS functions that may change with system updates.",
     "max_bitrate": "Maximum Bitrate",
     "max_bitrate_desc": "The maximum bitrate (in Kbps) that Sunshine will encode the stream at. If set to 0, it will always use the bitrate requested by Moonlight.",
     "max_stream_resolution": "Maximum Stream Resolution",

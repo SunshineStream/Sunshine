@@ -36,6 +36,10 @@ extern "C" {
 #include "sync.h"
 #include "video.h"
 
+#ifdef __APPLE__
+  #include "platform/macos/macgesture_host.h"
+#endif
+
 namespace asio = boost::asio;
 
 using asio::ip::tcp;
@@ -971,6 +975,12 @@ namespace rtsp_stream {
 
     // Tell the client about our supported features
     ss << "a=x-ss-general.featureFlags:" << (platf::get_capabilities() | platf::platform_caps::controller_model) << std::endl;
+
+#ifdef __APPLE__
+    if (mac_gesture::accepting()) {
+      ss << "a=x-ss-general.macGestureEvents:1" << std::endl;
+    }
+#endif
 
     // Always request new control stream encryption if the client supports it
     uint32_t encryption_flags_supported = SS_ENC_CONTROL_V2 | SS_ENC_AUDIO;

@@ -248,6 +248,9 @@
         const options = [];
         this.tabs.forEach(tab => {
           Object.keys(tab.options).forEach(key => {
+            if (key === 'mac_gestures' && (this.platform !== 'macos' || this.config?.mouse !== 'enabled')) {
+              return;
+            }
             options.push({
               key: key,
               label: key.replaceAll('_', ' ').replaceAll(/\b\w/g, l => l.toUpperCase()),

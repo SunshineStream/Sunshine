@@ -39,6 +39,10 @@ extern "C" {
 #include "thread_pool.h"
 #include "utility.h"
 
+#ifdef __APPLE__
+  #include "platform/macos/macgesture_host.h"
+#endif
+
 // Win32 WHEEL_DELTA constant
 #ifndef WHEEL_DELTA
 constexpr int WHEEL_DELTA = 120;  ///< Standard Windows wheel delta used to normalize scroll events.
@@ -325,6 +329,10 @@ namespace input {
         touch_port_event {std::move(touch_port_event)},
         feedback_queue {std::move(feedback_queue)} {
     }
+
+#ifdef __APPLE__
+    mac_gesture::receiver mac_gestures {mac_gesture::deliver};  ///< Gestures this client has in progress, used only by the input worker.
+#endif
 
     // Keep track of alt+ctrl+shift key combo
     int shortcutFlags {};  ///< Shortcut flags.
@@ -1934,6 +1942,10 @@ namespace input {
     }
 
     switch (util::endian::little(header.magic)) {
+#ifdef __APPLE__
+      case mac_gesture::magic:
+        return mac_gesture::accepting() && mac_gesture::valid_frame(packet);
+#endif
       case MOUSE_MOVE_REL_MAGIC:
         return validate_fixed_input_packet<NV_REL_MOUSE_MOVE_PACKET>(packet, declared_size);
       case MOUSE_MOVE_ABS_MAGIC:
@@ -2334,6 +2346,13 @@ namespace input {
 
     // Send the batched input to the OS
     switch (util::endian::little(payload->magic)) {
+#ifdef __APPLE__
+      case mac_gesture::magic:
+        if (mac_gesture::accepting()) {
+          input->mac_gestures.accept(entry);
+        }
+        break;
+#endif
       case MOUSE_MOVE_REL_MAGIC:
         passthrough(input, (PNV_REL_MOUSE_MOVE_PACKET) payload);
         break;
@@ -2504,6 +2523,9 @@ namespace input {
     input->mouse_left_button_timeout = nullptr;
     input->delay_left_button_release = true;
 
+#ifdef __APPLE__
+    input->mac_gestures.cancel(mac_gesture::accepting());
+#endif
     reset_mouse_buttons(input);
     reset_keyboard_keys(input);
     input->shortcutFlags = 0;

@@ -60,6 +60,24 @@ describe('configuration defaults', () => {
     return { wrapper, save }
   }
 
+  it.each([
+    ['macos', 'enabled', true],
+    ['macos', 'disabled', false],
+    ['linux', 'enabled', false],
+    ['windows', 'enabled', false],
+    ['freebsd', 'enabled', false],
+  ])('only suggests native gestures on a matching host (%s, mouse %s)', async (platform, mouse, available) => {
+    const { wrapper } = await mountConfig({ platform, mouse })
+    const suggestion = () => wrapper.find('#config-options option[value="Mac Gestures"]').exists()
+    expect(suggestion()).toBe(available)
+    if (platform === 'macos') {
+      await wrapper.setData({ currentTab: 'input' })
+      await wrapper.get('#mouse').setValue(!available)
+      expect(suggestion()).toBe(!available)
+    }
+    wrapper.unmount()
+  })
+
   it.each(['"50000"', '"0xc350"', '0xc350'])('allows unrelated edits with port %s', async port => {
     const { wrapper } = await mountConfig({ port })
     await wrapper.get('#sunshine_name').setValue('Office')
@@ -535,6 +553,39 @@ describe('FEC configuration', () => {
     await input.setValue(String(percentage))
 
     expect(input.element.checkValidity()).toBe(false)
+  })
+})
+
+describe('native Mac gestures', () => {
+  function mountMouse(platform) {
+    const config = { ...configTabs.find(tab => tab.id === 'input').options, keybindings: '[]' }
+    return mount(Inputs, {
+      props: { platform, config },
+      global: { mocks: { $t: key => key }, stubs: { VirtualKeyCodeSelect: true } },
+    })
+  }
+
+  it('is opt-in and only offered with mouse input enabled', async () => {
+    const wrapper = mountMouse('macos')
+    const checkbox = wrapper.get('#mac_gestures')
+    expect(checkbox.element.checked).toBe(false)
+    expect(wrapper.props('config').mac_gestures).toBe('disabled')
+    await checkbox.setValue(true)
+    expect(wrapper.props('config').mac_gestures).toBe('enabled')
+    await wrapper.get('#mouse').setValue(false)
+    expect(wrapper.find('#mac_gestures').exists()).toBe(false)
+    await wrapper.get('#mouse').setValue(true)
+    expect(wrapper.get('#mac_gestures').element.checked).toBe(true)
+    await wrapper.get('#mac_gestures').setValue(false)
+    expect(wrapper.props('config').mac_gestures).toBe('disabled')
+    wrapper.unmount()
+  })
+
+  it.each(['windows', 'linux', 'freebsd'])('is hidden on %s', platform => {
+    const wrapper = mountMouse(platform)
+    expect(wrapper.get('#mouse').element.checked).toBe(true)
+    expect(wrapper.find('#mac_gestures').exists()).toBe(false)
+    wrapper.unmount()
   })
 })
 
