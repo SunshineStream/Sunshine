@@ -983,6 +983,31 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
 </table>
 
+### macos_allow_mouse_across_displays
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            On macOS, allow clients using relative mouse input to move the pointer across all active displays.
+            Clients can click on displays they cannot see in the stream. Absolute input remains mapped to
+            the streamed display. This setting does not change which display Sunshine captures.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            macos_allow_mouse_across_displays = enabled
+            @endcode</td>
+    </tr>
+</table>
+
 ### high_resolution_scrolling
 
 <table>

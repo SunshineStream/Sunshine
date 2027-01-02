@@ -326,6 +326,7 @@ namespace config {
 
     bool high_resolution_scrolling;  ///< Enable high-resolution mouse-wheel events.
     bool native_pen_touch;  ///< Enable native pen and touch injection.
+    bool macos_allow_mouse_across_displays;  ///< Allow relative mouse input across the macOS desktop.
   };
 
   namespace flag {

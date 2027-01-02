@@ -354,6 +354,8 @@
     "misc": "Miscellaneous options",
     "motion_as_ds4": "Emulate a PlayStation-style gamepad if the client gamepad reports motion sensors are present",
     "motion_as_ds4_desc": "If disabled, motion sensors will not be taken into account during gamepad type selection.",
+    "macos_allow_mouse_across_displays": "Allow Relative Mouse Movement Across Displays",
+    "macos_allow_mouse_across_displays_desc": "Clients in relative mouse mode can move and click on other displays, even when those displays are not visible in the stream. Absolute input stays on the streamed display.",
     "mouse": "Enable Mouse Input",
     "mouse_desc": "Allows guests to control the host system with the mouse",
     "native_pen_touch": "Native Pen/Touch Support",
