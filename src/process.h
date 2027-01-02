@@ -117,6 +117,18 @@ namespace proc {
      */
     int running();
 
+    /**
+     * @brief Watch a tracked app after its last streaming client disconnects.
+     * @return True if the app can still be resumed, including Desktop and detached apps.
+     */
+    bool on_last_disconnect();
+
+    /**
+     * @brief Check for a paused app's exit while the RTSP server has no clients.
+     * @return True if the server should wake again to check the process.
+     */
+    bool poll_paused_app();
+
     ~proc_t();
 
     /**
@@ -170,6 +182,18 @@ namespace proc {
 #endif
 
   private:
+    /**
+     * @brief Check the process and perform exit cleanup with the lifecycle lock held.
+     * @return Running app ID, or zero after cleanup.
+     */
+    int running_locked();
+
+    /**
+     * @brief Release the app and retained input with the lifecycle lock held.
+     */
+    void terminate_locked();
+
+    bool _watch_paused_app {};  ///< Keep checking the last disconnected app until it exits.
     int _app_id;
 
     boost::process::v1::environment _env;

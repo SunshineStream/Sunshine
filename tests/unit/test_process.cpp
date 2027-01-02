@@ -703,6 +703,12 @@ TEST_F(ProcessRefreshTest, ClientDisplaySettingsReachEachCommandThroughShutdown)
 }
 #endif
 
+TEST_F(ProcessUpdateTest, DesktopRemainsResumableWithoutPollingForExit) {
+  EXPECT_TRUE(proc::proc.on_last_disconnect());
+  EXPECT_FALSE(proc::proc.poll_paused_app());
+  EXPECT_EQ(proc::proc.running(), 42);
+}
+
 TEST_F(ProcessRefreshTest, UpdateAppsAndEnv_UpdatesAppsList) {
   // Build an initial proc_t with one app
   boost::process::v1::environment env = boost::this_process::environment();
