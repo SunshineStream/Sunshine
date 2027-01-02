@@ -216,8 +216,7 @@ namespace video {
       candidate.refresh(std::move(probe), configured, request);
       auto display = open_display(candidate.outputs.target(candidate.index), candidate.identity);
       // Resolve a hotkey once. The same slot may belong to another monitor on the next probe.
-      const bool new_hotkey = request.index.has_value() && candidate.generation != generation;
-      if (display || new_hotkey) {
+      if (const bool new_hotkey = request.index.has_value() && candidate.generation != generation; display || new_hotkey) {
         *this = std::move(candidate);
       } else if (request.name) {
         generation = candidate.generation;
