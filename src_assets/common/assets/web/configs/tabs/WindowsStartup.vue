@@ -45,12 +45,12 @@ async function changeStartup() {
 }
 
 function onFocus() {
-  if (notice.value === 'prompt') refresh()
+  if (notice.value === 'prompt') void refresh()
 }
 
 onMounted(() => {
   window.addEventListener('focus', onFocus)
-  refresh()
+  void refresh()
 })
 onUnmounted(() => window.removeEventListener('focus', onFocus))
 </script>
@@ -68,9 +68,9 @@ onUnmounted(() => window.removeEventListener('focus', onFocus))
         {{ $t('config.windows_startup_refresh') }}
       </button>
     </div>
-    <div v-if="notice" role="status" :class="{ 'text-danger': notice === 'error' }">
+    <output v-if="notice" class="d-block" :class="{ 'text-danger': notice === 'error' }">
       {{ $t('config.windows_startup_' + notice) }}
-    </div>
+    </output>
     <div class="form-text">{{ $t('config.windows_startup_desc') }}</div>
   </section>
 </template>

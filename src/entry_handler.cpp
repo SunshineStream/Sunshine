@@ -4,7 +4,9 @@
  */
 // standard includes
 #include <array>
+#include <bit>
 #include <csignal>
+#include <cstddef>
 #include <format>
 #include <iostream>
 #include <thread>
@@ -24,7 +26,7 @@
   #include "platform/windows/utf_utils.h"
 
   #include <shellapi.h>
-  #include <shlobj.h>
+  #include <ShlObj.h>
 #endif
 
 extern "C" {
@@ -139,8 +141,7 @@ namespace service_ctrl {
    * @return False for SYSTEM, non-interactive processes, session changes or lookup failures.
    */
   static bool at_user_console() {
-    DWORD session = 0;
-    if (!ProcessIdToSessionId(GetCurrentProcessId(), &session) || !session || session != WTSGetActiveConsoleSessionId()) {
+    if (DWORD session = 0; !ProcessIdToSessionId(GetCurrentProcessId(), &session) || !session || session != WTSGetActiveConsoleSessionId()) {
       return false;
     }
 
@@ -243,15 +244,19 @@ namespace service_ctrl {
       if (!service_handle) {
         return std::unexpected(open_error);
       }
+
       // QueryServiceConfig documents an 8 KiB maximum, including trailing strings.
-      alignas(QUERY_SERVICE_CONFIGW) std::array<BYTE, 8192> buffer {};
-      auto *config = reinterpret_cast<QUERY_SERVICE_CONFIGW *>(buffer.data());
+      struct {
+        QUERY_SERVICE_CONFIGW config;
+        std::array<std::byte, 8192 - sizeof(QUERY_SERVICE_CONFIGW)> strings;
+      } buffer {};
+
       DWORD needed = 0;
-      SERVICE_DELAYED_AUTO_START_INFO delay {};
-      if (!QueryServiceConfigW(service_handle, config, buffer.size(), &needed) || !QueryServiceConfig2W(service_handle, SERVICE_CONFIG_DELAYED_AUTO_START_INFO, reinterpret_cast<BYTE *>(&delay), sizeof(delay), &needed)) {
+      alignas(SERVICE_DELAYED_AUTO_START_INFO) std::array<BYTE, sizeof(SERVICE_DELAYED_AUTO_START_INFO)> delay {};
+      if (!QueryServiceConfigW(service_handle, &buffer.config, sizeof(buffer), &needed) || !QueryServiceConfig2W(service_handle, SERVICE_CONFIG_DELAYED_AUTO_START_INFO, delay.data(), delay.size(), &needed)) {
         return std::unexpected(GetLastError());
       }
-      return startup_config_t {config->dwStartType, delay.fDelayedAutostart != FALSE};
+      return startup_config_t {buffer.config.dwStartType, std::bit_cast<SERVICE_DELAYED_AUTO_START_INFO>(delay).fDelayedAutostart != FALSE};
     }
 
     /**
@@ -288,8 +293,7 @@ namespace service_ctrl {
   bool open_startup_dialog() {
     // The installed host can run as SYSTEM. Never configure a service in the tray process.
     std::array<wchar_t, 32768> executable {};
-    const auto length = GetModuleFileNameW(nullptr, executable.data(), executable.size());
-    if (length && length < executable.size()) {
+    if (const auto length = GetModuleFileNameW(nullptr, executable.data(), executable.size()); length && length < executable.size()) {
       const auto command = std::format(R"("{}" --service-startup)", utf_utils::to_utf8(executable.data()));
       std::error_code ec;
       auto child = platf::run_command(command, {}, platf::command_environment(), nullptr, ec);
@@ -302,21 +306,13 @@ namespace service_ctrl {
   }
 
   /**
-   * @brief Offer a new, locally confirmed dialog under Windows administrator approval.
-   * @return True if the user declined, canceled UAC or opened the administrative dialog.
+   * @brief Relaunch only the startup helper after the user approved elevation.
+   * @return True if the user canceled UAC or Windows opened the administrative dialog.
    */
-  static bool offer_admin_dialog() {
-    if (!at_user_console() || IsUserAnAdmin()) {
-      return false;
-    }
-    if (MessageBoxW(nullptr, L"Windows requires administrator permission to change startup. Open the Sunshine startup dialog as administrator?", L"Sunshine - Start with Windows", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) {
-      return true;
-    }
-
+  static bool elevate_startup_dialog() {
     // Only the interactive helper reaches this point. Pass no paths or options from the Web UI.
     std::array<wchar_t, 32768> executable {};
-    const auto length = GetModuleFileNameW(nullptr, executable.data(), executable.size());
-    if (!length || length >= executable.size() || !at_user_console()) {
+    if (const auto length = GetModuleFileNameW(nullptr, executable.data(), executable.size()); !length || length >= executable.size() || !at_user_console()) {
       return false;
     }
     SHELLEXECUTEINFOW request {};
@@ -329,50 +325,21 @@ namespace service_ctrl {
     return ShellExecuteExW(&request) || GetLastError() == ERROR_CANCELLED;
   }
 
-  /**
-   * @brief Explain why startup could not be changed or verified.
-   * @param error Error from service access or verification.
-   * @return Local guidance without suggesting a successful change.
-   */
-  static std::wstring startup_error(DWORD error) {
-    switch (error) {
-      case ERROR_SERVICE_DOES_NOT_EXIST:
-        return L"Start with Windows requires an installed copy of Sunshine Service.";
-      case ERROR_SERVICE_DISABLED:
-        return L"Sunshine Service is disabled. Open services.msc to change its startup type.";
-      case ERROR_ELEVATION_REQUIRED:
-      case ERROR_ACCESS_DENIED:
-        return L"Windows denied access. An administrator can change the startup type of Sunshine Service in services.msc.";
-      default:
-        return std::format(L"Could not verify the startup setting (Windows error {}). Open Sunshine Service in services.msc to check it.", error);
-    }
-  }
-
   int startup_dialog() {
     if (!at_user_console()) {
       return 1;
     }
-    constexpr auto title = L"Sunshine - Start with Windows";
     service_controller reader {SERVICE_QUERY_CONFIG};
-    const auto result = edit_startup(reader, [&](startup_config_t current, startup_config_t target) {
-      const auto prompt = std::format(
-        L"Change Sunshine Service from {} to {}?\n\nThis affects all users at the next boot. Your current session will keep running.",
-        startup_label(current),
-        startup_label(target)
-      );
-      return MessageBoxW(nullptr, prompt.c_str(), title, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES;
-    });
-    if (!result) {
-      if (result.error() == ERROR_ELEVATION_REQUIRED && offer_admin_dialog()) {
-        return 0;
-      }
-      MessageBoxW(nullptr, startup_error(result.error()).c_str(), title, MB_OK | MB_ICONWARNING);
-      return 1;
-    }
-    if (*result != startup_result::cancelled) {
-      MessageBoxW(nullptr, L"The selected startup setting is in effect for the next boot.", title, MB_OK | MB_ICONINFORMATION);
-    }
-    return 0;
+    const startup_ui_t ui {
+      .message = [](const wchar_t *text, UINT flags) {
+        return MessageBoxW(nullptr, text, L"Sunshine - Start with Windows", flags);
+      },
+      .can_elevate = []() {
+        return at_user_console() && !IsUserAnAdmin();
+      },
+      .elevate = elevate_startup_dialog,
+    };
+    return run_startup_dialog(reader, ui);
   }
 
   bool is_service_running() {

@@ -6,10 +6,13 @@
 
 // standard includes
 #include <expected>
+#include <format>
+#include <functional>
+#include <string>
 #include <string_view>
 
 // platform includes
-#include <windows.h>
+#include <Windows.h>
 
 namespace service_ctrl {
   /**
@@ -120,5 +123,77 @@ namespace service_ctrl {
       return std::unexpected(ERROR_RETRY);
     }
     return startup_result::changed;
+  }
+
+  /**
+   * @brief Local Windows interactions used by the service startup dialog.
+   */
+  struct startup_ui_t {
+    std::function<int(const wchar_t *, UINT)> message;  ///< Show a message and return the selected button.
+    std::function<bool()> can_elevate;  ///< Check the active console and administrator status.
+    std::function<bool()> elevate;  ///< Ask Windows to open the helper with administrator rights.
+  };
+
+  /**
+   * @brief Explain why startup could not be changed or verified.
+   * @param code Error from service access or verification.
+   * @return Local guidance without suggesting a successful change.
+   */
+  inline std::wstring startup_error(DWORD code) {
+    switch (code) {
+      case ERROR_SERVICE_DOES_NOT_EXIST:
+        return L"Start with Windows requires an installed copy of Sunshine Service.";
+      case ERROR_SERVICE_DISABLED:
+        return L"Sunshine Service is disabled. Open services.msc to change its startup type.";
+      case ERROR_ELEVATION_REQUIRED:
+      case ERROR_ACCESS_DENIED:
+        return L"Windows denied access. An administrator can change the startup type of Sunshine Service in services.msc.";
+      default:
+        return std::format(L"Could not verify the startup setting (Windows error {}). Open Sunshine Service in services.msc to check it.", code);
+    }
+  }
+
+  /**
+   * @brief Offer another confirmation as administrator only when the write handle was denied.
+   * @param ui Interactive desktop operations.
+   * @return True if the user declined or Windows handled the elevation request.
+   */
+  inline bool offer_admin_dialog(const startup_ui_t &ui) {
+    if (!ui.can_elevate()) {
+      return false;
+    }
+    if (ui.message(L"Windows requires administrator permission to change startup. Open the Sunshine startup dialog as administrator?", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) {
+      return true;
+    }
+    return ui.elevate();
+  }
+
+  /**
+   * @brief Confirm the proposed setting and report only a verified change to the signed-in user.
+   * @param reader Service access for the current user.
+   * @param ui Local message and elevation operations.
+   * @return Zero on success or cancellation and one on failure.
+   */
+  template<class Service>
+  int run_startup_dialog(Service &reader, const startup_ui_t &ui) {
+    const auto result = edit_startup(reader, [&ui](startup_config_t current, startup_config_t target) {
+      const auto prompt = std::format(
+        L"Change Sunshine Service from {} to {}?\n\nThis affects all users at the next boot. Your current session will keep running.",
+        startup_label(current),
+        startup_label(target)
+      );
+      return ui.message(prompt.c_str(), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES;
+    });
+    if (!result) {
+      if (result.error() == ERROR_ELEVATION_REQUIRED && offer_admin_dialog(ui)) {
+        return 0;
+      }
+      ui.message(startup_error(result.error()).c_str(), MB_OK | MB_ICONWARNING);
+      return 1;
+    }
+    if (*result != startup_result::cancelled) {
+      ui.message(L"The selected startup setting is in effect for the next boot.", MB_OK | MB_ICONINFORMATION);
+    }
+    return 0;
   }
 }  // namespace service_ctrl
