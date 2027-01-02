@@ -11,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -38,19 +39,11 @@ namespace input {
   void reset(const std::shared_ptr<input_t> &input, const safe::mail_t &source = {});
 
   /**
-   * @brief Destroy every retained virtual gamepad session.
+   * @brief Destroy retained gamepads when unpairing a client or terminating streaming.
    *
-   * Retained gamepads survive a paused transport connection so they can be reused on resume. Call this when the
-   * streamed application or all streaming sessions are explicitly terminated.
+   * @param client_cert Remove all client IDs under this certificate, or all pairings if omitted.
    */
-  void terminate_gamepads();
-
-  /**
-   * @brief Destroy virtual gamepads retained for one paired client.
-   *
-   * @param session_id Stable paired-client identity used by alloc().
-   */
-  void terminate_gamepads(std::string_view session_id);
+  void terminate_gamepads(std::optional<std::string_view> client_cert = std::nullopt);
 
   /**
    * @brief Queue a raw input message for platform passthrough.
@@ -85,13 +78,14 @@ namespace input {
    * Pair every allocation, including a resumed stream, with reset() on disconnect.
    *
    * @param mail Mailbox used to exchange messages with worker threads.
-   * @param session_id Stable paired-client identity shared by launch and resume connections.
+   * @param client_cert Paired certificate, or empty for a client identified only by its unique ID.
    * @param first_session True when no other stream is active. Only then can a new client take over
    * the gamepads of a single paused client.
    * @param gcmap Active controller mask, or no value when the first state packet must supply it.
+   * @param unique_id Stable Moonlight ID distinguishing clients that share a certificate.
    * @return Shared input state bound to the stream mailbox.
    */
-  std::shared_ptr<input_t> alloc(safe::mail_t mail, std::string session_id, bool first_session = false, std::optional<int> gcmap = std::nullopt);
+  std::shared_ptr<input_t> alloc(safe::mail_t mail, std::string client_cert, bool first_session = false, std::optional<int> gcmap = std::nullopt, std::string unique_id = {});
 
 #ifdef SUNSHINE_TESTS
   namespace testing {

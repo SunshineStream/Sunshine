@@ -13,10 +13,12 @@ extern "C" {
 #include <bitset>
 #include <chrono>
 #include <cmath>
+#include <compare>
 #include <cstddef>
 #include <cstring>
 #include <functional>
 #include <list>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -25,6 +27,7 @@ extern "C" {
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 
 // lib includes
 #include <boost/endian/buffers.hpp>
@@ -371,27 +374,21 @@ namespace input {
   };
 
   /**
-   * @brief Hash string-like session identifiers without allocating temporary strings.
+   * @brief Identify a Moonlight client within a pairing, including across reconnects.
    */
-  struct transparent_string_hash_t {
-    using is_transparent = void;  ///< Enable heterogeneous unordered-map lookup.
+  struct session_key_t {
+    std::string client_cert;  ///< Paired certificate, shared by all clients behind a gateway.
+    std::string unique_id;  ///< Client identifier supplied on launch and resume.
 
     /**
-     * @brief Hash a string view.
+     * @brief Group a pairing's input sessions together for certificate-wide cleanup.
      *
-     * @param value Session identifier to hash.
-     * @return Hash value for the supplied identifier.
+     * @return The ordering of the certificates, or of the unique IDs if the certificates match.
      */
-    std::size_t operator()(const std::string_view value) const noexcept {
-      return std::hash<std::string_view> {}(value);
-    }
+    auto operator<=>(const session_key_t &) const = default;
   };
 
-  using retained_input_map_t = std::unordered_map<
-    std::string,
-    std::shared_ptr<input_t>,
-    transparent_string_hash_t,
-    std::equal_to<>>;  ///< Retained inputs keyed by paired-client identity.
+  using retained_input_map_t = std::map<session_key_t, std::shared_ptr<input_t>>;  ///< Retained input per client.
 
   /**
    * @brief Synchronized storage for retained input sessions.
@@ -623,10 +620,12 @@ namespace input {
    * @param packet Protocol packet being processed.
    */
   void print(PNV_KEYBOARD_PACKET packet) {
+    // The packed key code is unaligned. Give hex() an aligned value to reference.
+    const auto key_code = packet->keyCode;
     BOOST_LOG(debug)
       << "--begin keyboard packet--"sv << std::endl
       << "keyAction ["sv << util::hex(packet->header.magic).to_string_view() << ']' << std::endl
-      << "keyCode ["sv << util::hex(packet->keyCode).to_string_view() << ']' << std::endl
+      << "keyCode ["sv << util::hex(key_code).to_string_view() << ']' << std::endl
       << "modifiers ["sv << util::hex(packet->modifiers).to_string_view() << ']' << std::endl
       << "flags ["sv << util::hex(packet->flags).to_string_view() << ']' << std::endl
       << "--end keyboard packet--"sv;
@@ -2561,12 +2560,19 @@ namespace input {
     });
   }
 
-  void terminate_gamepads() {
+  void terminate_gamepads(std::optional<std::string_view> client_cert) {
     retained_input_map_t inputs;
     {
       auto &state = retained_input_state();
       std::lock_guard lock {state.mutex};
-      state.inputs.swap(inputs);
+      if (client_cert) {
+        auto iter = state.inputs.lower_bound({std::string {*client_cert}, {}});
+        while (iter != state.inputs.end() && iter->first.client_cert == *client_cert) {
+          inputs.insert(state.inputs.extract(iter++));
+        }
+      } else {
+        state.inputs.swap(inputs);
+      }
     }
 
     if (!inputs.empty()) {
@@ -2574,25 +2580,6 @@ namespace input {
         destroy_gamepads(inputs);
       });
     }
-  }
-
-  void terminate_gamepads(const std::string_view session_id) {
-    std::shared_ptr<input_t> input;
-    {
-      auto &state = retained_input_state();
-      std::lock_guard lock {state.mutex};
-      const auto iter = state.inputs.find(session_id);
-      if (iter == state.inputs.end()) {
-        return;
-      }
-
-      input = std::move(iter->second);
-      state.inputs.erase(iter);
-    }
-
-    dispatch_input_task([input = std::move(input)]() {
-      destroy_gamepads(input);
-    });
   }
 
   /**
@@ -2649,7 +2636,8 @@ namespace input {
   /**
    * @brief Allocate and initialize platform input state for a stream.
    */
-  std::shared_ptr<input_t> alloc(safe::mail_t mail, std::string session_id, bool first_session, std::optional<int> gcmap) {
+  std::shared_ptr<input_t> alloc(safe::mail_t mail, std::string client_cert, bool first_session, std::optional<int> gcmap, std::string unique_id) {
+    session_key_t session_id {std::move(client_cert), std::move(unique_id)};
     std::shared_ptr<input_t> input;
     std::shared_ptr<input_t> previous;
     {
