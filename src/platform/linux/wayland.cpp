@@ -1016,6 +1016,7 @@ namespace wl {
 
   int output_watch_t::init(std::string_view output_name) {
     monitor = nullptr;
+    was_lost = false;
     if (display.init()) {
       return -1;
     }
@@ -1047,7 +1048,26 @@ namespace wl {
 
     // Events of the output arrive unasked: take in those already here.
     display.dispatch(0ms);
+    if (wl_display_get_error(display.get())) {
+      // The compositor is gone (a logout, a login screen handing over): what it said last no longer holds.
+      monitor = nullptr;
+      was_lost = true;
+      return std::nullopt;
+    }
     return monitor->viewport.transform;
+  }
+
+  bool output_watch_t::lost() const {
+    return was_lost;
+  }
+
+  bool reachable() {
+    std::string display_name;
+    if (!lizardbyte::common::get_env("WAYLAND_DISPLAY", display_name)) {
+      return false;
+    }
+    const display_internal_t display {wl_display_connect(display_name.c_str())};
+    return (bool) display;
   }
 
   static bool validate() {
@@ -1061,6 +1081,9 @@ namespace wl {
    */
   int init() {
     static bool validated = validate();
+    if (!validated) {
+      validated = reachable() && validate();
+    }
 
     return !validated;
   }

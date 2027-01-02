@@ -5,6 +5,7 @@
 #pragma once
 
 // standard includes
+#include <chrono>
 #include <cstdint>
 #include <optional>
 
@@ -54,4 +55,31 @@ namespace platf::kms {
   constexpr bool output_transform_changed(std::optional<int> current_transform, int output_transform) {
     return current_transform.has_value() && *current_transform != output_transform;
   }
+
+  /**
+   * @brief When to look for a compositor that wasn't there to say how it turns the captured output.
+   *
+   * Capture can start before the compositor does (a service started at boot), and a compositor
+   * can end while capturing, with another one taking the screen (a login screen handing over to
+   * a session). Until one answers, the capture shows the screen as scanned out.
+   */
+  struct compositor_lookout_t {
+    bool missing {false};  ///< No compositor answered when capture started, or the one followed is gone.
+    std::chrono::steady_clock::time_point next_look {};  ///< Not before this.
+
+    /**
+     * @brief Whether to look for the compositor now, at most once per interval.
+     *
+     * @param now Current time.
+     * @param interval Time to leave between two looks.
+     * @return `true` when a compositor is missing and the interval since the last look has passed.
+     */
+    constexpr bool due(std::chrono::steady_clock::time_point now, std::chrono::steady_clock::duration interval) {
+      if (!missing || now < next_look) {
+        return false;
+      }
+      next_look = now + interval;
+      return true;
+    }
+  };
 }  // namespace platf::kms

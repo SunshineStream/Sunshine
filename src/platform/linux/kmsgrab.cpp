@@ -1180,6 +1180,8 @@ namespace platf {
         if (monitor.transform_known && compositor_output.watch.init(viewport.output_name)) {
           BOOST_LOG(warning) << "Couldn't follow the compositor's output "sv << viewport.output_name << ": turning the screen while streaming won't be noticed"sv;
         }
+        // No compositor to ask (Sunshine started before it, or between two sessions): looked for while capturing.
+        compositor_output.lookout = {.missing = !wl::reachable(), .next_look = std::chrono::steady_clock::now() + compositor_look_interval};
 
         switch (plane_rotation) {
           case DRM_MODE_ROTATE_270:
@@ -1527,6 +1529,20 @@ namespace platf {
       }
 
       /**
+       * @brief Whether a compositor answers now that didn't when capture started, or after the one followed ended.
+       *
+       * Capture then starts over, to ask it how it turns the output.
+       *
+       * @return `true` if the capture has to start over.
+       */
+      bool compositor_appeared() {
+        if (compositor_output.watch.lost()) {
+          compositor_output.lookout.missing = true;
+        }
+        return compositor_output.lookout.due(std::chrono::steady_clock::now(), compositor_look_interval) && wl::reachable();
+      }
+
+      /**
        * @brief Update cached cursor-plane image and position.
        */
       void update_cursor() {
@@ -1747,6 +1763,10 @@ namespace platf {
           BOOST_LOG(info) << "Reinitializing capture: the compositor turned the output"sv;
           return capture_e::reinit;
         }
+        if (compositor_appeared()) {
+          BOOST_LOG(info) << "Reinitializing capture: a compositor to ask about the output is there now"sv;
+          return capture_e::reinit;
+        }
 
         plane_t plane {drmModeGetPlane(card.fd.el, plane_id)};
         frame_timestamp = std::chrono::steady_clock::now();
@@ -1873,11 +1893,15 @@ namespace platf {
         return rotation % 2 ? width : height;
       }
 
+      /// Time between two looks for a compositor that wasn't there to ask about the output.
+      static constexpr std::chrono::seconds compositor_look_interval {2};
+
       /**
        * @brief What the compositor does with the captured output.
        */
       struct compositor_output_t {
         int initial_transform {0};  ///< Wayland output transform capture was initialized with.
+        kms::compositor_lookout_t lookout;  ///< When to look for a compositor that isn't there.
         /// Reports the output's transform while capturing.
         [[no_unique_address]] wl::output_watch_t watch;  // NOSONAR(cpp:S6226): The member is marked; SonarCloud reports it all the same.
       };
