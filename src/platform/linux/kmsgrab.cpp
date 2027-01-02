@@ -861,9 +861,9 @@ namespace platf {
       }
 
       /**
-       * @brief Refresh the monitor list reported by the display server.
+       * @brief List DRM connectors in resource order, skipping connectors that could not be read.
        *
-       * @param conn_type_count Conn type count.
+       * @param conn_type_count Running totals of readable connectors by DRM type.
        * @return Connector descriptors for monitors known to the DRM card.
        */
       std::vector<connector_t> monitors(conn_type_count_t &conn_type_count) {
@@ -874,10 +874,10 @@ namespace platf {
         }
 
         std::vector<connector_t> monitors;
-        std::for_each_n(resources->connectors, resources->count_connectors, [this, &conn_type_count, &monitors](std::uint32_t id) {
+        for (const auto id : std::views::counted(resources->connectors, resources->count_connectors)) {
           auto conn = connector(id);
           if (!conn) {
-            return;
+            continue;
           }
 
           std::uint32_t crtc_id = 0;
@@ -898,7 +898,7 @@ namespace platf {
             conn->connector_id,
             conn->connection == DRM_MODE_CONNECTED,
           });
-        });
+        }
 
         return monitors;
       }

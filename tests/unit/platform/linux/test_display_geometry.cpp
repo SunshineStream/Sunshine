@@ -199,7 +199,7 @@ TEST(KmsDisplayEnumerationTest, RechecksAllCardsAtOpenAndPreservesHotkeys) {
     return current.accepts_selection(name, selector) && current.display_index(name).has_value();
   };
   ASSERT_TRUE(worker.try_open(probe, "DP-2", {}, open));
-  current.active_connectors.push_back("DP-1");
+  current.active_connectors.emplace_back("DP-1");
   const video::display_switch_state_t::request_t request {1, {}, std::make_shared<const std::string>("DP-1")};
   EXPECT_FALSE(worker.try_open(probe, "", request, open));
   EXPECT_EQ(worker.identity, "DP-2");
