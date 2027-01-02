@@ -44,6 +44,7 @@
 #endif
 
 // local includes
+#include "audio.h"
 #include "config.h"
 #include "confighttp.h"
 #include "crypto.h"
@@ -94,7 +95,13 @@ namespace confighttp {
   namespace {
     using license_status_provider_t = std::function<lvh::LicenseResult()>;  ///< Provider for the current libvirtualhid license status.
 #ifdef SUNSHINE_TESTS
-    std::optional<nlohmann::json> permission_status_override;  ///< Deterministic permission statuses for HTTP tests.
+    /**
+     * @brief Return the optional permission response override used by HTTP tests.
+     */
+    auto &permission_status_override() {
+      static std::optional<nlohmann::json> permission_override;
+      return permission_override;
+    }
 #endif
 #if defined(linux) || defined(__FreeBSD__) || defined(SUNSHINE_TESTS)
     using portal_token_path_provider_t = std::function<fs::path()>;  ///< Provider for the XDG Portal token path.
@@ -1709,6 +1716,8 @@ namespace confighttp {
       {"check_command", config::update_defaults::check_command},
       {"command", config::update_defaults::command}
     };
+    output_tree["ac3_available"] = audio::ac3_available();
+    output_tree["eac3_available"] = audio::eac3_available();
     send_response(response, output_tree);
   }
 
@@ -2286,8 +2295,8 @@ namespace confighttp {
     nlohmann::json output_tree;
     output_tree["permissions"] = nlohmann::json::array();
 #ifdef SUNSHINE_TESTS
-    if (permission_status_override) {
-      output_tree["permissions"] = *permission_status_override;
+    if (permission_status_override()) {
+      output_tree["permissions"] = *permission_status_override();
       send_response(response, output_tree);
       return;
     }
@@ -2306,11 +2315,11 @@ namespace confighttp {
 
 #ifdef SUNSHINE_TESTS
   void set_permission_statuses_for_testing(nlohmann::json permissions) {
-    permission_status_override = std::move(permissions);
+    permission_status_override() = std::move(permissions);
   }
 
   void reset_permission_statuses_for_testing() {
-    permission_status_override.reset();
+    permission_status_override().reset();
   }
 #endif
 
