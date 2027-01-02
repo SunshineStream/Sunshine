@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <string_view>
 
 // lib includes
 #include <lizardbyte/common/env.h>
@@ -36,6 +37,17 @@ namespace {
 
   constexpr const char REQUEST_PREFIX[] = "/org/freedesktop/portal/desktop/request/";
   constexpr const char SESSION_PREFIX[] = "/org/freedesktop/portal/desktop/session/";
+
+  /**
+   * @brief Check a desktop or instance name before including it in the token filename.
+   * @param value One component of the filename.
+   * @return True for a nonempty name without path separators, dots or other special characters.
+   */
+  bool valid_token_component(std::string_view value) {
+    return !value.empty() && std::ranges::all_of(value, [](unsigned char c) {
+      return std::isalnum(c) || c == '_' || c == '-';
+    });
+  }
 }  // namespace
 
 using namespace std::literals;
@@ -127,33 +139,37 @@ namespace portal {
     /**
      * @brief Get file path of the XDG Portal restore token.
      *
-     * The token filename is suffixed with the XDG session desktop when set in the environment.
+     * A named instance must never adopt the default instance's token, including during migration.
      *
      * @param directory Directory containing saved tokens; defaults to the application data directory.
      * @param desktop Session desktop; defaults to the XDG_SESSION_DESKTOP environment variable.
-     * @return File path.
+     * @param instance Optional service identifier from SUNSHINE_PORTAL_TOKEN_ID.
+     * @return Token path, or an empty path to disable persistence for an invalid identifier.
      */
     static std::filesystem::path get_file_path(
       const std::filesystem::path &directory = platf::appdata(),
-      const std::string &desktop = lizardbyte::common::get_env("XDG_SESSION_DESKTOP")
+      const std::string &desktop = lizardbyte::common::get_env("XDG_SESSION_DESKTOP"),
+      const std::string &instance = lizardbyte::common::get_env("SUNSHINE_PORTAL_TOKEN_ID")
     ) {
-      const std::filesystem::path legacy_path = directory / "portal_token";
-
       std::string suffix(desktop);
       boost::algorithm::to_lower(suffix);
 
-      // Restrict the suffix to prevent path traversal and other invalid filename characters.
-      if (const bool is_safe = !suffix.empty() && std::all_of(suffix.begin(), suffix.end(), [](unsigned char c) {
-            return std::isalnum(c) || c == '_' || c == '-';
-          });
-          !is_safe) {
+      if (!valid_token_component(suffix)) {
         BOOST_LOG(warning) << "[portalgrab] XDG session desktop type cannot be determined. Using .unknown suffix for Portal restore token."sv;
         suffix = "unknown";
       }
 
-      const std::filesystem::path suffixed_path = directory / ("portal_token." + suffix);
+      if (!instance.empty()) {
+        if (!valid_token_component(instance)) {
+          BOOST_LOG(error) << "[portalgrab] Invalid SUNSHINE_PORTAL_TOKEN_ID. Portal restore token persistence disabled."sv;
+          return {};
+        }
+        return directory / ("portal_token." + suffix + "." + instance);
+      }
 
       // One-time migration of legacy portal_token.
+      const std::filesystem::path legacy_path = directory / "portal_token";
+      const std::filesystem::path suffixed_path = directory / ("portal_token." + suffix);
       std::error_code ec;
       if (!std::filesystem::exists(suffixed_path, ec) && !ec) {
         const bool legacy_exists = std::filesystem::exists(legacy_path, ec);
@@ -295,15 +311,15 @@ namespace portal {
   /**
    * @brief Get path of the XDG Portal restore token.
    *
-   * @return Path of token that may include the session desktop as a suffix (e.g. .gnome, .kde).
+   * @return Token path for this desktop and instance, or an empty path if persistence is disabled.
    */
   std::filesystem::path get_saved_token_path() {
     return restore_token_t::get_file_path();
   }
 
 #ifdef SUNSHINE_TESTS
-  std::filesystem::path get_saved_token_path_for_testing(const std::filesystem::path &directory, const std::string &desktop) {
-    return restore_token_t::get_file_path(directory, desktop);
+  std::filesystem::path get_saved_token_path_for_testing(const std::filesystem::path &directory, const std::string &desktop, const std::string &instance) {
+    return restore_token_t::get_file_path(directory, desktop, instance);
   }
 
   void set_saved_token_path_for_testing(const std::filesystem::path &path) {
