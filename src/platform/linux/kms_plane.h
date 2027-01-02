@@ -6,9 +6,76 @@
 
 // standard includes
 #include <chrono>
+#include <cstdint>
 #include <optional>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#if defined(SUNSHINE_BUILD_DRM) || defined(DOXYGEN)
+  // platform includes
+  #include <xf86drmMode.h>
+
+  // local includes
+  #include "src/platform/common.h"
+#endif
 
 namespace platf::kms {
+#if defined(SUNSHINE_BUILD_DRM) || defined(DOXYGEN)
+  /**
+   * @brief DRM property pointer released with `drmModeFreeProperty`.
+   */
+  using prop_t = util::safe_ptr<drmModePropertyRes, &drmModeFreeProperty>;
+
+  /**
+   * @brief DRM property descriptors paired with their current values.
+   */
+  using properties_t = std::vector<std::pair<prop_t, std::uint64_t>>;
+
+  /**
+   * @brief Pair each readable DRM descriptor with its own value, skipping failed lookups.
+   * @param fd DRM file descriptor.
+   * @param object Properties reported by the kernel, or null if the object was lost.
+   * @param get_property Lookup function returning a descriptor owned by the caller.
+   * @return Readable properties in their original order.
+   */
+  properties_t read_properties(int fd, const drmModeObjectProperties *object, decltype(drmModeGetProperty) &get_property = drmModeGetProperty);
+
+  /**
+   * @brief Find a readable property by name.
+   * @param props Properties returned by DRM.
+   * @param name Name to look up.
+   * @return The current value, or no value for a missing or unreadable property.
+   */
+  std::optional<std::uint64_t> prop_value_by_name(const properties_t &props, std::string_view name);
+
+  /**
+   * @brief Select active primary planes for display enumeration.
+   * @param plane Plane reported by DRM.
+   * @param props Properties of this plane.
+   * @return True for a primary plane attached to a CRTC with a framebuffer.
+   */
+  bool is_display_plane(const drmModePlane &plane, const properties_t &props);
+
+  /**
+   * @brief Identify a cursor plane compatible with the selected CRTC, even if hidden.
+   * @param plane Plane reported by DRM.
+   * @param props Properties of this plane.
+   * @param crtc_index Index of the selected CRTC in the DRM resource list.
+   * @return True if this cursor can be used on the selected CRTC.
+   */
+  bool is_cursor_plane(const drmModePlane &plane, const properties_t &props, int crtc_index);
+
+  /**
+   * @brief Read the active framebuffer only if the plane still belongs to the selected display.
+   *
+   * @param plane Current state of the selected plane, or null if the lookup failed.
+   * @param crtc_id CRTC selected during enumeration.
+   * @return Framebuffer ID, or zero when the plane has no frame for this display.
+   */
+  std::uint32_t framebuffer_id(const drmModePlane *plane, std::uint32_t crtc_id);
+#endif
+
   /**
    * @brief Decides when a captured plane that has lost its framebuffer should be picked again.
    *
@@ -45,6 +112,18 @@ namespace platf::kms {
       }
       return now - *empty_since_ >= delay_;
     }
+
+#if defined(SUNSHINE_BUILD_DRM) || defined(DOXYGEN)
+    /**
+     * @brief Decide whether to import a frame, skip it or select a new plane.
+     *
+     * @param plane Current plane, or null when the DRM lookup failed.
+     * @param crtc_id CRTC selected at capture initialization.
+     * @param now Time of the lookup.
+     * @return The capture status for this frame.
+     */
+    capture_e check_framebuffer(const drmModePlane *plane, std::uint32_t crtc_id, std::chrono::steady_clock::time_point now);
+#endif
 
     /**
      * @brief How long the plane has had no framebuffer.
