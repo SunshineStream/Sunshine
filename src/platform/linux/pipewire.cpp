@@ -3,10 +3,14 @@
  * @brief Shared classes for pipewire-based capture methods.
  */
 // standard includes
+#include <algorithm>
 #include <charconv>
 #include <fstream>
 #include <functional>
+#include <map>
+#include <span>
 #include <utility>
+#include <vector>
 
 // lib includes
 #include <fcntl.h>
@@ -83,7 +87,6 @@ constexpr bool SUNSHINE_USE_PIPEWIRE_OBJECT_SERIAL = false;  ///< Whether PipeWi
 namespace {
   // Buffer and limit constants
   constexpr int SPA_POD_BUFFER_SIZE = 4096;
-  constexpr int MAX_PARAMS = 200;
   constexpr int MAX_DMABUF_FORMATS = 200;
   constexpr int MAX_DMABUF_MODIFIERS = 200;
 
@@ -99,7 +102,7 @@ namespace pipewire {
    * @brief PipeWire SPA format mapped to Sunshine pixel format.
    */
   struct format_map_t {
-    uint64_t fourcc;  ///< DRM fourcc pixel format.
+    std::uint32_t fourcc;  ///< DRM fourcc pixel format.
     int32_t pw_format;  ///< Matching PipeWire SPA video format.
   };
 
@@ -112,6 +115,13 @@ namespace pipewire {
     {DRM_FORMAT_ARGB8888, SPA_VIDEO_FORMAT_BGRA},
     {DRM_FORMAT_XRGB8888, SPA_VIDEO_FORMAT_BGRx},
   }};
+
+  /**
+   * @brief Storage for a DMA-BUF offer and a memory fallback per format.
+   *
+   * The base buffer holds the fixed SPA fields and each modifier choice's preferred value.
+   */
+  constexpr auto format_buffer_size = SPA_POD_BUFFER_SIZE + format_map.size() * MAX_DMABUF_MODIFIERS * sizeof(std::uint64_t);
 
   /**
    * @brief PipeWire capture state shared with callback threads.
@@ -515,13 +525,85 @@ namespace pipewire {
   }
 
   /**
-   * @brief DMA-BUF format and modifier list advertised by PipeWire.
+   * @brief Explicit modifiers in preference order, keyed by DRM fourcc.
    */
-  struct dmabuf_format_info_t {
-    int32_t format;  ///< PipeWire SPA video format being advertised.
-    uint64_t *modifiers;  ///< DRM format modifiers supported for the format.
-    int n_modifiers;  ///< Number of entries in `modifiers`.
+  using modifier_map_t = std::map<std::uint32_t, std::vector<std::uint64_t>>;
+
+  /**
+   * @brief Read the explicit DRM layouts offered by EGL for PipeWire capture.
+   * @param egl_display Wayland compositor display.
+   * @param query_formats EGL entry point for enumerating formats.
+   * @param query_modifiers EGL entry point for enumerating layouts.
+   * @return Supported modifiers by DRM fourcc, or an empty map if unavailable.
+   */
+  static modifier_map_t query_dmabuf_formats(
+    EGLDisplay egl_display,
+    PFNEGLQUERYDMABUFFORMATSEXTPROC query_formats = eglQueryDmaBufFormatsEXT,
+    PFNEGLQUERYDMABUFMODIFIERSEXTPROC query_modifiers = eglQueryDmaBufModifiersEXT
+  ) {
+    modifier_map_t result;
+    std::array<EGLint, MAX_DMABUF_FORMATS> dmabuf_formats {};
+    EGLint count = 0;
+    if (!query_formats || !query_modifiers || !query_formats(egl_display, MAX_DMABUF_FORMATS, dmabuf_formats.data(), &count)) {
+      return result;
+    }
+
+    const auto supported = std::span {dmabuf_formats}.first(std::clamp(count, 0, MAX_DMABUF_FORMATS));
+    for (const auto &fmt : format_map) {
+      if (std::ranges::find(supported, static_cast<EGLint>(fmt.fourcc)) == supported.end()) {
+        continue;
+      }
+
+      std::array<EGLuint64KHR, MAX_DMABUF_MODIFIERS> mods {};
+      EGLint n_modifiers = 0;
+      if (query_modifiers(egl_display, fmt.fourcc, MAX_DMABUF_MODIFIERS, mods.data(), nullptr, &n_modifiers) && n_modifiers > 0) {
+        result[fmt.fourcc].assign(mods.begin(), mods.begin() + std::min(n_modifiers, MAX_DMABUF_MODIFIERS));
+      }
+    }
+    return result;
+  }
+
+  /**
+   * @brief One PipeWire format offer. An empty modifier list requests a memory buffer.
+   */
+  struct format_offer_t {
+    int32_t format;  ///< PipeWire SPA video format.
+    std::vector<std::uint64_t> modifiers;  ///< DRM layouts the consumer can import.
   };
+
+  /**
+   * @brief Build the format offers for the selected converter in capture preference order.
+   *
+   * Vulkan imports the buffer on the encoder GPU, which can differ from the compositor GPU.
+   * Its PipeWire converter cannot consume memory buffers, even as a fallback.
+   *
+   * @param type Encoder memory type.
+   * @param display Modifiers reported by the compositor's EGL display.
+   * @param encoder Importable modifiers for the selected Vulkan device.
+   * @param display_is_nvidia Whether CUDA can import DMA-BUFs from this display.
+   * @return Ordered offers, empty if Vulkan cannot import any display format.
+   */
+  static std::vector<format_offer_t> capture_formats(platf::mem_type_e type, modifier_map_t display, const modifier_map_t &encoder, bool display_is_nvidia) {
+    using enum platf::mem_type_e;
+    if (type == vulkan) {
+      display = wl::intersect_modifiers(display, encoder);
+    }
+
+    std::vector<format_offer_t> offers;
+    if (type == vulkan || type == vaapi || (type == cuda && display_is_nvidia)) {
+      for (const auto &fmt : format_map) {
+        if (auto it = display.find(fmt.fourcc); it != display.end() && !it->second.empty()) {
+          offers.push_back({fmt.pw_format, std::move(it->second)});
+        }
+      }
+    }
+    if (type != vulkan) {
+      for (const auto &fmt : format_map) {
+        offers.push_back({fmt.pw_format, {}});
+      }
+    }
+    return offers;
+  }
 
   /**
    * @brief Pipewire image assembled for encoding.
@@ -726,12 +808,10 @@ namespace pipewire {
      * @param width Frame or display width in pixels.
      * @param height Frame or display height in pixels.
      * @param target_framerate Target framerate expressed as AVRational.
-     * @param dmabuf_infos Dmabuf infos.
-     * @param n_dmabuf_infos N dmabuf infos.
-     * @param display_is_nvidia Display is nvidia.
+     * @param formats Ordered DMA-BUF and memory format offers for this encoder.
      * @return 0 when the PipeWire stream is configured; nonzero on negotiation failure.
      */
-    int ensure_stream(const platf::mem_type_e mem_type, const uint32_t width, const uint32_t height, const AVRational target_framerate, const struct dmabuf_format_info_t *dmabuf_infos, const int n_dmabuf_infos, const bool display_is_nvidia) {
+    int ensure_stream(const platf::mem_type_e mem_type, const uint32_t width, const uint32_t height, const AVRational target_framerate, std::span<const format_offer_t> formats) {
       pw_thread_loop_lock(loop);
       int result = 0;
       if (!stream_data.stream) {
@@ -747,35 +827,16 @@ namespace pipewire {
         stream_data.stream = pw_stream_new(core, "Sunshine Video Capture", props);
         pw_stream_add_listener(stream_data.stream, &stream_data.stream_listener, &stream_events, &stream_data);
 
-        std::array<uint8_t, SPA_POD_BUFFER_SIZE> buffer;
+        alignas(8) std::array<uint8_t, format_buffer_size> buffer;
         struct spa_pod_builder pod_builder = SPA_POD_BUILDER_INIT(buffer.data(), buffer.size());
-
         int n_params = 0;
-        std::array<const struct spa_pod *, MAX_PARAMS> params;
+        std::array<const struct spa_pod *, 2 * format_map.size()> params;
 
-        // Add preferred parameters for DMA-BUF with modifiers
-        // Use DMA-BUF for VAAPI, or for CUDA when the display GPU is NVIDIA (pure NVIDIA system).
-        // On hybrid GPU systems (Intel+NVIDIA), DMA-BUFs come from the Intel GPU and cannot
-        // be imported into CUDA, so we fall back to memory buffers in that case.
-        bool use_dmabuf = n_dmabuf_infos > 0 && (mem_type == platf::mem_type_e::vaapi ||
-                                                 mem_type == platf::mem_type_e::vulkan ||
-                                                 (mem_type == platf::mem_type_e::cuda && display_is_nvidia));
-        // Explicit sync needs a consumer that reports when its reads of the DMA-BUF complete, which the
-        // GL to CUDA converter does through egl::finish_reads(), and a PipeWire library that knows it.
+        // Only the GL to CUDA converter reports when its reads of the DMA-BUF complete.
+        const bool use_dmabuf = !formats.empty() && !formats.front().modifiers.empty();
         stream_data.sync.requested = use_dmabuf && mem_type == platf::mem_type_e::cuda && supports_sync_timeline(pw_get_library_version());
-        if (use_dmabuf) {
-          for (int i = 0; i < n_dmabuf_infos; i++) {
-            auto format_param = build_format_parameter(&pod_builder, width, height, target_framerate, dmabuf_infos[i].format, dmabuf_infos[i].modifiers, dmabuf_infos[i].n_modifiers);
-            params[n_params] = format_param;
-            n_params++;
-          }
-        }
-
-        // Add fallback for memptr
-        for (const auto &fmt : format_map) {
-          auto format_param = build_format_parameter(&pod_builder, width, height, target_framerate, fmt.pw_format, nullptr, 0);
-          params[n_params] = format_param;
-          n_params++;
+        for (const auto &offer : formats) {
+          params[n_params++] = build_format_parameter(&pod_builder, width, height, target_framerate, offer);
         }
 
         // Connection via pipewire object serial if it is supported and the serial is valid (lower 32-bits != SPA_ID_INVALID, see also PW_KEY_OBJECT_SERIAL docs)
@@ -1195,7 +1256,18 @@ namespace pipewire {
     uint64_t object_serial;
     bool negotiate_maxframerate_ = true;
 
-    struct spa_pod *build_format_parameter(struct spa_pod_builder *b, uint32_t width, uint32_t height, AVRational target_framerate, int32_t format, uint64_t *modifiers, int n_modifiers) {
+  public:
+    /**
+     * @brief Encode a single capture offer as a PipeWire format parameter.
+     * @param b Builder holding all parameters for the stream.
+     * @param width Preferred frame width.
+     * @param height Preferred frame height.
+     * @param target_framerate Requested frame rate.
+     * @param offer Format and explicit modifiers, in preference order.
+     * @return The format parameter in the builder's storage.
+     */
+    struct spa_pod *build_format_parameter(struct spa_pod_builder *b, uint32_t width, uint32_t height, AVRational target_framerate, const format_offer_t &offer) {
+      const auto &[format, modifiers] = offer;
       struct spa_pod_frame object_frame;
       struct spa_pod_frame modifier_frame;
       std::array<struct spa_rectangle, 3> sizes;
@@ -1228,14 +1300,14 @@ namespace pipewire {
         spa_pod_builder_add(b, SPA_FORMAT_VIDEO_transferFunction, SPA_POD_Id(SPA_VIDEO_TRANSFER_SMPTE2084), 0);
       }
 
-      if (n_modifiers) {
+      if (!modifiers.empty()) {
         spa_pod_builder_prop(b, SPA_FORMAT_VIDEO_modifier, SPA_POD_PROP_FLAG_MANDATORY | SPA_POD_PROP_FLAG_DONT_FIXATE);
         spa_pod_builder_push_choice(b, &modifier_frame, SPA_CHOICE_Enum, 0);
 
-        // Preferred value, we pick the first modifier be the preferred one
-        spa_pod_builder_long(b, modifiers[0]);
-        for (uint32_t i = 0; i < n_modifiers; i++) {
-          spa_pod_builder_long(b, modifiers[i]);
+        // SPA choices put the default before the complete list of alternatives.
+        spa_pod_builder_long(b, modifiers.front());
+        for (const auto modifier : modifiers) {
+          spa_pod_builder_long(b, modifier);
         }
 
         spa_pod_builder_pop(b, &modifier_frame);
@@ -1244,6 +1316,7 @@ namespace pipewire {
       return static_cast<struct spa_pod *>(spa_pod_builder_pop(b, &object_frame));
     }
 
+  private:
     static void on_core_info_cb([[maybe_unused]] void *user_data, const struct pw_core_info *pw_info) {  // NOSONAR(cpp:S5008): PipeWire event callbacks require a void pointer for user data.
       BOOST_LOG(info) << "[pipewire] Connected to pipewire version "sv << pw_info->version;
     }
@@ -1670,7 +1743,7 @@ namespace pipewire {
       this->target_framerate = fps;
       mem_type = hwdevice_type;
 
-      if (get_dmabuf_modifiers() < 0) {
+      if (get_capture_formats() < 0) {
         return -1;
       }
 
@@ -1706,7 +1779,7 @@ namespace pipewire {
       }
 
       // Start PipeWire now so format negotiation can proceed before capture start
-      if (pipewire.ensure_stream(mem_type, width, height, target_framerate, dmabuf_infos.data(), n_dmabuf_infos, display_is_nvidia) < 0) {
+      if (pipewire.ensure_stream(mem_type, width, height, target_framerate, formats) < 0) {
         BOOST_LOG(error) << "[pipewire] Failed to ensure pipewire stream. pipewire_t::init() failed.";
         return -1;
       }
@@ -1819,7 +1892,7 @@ namespace pipewire {
 
       auto next_frame = std::chrono::steady_clock::now();
 
-      if (pipewire.ensure_stream(mem_type, width, height, target_framerate, dmabuf_infos.data(), n_dmabuf_infos, display_is_nvidia) < 0) {
+      if (pipewire.ensure_stream(mem_type, width, height, target_framerate, formats) < 0) {
         BOOST_LOG(error) << "[pipewire] Failed to ensure pipewire stream. capture() failed with error.";
         return capture_error;
       }
@@ -2059,50 +2132,11 @@ namespace pipewire {
       return false;
     }
 
-    static bool pw_format_supported(uint64_t fourcc, std::array<EGLint, MAX_DMABUF_FORMATS> dmabuf_formats) {
-      for (const auto &drm_format : dmabuf_formats) {
-        if (drm_format == fourcc) {
-          return true;
-        }
-      }
-      return false;
-    }
-
-    void query_dmabuf_formats(EGLDisplay egl_display) {
-      EGLint num_dmabuf_formats = 0;
-      std::array<EGLint, MAX_DMABUF_FORMATS> dmabuf_formats = {0};
-      eglQueryDmaBufFormatsEXT(egl_display, MAX_DMABUF_FORMATS, dmabuf_formats.data(), &num_dmabuf_formats);
-
-      if (num_dmabuf_formats > MAX_DMABUF_FORMATS) {
-        BOOST_LOG(warning) << "[pipewire] Some DMA-BUF formats are being ignored"sv;
-      }
-
-      for (const auto &fmt : format_map) {
-        if (n_dmabuf_infos >= MAX_DMABUF_FORMATS) {
-          break;
-        }
-
-        if (!pw_format_supported(fmt.fourcc, dmabuf_formats)) {
-          continue;
-        }
-
-        EGLint num_modifiers = 0;
-        std::array<EGLuint64KHR, MAX_DMABUF_MODIFIERS> mods = {0};
-        eglQueryDmaBufModifiersEXT(egl_display, fmt.fourcc, MAX_DMABUF_MODIFIERS, mods.data(), nullptr, &num_modifiers);
-
-        if (num_modifiers > MAX_DMABUF_MODIFIERS) {
-          BOOST_LOG(warning) << "[pipewire] Some DMA-BUF modifiers are being ignored"sv;
-        }
-
-        dmabuf_infos[n_dmabuf_infos].format = fmt.pw_format;
-        dmabuf_infos[n_dmabuf_infos].n_modifiers = MIN(num_modifiers, MAX_DMABUF_MODIFIERS);
-        dmabuf_infos[n_dmabuf_infos].modifiers =
-          static_cast<uint64_t *>(g_memdup2(mods.data(), sizeof(uint64_t) * dmabuf_infos[n_dmabuf_infos].n_modifiers));
-        ++n_dmabuf_infos;
-      }
-    }
-
-    int get_dmabuf_modifiers() {
+    /**
+     * @brief Select formats before opening a portal or KWin screencast.
+     * @return Zero on success or a negative value if the converter cannot accept any format.
+     */
+    int get_capture_formats() {
       if (wl_display.init() < 0) {
         return -1;
       }
@@ -2143,15 +2177,22 @@ namespace pipewire {
         }
       }
 
-      if (eglQueryDmaBufFormatsEXT && eglQueryDmaBufModifiersEXT) {
-        query_dmabuf_formats(egl_display.get());
+      modifier_map_t encoder;
+#ifdef SUNSHINE_BUILD_VULKAN
+      if (mem_type == platf::mem_type_e::vulkan) {
+        encoder = vk::get_supported_capture_modifiers();
+      }
+#endif
+      formats = capture_formats(mem_type, query_dmabuf_formats(egl_display.get()), encoder, display_is_nvidia);
+      if (formats.empty()) {
+        BOOST_LOG(error) << "[pipewire] No common DMA-BUF modifier between the compositor and Vulkan encoder. Check adapter_name or select another encoder."sv;
+        return -1;
       }
 
       return 0;
     }
 
     wl::display_t wl_display;
-    std::array<struct dmabuf_format_info_t, MAX_DMABUF_FORMATS> dmabuf_infos;
     uint32_t buffer_type = SPA_ID_INVALID;  ///< Negotiated storage at startup; remains unknown when the wait expires.
     std::chrono::nanoseconds delay;
     std::optional<std::uint64_t> last_pts {};
@@ -2172,7 +2213,7 @@ namespace pipewire {
       }
       // Keep Vulkan's dummy-frame probe and portal retry reachable. Snapshot
       // still rejects a real memory frame before it can reach the VRAM converter.
-      if (mem_type == platf::mem_type_e::vulkan && n_dmabuf_infos > 0) {
+      if (mem_type == platf::mem_type_e::vulkan && !formats.empty()) {
         return SPA_DATA_DmaBuf;
       }
       return SPA_DATA_MemPtr;
@@ -2271,7 +2312,7 @@ namespace pipewire {
     }
 
     platf::mem_type_e mem_type = platf::mem_type_e::system;  ///< Requested encoder memory type.
-    int n_dmabuf_infos = 0;  ///< Number of locally importable DMA-BUF formats advertised at startup.
+    std::vector<format_offer_t> formats;  ///< Ordered offers reused when reconnecting the stream.
     bool display_is_nvidia = false;  ///< Whether CUDA can import DMA-BUFs from the display GPU.
     pipewire_t pipewire;  ///< Pipewire.
     std::shared_ptr<shared_state_t> shared_state;  ///< Shared state.
