@@ -477,8 +477,13 @@
     <div class="card my-4">
       <div class="card-body">
         <h2 id="logs">{{ $t('troubleshooting.logs') }}</h2>
-        <div class="d-flex justify-content-between align-items-baseline py-2">
+        <div class="d-flex justify-content-between align-items-baseline flex-wrap gap-2 py-2">
           <p>{{ $t('troubleshooting.logs_desc') }}</p>
+          <label for="log-level" class="visually-hidden">{{ $t('troubleshooting.logs_level') }}</label>
+          <select id="log-level" class="form-select w-auto" v-model="logLevel">
+            <option value="">{{ $t('troubleshooting.logs_level_all') }}</option>
+            <option v-for="level in logLevels" :key="level" :value="level">{{ $t('troubleshooting.logs_level_' + level) }}</option>
+          </select>
           <div class="input-group" style="max-width: 300px">
             <label for="log-filter" class="visually-hidden">{{ $t('troubleshooting.logs_find') }}</label>
             <span class="input-group-text">
@@ -521,6 +526,7 @@
 <script>
     import Navbar from './Navbar.vue'
     import { apiFetch } from './fetch_utils'
+    import { parseLogEntries, filterLogEntries } from './log_entries.js'
     import {
       AlertCircle,
       AlertTriangle,
@@ -584,6 +590,8 @@
           logsCopied: false,
           logs: 'Loading...',
           logFilter: null,
+          logLevel: '',
+          logLevels: ['verbose', 'debug', 'info', 'warning', 'error', 'fatal'],
           logInterval: null,
           licenseBusy: false,
           licenseError: '',
@@ -682,80 +690,20 @@
           return 'troubleshooting.virtual_gamepad_desc';
         },
 
+        /** Return the raw log output or the complete entries matching the active filters. */
         actualLogs() {
-          if (!this.logFilter) return this.logs;
-          const filterLower = this.logFilter.toLowerCase();
-          return this.logs
-            .split("\n")
-            .filter((x) => x.toLowerCase().includes(filterLower))
-            .join("\n");
+          if (!this.logFilter && !this.logLevel) return this.logs;
+          return this.parsedLogEntries.map(entry => entry.raw).join("\n");
         },
 
-        /**
-         * Parse the (possibly multi-line) log output into timestamp-prefixed entries.
-         * Each entry starts with: [YYYY-MM-DD HH:MM:SS.mmm]:
-         */
+        /** Parse before filtering, so continuation lines retain their timestamp and severity. */
+        allLogEntries() {
+          return parseLogEntries(this.logs || '');
+        },
+
+        /** Apply both the text and severity filters without changing the original entry indices. */
         parsedLogEntries() {
-          const text = this.actualLogs || '';
-
-          // Match on timestamp tokens, but keep everything between them as the entry body.
-          // Using a global exec loop lets us split without losing delimiters and works
-          // even when entries span multiple lines.
-          const tsRegex = /\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}\]:/g;
-
-          const entries = [];
-          const matches = Array.from(text.matchAll(tsRegex));
-
-          // If no timestamps are found, treat everything as a single entry.
-          if (matches.length === 0) {
-            const raw = text.trimEnd();
-            if (!raw) return [];
-            return [
-              {
-                index: 0,
-                raw,
-                level: 'Info',
-                cssClass: 'log-line-info',
-              },
-            ];
-          }
-
-          for (let i = 0; i < matches.length; i++) {
-            const start = matches[i].index;
-            const end = i + 1 < matches.length ? matches[i + 1].index : text.length;
-            const raw = text.slice(start, end).trimEnd();
-            if (!raw) continue;
-
-            // Determine level based on the *first* level token in the entry.
-            // Sunshine logs are typically: "[ts]: Level: message".
-            // Some messages may contain additional embedded timestamps, but we treat
-            // those as part of the entry content.
-            let level = 'Info';
-            let cssClass = 'log-line-info';
-
-            if (/\]:\s*Fatal:/i.test(raw)) {
-              level = 'Fatal';
-              cssClass = 'log-line-fatal';
-            } else if (/\]:\s*(Error|Critical):/i.test(raw)) {
-              level = 'Error';
-              cssClass = 'log-line-error';
-            } else if (/\]:\s*Warning:/i.test(raw)) {
-              level = 'Warning';
-              cssClass = 'log-line-warning';
-            } else if (/\]:\s*Debug:/i.test(raw)) {
-              level = 'Debug';
-              cssClass = 'log-line-debug';
-            }
-
-            entries.push({
-              index: entries.length,
-              raw,
-              level,
-              cssClass,
-            });
-          }
-
-          return entries;
+          return filterLogEntries(this.allLogEntries, this.logFilter, this.logLevel);
         },
 
         highlightedLogs() {
@@ -781,7 +729,7 @@
         errorWarningEntries() {
           // Only navigate between warnings/errors/fatal/critical
           return this.parsedLogEntries
-            .filter((e) => e.level === 'Warning' || e.level === 'Error' || e.level === 'Fatal')
+            .filter((e) => e.level === 'warning' || e.level === 'error' || e.level === 'fatal')
             .map((e) => e.index);
         },
 
@@ -802,6 +750,16 @@
         driverReleaseLoading() {
           return this.showVirtualhid && this.virtualhidRelease.loading;
         }
+      },
+      watch: {
+        /** Clear the navigation selection when the text filter changes. */
+        logFilter() {
+          this.currentLogIndex = -1;
+        },
+        /** Clear the navigation selection when the severity filter changes. */
+        logLevel() {
+          this.currentLogIndex = -1;
+        },
       },
       created() {
         this._logsCopyTimeout = null;
