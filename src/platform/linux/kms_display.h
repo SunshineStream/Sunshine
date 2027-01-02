@@ -145,6 +145,17 @@ namespace platf::kms {
     }
 
     /**
+     * @brief Check a named switch against the enumeration shared by both KMS capture paths.
+     *
+     * @param name Native display name supplied to KMS.
+     * @param expected_selector Connector selected by the worker, or empty for legacy fallback.
+     * @return True if fallback is allowed or the requested connector is still unambiguous.
+     */
+    bool accepts_selection(std::string_view name, std::string_view expected_selector) const {
+      return expected_selector.empty() || (name == expected_selector && std::ranges::count(outputs, expected_selector, &output_t::name) == 1);
+    }
+
+    /**
      * @brief Map a connector name or a legacy numeric display name to a capture index.
      *
      * @param name Display name from the stream or host configuration.

@@ -9,6 +9,8 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <functional>
+#include <memory>
+#include <string_view>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -124,6 +126,17 @@ namespace portal {
 #endif
 
 namespace platf {
+  class display_t;
+
+  /**
+   * @brief Discard a fallback display if the requested output disappeared between probing and opening.
+   *
+   * @param opened Capture display returned by the backend.
+   * @param expected_selector Expected connector name, or empty to accept the backend's default.
+   * @return The opened display on a match, or nullptr if the capture worker should retry.
+   */
+  std::shared_ptr<display_t> checked_display(std::shared_ptr<display_t> opened, std::string_view expected_selector);
+
   /**
    * @brief Remove environment variables that can load untrusted GUI modules.
    *

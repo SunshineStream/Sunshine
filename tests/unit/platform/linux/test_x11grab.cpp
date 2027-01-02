@@ -17,6 +17,7 @@
 
   // local includes
   #include "src/display_device.h"
+  #include "src/platform/linux/misc.h"
   #include "src/platform/linux/x11grab.h"
   #include "src/video.h"
   #include "src/video_capture_groups.h"
@@ -99,6 +100,28 @@ TEST_F(X11GrabTest, DisplayNamesEmptyWhenScreenResourcesKeepFailing) {
 
 TEST_F(X11GrabTest, DisplaySucceedsForFirstMonitor) {
   EXPECT_TRUE(platf::x11_display(platf::mem_type_e::system, "0", capture_config));
+}
+
+/**
+ * @brief A vanished RandR output falls back to the desktop only without a named selection.
+ */
+TEST_F(X11GrabTest, RejectsDesktopFallbackAfterNamedOutputDisappears) {
+  const auto outputs = platf::x11::query_outputs();
+  if (outputs.active.empty()) {
+    GTEST_SKIP() << "No active RandR output is available";
+  }
+  const auto &name = outputs.active.front();
+  const auto matched = platf::x11_display(platf::mem_type_e::system, name, capture_config);
+  ASSERT_TRUE(matched);
+  EXPECT_EQ(matched->output_name, name);
+  EXPECT_EQ(platf::checked_display(matched, name), matched);
+
+  const std::string missing = "disconnected-output";
+  const auto desktop = platf::x11_display(platf::mem_type_e::system, missing, capture_config);
+  ASSERT_TRUE(desktop);
+  EXPECT_TRUE(desktop->output_name.empty());
+  EXPECT_FALSE(platf::checked_display(desktop, missing));
+  EXPECT_EQ(platf::checked_display(desktop, {}), desktop);
 }
 
 TEST_F(X11GrabTest, DisplayFailsWhenScreenResourcesUnavailable) {

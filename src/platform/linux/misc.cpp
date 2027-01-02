@@ -1246,7 +1246,7 @@ namespace platf {
 
 #ifdef SUNSHINE_BUILD_DRM
   std::vector<std::string> kms_display_names(mem_type_e hwdevice_type);
-  std::shared_ptr<display_t> kms_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config);
+  std::shared_ptr<display_t> kms_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config, std::string_view expected_selector);
 
   bool verify_kms() {
     return verify_outputs(kms_display_names(mem_type_e::unknown));
@@ -1518,7 +1518,14 @@ namespace platf {
     return true;
   }
 
-  std::shared_ptr<display_t> display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config, [[maybe_unused]] std::string_view expected_selector) {
+  std::shared_ptr<display_t> checked_display(std::shared_ptr<display_t> opened, std::string_view expected_selector) {
+    if (opened && !expected_selector.empty() && opened->output_name != expected_selector) {
+      return nullptr;
+    }
+    return opened;
+  }
+
+  std::shared_ptr<display_t> display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config, std::string_view expected_selector) {
     if (!choose_kms_capture_if_none() && kms_retry_allowed()) {
       // Nothing to capture yet: keep the privileges dropped below, which KMS needs once a display is lit.
       return nullptr;
@@ -1530,7 +1537,7 @@ namespace platf {
 #ifdef SUNSHINE_BUILD_DRM
     if (sources[source::KMS]) {
       BOOST_LOG(info) << "Screencasting with KMS"sv;
-      return kms_display(hwdevice_type, display_name, config);
+      return kms_display(hwdevice_type, display_name, config, expected_selector);
     }
 #endif
 
@@ -1549,25 +1556,25 @@ namespace platf {
 #ifdef SUNSHINE_BUILD_WAYLAND
     if (sources[source::WAYLAND]) {
       BOOST_LOG(info) << "Screencasting with Wayland's protocol"sv;
-      return wl_display(hwdevice_type, display_name, config);
+      return checked_display(wl_display(hwdevice_type, display_name, config), expected_selector);
     }
 #endif
 #ifdef SUNSHINE_BUILD_X11
     if (sources[source::X11]) {
       BOOST_LOG(info) << "Screencasting with X11"sv;
-      return x11_display(hwdevice_type, display_name, config);
+      return checked_display(x11_display(hwdevice_type, display_name, config), expected_selector);
     }
 #endif
 #ifdef SUNSHINE_BUILD_PORTAL
     if (sources[source::PORTAL]) {
       BOOST_LOG(info) << "Screencasting with XDG portal"sv;
-      return portal_display(hwdevice_type, display_name, config);
+      return checked_display(portal_display(hwdevice_type, display_name, config), expected_selector);
     }
 #endif
 #ifdef SUNSHINE_BUILD_KWIN
     if (sources[source::KWIN]) {
       BOOST_LOG(info) << "Screencasting with KWin ScreenCast"sv;
-      return kwin_display(hwdevice_type, display_name, config);
+      return checked_display(kwin_display(hwdevice_type, display_name, config), expected_selector);
     }
 #endif
 

@@ -2501,10 +2501,15 @@ namespace platf {
    * @param hwdevice_type Hardware device type requested for capture or encode.
    * @param display_name Display name.
    * @param config Configuration values to apply.
+   * @param expected_selector Connector that must still be present when opening a named output.
    * @return KMS display backend, or nullptr when initialization fails.
    */
-  std::shared_ptr<display_t> kms_display(mem_type_e hwdevice_type, const std::string &display_name, const ::video::config_t &config) {
+  std::shared_ptr<display_t> kms_display(mem_type_e hwdevice_type, const std::string &display_name, const ::video::config_t &config, std::string_view expected_selector) {
     const auto enumeration = enumerate_kms_displays(hwdevice_type);
+    if (!enumeration.accepts_selection(display_name, expected_selector)) {
+      return nullptr;
+    }
+
     if (hwdevice_type == mem_type_e::vaapi || hwdevice_type == mem_type_e::cuda || hwdevice_type == mem_type_e::vulkan) {
       auto disp = std::make_shared<kms::display_vram_t>(hwdevice_type);
       if (!disp->init(display_name, config, enumeration)) {

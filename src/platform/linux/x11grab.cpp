@@ -582,6 +582,7 @@ namespace platf {
         BOOST_LOG(info)
           << "Streaming display: "sv << result->name << " with res "sv << crt_info->width << 'x' << crt_info->height << " offset by "sv << crt_info->x << 'x' << crt_info->y;
 
+        output_name = result->name;
         width = crt_info->width;
         height = crt_info->height;
         offset_x = crt_info->x;

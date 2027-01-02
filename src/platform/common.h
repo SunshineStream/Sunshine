@@ -1054,7 +1054,7 @@ namespace platf {
    * @param hwdevice_type Capture device type.
    * @param display_name The name of the monitor that SHOULD be displayed
    * @param config Stream configuration
-   * @param expected_selector Stable output identity to verify when the native name is a reusable slot.
+   * @param expected_selector Stable output identity to verify when opening capture, or empty to allow native fallback.
    * @return The display_t instance based on hwdevice_type.
    */
   std::shared_ptr<display_t> display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config, std::string_view expected_selector = {});

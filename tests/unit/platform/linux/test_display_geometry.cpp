@@ -9,11 +9,16 @@
 // standard includes
 #include <algorithm>
 #include <array>
+#include <memory>
+#include <string>
+#include <string_view>
 
 // local includes
 #include "src/platform/linux/display_geometry.h"
 #include "src/platform/linux/kms_display.h"
+#include "src/platform/linux/misc.h"
 #include "src/video.h"
+#include "src/video_capture_groups.h"
 
 namespace {
   /**
@@ -83,6 +88,56 @@ TEST(KmsDisplayEnumerationTest, KeepsPlaneAndDesktopGeometryWithTheSelectedBacke
   EXPECT_EQ(hardware_display.env_offset_x, 0);
   EXPECT_EQ(software_display.env_width, 3200);
   EXPECT_EQ(software_display.env_offset_x, -1280);
+}
+
+/**
+ * @brief A connector lost after the worker probe must not redirect a named switch to the first KMS plane.
+ */
+TEST(KmsDisplayEnumerationTest, RejectsRemovalDuringOpenAndReopensTheLastDisplay) {
+  video::capture_selection_t worker;
+  const auto probe = platf::capture_outputs_t::named({"DP-1", "DP-2", "DP-3"});
+  worker.refresh(probe, "DP-3", {});
+  const video::display_switch_state_t::request_t request {1, {}, std::make_shared<const std::string>("DP-2")};
+
+  platf::kms::display_enumeration_t current;
+  current.outputs.emplace_back("DP-1", 0U, 31U, 51U);
+  current.outputs.emplace_back("DP-3", 0U, 33U, 53U);
+  const auto open = [&current](const std::string &name, std::string_view selector) {
+    return current.accepts_selection(name, selector);
+  };
+  EXPECT_FALSE(worker.try_open(probe, "DP-1", request, open));
+  EXPECT_EQ(worker.identity, "DP-3");
+  EXPECT_EQ(worker.index, 2);
+  EXPECT_TRUE(worker.try_open(platf::capture_outputs_t::named({"DP-1", "DP-3"}), "DP-1", request, open));
+  EXPECT_EQ(worker.identity, "DP-3");
+  EXPECT_EQ(worker.index, 1);
+}
+
+/**
+ * @brief KMS requires a unique match only when the worker supplies an output identity.
+ */
+TEST(KmsDisplayEnumerationTest, DistinguishesNamedSwitchesFromLegacyFallback) {
+  platf::kms::display_enumeration_t current;
+  current.outputs.emplace_back("DP-1", 0U, 31U, 51U);
+  EXPECT_TRUE(current.accepts_selection("DP-1", "DP-1"));
+  EXPECT_FALSE(current.accepts_selection("DP-2", "DP-1"));
+  current.outputs.emplace_back("DP-1", 1U, 32U, 52U);
+  EXPECT_FALSE(current.accepts_selection("DP-1", "DP-1"));
+  EXPECT_TRUE(current.accepts_selection("0", {}));
+  EXPECT_TRUE(current.accepts_selection("DP-2", {}));
+  EXPECT_TRUE(current.accepts_selection({}, {}));
+}
+
+/**
+ * @brief A backend returning its first output cannot satisfy a switch to a different connector.
+ */
+TEST(DisplaySelectionTest, RejectsAReplacementOutputButAllowsLegacyFallback) {
+  const auto opened = std::make_shared<geometry_display_t>();
+  opened->output_name = "DP-1";
+  EXPECT_FALSE(platf::checked_display(nullptr, "DP-1"));
+  EXPECT_FALSE(platf::checked_display(opened, "DP-2"));
+  EXPECT_EQ(platf::checked_display(opened, "DP-1"), opened);
+  EXPECT_EQ(platf::checked_display(opened, {}), opened);
 }
 
 /**
