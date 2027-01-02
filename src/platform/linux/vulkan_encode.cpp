@@ -10,6 +10,7 @@
 #include <drm_fourcc.h>
 #include <map>
 #include <optional>
+#include <string_view>
 #include <sys/stat.h>
 #if defined(__FreeBSD__)
   #include <sys/types.h>
@@ -407,6 +408,31 @@ namespace vk {
       return 0;
     }
     return -1;
+  }
+
+  bool needs_separate_av1_probe(std::span<const char *const> extensions) {
+    const auto enabled = [extensions](std::string_view name) {
+      return std::ranges::any_of(extensions, [name](const char *extension) {
+        return extension && extension == name;
+      });
+    };
+    return enabled(VK_KHR_VIDEO_ENCODE_QUEUE_EXTENSION_NAME) &&
+           enabled(VK_KHR_VIDEO_ENCODE_AV1_EXTENSION_NAME) &&
+           !enabled(VK_KHR_VIDEO_ENCODE_H264_EXTENSION_NAME);
+  }
+
+  bool needs_separate_av1_probe() {
+    AVBufferRef *device = nullptr;
+    if (!avcodec_find_encoder_by_name("av1_vulkan") || create_vulkan_hwdevice(&device) < 0) {
+      return false;
+    }
+    const auto release = util::fail_guard([&device] {
+      av_buffer_unref(&device);
+    });
+    const auto *hardware = static_cast<const AVHWDeviceContext *>(static_cast<const void *>(device->data));
+    const auto *context = static_cast<const AVVulkanDeviceContext *>(hardware->hwctx);
+    return context && context->enabled_dev_extensions && context->nb_enabled_dev_extensions > 0 &&
+           needs_separate_av1_probe({context->enabled_dev_extensions, static_cast<std::size_t>(context->nb_enabled_dev_extensions)});
   }
 
   /**
