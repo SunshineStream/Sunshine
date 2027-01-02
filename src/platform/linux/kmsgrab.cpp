@@ -27,6 +27,7 @@
 #include "cuda.h"
 #include "graphics.h"
 #include "kms_display.h"
+#include "kms_hdr.h"
 #include "kms_plane.h"
 #include "kms_rotation.h"
 #include "kms_vblank.h"
@@ -970,6 +971,15 @@ namespace platf {
       }
 
       /**
+       * @brief Read a DRM property blob before the compositor retires its ID.
+       * @param id Blob ID advertised by a connector.
+       * @return Owned blob or null when the read failed.
+       */
+      prop_blob_t property_blob(std::uint64_t id) {
+        return prop_blob_t {drmModeGetPropertyBlob(fd.el, id)};
+      }
+
+      /**
        * @brief Fetch DRM plane metadata by plane-list index.
        *
        * @param index Zero-based index into the DRM plane resource list.
@@ -1198,17 +1208,12 @@ namespace platf {
         crtc_id = plane->crtc_id;
         crtc_index = card.get_crtc_index_by_id(plane->crtc_id);
 
-        // Find the connector for this CRTC
         kms::conn_type_count_t conn_type_count;
-        for (auto &connector : card.monitors(conn_type_count)) {
-          if (connector.crtc_id == crtc_id) {
-            BOOST_LOG(info) << "Found connector ID ["sv << connector.connector_id << ']';
-
-            connector_id = connector.connector_id;
-
-            auto connector_props = card.connector_props(*connector_id);
-            hdr_metadata_blob_id = card.prop_value_by_name(connector_props, "HDR_OUTPUT_METADATA"sv);
-          }
+        if (!hdr_metadata.load(card, card.monitors(conn_type_count), plane->crtc_id)) {
+          BOOST_LOG(warning) << "Unable to get HDR metadata blob: "sv << strerror(errno);
+        }
+        if (hdr_metadata.connector_id) {
+          BOOST_LOG(info) << "Found connector ID ["sv << *hdr_metadata.connector_id << ']';
         }
 
         // Look for the cursor plane for this CRTC
@@ -1443,22 +1448,16 @@ namespace platf {
        * @return True when the active display mode is HDR.
        */
       bool is_hdr() override {
-        if (!hdr_metadata_blob_id.has_value() || *hdr_metadata_blob_id == 0) {
+        if (!hdr_metadata.snapshot) {
           return false;
         }
 
-        prop_blob_t hdr_metadata_blob {drmModeGetPropertyBlob(card.fd.el, *hdr_metadata_blob_id)};
-        if (hdr_metadata_blob == nullptr) {
-          BOOST_LOG(error) << "Unable to get HDR metadata blob: "sv << strerror(errno);
+        if (hdr_metadata.snapshot->length < sizeof(uint32_t) + sizeof(hdr_metadata_infoframe)) {
+          BOOST_LOG(error) << "HDR metadata blob is too small: "sv << hdr_metadata.snapshot->length;
           return false;
         }
 
-        if (hdr_metadata_blob->length < sizeof(uint32_t) + sizeof(hdr_metadata_infoframe)) {
-          BOOST_LOG(error) << "HDR metadata blob is too small: "sv << hdr_metadata_blob->length;
-          return false;
-        }
-
-        auto raw_metadata = (hdr_output_metadata *) hdr_metadata_blob->data;
+        const auto *raw_metadata = static_cast<const hdr_output_metadata *>(hdr_metadata.snapshot->data);
         if (raw_metadata->metadata_type != 0) {  // HDMI_STATIC_METADATA_TYPE1
           BOOST_LOG(error) << "Unknown HDMI_STATIC_METADATA_TYPE value: "sv << raw_metadata->metadata_type;
           return false;
@@ -1500,13 +1499,7 @@ namespace platf {
           return false;
         }
 
-        prop_blob_t hdr_metadata_blob {drmModeGetPropertyBlob(card.fd.el, *hdr_metadata_blob_id)};
-        if (hdr_metadata_blob == nullptr) {
-          BOOST_LOG(error) << "Unable to get HDR metadata blob: "sv << strerror(errno);
-          return false;
-        }
-
-        auto raw_metadata = (hdr_output_metadata *) hdr_metadata_blob->data;
+        const auto *raw_metadata = static_cast<const hdr_output_metadata *>(hdr_metadata.snapshot->data);
 
         for (int i = 0; i < 3; i++) {
           metadata.displayPrimaries[i].x = raw_metadata->hdmi_metadata_type1.display_primaries[i].x;
@@ -1731,12 +1724,9 @@ namespace platf {
         }
 
         // Check for a change in HDR metadata
-        if (connector_id.has_value()) {
-          auto connector_props = card.connector_props(*connector_id);
-          if (hdr_metadata_blob_id != card.prop_value_by_name(connector_props, "HDR_OUTPUT_METADATA"sv)) {
-            BOOST_LOG(info) << "Reinitializing capture after HDR metadata change"sv;
-            return capture_e::reinit;
-          }
+        if (hdr_metadata.changed(card)) {
+          BOOST_LOG(info) << "Reinitializing capture after HDR metadata change"sv;
+          return capture_e::reinit;
         }
 
         // Before any framebuffer is exported: the frame of an output turned meanwhile is not used.
@@ -1911,8 +1901,7 @@ namespace platf {
       int crtc_id;  ///< Crtc ID.
       int crtc_index;  ///< Crtc index.
 
-      std::optional<uint32_t> connector_id;  ///< Connector ID.
-      std::optional<uint64_t> hdr_metadata_blob_id;  ///< HDR metadata blob ID.
+      hdr_metadata_t<prop_blob_t> hdr_metadata;  ///< HDR property and snapshot for this connector.
 
       int cursor_plane_id;  ///< Cursor plane ID.
       kms::cursor_prop_ids_t cursor_prop_ids {};  ///< IDs of the cursor plane properties that show a cursor change.
