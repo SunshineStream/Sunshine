@@ -204,6 +204,27 @@ namespace video {
     std::string identity;  ///< Last selected output, retained across a failed probe.
 
     /**
+     * @brief Commit a display switch only after the backend opens the selected output.
+     * @param probe Fresh outputs from the capture backend.
+     * @param configured Native display name configured for startup.
+     * @param request Latest switch observed by this worker.
+     * @param open_display Opens the native name with its expected selector.
+     * @return The opened display, or an empty result if the next probe should retry the previous output.
+     */
+    auto try_open(platf::capture_outputs_t probe, const std::string &configured, const display_switch_state_t::request_t &request, const auto &open_display) {
+      auto candidate = *this;
+      candidate.refresh(std::move(probe), configured, request);
+      auto display = open_display(candidate.outputs.names[candidate.index], candidate.identity);
+      if (display) {
+        *this = std::move(candidate);
+      } else {
+        // Consume a failed switch so the next probe starts from the last working display.
+        generation = candidate.generation;
+      }
+      return display;
+    }
+
+    /**
      * @brief Resolve a request against this probe while preserving local shortcut positions.
      * @param probe Fresh outputs from the capture backend.
      * @param configured Native display name configured for startup.
@@ -226,7 +247,7 @@ namespace video {
 
       // A numeric native name may now refer to a different connector.
       const auto &keys = identity.empty() ? probe.names : probe.selectors;
-      const auto &native = outputs.names.empty() ? configured : outputs.names[index];
+      const auto &native = outputs.names.empty() || outputs.names[index].empty() ? configured : outputs.names[index];
       const auto &wanted = identity.empty() ? native : identity;
       const auto match = std::ranges::find(keys, wanted);
       index = match == keys.end() ? 0 : static_cast<int>(match - keys.begin());

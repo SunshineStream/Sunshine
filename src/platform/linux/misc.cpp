@@ -1210,7 +1210,7 @@ namespace platf {
 
 #ifdef SUNSHINE_BUILD_CUDA
   capture_outputs_t nvfbc_display_names();
-  std::shared_ptr<display_t> nvfbc_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config);
+  std::shared_ptr<display_t> nvfbc_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config, std::string_view expected_selector);
 
   bool verify_nvfbc() {
     return verify_outputs(nvfbc_display_names().names);
@@ -1518,7 +1518,7 @@ namespace platf {
     return true;
   }
 
-  std::shared_ptr<display_t> display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config) {
+  std::shared_ptr<display_t> display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config, [[maybe_unused]] std::string_view expected_selector) {
     if (!choose_kms_capture_if_none() && kms_retry_allowed()) {
       // Nothing to capture yet: keep the privileges dropped below, which KMS needs once a display is lit.
       return nullptr;
@@ -1537,7 +1537,7 @@ namespace platf {
 #ifdef SUNSHINE_BUILD_CUDA
     if (sources[source::NVFBC] && hwdevice_type == mem_type_e::cuda) {
       BOOST_LOG(info) << "Screencasting with NvFBC"sv;
-      return nvfbc_display(hwdevice_type, display_name, config);
+      return nvfbc_display(hwdevice_type, display_name, config, expected_selector);
     }
 #endif
 

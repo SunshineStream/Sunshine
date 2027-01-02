@@ -260,6 +260,42 @@ TEST(VideoCaptureMonitorTest, ResolvesStableSelectorsBeforeOpeningNumericSlots) 
 }
 
 /**
+ * @brief Consume a failed switch and reprobe the last working output even if its slot moved.
+ */
+TEST(VideoCaptureMonitorTest, FailedOpenKeepsLastSuccessfulSelection) {
+  video::capture_selection_t worker;
+  const platf::capture_outputs_t original {{"0", "1", "2"}, {"A", "B", "C"}};
+  worker.refresh(original, "2", {});
+  const video::display_switch_state_t::request_t request {1, {}, std::make_shared<const std::string>("B")};
+  EXPECT_FALSE(worker.try_open(original, "0", request, [](const auto &name, const auto &selector) {
+    EXPECT_EQ(name, "1");
+    EXPECT_EQ(selector, "B");
+    return false;
+  }));
+  EXPECT_EQ(worker.generation, 1U);
+  EXPECT_EQ(worker.index, 2);
+  EXPECT_EQ(worker.identity, "C");
+
+  const platf::capture_outputs_t reordered {{"0", "1", "2"}, {"A", "C", "B"}};
+  EXPECT_TRUE(worker.try_open(reordered, "0", request, [](const auto &name, const auto &selector) {
+    return name == "1" && selector == "C";
+  }));
+  EXPECT_EQ(worker.index, 1);
+  EXPECT_EQ(worker.identity, "C");
+}
+
+/**
+ * @brief An unnamed startup fallback must not mask the configured output once it wakes.
+ */
+TEST(VideoCaptureMonitorTest, UsesConfiguredOutputAfterUnnamedFallback) {
+  video::capture_selection_t worker;
+  worker.refresh({}, "", {});
+  worker.refresh(platf::capture_outputs_t::named({"Left", "Right"}), "Right", {});
+  EXPECT_EQ(worker.index, 1);
+  EXPECT_EQ(worker.identity, "Right");
+}
+
+/**
  * @brief A failed worker probe may reuse the current device but cannot validate a queued target.
  */
 TEST(VideoCaptureMonitorTest, FailedRefreshConsumesSwitchAndWithdrawsCachedSelectors) {

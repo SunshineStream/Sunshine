@@ -14,6 +14,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -1050,11 +1051,13 @@ namespace platf {
    * @brief Get the display_t instance for the given hwdevice_type.
    * If display_name is empty, use the first monitor that's compatible you can find
    * If you require to use this parameter in a separate thread, make a copy of it.
+   * @param hwdevice_type Capture device type.
    * @param display_name The name of the monitor that SHOULD be displayed
    * @param config Stream configuration
+   * @param expected_selector Stable output identity to verify when the native name is a reusable slot.
    * @return The display_t instance based on hwdevice_type.
    */
-  std::shared_ptr<display_t> display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config);
+  std::shared_ptr<display_t> display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config, std::string_view expected_selector = {});
 
   /**
    * @brief Device names and client selectors from a single capture probe.

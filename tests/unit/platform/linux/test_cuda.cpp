@@ -21,9 +21,11 @@
   #include <latch>
   #include <map>
   #include <memory>
+  #include <optional>
   #include <ranges>
   #include <set>
   #include <string>
+  #include <string_view>
   #include <thread>
   #include <utility>
   #include <vector>
@@ -2532,6 +2534,7 @@ namespace {
    * @brief Fake NvFBC driver that records capture session parameters and grab attempts.
    */
   struct fake_nvfbc_driver_t {
+    NVFBC_GET_STATUS_PARAMS status {};  ///< Output topology when the driver is queried at open.
     NVFBC_BOOL direct_capture = NVFBC_FALSE;  ///< `bDirectCapture` value returned by grabs.
     std::vector<NVFBC_CREATE_CAPTURE_SESSION_PARAMS> sessions;  ///< Parameters passed to `nvFBCCreateCaptureSession`.
     std::size_t grab_calls = 0;  ///< Number of `nvFBCToCudaGrabFrame` invocations.
@@ -2553,6 +2556,23 @@ namespace {
      */
     static NVFBC_API_FUNCTION_LIST function_table() {
       NVFBC_API_FUNCTION_LIST table {.dwVersion = NVFBC_VERSION};
+      table.nvFBCCreateHandle = [](NVFBC_SESSION_HANDLE *handle, NVFBC_CREATE_HANDLE_PARAMS *) {
+        *handle = 1;
+        return NVFBC_SUCCESS;
+      };
+      table.nvFBCDestroyHandle = [](NVFBC_SESSION_HANDLE, NVFBC_DESTROY_HANDLE_PARAMS *) {
+        return NVFBC_SUCCESS;
+      };
+      table.nvFBCBindContext = [](NVFBC_SESSION_HANDLE, NVFBC_BIND_CONTEXT_PARAMS *) {
+        return NVFBC_SUCCESS;
+      };
+      table.nvFBCReleaseContext = [](NVFBC_SESSION_HANDLE, NVFBC_RELEASE_CONTEXT_PARAMS *) {
+        return NVFBC_SUCCESS;
+      };
+      table.nvFBCGetStatus = [](NVFBC_SESSION_HANDLE, NVFBC_GET_STATUS_PARAMS *params) {
+        *params = active_driver()->status;
+        return NVFBC_SUCCESS;
+      };
       table.nvFBCGetLastErrorStr = [](const NVFBC_SESSION_HANDLE) -> const char * {
         return "fake nvfbc error";
       };
@@ -2586,6 +2606,20 @@ namespace {
     }
 
     /**
+     * @brief Initialize the display against the driver's current status.
+     * @param name Native name from an earlier probe.
+     * @param selector Expected identity from that probe.
+     * @return Session parameters, or no value when the selection failed.
+     */
+    std::optional<NVFBC_CREATE_CAPTURE_SESSION_PARAMS> open(std::string_view name, std::string_view selector) {
+      active_driver() = this;
+      auto clear_driver = util::fail_guard([] {
+        active_driver() = nullptr;
+      });
+      return cuda::test::init_nvfbc_display(function_table(), name, selector);
+    }
+
+    /**
      * @brief Run `display_t::reinit()` against this fake driver.
      *
      * @param cursor Whether to composite the mouse cursor into captured frames.
@@ -2600,6 +2634,61 @@ namespace {
     }
   };
 }  // namespace
+
+/**
+ * @brief A worker selected B at slot 1. Only a unique B in the open-time snapshot may be captured.
+ */
+TEST(NvFbcDisplaySelectionTest, ResolvesTheProbedNameAgainWhenOpening) {
+  fake_nvfbc_driver_t driver;
+  auto &status = driver.status;
+  status.bIsCapturePossible = NVFBC_TRUE;
+  status.bXRandRAvailable = NVFBC_TRUE;
+  status.dwOutputNum = 3;
+  status.outputs[0].name[0] = 'A';
+  status.outputs[1].name[0] = 'B';
+  status.outputs[1].dwId = 42;
+  status.outputs[2].name[0] = 'C';
+  status.outputs[2].dwId = 73;
+  const std::string selector = status.outputs[1].name;
+
+  std::swap(status.outputs[1], status.outputs[2]);
+  status.dwOutputNum = 2;
+  EXPECT_FALSE(driver.open("1", selector));
+  status.dwOutputNum = 3;
+  const auto reordered = driver.open("1", selector);
+  ASSERT_TRUE(reordered);
+  EXPECT_EQ(reordered->eTrackingType, NVFBC_TRACKING_OUTPUT);
+  EXPECT_EQ(reordered->dwOutputId, 42U);
+  const auto numeric = driver.open("1", "");
+  ASSERT_TRUE(numeric);
+  EXPECT_EQ(numeric->dwOutputId, 73U);
+
+  status.outputs[0].name[0] = 'B';
+  EXPECT_FALSE(driver.open("1", selector));
+  status.outputs[0].name[0] = 'A';
+  status.bXRandRAvailable = NVFBC_FALSE;
+  EXPECT_FALSE(driver.open("1", selector));
+  status.bXRandRAvailable = NVFBC_TRUE;
+  status.bIsCapturePossible = NVFBC_FALSE;
+  EXPECT_FALSE(driver.open("1", selector));
+  status.bIsCapturePossible = NVFBC_TRUE;
+  status.dwOutputNum = NVFBC_OUTPUT_MAX + 1;
+  EXPECT_FALSE(driver.open("1", selector));
+}
+
+/**
+ * @brief A virtual desktop selector must not become a physical monitor after hotplug.
+ */
+TEST(NvFbcDisplaySelectionTest, RechecksVirtualDesktopAtOpen) {
+  fake_nvfbc_driver_t driver;
+  driver.status.bIsCapturePossible = NVFBC_TRUE;
+  driver.status.screenSize = {1920, 1080};
+  const auto desktop = driver.open("0", "nvfbc:virtual-desktop");
+  ASSERT_TRUE(desktop);
+  EXPECT_EQ(desktop->eTrackingType, NVFBC_TRACKING_SCREEN);
+  driver.status.dwOutputNum = 1;
+  EXPECT_FALSE(driver.open("0", "nvfbc:virtual-desktop"));
+}
 
 TEST(NvFbcCaptureSessionTest, KeepsDirectCaptureEnabledWhenStartingOnDesktop) {
   fake_nvfbc_driver_t driver;

@@ -12,6 +12,8 @@
 #include <filesystem>
 #include <mutex>
 #include <ranges>
+#include <span>
+#include <string_view>
 #include <thread>
 #include <unistd.h>
 #include <utility>
@@ -1618,6 +1620,10 @@ namespace cuda {
           return std::nullopt;
         }
 
+        if (params.dwOutputNum > std::size(params.outputs)) {
+          BOOST_LOG(error) << "NvFBC returned too many outputs"sv;
+          return std::nullopt;
+        }
         return params;
       }
 
@@ -1704,6 +1710,32 @@ namespace cuda {
     };
 
     /**
+     * @brief Resolve a stable selector against the status used to start capture.
+     * @param status Current NvFBC driver status.
+     * @param selector Output identity retained from the worker probe.
+     * @return Unique monitor index, -1 for the virtual desktop, or no value for a stale selector.
+     */
+    static std::optional<int> resolve_selector(const NVFBC_GET_STATUS_PARAMS &status, std::string_view selector) {
+      if (selector == "nvfbc:virtual-desktop"sv) {
+        if (should_offer_virtual_desktop(status.dwOutputNum, status.bIsCapturePossible, status.screenSize.w, status.screenSize.h)) {
+          return -1;
+        }
+        return std::nullopt;
+      }
+      if (!status.bIsCapturePossible || !status.bXRandRAvailable) {
+        return std::nullopt;
+      }
+      const auto outputs = std::span {status.outputs}.first(status.dwOutputNum);
+      const auto matches = [selector](const auto &output) {
+        return output.name == selector;
+      };
+      if (std::ranges::count_if(outputs, matches) != 1) {
+        return std::nullopt;
+      }
+      return static_cast<int>(std::ranges::find_if(outputs, matches) - outputs.begin());
+    }
+
+    /**
      * @brief NvFBC display capture backend that produces CUDA frames.
      */
     class display_t: public platf::display_t {
@@ -1713,9 +1745,10 @@ namespace cuda {
        *
        * @param display_name Display name.
        * @param config Configuration values to apply.
+       * @param expected_selector Stable output identity, or empty for legacy numeric selection.
        * @return 0 on success; nonzero or negative platform status on failure.
        */
-      int init(const std::string_view &display_name, const ::video::config_t &config) {
+      int init(std::string_view display_name, const ::video::config_t &config, std::string_view expected_selector) {
         auto handle = handle_t::make();
         if (!handle) {
           return -1;
@@ -1729,7 +1762,14 @@ namespace cuda {
         }
 
         int streamedMonitor = -1;
-        if (!display_name.empty()) {
+        if (!expected_selector.empty()) {
+          // A numeric slot may have changed owners since the worker enumerated it.
+          const auto monitor = resolve_selector(*status_params, expected_selector);
+          if (!monitor) {
+            return -1;
+          }
+          streamedMonitor = *monitor;
+        } else if (!display_name.empty()) {
           if (status_params->bXRandRAvailable) {
             auto monitor_nr = util::from_view(display_name);
 
@@ -1961,6 +2001,20 @@ namespace cuda {
 
 #ifdef SUNSHINE_TESTS
   namespace test {
+    std::optional<NVFBC_CREATE_CAPTURE_SESSION_PARAMS> init_nvfbc_display(const NVFBC_API_FUNCTION_LIST &funcs, std::string_view name, std::string_view selector) {
+      const auto saved_func = nvfbc::func;
+      auto restore_func = util::fail_guard([&saved_func] {
+        nvfbc::func = saved_func;
+      });
+      nvfbc::func = funcs;
+
+      nvfbc::display_t display;
+      if (display.init(name, ::video::config_t {.framerate = 60}, selector)) {
+        return std::nullopt;
+      }
+      return display.capture_params;
+    }
+
     /**
      * @brief Run NvFBC display session reinitialization against an injected function table.
      *
@@ -1995,9 +2049,10 @@ namespace platf {
    * @param hwdevice_type Hardware device type requested for capture or encode.
    * @param display_name Display name.
    * @param config Configuration values to apply.
+   * @param expected_selector Stable selector to verify at open.
    * @return Display backend, or nullptr when NvFBC/CUDA initialization fails.
    */
-  std::shared_ptr<display_t> nvfbc_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config) {
+  std::shared_ptr<display_t> nvfbc_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config, std::string_view expected_selector) {
     if (hwdevice_type != mem_type_e::cuda) {
       BOOST_LOG(error) << "Could not initialize nvfbc display with the given hw device type"sv;
       return nullptr;
@@ -2005,7 +2060,7 @@ namespace platf {
 
     auto display = std::make_shared<cuda::nvfbc::display_t>();
 
-    if (display->init(display_name, config)) {
+    if (display->init(display_name, config, expected_selector)) {
       return nullptr;
     }
 
