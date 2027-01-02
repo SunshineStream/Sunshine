@@ -28,6 +28,7 @@
 #include <openssl/sha.h>
 
 // local includes
+#include "app_list.h"
 #include "config.h"
 #include "crypto.h"
 #include "display_device.h"
@@ -865,6 +866,7 @@ namespace proc {
         ids.insert(ctx.id);
 
         ctx.name = std::move(name);
+        ctx.shortcuts = parse_shortcuts(app_node);
         ctx.prep_cmds = std::move(prep_cmds);
         ctx.detached = std::move(detached);
 

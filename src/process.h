@@ -41,6 +41,15 @@ namespace proc {
   using cmd_t = config::prep_cmd_t;
 
   /**
+   * @brief A single keyboard chord a client can send during a stream.
+   */
+  struct shortcut_t {
+    std::string name;  ///< Literal button label, without environment expansion.
+    int key;  ///< Windows virtual-key code for the main key.
+    int modifiers;  ///< Moonlight Shift, Ctrl and Alt flags.
+  };
+
+  /**
    * pre_cmds -- guaranteed to be executed unless any of the commands fail.
    * detached -- commands detached from Sunshine
    * cmd -- Runs indefinitely until:
@@ -79,6 +88,7 @@ namespace proc {
     bool auto_detach;  ///< Whether the process should detach automatically.
     bool wait_all;  ///< Whether Sunshine waits for all child processes.
     std::chrono::seconds exit_timeout;  ///< Exit timeout.
+    std::vector<shortcut_t> shortcuts;  ///< Optional keyboard chords advertised for this application.
   };
 
   /**
