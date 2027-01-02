@@ -27,6 +27,7 @@
 #include "cuda.h"
 #include "graphics.h"
 #include "kms_display.h"
+#include "kms_framebuffer.h"
 #include "kms_plane.h"
 #include "kms_rotation.h"
 #include "kms_vblank.h"
@@ -1044,7 +1045,7 @@ namespace platf {
     };
 
     /**
-     * @brief Write a debug log representation of the input packet.
+     * @brief Log the KMS plane, active framebuffer layout and display geometry.
      *
      * @param plane DRM plane whose framebuffer metadata should be read.
      * @param fb Framebuffer object to bind or update.
@@ -1070,16 +1071,7 @@ namespace platf {
         << ": Pitch: "sv << fb->pitches[0]
         << ": Offset: "sv << fb->offsets[0];
 
-      std::stringstream ss;
-
-      ss << "Format ["sv;
-      std::for_each_n(plane->formats, plane->count_formats - 1, [&ss](auto format) {
-        ss << util::view(format) << ", "sv;
-      });
-
-      ss << util::view(plane->formats[plane->count_formats - 1]) << ']';
-
-      BOOST_LOG(debug) << ss.str();
+      BOOST_LOG(debug) << describe_framebuffer(fb->fb2, {plane->formats, plane->count_formats});
     }
 
     /**
