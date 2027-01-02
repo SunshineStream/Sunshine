@@ -60,6 +60,7 @@
 // local includes
 #include "graphics.h"
 #include "misc.h"
+#include "rtkit.h"
 #include "src/compat/boost_process.h"
 #include "src/config.h"
 #include "src/display_device.h"
@@ -547,7 +548,6 @@ namespace platf {
 #else
     pid_t tid = syscall(SYS_gettid);
 #endif
-    bool success = false;
     int32_t linux_nice;
 
     using enum thread_priority_e;
@@ -569,41 +569,90 @@ namespace platf {
         return;
     }
 
-    g_autoptr(GError) err = nullptr;
-    GDBusConnection *conn = g_bus_get_sync(G_BUS_TYPE_SYSTEM, nullptr, &err);
-
+    g_autoptr(GDBusConnection) conn = g_bus_get_sync(G_BUS_TYPE_SYSTEM, nullptr, nullptr);
+    rtkit::priority_ops_t ops {
+      .call = {},
+      .set_nice = [](int nice) {
+        return setpriority(PRIO_PROCESS, 0, nice);
+      },
+      .get_nice = [] {
+        return getpriority(PRIO_PROCESS, 0);
+      },
+    };
     if (conn) {
-      g_dbus_connection_call_sync(
-        conn,
-        "org.freedesktop.RealtimeKit1",
-        "/org/freedesktop/RealtimeKit1",
-        "org.freedesktop.RealtimeKit1",
+      ops.call = [conn](const char *iface, const char *method, GVariant *args, const GVariantType *type, int timeout, GError **err) {
+        return g_dbus_connection_call_sync(
+          conn,
+          "org.freedesktop.RealtimeKit1",
+          "/org/freedesktop/RealtimeKit1",
+          iface,
+          method,
+          args,
+          type,
+          G_DBUS_CALL_FLAGS_NONE,
+          timeout,
+          nullptr,
+          err
+        );
+      };
+    }
+    if (const int priority_error = rtkit::set_priority(static_cast<guint64>(tid), linux_nice, ops)) {
+      BOOST_LOG(warning) << "setpriority failed for nice "sv << linux_nice << ": "sv << strerror(priority_error)
+                         << ". Continuing at the current thread priority."sv;
+    }
+  }
+
+  int rtkit::set_priority(guint64 tid, gint32 requested, const priority_ops_t &ops) {
+    constexpr auto service = "org.freedesktop.RealtimeKit1";
+    constexpr int retry_timeout_ms = 250;
+    const auto request_priority = [&ops, tid](gint32 nice, int timeout, GError **err) {
+      g_autoptr(GVariant) reply = ops.call(
+        service,
         "MakeThreadHighPriority",
-        g_variant_new("(ti)", (guint64) tid, linux_nice),
-        nullptr,
-        G_DBUS_CALL_FLAGS_NONE,
-        -1,
-        nullptr,
-        &err
+        g_variant_new("(ti)", tid, nice),
+        G_VARIANT_TYPE_UNIT,
+        timeout,
+        err
       );
-
-      if (!err) {
-        success = true;
-        BOOST_LOG(debug) << "RTKit: Successfully set priority to "sv << linux_nice;
-      } else {
-        BOOST_LOG(debug) << "RTKit: Could not set priority: "sv << err->message;
-        g_clear_error(&err);
+      if (reply) {
+        BOOST_LOG(debug) << "RTKit: Successfully set priority to "sv << nice;
+        return true;
       }
+      return false;
+    };
+
+    g_autoptr(GError) err = nullptr;
+    if (ops.call && request_priority(requested, -1, &err)) {
+      return 0;
+    }
+    if (err) {
+      BOOST_LOG(debug) << "RTKit: Could not set priority: "sv << err->message;
     }
 
-    if (!success) {
-      // This will run on FreeBSD OR Linux if RTKit failed/was missing
-      if (setpriority(PRIO_PROCESS, 0, linux_nice) == -1) {
-        BOOST_LOG(warning) << "setpriority failed for nice "sv << linux_nice << ": "sv << strerror(errno);
-      } else {
-        BOOST_LOG(debug) << "setpriority success for nice "sv << linux_nice;
-      }
+    // Preserve the full boost for threads allowed to set it directly.
+    if (ops.set_nice(requested) == 0) {
+      BOOST_LOG(debug) << "setpriority success for nice "sv << requested;
+      return 0;
     }
+    const int priority_error = errno;
+
+    const auto read_minimum = [&ops]() {
+      return ops.call(
+        "org.freedesktop.DBus.Properties",
+        "Get",
+        g_variant_new("(ss)", service, "MinNiceLevel"),
+        G_VARIANT_TYPE("(v)"),
+        retry_timeout_ms,
+        nullptr
+      );
+    };
+    const auto retry = [&ops, &request_priority](gint32 nice) {
+      // The thread may already have inherited a stronger boost than RTKit offers.
+      errno = 0;
+      const int current_nice = ops.get_nice();
+      return errno == 0 && nice < current_nice && request_priority(nice, retry_timeout_ms, nullptr);
+    };
+    return retry_high_priority(requested, err, read_minimum, retry) ? 0 : priority_error;
   }
 
   void set_thread_name(std::string_view name) {
