@@ -389,9 +389,39 @@ namespace proc {
     return 0;
   }
 
+  /**
+   * @brief Wait for an undo command, allowing a long-lived Steam client to outlive the session.
+   *
+   * @param child Process launched for the undo command.
+   * @param command Prepared command, including the host prefix on Flatpak.
+   * @param env Environment used to prepare the command, including client display settings.
+   * @param timeout Application exit timeout for the Linux Big Picture close request.
+   * @param ec Process wait error, clear on timeout or success.
+   * @return True if an exit code is available.
+   */
+  bool wait_for_undo_command(boost::process::v1::child &child, [[maybe_unused]] std::string_view command, [[maybe_unused]] const boost::process::v1::environment &env, [[maybe_unused]] std::chrono::seconds timeout, std::error_code &ec) {
+#ifdef __linux__
+    // If Steam has already exited, the URI handler can become a long-lived client.
+    if (command == prepare_command("setsid steam steam://close/bigpicture", env)) {
+      // Poll like the version probe to avoid changing the process-wide SIGCHLD handler.
+      const auto deadline = std::chrono::steady_clock::now() + timeout;
+      while (child.running(ec)) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+          child.detach();
+          return false;
+        }
+        std::this_thread::sleep_for(50ms);
+      }
+      return !ec;
+    }
+#endif
+
+    child.wait(ec);
+    return !ec;
+  }
+
   void proc_t::terminate() {
     input::terminate_gamepads();
-    std::error_code ec;
     placebo = false;
     terminate_process_group(_process, _process_group, _app.exit_timeout);
     _process = boost::process::v1::child();
@@ -408,17 +438,22 @@ namespace proc {
       boost::filesystem::path working_dir = _app.working_dir.empty() ?
                                               find_working_directory(command, _env) :
                                               boost::filesystem::path(_app.working_dir);
+      std::error_code ec;
       BOOST_LOG(info) << "Executing Undo Cmd: ["sv << command << ']';
       auto child = platf::run_command(command, working_dir, _env, _pipe.get(), ec, {.elevated = cmd.elevated, .interactive = true});
 
       if (ec) {
-        BOOST_LOG(warning) << "System: "sv << ec.message();
+        BOOST_LOG(warning) << "Couldn't run undo command ["sv << command << "]: "sv << ec.message();
+        continue;
       }
 
-      child.wait();
-      auto ret = child.exit_code();
-
-      if (ret != 0) {
+      if (!wait_for_undo_command(child, command, _env, _app.exit_timeout, ec)) {
+        if (ec) {
+          BOOST_LOG(warning) << "Waiting for undo command ["sv << command << "] failed: "sv << ec.message();
+        } else {
+          BOOST_LOG(warning) << "Steam Big Picture close request timed out. Leaving Steam running and continuing cleanup."sv;
+        }
+      } else if (const auto ret = child.exit_code(); ret != 0) {
         BOOST_LOG(warning) << "Return code ["sv << ret << ']';
       }
     }
