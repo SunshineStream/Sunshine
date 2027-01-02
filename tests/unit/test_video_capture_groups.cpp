@@ -6,9 +6,11 @@
 #include "../tests_common.h"
 
 // standard includes
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 
 // local includes
@@ -122,29 +124,109 @@ TEST(VideoCaptureMonitorTest, EachWorkerAppliesARequestOnlyOnce) {
   std::uint64_t software_generation = 0;
   int hardware_index = 0;
   int software_index = 0;
-  state.poll(request).apply(hardware_index, 2, hardware_generation);
+  const std::array<std::string, 2> names {"Left", "Right"};
+  state.poll(request).apply(hardware_index, names, hardware_generation);
   EXPECT_EQ(hardware_index, 0);
 
   request->raise(1);
-  state.poll(request).apply(hardware_index, 2, hardware_generation);
+  state.poll(request).apply(hardware_index, names, hardware_generation);
   ASSERT_EQ(hardware_index, 1);
-  state.poll(request).apply(software_index, 0, software_generation);
+  state.poll(request).apply(software_index, {}, software_generation);
   EXPECT_EQ(software_generation, 0);
-  state.poll(request).apply(software_index, 2, software_generation);
+  state.poll(request).apply(software_index, names, software_generation);
   ASSERT_EQ(software_index, 1);
   EXPECT_EQ(software_generation, hardware_generation);
 
   // The selected output moved from position 1 to position 0 in the refreshed list.
   hardware_index = 0;
-  state.poll(request).apply(hardware_index, 2, hardware_generation);
+  state.poll(request).apply(hardware_index, names, hardware_generation);
   EXPECT_EQ(hardware_index, 0);
   EXPECT_EQ(software_index, 1);
 
   request->raise(4);
-  state.poll(request).apply(hardware_index, 2, hardware_generation);
+  state.poll(request).apply(hardware_index, names, hardware_generation);
   EXPECT_EQ(hardware_index, 1);
   EXPECT_GT(hardware_generation, software_generation);
   state.stop_worker();
+  state.stop_worker();
+}
+
+/**
+ * @brief Clients see only unambiguous selectors shared by every ready worker.
+ */
+TEST(VideoCaptureMonitorTest, ListsCommonOutputsOnlyWhileCapturing) {
+  video::display_switch_state_t state;
+  video::encoder_t hardware {};
+  video::encoder_t software {};
+  EXPECT_FALSE(state.select("Right"));
+  state.start_worker();
+  state.start_worker();
+  state.publish(hardware, {"Left", "Right", "Extra", "", "Duplicate"}, 0);
+  EXPECT_TRUE(state.displays().empty());
+  EXPECT_FALSE(state.select("Left"));
+  state.publish(software, {"Right", "Left", "Duplicate", "Duplicate", ""}, 1);
+  const auto displays = state.displays();
+  ASSERT_EQ(displays.size(), 2);
+  EXPECT_TRUE(std::ranges::any_of(displays, [](const auto &display) {
+    return display.name == "Left" && display.active;
+  }));
+  EXPECT_TRUE(std::ranges::any_of(displays, [](const auto &display) {
+    return display.name == "Right" && !display.active;
+  }));
+  EXPECT_FALSE(state.select(""));
+  EXPECT_FALSE(state.select("Duplicate"));
+  EXPECT_FALSE(state.select("Extra"));
+  EXPECT_FALSE(state.select("right"));
+  state.withdraw(software);
+  EXPECT_FALSE(state.select("Right"));
+  state.stop_worker();
+  EXPECT_TRUE(state.select("Right"));
+  state.withdraw(hardware);
+  state.stop_worker();
+  EXPECT_TRUE(state.displays().empty());
+  EXPECT_FALSE(state.select("Right"));
+}
+
+/**
+ * @brief Named requests survive reordering, skip unplugged targets and yield to keyboard requests.
+ */
+TEST(VideoCaptureMonitorTest, SelectsByNameAcrossWorkersAndHandlesHotplug) {
+  video::display_switch_state_t state;
+  video::encoder_t hardware {};
+  auto mailbox = std::make_shared<safe::mail_raw_t>();
+  const auto request = mailbox->event<int>("monitor");
+  state.start_worker();
+  state.publish(hardware, {"Left", "Right"}, 0);
+  ASSERT_TRUE(state.select("Right"));
+  const std::array<std::string, 2> original {"Left", "Right"};
+  const std::array<std::string, 2> reordered {"Right", "Left"};
+  const std::array<std::string, 2> replaced {"Left", "New"};
+  int first = 0;
+  int second = 1;
+  int removed = 0;
+  std::uint64_t first_generation = 0;
+  std::uint64_t second_generation = 0;
+  std::uint64_t removed_generation = 0;
+  state.poll(request).apply(first, original, first_generation);
+  state.poll(request).apply(second, reordered, second_generation);
+  state.poll(request).apply(removed, replaced, removed_generation);
+  EXPECT_EQ(first, 1);
+  EXPECT_EQ(second, 0);
+  EXPECT_EQ(removed, 0);
+  EXPECT_EQ(first_generation, removed_generation);
+  const std::array<std::string, 3> ambiguous {"Left", "Right", "Right"};
+  std::uint64_t ambiguous_generation = 0;
+  state.poll(request).apply(removed, ambiguous, ambiguous_generation);
+  EXPECT_EQ(removed, 0);
+  EXPECT_EQ(first_generation, ambiguous_generation);
+  request->raise(0);
+  state.poll(request).apply(first, original, first_generation);
+  EXPECT_EQ(first, 0);
+  ASSERT_TRUE(state.select("Right"));
+  state.withdraw(hardware);
+  state.stop_worker();
+  state.start_worker();
+  EXPECT_FALSE(state.poll(request).name);
   state.stop_worker();
 }
 
