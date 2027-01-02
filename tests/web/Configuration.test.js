@@ -49,7 +49,6 @@ describe('configuration defaults', () => {
       attachTo,
       global: {
         mocks: globalOptions.mocks,
-        stubs: { ContainerEncoders: true },
       },
     })
     await flushPromises()
@@ -231,6 +230,32 @@ describe('configuration defaults', () => {
     expect(port.attributes('min')).toBe('1029')
     expect(port.attributes('max')).toBe('65514')
     expect(wrapper.get('.alert-danger').text()).toContain('config.port_alert_2')
+    wrapper.unmount()
+  })
+
+  it('saves an explicit VA-API buffer choice and omits automatic selection', async () => {
+    const { wrapper, save } = await mountConfig()
+    await wrapper.setData({ currentTab: 'vaapi' })
+    const buffer = wrapper.get('select#vaapi_strict_rc_buffer')
+    expect(buffer.element.value).toBe('auto')
+    expect(await save()).toEqual({})
+    for (const mode of ['disabled', 'enabled']) {
+      await buffer.setValue(mode)
+      expect(await save()).toEqual({ vaapi_strict_rc_buffer: mode })
+    }
+    await buffer.setValue('auto')
+    expect(await save()).toEqual({})
+    wrapper.unmount()
+  })
+
+  it.each([
+    ['OFF', 'disabled'],
+    ['1', 'enabled'],
+  ])('displays the saved VA-API buffer value %s without rewriting it', async (value, mode) => {
+    const { wrapper, save } = await mountConfig({ vaapi_strict_rc_buffer: value })
+    await wrapper.setData({ currentTab: 'vaapi' })
+    expect(wrapper.get('select#vaapi_strict_rc_buffer').element.value).toBe(mode)
+    expect(await save()).toEqual({ vaapi_strict_rc_buffer: value })
     wrapper.unmount()
   })
 

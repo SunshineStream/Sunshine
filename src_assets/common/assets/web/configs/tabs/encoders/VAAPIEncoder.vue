@@ -1,5 +1,6 @@
 <script setup>
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
+import { parseBooleanSetting } from '../../boolean.js'
 import Checkbox from "../../../Checkbox.vue";
 
 const props = defineProps({
@@ -8,6 +9,16 @@ const props = defineProps({
 })
 
 const config = ref(props.config)
+const bufferMode = computed({
+  get() {
+    const setting = parseBooleanSetting(config.value.vaapi_strict_rc_buffer)
+    if (setting === null) return 'auto'
+    return setting.enabled ? 'enabled' : 'disabled'
+  },
+  set(mode) {
+    config.value.vaapi_strict_rc_buffer = mode
+  },
+})
 </script>
 
 <template>
@@ -28,7 +39,7 @@ const config = ref(props.config)
             <div class="mb-3">
               <label for="vaapi_rc" class="form-label">{{ $t('config.vaapi_rc') }}</label>
               <select id="vaapi_rc" class="form-select" v-model="config.vaapi_rc">
-                <option value="auto">{{ $t('auto') }}</option>
+                <option value="auto">{{ $t('_common.auto') }}</option>
                 <option value="avbr">{{ $t('config.vaapi_rc_avbr') }}</option>
                 <option value="vbr">{{ $t('config.vaapi_rc_vbr') }}</option>
                 <option value="cbr">{{ $t('config.vaapi_rc_cbr') }}</option>
@@ -48,12 +59,16 @@ const config = ref(props.config)
             ></Checkbox>
 
             <!-- Strict RC Buffer -->
-            <Checkbox class="mb-3"
-                      id="vaapi_strict_rc_buffer"
-                      locale-prefix="config"
-                      v-model="config.vaapi_strict_rc_buffer"
-                      default="false"
-            ></Checkbox>
+            <div class="mb-3">
+              <label for="vaapi_strict_rc_buffer" class="form-label">{{ $t('config.vaapi_strict_rc_buffer') }}</label>
+              <select id="vaapi_strict_rc_buffer" class="form-select" v-model="bufferMode"
+                      aria-describedby="vaapi_strict_rc_buffer_desc">
+                <option value="auto">{{ $t('_common.auto') }}</option>
+                <option value="enabled">{{ $t('_common.enabled') }}</option>
+                <option value="disabled">{{ $t('_common.disabled') }}</option>
+              </select>
+              <div id="vaapi_strict_rc_buffer_desc" class="form-text">{{ $t('config.vaapi_strict_rc_buffer_desc') }}</div>
+            </div>
           </div>
         </div>
       </div>
@@ -75,7 +90,7 @@ const config = ref(props.config)
             <div class="mb-3">
               <label for="vaapi_quality" class="form-label">{{ $t('config.vaapi_quality') }}</label>
               <select id="vaapi_quality" class="form-select" v-model="config.vaapi_quality">
-                <option value="auto">{{ $t('auto') }}</option>
+                <option value="auto">{{ $t('_common.auto') }}</option>
                 <option value="speed">{{ $t('config.vaapi_quality_speed') }}</option>
                 <option value="balanced">{{ $t('config.vaapi_quality_balanced') }}</option>
                 <option value="quality">{{ $t('config.vaapi_quality_quality') }}</option>

@@ -137,7 +137,7 @@ namespace config {
       std::optional<int> vaapi_quality;  ///< VA-API quality setting; unset uses the encoder default.
       std::optional<int> vaapi_rc;  ///< VA-API rate-control mode; unset uses the encoder default.
       std::string vaapi_rc_str;  ///< Text representation of the selected VA-API rate-control mode.
-      bool strict_rc_buffer;  ///< Whether VA-API must strictly enforce the rate-control buffer.
+      std::optional<bool> strict_rc_buffer;  ///< Use a one-frame VA-API buffer, or follow automatic rate control when unset.
     } vaapi;  ///< VA-API encoder options.
 
     struct {
