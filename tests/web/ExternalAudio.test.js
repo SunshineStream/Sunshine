@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 
 import AudioVideo from '../../src_assets/common/assets/web/configs/tabs/AudioVideo.vue'
+import { loginRequired } from '../../src_assets/common/assets/web/fetch_utils'
 import configTabs from '../../src_assets/common/assets/web/configs/config_tabs.json'
 import configDocumentation from '../../docs/configuration.md?raw'
 import configurationShortcuts from '../../docs/configuration.js?raw'
@@ -30,6 +31,7 @@ function mountAudioVideo(platform, overrides = {}) {
 }
 
 afterEach(() => {
+  loginRequired.value = false
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   document.body.innerHTML = ''
@@ -46,6 +48,14 @@ describe('audio sink menus', () => {
     expect(menu.selectedIndex).toBe(menu.options.length - 1)
     return wrapper.get('#' + id + '_manual')
   }
+
+  it('requests login when the session expires during audio discovery', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 401 })))
+    const { wrapper } = mountAudioVideo('linux')
+    await flushPromises()
+    expect(loginRequired.value).toBe(true)
+    wrapper.unmount()
+  })
 
   it('shares one discovery request and saves the two Windows device IDs independently', async () => {
     discover({ '{speaker}': 'Speakers', '{steam}': 'Steam Streaming Speakers' })

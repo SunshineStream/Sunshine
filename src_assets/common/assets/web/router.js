@@ -12,7 +12,7 @@ const routes = [
   { path: '/clients', redirect: '/' },
   { path: '/config', component: () => import('./Config.vue') },
   { path: '/featured', component: () => import('./Featured.vue') },
-  { path: '/logout', component: () => import('./Logout.vue') },
+  { path: '/logout', name: 'logout', component: () => import('./Logout.vue') },
   { path: '/password', component: () => import('./Password.vue') },
   { path: '/pin', component: () => import('./Pin.vue') },
   { path: '/troubleshooting', component: () => import('./Troubleshooting.vue') },
