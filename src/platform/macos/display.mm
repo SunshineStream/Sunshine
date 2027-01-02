@@ -691,10 +691,10 @@ namespace platf {
     return display;
   }
 
-  std::vector<std::string> display_names(mem_type_e hwdevice_type) {
+  capture_outputs_t capture_outputs(mem_type_e hwdevice_type) {
     std::vector<std::string> display_names;
     if (hwdevice_type != platf::mem_type_e::system && hwdevice_type != platf::mem_type_e::videotoolbox) {
-      return display_names;
+      return {};
     }
 
     const auto devices {display_device::enumerate_devices()};
@@ -705,7 +705,7 @@ namespace platf {
       }
     }
 
-    return display_names;
+    return capture_outputs_t::named(std::move(display_names));
   }
 
   /**

@@ -9,6 +9,7 @@
   #include "../../../tests_common.h"
 
   // standard includes
+  #include <cstdint>
   #include <memory>
   #include <string>
   #include <utility>
@@ -18,6 +19,7 @@
   #include "src/display_device.h"
   #include "src/platform/linux/x11grab.h"
   #include "src/video.h"
+  #include "src/video_capture_groups.h"
 
 namespace platf {
   std::shared_ptr<display_t> x11_display(mem_type_e hwdevice_type, const std::string &display_name, const ::video::config_t &config);
@@ -47,6 +49,21 @@ TEST(X11Outputs, OnlyListsActiveConnectorsAndPreservesCaptureOrder) {
   platf::x11::output_names_t probe;
   probe.add("HDMI-1", false);
   probe.add("DP-1", true);
+  EXPECT_EQ(probe.selectors, (std::vector<std::string> {"", "DP-1"}));
+  video::display_switch_state_t state;
+  video::encoder_t encoder {};
+  state.start_worker();
+  state.publish(encoder, {"HDMI-1", "DP-1"}, 1);
+  ASSERT_TRUE(state.select("HDMI-1"));
+  int current = 1;
+  std::uint64_t generation = 0;
+  const auto event = std::make_shared<safe::mail_raw_t>()->event<int>("monitor");
+  state.poll(event).apply(current, probe.selectors, generation);
+  EXPECT_EQ(current, 1);
+  state.publish(encoder, probe.selectors, current);
+  EXPECT_FALSE(state.select("HDMI-1"));
+  EXPECT_TRUE(state.select("DP-1"));
+  state.stop_worker();
   EXPECT_EQ(std::move(probe).take_names(true), (std::vector<std::string> {"HDMI-1", "DP-1"}));
   const auto options = display_device::output_options();
   EXPECT_EQ(options.size(), 1);

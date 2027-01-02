@@ -18,6 +18,7 @@
 #include <vector>
 
 // local includes
+#include "platform/common.h"
 #include "thread_safe.h"
 
 namespace video {
@@ -32,7 +33,7 @@ namespace video {
      * @brief A capture selector shared by every running encoder backend.
      */
     struct display_t {
-      std::string name;  ///< Native selector used to open this display.
+      std::string name;  ///< Client selector shared across capture backends.
       bool active;  ///< Whether every backend is currently capturing this display.
     };
 
@@ -165,7 +166,7 @@ namespace video {
      * @brief Capture state of one backend.
      */
     struct outputs_t {
-      std::vector<std::string> names;  ///< Capture device names, including any backend-specific selectors.
+      std::vector<std::string> names;  ///< Client selectors in native capture order.
       std::string active;  ///< Output successfully opened by this worker.
     };
 
@@ -192,6 +193,48 @@ namespace video {
    * @return Monitor switch state for active capture groups.
    */
   display_switch_state_t &capture_display_switches();
+
+  /**
+   * @brief Track one capture worker's output across device probes and switch requests.
+   */
+  struct capture_selection_t {
+    platf::capture_outputs_t outputs;  ///< Native names and currently valid client selectors.
+    int index = 0;  ///< Slot to open in the native list.
+    std::uint64_t generation = 0;  ///< Last switch consumed by this worker.
+    std::string identity;  ///< Last selected output, retained across a failed probe.
+
+    /**
+     * @brief Resolve a request against this probe while preserving local shortcut positions.
+     * @param probe Fresh outputs from the capture backend.
+     * @param configured Native display name configured for startup.
+     * @param request Latest switch observed by this worker.
+     */
+    void refresh(platf::capture_outputs_t probe, const std::string &configured, const display_switch_state_t::request_t &request) {
+      if (probe.names.empty()) {
+        // Cached names may be needed to reopen the device. They cannot confirm a client request.
+        if (outputs.names.empty()) {
+          outputs.names.emplace_back(configured);
+        }
+        outputs.selectors.assign(outputs.names.size(), std::string {});
+        const int previous = index;
+        request.apply(index, outputs.selectors, generation);
+        if (index != previous) {
+          identity.clear();
+        }
+        return;
+      }
+
+      // A numeric native name may now refer to a different connector.
+      const auto &keys = identity.empty() ? probe.names : probe.selectors;
+      const auto &native = outputs.names.empty() ? configured : outputs.names[index];
+      const auto &wanted = identity.empty() ? native : identity;
+      const auto match = std::ranges::find(keys, wanted);
+      index = match == keys.end() ? 0 : static_cast<int>(match - keys.begin());
+      outputs = std::move(probe);
+      request.apply(index, outputs.selectors, generation);
+      identity = outputs.selectors[index];
+    }
+  };
 
   /**
    * @brief Maintain independent capture worker lifetimes for encoder backends.

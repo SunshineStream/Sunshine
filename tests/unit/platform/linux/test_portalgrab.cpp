@@ -34,10 +34,11 @@
 
   // local includes
   #include "src/logging.h"
+  #include "src/platform/common.h"
   #include "src/platform/linux/misc.h"
 
 namespace platf {
-  std::vector<std::string> portal_display_names(bool allow_start_timeout);
+  capture_outputs_t portal_display_names(bool allow_start_timeout);
 }  // namespace platf
 
 namespace {
@@ -464,9 +465,10 @@ namespace {
 }  // namespace
 
 TEST_F(PortalRequestTest, ReceivesResponseEmittedBeforeMethodReturns) {
-  const auto names = platf::portal_display_names(true);
+  const auto outputs = platf::portal_display_names(true);
 
-  EXPECT_EQ(names, std::vector<std::string> {"position-7x9-resolution-1234x567"});
+  EXPECT_EQ(outputs.names, std::vector<std::string> {"position-7x9-resolution-1234x567"});
+  EXPECT_EQ(outputs.selectors, std::vector<std::string> {""});
 }
 
 /**
@@ -479,9 +481,10 @@ TEST_P(PortalRequestStaleTokenTest, DiscardsStaleRestoreTokenWhenStartHasNoStrea
   ASSERT_NO_FATAL_FAILURE(write_token("stale-token"));
   ASSERT_TRUE(std::filesystem::exists(token_path()));
 
-  const auto names = platf::portal_display_names(true);
+  const auto outputs = platf::portal_display_names(true);
 
-  EXPECT_EQ(names, std::vector<std::string> {"position-7x9-resolution-1234x567"});
+  EXPECT_EQ(outputs.names, std::vector<std::string> {"position-7x9-resolution-1234x567"});
+  EXPECT_EQ(outputs.selectors, std::vector<std::string> {""});
   EXPECT_TRUE(fake_portal().saw_restore_token());
   ASSERT_TRUE(std::filesystem::exists(token_path()));
   std::ifstream file(token_path());
@@ -504,9 +507,10 @@ TEST_F(PortalRequestTest, KeepsRestoreTokenWhenStartReturnsStreams) {
   fake_portal().set_reject_restored_sessions(false);
   ASSERT_NO_FATAL_FAILURE(write_token("valid-token"));
 
-  const auto names = platf::portal_display_names(true);
+  const auto outputs = platf::portal_display_names(true);
 
-  EXPECT_EQ(names, std::vector<std::string> {"position-7x9-resolution-1234x567"});
+  EXPECT_EQ(outputs.names, std::vector<std::string> {"position-7x9-resolution-1234x567"});
+  EXPECT_EQ(outputs.selectors, std::vector<std::string> {""});
   EXPECT_TRUE(fake_portal().saw_restore_token());
   ASSERT_TRUE(std::filesystem::exists(token_path()));
   std::ifstream file(token_path());

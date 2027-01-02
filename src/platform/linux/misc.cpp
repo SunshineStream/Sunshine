@@ -1209,11 +1209,11 @@ namespace platf {
   }
 
 #ifdef SUNSHINE_BUILD_CUDA
-  std::vector<std::string> nvfbc_display_names();
+  capture_outputs_t nvfbc_display_names();
   std::shared_ptr<display_t> nvfbc_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config);
 
   bool verify_nvfbc() {
-    return verify_outputs(nvfbc_display_names());
+    return verify_outputs(nvfbc_display_names().names);
   }
 #endif
 
@@ -1223,7 +1223,7 @@ namespace platf {
    *
    * @return Wayland display names, or an empty list when discovery fails.
    */
-  std::vector<std::string> wl_display_names();
+  capture_outputs_t wl_display_names();
   /**
    * @brief Create a Wayland display capture backend.
    *
@@ -1240,7 +1240,7 @@ namespace platf {
    * @return True when the active window system is Wayland and at least one output is discoverable.
    */
   bool verify_wl() {
-    return window_system == window_system_e::WAYLAND && verify_outputs(wl_display_names());
+    return window_system == window_system_e::WAYLAND && verify_outputs(wl_display_names().names);
   }
 #endif
 
@@ -1273,7 +1273,7 @@ namespace platf {
 #endif
 
 #ifdef SUNSHINE_BUILD_PORTAL
-  std::vector<std::string> portal_display_names(bool allow_start_timeout);
+  capture_outputs_t portal_display_names(bool allow_start_timeout);
   std::shared_ptr<display_t> portal_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config);
 
   /**
@@ -1300,7 +1300,7 @@ namespace platf {
     if (!portal::has_saved_token()) {
       return no_token;
     }
-    return verify_outputs(portal_display_names(true)) ? available : stale_token;
+    return verify_outputs(portal_display_names(true).names) ? available : stale_token;
   }
 
   /**
@@ -1332,7 +1332,7 @@ namespace platf {
           portal::xdg_worker = std::jthread([]() {
             try {
               platf::set_thread_name("xdg_worker");
-              if (!portal_display_names(false).empty()) {
+              if (!portal_display_names(false).names.empty()) {
                 platf::restart();
               } else {
                 BOOST_LOG(error) << "[portalgrab] Portal session token was not negotiated."sv;
@@ -1453,16 +1453,16 @@ namespace platf {
   }
 
   /**
-   * @brief Publish selectors when every output offered by a backend can also be selected in the Web UI.
-   * @param names Backend-specific output selectors.
-   * @return Unmodified capture list.
+   * @brief Keep native configuration choices separate from client selectors.
+   * @param outputs Backend probe in capture order.
+   * @return Unmodified capture probe.
    */
-  static std::vector<std::string> cache_outputs(std::vector<std::string> names) {
-    display_device::set_capture_outputs(names);
-    return names;
+  static capture_outputs_t cache_outputs(capture_outputs_t outputs) {
+    display_device::set_capture_outputs(outputs.names);
+    return outputs;
   }
 
-  std::vector<std::string> display_names([[maybe_unused]] mem_type_e hwdevice_type) {
+  capture_outputs_t capture_outputs([[maybe_unused]] mem_type_e hwdevice_type) {
     choose_kms_capture_if_none();
 #ifdef SUNSHINE_BUILD_CUDA
     // display using NvFBC only supports mem_type_e::cuda
@@ -1477,12 +1477,14 @@ namespace platf {
 #endif
 #ifdef SUNSHINE_BUILD_DRM
     if (sources[source::KMS]) {
-      return cache_outputs(kms_display_names(hwdevice_type));
+      return cache_outputs(capture_outputs_t::named(kms_display_names(hwdevice_type)));
     }
 #endif
 #ifdef SUNSHINE_BUILD_X11
     if (sources[source::X11]) {
-      return x11::query_outputs().take_names(true);
+      auto outputs = x11::query_outputs();
+      auto selectors = std::move(outputs.selectors);
+      return {std::move(outputs).take_names(true), std::move(selectors)};
     }
 #endif
 #ifdef SUNSHINE_BUILD_PORTAL
@@ -1492,7 +1494,7 @@ namespace platf {
 #endif
 #ifdef SUNSHINE_BUILD_KWIN
     if (sources[source::KWIN]) {
-      return cache_outputs(kwin_display_names());
+      return cache_outputs(capture_outputs_t::named(kwin_display_names()));
     }
 #endif
     return cache_outputs({});

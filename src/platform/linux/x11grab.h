@@ -26,6 +26,7 @@ namespace platf::x11 {
    */
   struct output_names_t {
     std::vector<std::string> all;  ///< All connectors, including inactive ones, for numeric selections.
+    std::vector<std::string> selectors;  ///< RandR names with inactive slots left blank for client selection.
     std::vector<std::string> active;  ///< Outputs with a CRTC assigned.
 
     /**
@@ -35,6 +36,7 @@ namespace platf::x11 {
      */
     void add(const char *name, bool enabled) {
       all.emplace_back(name);
+      selectors.emplace_back(enabled ? name : "");
       if (enabled) {
         active.emplace_back(name);
       }

@@ -231,6 +231,69 @@ TEST(VideoCaptureMonitorTest, SelectsByNameAcrossWorkersAndHandlesHotplug) {
 }
 
 /**
+ * @brief NvFBC slots can be reused after an unplug or move with their original output.
+ */
+TEST(VideoCaptureMonitorTest, ResolvesStableSelectorsBeforeOpeningNumericSlots) {
+  video::display_switch_state_t state;
+  video::encoder_t encoder {};
+  const auto event = std::make_shared<safe::mail_raw_t>()->event<int>("monitor");
+  const platf::capture_outputs_t original {{"0", "1", "2"}, {"A", "B", "C"}};
+  const platf::capture_outputs_t removed {{"0", "1"}, {"A", "C"}};
+  video::capture_selection_t worker;
+  worker.refresh(original, "0", {});
+  state.start_worker();
+  state.publish(encoder, worker.outputs.selectors, worker.index);
+  EXPECT_FALSE(state.select("1"));
+  ASSERT_TRUE(state.select("B"));
+  worker.refresh(removed, "", state.poll(event));
+  EXPECT_EQ(worker.index, 0);
+  EXPECT_EQ(worker.identity, "A");
+
+  ASSERT_TRUE(state.select("C"));
+  worker.refresh(removed, "", state.poll(event));
+  EXPECT_EQ(worker.outputs.names[worker.index], "1");
+  EXPECT_EQ(worker.identity, "C");
+  worker.refresh(original, "", state.poll(event));
+  EXPECT_EQ(worker.index, 2);
+  EXPECT_EQ(worker.identity, "C");
+  state.stop_worker();
+}
+
+/**
+ * @brief A failed worker probe may reuse the current device but cannot validate a queued target.
+ */
+TEST(VideoCaptureMonitorTest, FailedRefreshConsumesSwitchAndWithdrawsCachedSelectors) {
+  video::display_switch_state_t state;
+  video::encoder_t encoder {};
+  const auto event = std::make_shared<safe::mail_raw_t>()->event<int>("monitor");
+  video::capture_selection_t worker;
+  worker.refresh({}, "Left", {});
+  EXPECT_EQ(worker.outputs.names, std::vector<std::string> {"Left"});
+  EXPECT_EQ(worker.outputs.selectors, std::vector<std::string> {""});
+  const auto available = platf::capture_outputs_t::named({"Left", "Right"});
+  worker.refresh(available, "", {});
+  state.start_worker();
+  state.publish(encoder, worker.outputs.selectors, worker.index);
+  ASSERT_TRUE(state.select("Right"));
+  state.withdraw(encoder);
+  worker.refresh({}, "", state.poll(event));
+  EXPECT_EQ(worker.outputs.names[worker.index], "Left");
+  EXPECT_EQ(worker.generation, state.poll(event).generation);
+  state.publish(encoder, worker.outputs.selectors, worker.index);
+  EXPECT_TRUE(state.displays().empty());
+  EXPECT_FALSE(state.select("Right"));
+  worker.refresh(available, "", state.poll(event));
+  EXPECT_EQ(worker.identity, "Left");
+
+  event->raise(1);
+  worker.refresh({}, "", state.poll(event));
+  EXPECT_EQ(worker.outputs.names[worker.index], "Right");
+  worker.refresh(available, "", state.poll(event));
+  EXPECT_EQ(worker.identity, "Right");
+  state.stop_worker();
+}
+
+/**
  * @brief Failed capture startup destroys its context and permits a fresh retry.
  */
 TEST(VideoCaptureGroupTest, CleansUpFailedStartupBeforeRetry) {

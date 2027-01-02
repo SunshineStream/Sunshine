@@ -14,6 +14,8 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 // lib includes
 #include <boost/core/noncopyable.hpp>
@@ -1054,14 +1056,42 @@ namespace platf {
    */
   std::shared_ptr<display_t> display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config);
 
-  // A list of names of displays accepted as display_name with the mem_type_e
+  /**
+   * @brief Device names and client selectors from a single capture probe.
+   *
+   * The vectors share hotkey order. A blank selector keeps the slot available
+   * for local shortcuts without offering it to streaming clients.
+   */
+  struct capture_outputs_t {
+    std::vector<std::string> names;  ///< Native names passed to display().
+    std::vector<std::string> selectors;  ///< Stable, selectable identities or empty strings.
+
+    /**
+     * @brief Use native names as selectors when the backend already provides stable identities.
+     * @param names Capture names in hotkey order.
+     * @return Matching names and selectors.
+     */
+    static capture_outputs_t named(std::vector<std::string> names) {
+      return {names, std::move(names)};
+    }
+  };
+
+  /**
+   * @brief Probe the active capture backend once for local and client display selection.
+   * @param hwdevice_type Hardware device type requested for capture or encode.
+   * @return Aligned native names and client selectors.
+   */
+  capture_outputs_t capture_outputs(mem_type_e hwdevice_type);
+
   /**
    * @brief List display names accepted by the selected capture backend.
    *
    * @param hwdevice_type Hardware device type requested for capture or encode.
    * @return Display names accepted by the selected capture backend.
    */
-  std::vector<std::string> display_names(mem_type_e hwdevice_type);
+  inline std::vector<std::string> display_names(mem_type_e hwdevice_type) {
+    return capture_outputs(hwdevice_type).names;
+  }
 
 #ifdef SUNSHINE_BUILD_DRM
   /**

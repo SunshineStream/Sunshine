@@ -916,7 +916,8 @@ namespace platf::dxgi {
    *
    * @param factory Factory whose adapters and outputs to enumerate.
    * @param can_capture Checks whether an output attached to the desktop can be captured.
-   * @return Device names of the capturable outputs.
+   * @param adapter_name Restrict client selectors to this adapter, or leave empty for all adapters.
+   * @return Native device names and selectors in the same order.
    */
-  std::vector<std::string> enum_display_names(IDXGIFactory1 *factory, const output_probe_t &can_capture);
+  capture_outputs_t enum_display_names(IDXGIFactory1 *factory, const output_probe_t &can_capture, const std::wstring &adapter_name);
 }  // namespace platf::dxgi

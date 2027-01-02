@@ -2017,12 +2017,12 @@ namespace platf {
    *
    * @return NvFBC display names, or an empty list when enumeration fails.
    */
-  std::vector<std::string> nvfbc_display_names() {
+  capture_outputs_t nvfbc_display_names() {
     if (cuda::init() || cuda::nvfbc::init()) {
       return {};
     }
 
-    std::vector<std::string> display_names;
+    capture_outputs_t outputs;
 
     auto handle = cuda::nvfbc::handle_t::make();
     if (!handle) {
@@ -2049,14 +2049,16 @@ namespace platf {
       BOOST_LOG(debug) << "  Name: "sv << output.name;
       BOOST_LOG(info) << "  Resolution: "sv << output.trackedBox.w << 'x' << output.trackedBox.h;
       BOOST_LOG(info) << "  Offset: "sv << output.trackedBox.x << 'x' << output.trackedBox.y;
-      display_names.emplace_back(std::to_string(x));
+      outputs.names.emplace_back(std::to_string(x));
+      outputs.selectors.emplace_back(status_params->bXRandRAvailable && status_params->bIsCapturePossible ? output.name : "");
     }
 
     if (cuda::nvfbc::should_offer_virtual_desktop(status_params->dwOutputNum, status_params->bIsCapturePossible, status_params->screenSize.w, status_params->screenSize.h)) {
       BOOST_LOG(info) << "No NvFBC outputs, offering the virtual desktop"sv;
-      display_names.emplace_back("0");
+      outputs.names.emplace_back("0");
+      outputs.selectors.emplace_back("nvfbc:virtual-desktop");
     }
 
-    return display_names;
+    return outputs;
   }
 }  // namespace platf
