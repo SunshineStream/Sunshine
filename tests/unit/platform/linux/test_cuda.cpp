@@ -23,6 +23,7 @@
   #include <memory>
   #include <ranges>
   #include <set>
+  #include <stdexcept>
   #include <string>
   #include <thread>
   #include <utility>
@@ -31,6 +32,7 @@
   // lib includes
   #include <glad/gl.h>
   #ifdef SUNSHINE_BUILD_CUDA
+    #include <boost/make_shared.hpp>
     #include <ffnvcodec/dynlink_loader.h>
     #include <NvFBC.h>
 
@@ -2536,6 +2538,21 @@ namespace {
     std::vector<NVFBC_CREATE_CAPTURE_SESSION_PARAMS> sessions;  ///< Parameters passed to `nvFBCCreateCaptureSession`.
     std::size_t grab_calls = 0;  ///< Number of `nvFBCToCudaGrabFrame` invocations.
 
+    NVFBC_SESSION_HANDLE last_handle = 0;  ///< Distinct ID for each open, including the probe.
+    std::vector<std::string> calls;  ///< Ordered NvFBC operations, including error lookups.
+    std::string fail_at;  ///< Operation to fail, if any.
+
+    /**
+     * @brief Record one call and return the configured driver status.
+     * @param name Operation being invoked.
+     * @return A simulated error for the selected operation.
+     */
+    static NVFBCSTATUS record(const char *name) {
+      auto &driver = *active_driver();
+      driver.calls.emplace_back(name);
+      return driver.fail_at == name ? NVFBC_ERR_INTERNAL : NVFBC_SUCCESS;
+    }
+
     /**
      * @brief Pointer to the driver instance active during a test call.
      *
@@ -2553,20 +2570,40 @@ namespace {
      */
     static NVFBC_API_FUNCTION_LIST function_table() {
       NVFBC_API_FUNCTION_LIST table {.dwVersion = NVFBC_VERSION};
+      table.nvFBCCreateHandle = [](NVFBC_SESSION_HANDLE *handle, NVFBC_CREATE_HANDLE_PARAMS *) {
+        *handle = ++active_driver()->last_handle;
+        return record(*handle == 1 ? "create" : "reopen");
+      };
+      table.nvFBCGetStatus = [](NVFBC_SESSION_HANDLE, NVFBC_GET_STATUS_PARAMS *params) {
+        params->screenSize = {1920, 1080};
+        return record("status");
+      };
+      table.nvFBCBindContext = [](NVFBC_SESSION_HANDLE, NVFBC_BIND_CONTEXT_PARAMS *) {
+        return record("bind");
+      };
+      table.nvFBCReleaseContext = [](NVFBC_SESSION_HANDLE, NVFBC_RELEASE_CONTEXT_PARAMS *) {
+        return record("release");
+      };
+      table.nvFBCDestroyHandle = [](NVFBC_SESSION_HANDLE handle, NVFBC_DESTROY_HANDLE_PARAMS *) {
+        EXPECT_EQ(handle, active_driver()->last_handle);
+        return record("destroy");
+      };
       table.nvFBCGetLastErrorStr = [](const NVFBC_SESSION_HANDLE) -> const char * {
+        record("error");
         return "fake nvfbc error";
       };
-      table.nvFBCCreateCaptureSession = [](const NVFBC_SESSION_HANDLE, NVFBC_CREATE_CAPTURE_SESSION_PARAMS *params) {
+      table.nvFBCCreateCaptureSession = [](const NVFBC_SESSION_HANDLE handle, NVFBC_CREATE_CAPTURE_SESSION_PARAMS *params) {
+        EXPECT_EQ(handle, active_driver()->last_handle);
         if (auto *driver = active_driver(); driver && params) {
           driver->sessions.push_back(*params);
         }
-        return NVFBC_SUCCESS;
+        return record("start");
       };
       table.nvFBCDestroyCaptureSession = [](const NVFBC_SESSION_HANDLE, NVFBC_DESTROY_CAPTURE_SESSION_PARAMS *) {
-        return NVFBC_SUCCESS;
+        return record("stop");
       };
       table.nvFBCToCudaSetUp = [](const NVFBC_SESSION_HANDLE, NVFBC_TOCUDA_SETUP_PARAMS *) {
-        return NVFBC_SUCCESS;
+        return record("setup");
       };
       table.nvFBCToCudaGrabFrame = [](const NVFBC_SESSION_HANDLE, NVFBC_TOCUDA_GRAB_FRAME_PARAMS *params) {
         if (auto *driver = active_driver()) {
@@ -2580,9 +2617,22 @@ namespace {
             }
           }
         }
-        return NVFBC_SUCCESS;
+        return record("grab");
       };
       return table;
+    }
+
+    /**
+     * @brief Run the display through initialization and cleanup.
+     * @param capture Whether to interrupt a stream or discard the probe.
+     * @return Status from the simulated session.
+     */
+    platf::capture_e run(bool capture) {
+      active_driver() = this;
+      auto clear_driver = util::fail_guard([] {
+        active_driver() = nullptr;
+      });
+      return cuda::test::run_nvfbc_display(function_table(), capture);
     }
 
     /**
@@ -2600,6 +2650,105 @@ namespace {
     }
   };
 }  // namespace
+
+TEST(NvFbcCaptureSessionTest, DestroysHandleLastWhenCaptureIsInterrupted) {
+  fake_nvfbc_driver_t driver;
+  EXPECT_EQ(driver.run(true), platf::capture_e::interrupted);
+  EXPECT_EQ(driver.calls, (std::vector<std::string> {"create", "status", "destroy", "reopen", "start", "setup", "grab", "stop", "destroy"}));
+}
+
+TEST(NvFbcCaptureSessionTest, ClosesProbeWithoutRebindingOrStartingCapture) {
+  fake_nvfbc_driver_t driver;
+  EXPECT_EQ(driver.run(false), platf::capture_e::ok);
+  EXPECT_EQ(driver.calls, (std::vector<std::string> {"create", "status", "destroy"}));
+}
+
+TEST(NvFbcCaptureSessionTest, NeverQueriesHandleAfterFailedDestruction) {
+  fake_nvfbc_driver_t driver;
+  driver.fail_at = "destroy";
+  EXPECT_EQ(driver.run(false), platf::capture_e::ok);
+  EXPECT_EQ(driver.calls, (std::vector<std::string> {"create", "status", "destroy"}));
+}
+
+TEST(NvFbcCaptureSessionTest, StillDestroysHandleWhenStoppingTheSessionFails) {
+  fake_nvfbc_driver_t driver;
+  driver.fail_at = "stop";
+  EXPECT_EQ(driver.run(true), platf::capture_e::interrupted);
+  EXPECT_EQ(driver.calls, (std::vector<std::string> {"create", "status", "destroy", "reopen", "start", "setup", "grab", "stop", "destroy"}));
+}
+
+/**
+ * @brief A logging exception while reporting a failed stop must not interrupt handle destruction.
+ */
+TEST(NvFbcCaptureSessionTest, StillDestroysHandleWhenCleanupLoggingThrows) {
+  fake_nvfbc_driver_t driver;
+  driver.fail_at = "stop";
+
+  int log_failures = 0;
+  using sink_t = boost::log::sinks::synchronous_sink<boost::log::sinks::text_ostream_backend>;
+  const auto sink = boost::make_shared<sink_t>();
+  // The sink is process-wide. Only inspect the fake driver on the thread running this test.
+  sink->set_filter([&driver, &log_failures, test_thread = std::this_thread::get_id()](const boost::log::attribute_value_set &) -> bool {
+    if (std::this_thread::get_id() == test_thread && !driver.calls.empty() && driver.calls.back() == driver.fail_at) {
+      ++log_failures;
+      throw std::runtime_error("simulated NvFBC logging failure");
+    }
+    return false;
+  });
+
+  const auto core = boost::log::core::get();
+  core->add_sink(sink);
+  const auto cleanup = util::fail_guard([&] {
+    core->remove_sink(sink);
+  });
+
+  EXPECT_EQ(driver.run(true), platf::capture_e::interrupted);
+  EXPECT_EQ(log_failures, 1);
+  EXPECT_EQ(driver.calls, (std::vector<std::string> {"create", "status", "destroy", "reopen", "start", "setup", "grab", "stop", "destroy"}));
+}
+
+TEST(NvFbcCaptureSessionTest, StopsSessionWhenCudaSetupFails) {
+  fake_nvfbc_driver_t driver;
+  driver.fail_at = "setup";
+  EXPECT_EQ(driver.run(true), platf::capture_e::capture_error);
+  EXPECT_EQ(driver.calls, (std::vector<std::string> {"create", "status", "destroy", "reopen", "start", "setup", "error", "stop", "destroy"}));
+}
+
+TEST(NvFbcCaptureSessionTest, DoesNotQueryOrDestroyAnUnallocatedHandle) {
+  fake_nvfbc_driver_t driver;
+  driver.fail_at = "create";
+  EXPECT_EQ(driver.run(true), platf::capture_e::capture_error);
+  EXPECT_EQ(driver.calls, (std::vector<std::string> {"create"}));
+}
+
+TEST(NvFbcCaptureSessionTest, ClosesProbeWhenReadingDisplayStatusFails) {
+  fake_nvfbc_driver_t driver;
+  driver.fail_at = "status";
+  EXPECT_EQ(driver.run(false), platf::capture_e::capture_error);
+  EXPECT_EQ(driver.calls, (std::vector<std::string> {"create", "status", "error", "destroy"}));
+}
+
+TEST(NvFbcCaptureSessionTest, DoesNotReuseProbeIfOpeningCaptureFails) {
+  fake_nvfbc_driver_t driver;
+  driver.fail_at = "reopen";
+  EXPECT_EQ(driver.run(true), platf::capture_e::capture_error);
+  EXPECT_EQ(driver.calls, (std::vector<std::string> {"create", "status", "destroy", "reopen"}));
+  EXPECT_TRUE(driver.sessions.empty());
+}
+
+TEST(NvFbcCaptureSessionTest, ClosesCaptureHandleWhenSessionCreationFails) {
+  fake_nvfbc_driver_t driver;
+  driver.fail_at = "start";
+  EXPECT_EQ(driver.run(true), platf::capture_e::capture_error);
+  EXPECT_EQ(driver.calls, (std::vector<std::string> {"create", "status", "destroy", "reopen", "start", "error", "destroy"}));
+}
+
+TEST(NvFbcCaptureSessionTest, DoesNotReinitializeWithoutAHandle) {
+  fake_nvfbc_driver_t driver;
+  driver.fail_at = "create";
+  EXPECT_EQ(driver.reinit(false), platf::capture_e::capture_error);
+  EXPECT_EQ(driver.calls, (std::vector<std::string> {"create"}));
+}
 
 TEST(NvFbcCaptureSessionTest, KeepsDirectCaptureEnabledWhenStartingOnDesktop) {
   fake_nvfbc_driver_t driver;
