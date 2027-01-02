@@ -911,6 +911,7 @@ namespace platf::dxgi {
   /**
    * @brief List the displays that can be captured.
    *
+   * Only outputs of the configured capture adapter are listed, since display_base_t::init() ignores the others.
    * The list is empty if any adapter or output can't be enumerated, since a partial list would make the caller
    * switch away from the displays it misses.
    *
