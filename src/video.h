@@ -118,6 +118,14 @@ namespace video {
   platf::pix_fmt_e map_pix_fmt(AVPixelFormat fmt);
 
   /**
+   * @brief Drain delayed packets only from an encoder that started and is still usable.
+   *
+   * @param ctx Encoder being torn down, or nullptr for a moved-from session.
+   * @param encode_status Last encode_avcodec result, zero on success or when more input is needed.
+   */
+  void drain_avcodec(AVCodecContext *ctx, int encode_status);
+
+  /**
    * @brief Release an FFmpeg codec context.
    *
    * @param ctx Codec context allocated by FFmpeg.
