@@ -13,6 +13,8 @@
 #endif
 
 // standard includes
+#include <atomic>
+#include <memory>
 #include <optional>
 #include <unordered_map>
 
@@ -179,6 +181,7 @@ namespace proc {
 
     // If no command associated with _app_id, yet it's still running
     bool placebo {};
+    std::shared_ptr<const std::atomic_bool> _desktop_expired;  ///< Expiration flag for this Desktop launch only.
 
     boost::process::v1::child _process;
     boost::process::v1::group _process_group;

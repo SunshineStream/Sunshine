@@ -1472,6 +1472,44 @@ namespace nvhttp {
   }
 
   /**
+   * @brief Reserve the single handshake before polling an app or changing any host state.
+   * @param tree Response to populate when busy.
+   * @param result_key GameStream field for the operation.
+   * @return Reservation or null if another request is still in progress.
+   */
+  static auto reserve_launch(pt::ptree &tree, const char *result_key) {
+    auto reservation = rtsp_stream::reserve_launch();
+    if (!reservation) {
+      tree.put(result_key, 0);
+      tree.put("root.<xmlattr>.status_code", 503);
+      tree.put("root.<xmlattr>.status_message", "A launch or resume is already in progress");
+    }
+    return reservation;
+  }
+
+  /**
+   * @brief Prepare the first viewer's display while its launch reservation is held.
+   * @param session Launch or resume that owns the display change.
+   * @param tree Response to populate on failure.
+   * @param result_key GameStream field for the operation.
+   * @param restore Whether the idle host should return to its original display configuration.
+   * @return True when an encoder is ready on the configured display.
+   */
+  static bool prepare_launch_display(rtsp_stream::launch_session_t &session, pt::ptree &tree, const char *result_key, bool restore) {
+    if (restore) {
+      session.on_abandoned = display_device::revert_configuration;
+    }
+    display_device::configure_display(config::video, session);
+    if (probe_encoders_for_stream()) {
+      tree.put(result_key, 0);
+      tree.put("root.<xmlattr>.status_code", 503);
+      tree.put("root.<xmlattr>.status_message", "Failed to initialize video capture/encoding. Is a display connected and turned on?");
+      return false;
+    }
+    return true;
+  }
+
+  /**
    * @brief Launch the requested application for a GameStream session.
    *
    * @param host_audio Host audio.
@@ -1482,7 +1520,6 @@ namespace nvhttp {
     print_req<SunshineHTTPS>(request);
 
     pt::ptree tree;
-    bool revert_display_configuration {false};
     auto g = util::fail_guard([&]() {
       std::ostringstream data;
 
@@ -1493,10 +1530,6 @@ namespace nvhttp {
       pt::write_xml(data, tree);
       response->write(data.str());
       response->close_connection_after_response = true;
-
-      if (revert_display_configuration) {
-        display_device::revert_configuration();
-      }
     });
 
     auto args = request->parse_query_string();
@@ -1515,6 +1548,11 @@ namespace nvhttp {
 
     auto appid = util::from_view(get_arg(args, "appid"));
 
+    auto reservation = reserve_launch(tree, "root.gamesession");
+    if (!reservation) {
+      return;
+    }
+
     auto current_appid = proc::proc.running();
     if (current_appid > 0) {
       tree.put("root.resume", 0);
@@ -1527,28 +1565,7 @@ namespace nvhttp {
     host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
     auto launch_session = make_launch_session(host_audio, args);
 
-    if (rtsp_stream::session_count() == 0) {
-      // The display should be restored in case something fails as there are no other sessions.
-      revert_display_configuration = true;
-
-      // We want to prepare display only if there are no active sessions at
-      // the moment. This should be done before probing encoders as it could
-      // change the active displays.
-      display_device::configure_display(config::video, *launch_session);
-
-      // Probe encoders again before streaming to ensure our chosen
-      // encoder matches the active GPU (which could have changed
-      // due to hotplugging, driver crash, primary monitor change,
-      // or any number of other factors).
-      if (probe_encoders_for_stream()) {
-        tree.put("root.<xmlattr>.status_code", 503);
-        tree.put("root.<xmlattr>.status_message", "Failed to initialize video capture/encoding. Is a display connected and turned on?");
-        tree.put("root.gamesession", 0);
-
-        return;
-      }
-    }
-
+    const bool no_active_sessions = rtsp_stream::session_count() == 0;
     auto encryption_mode = net::encryption_mode_for_address(request->remote_endpoint().address());
     if (!launch_session->rtsp_cipher && encryption_mode == config::ENCRYPTION_MODE_MANDATORY) {
       BOOST_LOG(error) << "Rejecting client that cannot comply with mandatory encryption requirement"sv;
@@ -1557,6 +1574,15 @@ namespace nvhttp {
       tree.put("root.<xmlattr>.status_message", "Encryption is mandatory for this host but unsupported by the client");
       tree.put("root.gamesession", 0);
 
+      return;
+    }
+
+    auto rollback = util::fail_guard([&]() {
+      if (launch_session->on_abandoned) {
+        launch_session->on_abandoned();
+      }
+    });
+    if (no_active_sessions && !prepare_launch_display(*launch_session, tree, "root.gamesession", true)) {
       return;
     }
 
@@ -1583,10 +1609,8 @@ namespace nvhttp {
     );
     tree.put("root.gamesession", 1);
 
-    rtsp_stream::launch_session_raise(launch_session);
-
-    // Stream was started successfully, we will revert the config when the app or session terminates
-    revert_display_configuration = false;
+    reservation->raise(launch_session, config::stream.ping_timeout);
+    rollback.disable();
   }
 
   /**
@@ -1611,6 +1635,11 @@ namespace nvhttp {
       response->write(data.str());
       response->close_connection_after_response = true;
     });
+
+    auto reservation = reserve_launch(tree, "root.resume");
+    if (!reservation) {
+      return;
+    }
 
     auto current_appid = proc::proc.running();
     if (current_appid == 0) {
@@ -1642,25 +1671,6 @@ namespace nvhttp {
     }
     const auto launch_session = make_launch_session(host_audio, args);
 
-    if (no_active_sessions) {
-      // We want to prepare display only if there are no active sessions at
-      // the moment. This should be done before probing encoders as it could
-      // change the active displays.
-      display_device::configure_display(config::video, *launch_session);
-
-      // Probe encoders again before streaming to ensure our chosen
-      // encoder matches the active GPU (which could have changed
-      // due to hotplugging, driver crash, primary monitor change,
-      // or any number of other factors).
-      if (probe_encoders_for_stream()) {
-        tree.put("root.resume", 0);
-        tree.put("root.<xmlattr>.status_code", 503);
-        tree.put("root.<xmlattr>.status_message", "Failed to initialize video capture/encoding. Is a display connected and turned on?");
-
-        return;
-      }
-    }
-
     auto encryption_mode = net::encryption_mode_for_address(request->remote_endpoint().address());
     if (!launch_session->rtsp_cipher && encryption_mode == config::ENCRYPTION_MODE_MANDATORY) {
       BOOST_LOG(error) << "Rejecting client that cannot comply with mandatory encryption requirement"sv;
@@ -1669,6 +1679,15 @@ namespace nvhttp {
       tree.put("root.<xmlattr>.status_message", "Encryption is mandatory for this host but unsupported by the client");
       tree.put("root.gamesession", 0);
 
+      return;
+    }
+
+    auto rollback = util::fail_guard([&]() {
+      if (launch_session->on_abandoned) {
+        launch_session->on_abandoned();
+      }
+    });
+    if (no_active_sessions && !prepare_launch_display(*launch_session, tree, "root.resume", config::video.dd.config_revert_on_disconnect)) {
       return;
     }
 
@@ -1684,7 +1703,8 @@ namespace nvhttp {
     );
     tree.put("root.resume", 1);
 
-    rtsp_stream::launch_session_raise(launch_session);
+    reservation->raise(launch_session, config::stream.ping_timeout);
+    rollback.disable();
   }
 
   /**
@@ -2004,6 +2024,14 @@ namespace nvhttp {
 
       auto server = std::make_unique<test_https_server_t>(certificate_file, private_key_file);
       server->resource["^/appasset$"]["GET"] = appasset;
+      server->resource["^/launch$"]["GET"] = [](auto resp, auto req) {
+        bool audio = false;
+        launch(audio, resp, req);
+      };
+      server->resource["^/resume$"]["GET"] = [](auto resp, auto req) {
+        bool audio = false;
+        resume(audio, resp, req);
+      };
       handler_scope = server->handler_runner;
       return server;
     }

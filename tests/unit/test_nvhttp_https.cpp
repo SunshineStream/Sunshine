@@ -30,6 +30,7 @@
 #include <src/crypto.h>
 #include <src/nvhttp.h>
 #include <src/process.h>
+#include <src/rtsp.h>
 #include <src/utility.h>
 #include <src/uuid.h>
 
@@ -87,6 +88,37 @@ namespace {
     std::filesystem::path certificate_file;  ///< Generated server certificate.
     std::filesystem::path private_key_file;  ///< Generated server private key.
   };
+
+  /**
+   * @brief Reject overlapping launches and resumes before reading or changing the active app.
+   */
+  TEST_F(NvhttpHttpsTest, RejectsCompetingDisplaySetupAndReleasesFailedResume) {
+    auto first = rtsp_stream::reserve_launch();
+    ASSERT_TRUE(first);
+    std::jthread server_thread {[this] {
+      server->io_service->run();
+    }};
+    auto stop_io = util::fail_guard([this] {
+      server->io_service->stop();
+    });
+    const auto request = [&](const std::string &path) {
+      SimpleWeb::Client<SimpleWeb::HTTPS> client {std::format("127.0.0.1:{}", port), false};
+      client.config.timeout_connect = 5;
+      client.config.timeout = 5;
+      return client.request("GET", path)->content.string();
+    };
+
+    for (const auto &path : {"/launch?appid=42&localAudioPlayMode=0&rikey=00&rikeyid=1", "/resume?rikey=00&rikeyid=1"}) {
+      const auto body = request(path);
+      EXPECT_NE(body.find("status_code=\"503\""), std::string::npos) << body;
+      EXPECT_NE(body.find("A launch or resume is already in progress"), std::string::npos) << body;
+    }
+
+    first.reset();
+    const auto body = request("/resume");
+    EXPECT_NE(body.find("No running app to resume"), std::string::npos) << body;
+    EXPECT_TRUE(rtsp_stream::reserve_launch());
+  }
 
   /**
    * @brief A client that keeps its socket open after a response must not delay the next client.
