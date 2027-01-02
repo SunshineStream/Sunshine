@@ -75,6 +75,10 @@ namespace {
   constexpr std::uint16_t VKEY_RCONTROL = 0xA3;
   constexpr std::uint16_t VKEY_LMENU = 0xA4;
   constexpr std::uint16_t VKEY_RMENU = 0xA5;
+#ifdef __linux__
+  constexpr std::uint16_t VKEY_ABNT_C1 = 0xC1;
+  constexpr std::uint16_t VKEY_OEM_102 = 0xE2;
+#endif
 
   /**
    * @brief A key on the US QWERTY layout and the two ASCII characters it produces.
@@ -733,6 +737,51 @@ TEST_F(KeyboardPassthroughTest, EmitsRemappedKeycodesFromKeybindings) {
   release(VKEY_A);
   EXPECT_EQ(taken(), (std::vector<std::string> {pressed(VKEY_A), released(VKEY_A)}));
 }
+
+#ifdef __linux__
+TEST_F(KeyboardPassthroughTest, DistinguishesAbnt2SlashFromIsoBackslash) {
+  // Moonlight Qt sends both positions as VK_OEM_102 with the legacy prefix.
+  constexpr std::uint16_t client_key = 0x8000 | VKEY_OEM_102;
+  constexpr std::uint8_t flags = SS_KBE_FLAG_NON_NORMALIZED;
+  config::input.key_repeat_period = 1h;
+
+  press(client_key);
+  press(client_key, 0, flags);
+  input::repeat_key(VKEY_OEM_102, flags, std::byte {});
+  release(client_key);
+  input::testing::release_held_keys();
+
+  const std::vector expected {
+    pressed(VKEY_OEM_102),
+    pressed(VKEY_ABNT_C1),
+    pressed(VKEY_ABNT_C1),
+    released(VKEY_OEM_102),
+    released(VKEY_ABNT_C1),
+  };
+  EXPECT_EQ(taken(), expected);
+}
+
+TEST_F(KeyboardPassthroughTest, HonorsExplicitBindingsBeforeAbnt2Translation) {
+  constexpr std::uint8_t flags = SS_KBE_FLAG_NON_NORMALIZED;
+  input::testing::set_keyboard_sink({});
+  auto &keyboard = fake_keyboard();
+  const auto check_key = [&](std::uint16_t client, std::uint16_t host) {
+    const auto before = keyboard.submit_count();
+    press(client, 0, flags);
+    EXPECT_EQ(keyboard.last_submitted_event().key_code, host);
+    EXPECT_TRUE(keyboard.last_submitted_event().pressed);
+    release(client, 0, flags);
+    EXPECT_EQ(keyboard.last_submitted_event().key_code, host);
+    EXPECT_FALSE(keyboard.last_submitted_event().pressed);
+    EXPECT_EQ(keyboard.submit_count(), before + 2U);
+  };
+
+  check_key(VKEY_OEM_102, VKEY_ABNT_C1);
+  config::input.keybindings = {{0xDC, VKEY_OEM_102}, {VKEY_OEM_102, VKEY_A}};
+  check_key(0xDC, VKEY_OEM_102);
+  check_key(VKEY_OEM_102, VKEY_A);
+}
+#endif
 
 TEST_F(KeyboardPassthroughTest, RemapsFunctionKeysToVolumeKeysThroughThePlatformAdapter) {
   // Issue #4981: F17/F18 must reach the backend as volume keys, with no client extended bit.
