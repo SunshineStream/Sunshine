@@ -23,6 +23,7 @@
   #include <memory>
   #include <ranges>
   #include <set>
+  #include <stdexcept>
   #include <string>
   #include <thread>
   #include <utility>
@@ -31,6 +32,7 @@
   // lib includes
   #include <glad/gl.h>
   #ifdef SUNSHINE_BUILD_CUDA
+    #include <boost/make_shared.hpp>
     #include <ffnvcodec/dynlink_loader.h>
     #include <NvFBC.h>
 
@@ -2672,6 +2674,36 @@ TEST(NvFbcCaptureSessionTest, StillDestroysHandleWhenStoppingTheSessionFails) {
   fake_nvfbc_driver_t driver;
   driver.fail_at = "stop";
   EXPECT_EQ(driver.run(true), platf::capture_e::interrupted);
+  EXPECT_EQ(driver.calls, (std::vector<std::string> {"create", "status", "destroy", "reopen", "start", "setup", "grab", "stop", "destroy"}));
+}
+
+/**
+ * @brief A logging exception while reporting a failed stop must not interrupt handle destruction.
+ */
+TEST(NvFbcCaptureSessionTest, StillDestroysHandleWhenCleanupLoggingThrows) {
+  fake_nvfbc_driver_t driver;
+  driver.fail_at = "stop";
+
+  int log_failures = 0;
+  using sink_t = boost::log::sinks::synchronous_sink<boost::log::sinks::text_ostream_backend>;
+  const auto sink = boost::make_shared<sink_t>();
+  // The sink is process-wide. Only inspect the fake driver on the thread running this test.
+  sink->set_filter([&driver, &log_failures, test_thread = std::this_thread::get_id()](const boost::log::attribute_value_set &) -> bool {
+    if (std::this_thread::get_id() == test_thread && !driver.calls.empty() && driver.calls.back() == driver.fail_at) {
+      ++log_failures;
+      throw std::runtime_error("simulated NvFBC logging failure");
+    }
+    return false;
+  });
+
+  const auto core = boost::log::core::get();
+  core->add_sink(sink);
+  const auto cleanup = util::fail_guard([&] {
+    core->remove_sink(sink);
+  });
+
+  EXPECT_EQ(driver.run(true), platf::capture_e::interrupted);
+  EXPECT_EQ(log_failures, 1);
   EXPECT_EQ(driver.calls, (std::vector<std::string> {"create", "status", "destroy", "reopen", "start", "setup", "grab", "stop", "destroy"}));
 }
 
