@@ -339,6 +339,25 @@ TEST_F(ConfigPersistenceTest, ParsesDscpTaggingOption) {
 }
 
 /**
+ * @brief Verify the option to remove gamepads on disconnect parses enabled and disabled values.
+ */
+TEST_F(ConfigPersistenceTest, ParsesGamepadRemoveOnDisconnectOption) {
+  const auto original_input = config::input;
+  const auto restore_input = util::fail_guard([original_input]() {
+    config::input = original_input;
+  });
+  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
+  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
+  config::stream.file_apps = apps_file.string();
+
+  config::apply_config_for_test("gamepad_remove_on_disconnect = enabled\n");
+  EXPECT_TRUE(config::input.gamepad_remove_on_disconnect);
+
+  config::apply_config_for_test("gamepad_remove_on_disconnect = disabled\n");
+  EXPECT_FALSE(config::input.gamepad_remove_on_disconnect);
+}
+
+/**
  * @brief Verify mixed-case boolean values update configuration correctly.
  */
 TEST_F(ConfigPersistenceTest, ParsesBooleanOptionsCaseInsensitively) {

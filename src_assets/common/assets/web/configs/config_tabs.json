@@ -23,6 +23,7 @@
       "controller": "enabled",
       "gamepad_driver": "",
       "gamepad": "auto",
+      "gamepad_remove_on_disconnect": "disabled",
       "ds4_back_as_touchpad_click": "enabled",
       "motion_as_ds4": "enabled",
       "touchpad_as_ds4": "enabled",

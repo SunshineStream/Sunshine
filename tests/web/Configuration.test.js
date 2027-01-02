@@ -550,6 +550,7 @@ describe('gamepad input configuration', () => {
           keybindings: '[]',
           motion_as_ds4: 'enabled',
           touchpad_as_ds4: 'enabled',
+          gamepad_remove_on_disconnect: 'disabled',
           ds4_back_as_touchpad_click: 'enabled',
           virtualhid_randomize_mac: 'enabled',
           keyboard: 'disabled',
@@ -572,6 +573,7 @@ describe('gamepad input configuration', () => {
     ])
     expect(wrapper.find('#motion_as_ds4').exists()).toBe(true)
     expect(wrapper.find('#touchpad_as_ds4').exists()).toBe(true)
+    expect(wrapper.find('#gamepad_remove_on_disconnect').exists()).toBe(true)
   })
 
   it('shows the existing Enable Gamepad Input control on macOS', () => {
@@ -583,6 +585,7 @@ describe('gamepad input configuration', () => {
     expect(disabled.find('#controller').exists()).toBe(true)
     expect(disabled.find('#gamepad_driver').exists()).toBe(true)
     expect(disabled.find('#gamepad').exists()).toBe(false)
+    expect(disabled.find('#gamepad_remove_on_disconnect').exists()).toBe(false)
     expect(disabled.find('#keyboard').exists()).toBe(true)
     expect(disabled.find('#mouse').exists()).toBe(true)
   })
@@ -598,6 +601,7 @@ describe('gamepad input configuration', () => {
 
     await backend.setValue('none')
     expect(wrapper.find('#gamepad').exists()).toBe(false)
+    expect(wrapper.find('#gamepad_remove_on_disconnect').exists()).toBe(false)
     expect(wrapper.find('#motion_as_ds4').exists()).toBe(false)
     expect(wrapper.find('#back_button_timeout').exists()).toBe(false)
     expect(wrapper.find('#keyboard').exists()).toBe(true)

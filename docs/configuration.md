@@ -701,6 +701,40 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
 </table>
 
+### gamepad_remove_on_disconnect
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Remove a client's virtual gamepads when it disconnects. By default, Sunshine keeps them connected
+            while the app can be resumed. The client's virtual touchscreen and pen tablet are removed too.
+            <br>
+            <br>
+            This has no effect when gamepad input is disabled.
+            <br>
+            <br>
+            This applies to each client separately. After a network drop, the gamepads stay until the connection times out.
+            <br>
+            <br>
+            Enable this if other programs on the host pick up the unused gamepads after a stream.
+            @note{A paused app will see these devices disconnect. Some apps may not detect them again after you resume.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            gamepad_remove_on_disconnect = enabled
+            @endcode</td>
+    </tr>
+</table>
+
 ### ds4_back_as_touchpad_click
 
 <table>

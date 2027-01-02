@@ -153,6 +153,15 @@ watch(
       <div class="form-text">{{ $t('config.gamepad_desc') }}</div>
     </div>
 
+    <!-- Remove gamepads when the client disconnects -->
+    <Checkbox v-if="config.controller === 'enabled' && config.gamepad_driver !== 'none'"
+              class="mb-3"
+              id="gamepad_remove_on_disconnect"
+              locale-prefix="config"
+              v-model="config.gamepad_remove_on_disconnect"
+              default="false"
+    ></Checkbox>
+
     <!-- Additional options based on gamepad type -->
     <template v-if="config.controller === 'enabled' && config.gamepad_driver !== 'none'">
       <template v-if="config.gamepad === 'ds4' || config.gamepad === 'ds5' || config.gamepad === 'auto'">

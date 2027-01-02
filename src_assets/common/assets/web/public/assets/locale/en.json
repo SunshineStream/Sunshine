@@ -279,6 +279,8 @@
     "gamepad_ds4_manual": "PlayStation-style gamepad options",
     "gamepad_ds5": "DS5 (PS5)",
     "gamepad_generic": "Generic HID gamepad",
+    "gamepad_remove_on_disconnect": "Remove gamepads on disconnect",
+    "gamepad_remove_on_disconnect_desc": "Remove a client's virtual gamepads, touchscreen and pen tablet when it disconnects, instead of keeping them connected so the app can be resumed. Some apps may not detect them again after you resume.",
     "gamepad_switch": "Nintendo Pro (Switch)",
     "gamepad_x360": "X360 (Xbox 360)",
     "gamepad_xone": "XOne (Xbox One)",

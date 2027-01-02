@@ -31,6 +31,8 @@ namespace input {
    * @brief End a connection, preserving input from a newer connection for the same client.
    *
    * The shared keyboard and mouse stay available until all clients disconnect.
+   * With gamepad_remove_on_disconnect enabled, the client's gamepads, touch and pen devices are
+   * removed after its last connection ends.
    *
    * @param input Shared stream input state to reset.
    * @param source Mailbox identifying the ending transport. Without one, reset on the last disconnect.
@@ -40,8 +42,8 @@ namespace input {
   /**
    * @brief Destroy every retained virtual gamepad session.
    *
-   * Retained gamepads survive a paused transport connection so they can be reused on resume. Call this when the
-   * streamed application or all streaming sessions are explicitly terminated.
+   * Unless gamepad_remove_on_disconnect is enabled, gamepads survive a paused transport connection so they can be
+   * reused on resume. Call this when the streamed application or all streaming sessions are explicitly terminated.
    */
   void terminate_gamepads();
 

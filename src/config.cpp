@@ -857,6 +857,7 @@ namespace config {
 
     "auto",  // Default gamepad profile.
     {},  // Windows requests a backend choice; macOS defaults to Virtual HID Broker.
+    false,  // gamepad_remove_on_disconnect
     true,  // back as touchpad click enabled for PlayStation-style gamepads
     true,  // client gamepads with motion events use PlayStation-style emulation
     true,  // client gamepads with touchpads use PlayStation-style emulation
@@ -2011,6 +2012,7 @@ namespace config {
       input.gamepad = "auto";
     }
 #endif
+    bool_f(vars, "gamepad_remove_on_disconnect", input.gamepad_remove_on_disconnect);
     bool_f(vars, "ds4_back_as_touchpad_click", input.ds4_back_as_touchpad_click);
     bool_f(vars, "motion_as_ds4", input.motion_as_ds4);
     bool_f(vars, "touchpad_as_ds4", input.touchpad_as_ds4);
