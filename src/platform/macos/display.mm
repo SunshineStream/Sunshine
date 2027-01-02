@@ -310,50 +310,23 @@ namespace platf {
     }
 
     capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, const std::atomic<bool> *cursor) override {
-      FrameCallbackBlock frame_callback = ^(CMSampleBufferRef sampleBuffer) {
-        const auto frame_timestamp = frame_timestamp_from_pts(sampleBuffer);
-        auto new_sample_buffer = std::make_shared<av_sample_buf_t>(sampleBuffer);
-        auto new_pixel_buffer = std::make_shared<av_pixel_buf_t>(new_sample_buffer->buf);
-
+      FrameCallbackBlock frame_callback = ^bool(CMSampleBufferRef sample_buffer) {
         std::shared_ptr<img_t> img_out;
         if (!pull_free_image_cb(img_out)) {
-          // got interrupt signal
-          // returning false here stops capture backend
           return false;
         }
-        auto av_img = std::static_pointer_cast<av_img_t>(img_out);
-
-        auto old_data_retainer = std::make_shared<temp_retain_av_img_t>(
-          av_img->sample_buffer,
-          av_img->pixel_buffer,
-          img_out->data
-        );
-
-        av_img->sample_buffer = new_sample_buffer;
-        av_img->pixel_buffer = new_pixel_buffer;
-        img_out->data = new_pixel_buffer->data();
-
-        img_out->width = (int) CVPixelBufferGetWidth(new_pixel_buffer->buf);
-        img_out->height = (int) CVPixelBufferGetHeight(new_pixel_buffer->buf);
-        img_out->row_pitch = (int) CVPixelBufferGetBytesPerRow(new_pixel_buffer->buf);
-        img_out->pixel_pitch = img_out->row_pitch / img_out->width;
-        img_out->frame_timestamp = frame_timestamp;
-
-        old_data_retainer = nullptr;
-
-        if (!push_captured_image_cb(std::move(img_out), true)) {
-          // got interrupt signal
-          // returning false here stops capture backend
-          return false;
-        }
-
-        return true;
+        const bool captured = sample_buffer && process_frame(sample_buffer, img_out.get());
+        return push_captured_image_cb(std::move(img_out), captured);
       };
-      const bool completed = [av_capture capture:frame_callback
-                                cursorVisibility:^BOOL {
-                                  return cursor->load();
-                                }];
-      return completed ? capture_e::ok : capture_e::capture_error;
+      const auto result = [av_capture capture:frame_callback
+                             cursorVisibility:^BOOL {
+                               return cursor->load();
+                             }];
+      if (result == AVVideoCaptureWoke) {
+        BOOST_LOG(info) << "Display ["sv << display_id << "] woke from sleep, reinitializing AVFoundation capture"sv;
+        return capture_e::reinit;
+      }
+      return result == AVVideoCaptureStopped ? capture_e::ok : capture_e::capture_error;
     }
 
     /**
@@ -390,42 +363,12 @@ namespace platf {
      */
     int dummy_img(img_t *img) override {
       if (!platf::is_screen_capture_allowed()) {
-        // If we don't have the screen capture permission, this function will hang
-        // indefinitely without doing anything useful. Exit instead to avoid this.
-        // A non-zero return value indicates failure to the calling function.
         return 1;
       }
 
-      auto signal = [av_capture capture:^(CMSampleBufferRef sampleBuffer) {
-        auto new_sample_buffer = std::make_shared<av_sample_buf_t>(sampleBuffer);
-        auto new_pixel_buffer = std::make_shared<av_pixel_buf_t>(new_sample_buffer->buf);
-
-        auto av_img = (av_img_t *) img;
-
-        auto old_data_retainer = std::make_shared<temp_retain_av_img_t>(
-          av_img->sample_buffer,
-          av_img->pixel_buffer,
-          img->data
-        );
-
-        av_img->sample_buffer = new_sample_buffer;
-        av_img->pixel_buffer = new_pixel_buffer;
-        img->data = new_pixel_buffer->data();
-
-        img->width = (int) CVPixelBufferGetWidth(new_pixel_buffer->buf);
-        img->height = (int) CVPixelBufferGetHeight(new_pixel_buffer->buf);
-        img->row_pitch = (int) CVPixelBufferGetBytesPerRow(new_pixel_buffer->buf);
-        img->pixel_pitch = img->row_pitch / img->width;
-
-        old_data_retainer = nullptr;
-
-        // returning false here stops capture backend
-        return false;
-      }];
-
-      dispatch_semaphore_wait(signal, DISPATCH_TIME_FOREVER);
-
-      return 0;
+      // A sleeping display may never deliver the first sample. Probe the encoder
+      // with the same black frame as ScreenCaptureKit, without starting an output.
+      return make_dummy_img(img, av_capture.frameWidth, av_capture.frameHeight, av_capture.pixelFormat, "AVFoundation"sv);
     }
 
     /**

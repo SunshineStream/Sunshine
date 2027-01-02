@@ -7,6 +7,10 @@
 
 @implementation AVVideo {
   AVCaptureScreenInput *_screenInput;  ///< Session-owned screen input, kept to toggle the cursor while capturing.
+  AVCaptureVideoDataOutput *_videoOutput;  ///< The stream's only output. Encoder probes use a synthetic frame.
+  dispatch_queue_t _recordingQueue;  ///< Serial delivery queue, drained before releasing the output.
+  dispatch_semaphore_t _frameReady;  ///< Signaled when the latest-frame slot goes from empty to full.
+  CMSampleBufferRef _latestFrame;  ///< Retained until replaced or transferred to the capture thread.
 }
 
 - (id)initWithDisplay:(CGDirectDisplayID)displayID frameRate:(int)frameRate {
@@ -24,9 +28,6 @@
   self.frameHeight = (int) CGDisplayModeGetPixelHeight(mode);
   self.minFrameDuration = CMTimeMake(1, frameRate);
   self.session = [[AVCaptureSession alloc] init];
-  self.videoOutputs = [[NSMapTable alloc] init];
-  self.captureCallbacks = [[NSMapTable alloc] init];
-  self.captureSignals = [[NSMapTable alloc] init];
 
   CFRelease(mode);
 
@@ -45,15 +46,10 @@
   }
 
   [screenInput release];
-  [self.session startRunning];
-
   return self;
 }
 
 - (void)dealloc {
-  [self.videoOutputs release];
-  [self.captureCallbacks release];
-  [self.captureSignals release];
   [self.session stopRunning];
   [self.session release];
   [super dealloc];
@@ -65,81 +61,126 @@
 }
 
 - (void)setCapturesCursor:(BOOL)visible {
-  // Serialize with capture:, which restarts the session under the same lock while adding outputs.
-  @synchronized(self) {
-    if (_screenInput.capturesCursor != visible) {
-      _screenInput.capturesCursor = visible;
-    }
+  if (_screenInput.capturesCursor != visible) {
+    _screenInput.capturesCursor = visible;
   }
 }
 
-- (dispatch_semaphore_t)capture:(FrameCallbackBlock)frameCallback {
-  @synchronized(self) {
-    AVCaptureVideoDataOutput *videoOutput = [[AVCaptureVideoDataOutput alloc] init];
-
-    [videoOutput setVideoSettings:@{
-      (NSString *) kCVPixelBufferPixelFormatTypeKey: [NSNumber numberWithUnsignedInt:self.pixelFormat],
-      (NSString *) kCVPixelBufferWidthKey: [NSNumber numberWithInt:self.frameWidth],
-      (NSString *) kCVPixelBufferHeightKey: [NSNumber numberWithInt:self.frameHeight],
-      (NSString *) AVVideoScalingModeKey: AVVideoScalingModeResizeAspect,
-    }];
-
-    dispatch_queue_attr_t qos = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, DISPATCH_QUEUE_PRIORITY_HIGH);
-    dispatch_queue_t recordingQueue = dispatch_queue_create("videoCaptureQueue", qos);
-    [videoOutput setSampleBufferDelegate:self queue:recordingQueue];
-
-    [self.session stopRunning];
-
-    if ([self.session canAddOutput:videoOutput]) {
-      [self.session addOutput:videoOutput];
-    } else {
-      [videoOutput release];
-      return nil;
-    }
-
-    AVCaptureConnection *videoConnection = [videoOutput connectionWithMediaType:AVMediaTypeVideo];
-    dispatch_semaphore_t signal = dispatch_semaphore_create(0);
-
-    [self.videoOutputs setObject:videoOutput forKey:videoConnection];
-    [self.captureCallbacks setObject:frameCallback forKey:videoConnection];
-    [self.captureSignals setObject:signal forKey:videoConnection];
-
-    [self.session startRunning];
-
-    return signal;
-  }
-}
-
-- (BOOL)capture:(FrameCallbackBlock)frameCallback cursorVisibility:(BOOL (^)(void))cursorVisibility {
-  [self setCapturesCursor:cursorVisibility()];
-  dispatch_semaphore_t signal = [self capture:frameCallback];
-  if (!signal) {
+/**
+ * @brief Attach the stream output after the encoder has selected its pixel format.
+ * @return YES if the session accepted the output.
+ */
+- (BOOL)startCapture {
+  _videoOutput = [[AVCaptureVideoDataOutput alloc] init];
+  if (![self.session canAddOutput:_videoOutput]) {
+    [_videoOutput release];
+    _videoOutput = nil;
     return NO;
   }
 
-  // Poll even when a static screen produces no frames.
-  while (dispatch_semaphore_wait(signal, dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC)) != 0) {
+  _videoOutput.videoSettings = @{
+    (NSString *) kCVPixelBufferPixelFormatTypeKey: @(self.pixelFormat),
+    (NSString *) kCVPixelBufferWidthKey: @(self.frameWidth),
+    (NSString *) kCVPixelBufferHeightKey: @(self.frameHeight),
+    (NSString *) AVVideoScalingModeKey: AVVideoScalingModeResizeAspect,
+  };
+
+  _frameReady = dispatch_semaphore_create(0);
+  dispatch_queue_attr_t qos = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0);
+  _recordingQueue = dispatch_queue_create("videoCaptureQueue", qos);
+  [_videoOutput setSampleBufferDelegate:self queue:_recordingQueue];
+  [self.session addOutput:_videoOutput];
+  [self.session startRunning];
+  return YES;
+}
+
+/**
+ * @brief Prevent new delegate calls and finish any in-flight delivery before releasing its state.
+ */
+- (void)stopCapture {
+  [_videoOutput setSampleBufferDelegate:nil queue:NULL];
+  [self.session stopRunning];
+  dispatch_sync(_recordingQueue, ^ {});
+  [self.session removeOutput:_videoOutput];
+  [_videoOutput release];
+  _videoOutput = nil;
+  dispatch_release(_recordingQueue);
+  _recordingQueue = nil;
+  if (_latestFrame) {
+    CFRelease(_latestFrame);
+    _latestFrame = NULL;
+  }
+  dispatch_release(_frameReady);
+  _frameReady = nil;
+}
+
+/**
+ * @brief Check the selected display, since a still desktop can also stop delivering samples.
+ * @return YES while the display is asleep.
+ */
+- (BOOL)isDisplayAsleep {
+  return CGDisplayIsAsleep(self.displayID) != 0;
+}
+
+- (AVVideoCaptureResult)capture:(FrameCallbackBlock)frameCallback cursorVisibility:(BOOL (^)(void))cursorVisibility {
+  [self setCapturesCursor:cursorVisibility()];
+  if (![self startCapture]) {
+    return AVVideoCaptureFailed;
+  }
+  if (!self.session.isRunning) {
+    [self stopCapture];
+    return AVVideoCaptureFailed;
+  }
+
+  AVVideoCaptureResult result = AVVideoCaptureStopped;
+  BOOL wasAsleep = NO;
+  while (YES) {
+    CMSampleBufferRef frame = NULL;
+    const BOOL timedOut = dispatch_semaphore_wait(_frameReady, dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC)) != 0;
+    if (!timedOut) {
+      @synchronized(self) {
+        frame = _latestFrame;
+        _latestFrame = NULL;
+      }
+    }
+
+    // Poll the pipeline even when AVFoundation is silent. A disconnect must win
+    // over a wake, since rebuilding capture would power the display back on.
+    const bool running = frameCallback(frame);
+    if (frame) {
+      CFRelease(frame);
+    }
+    if (!running) {
+      break;
+    }
+
+    if (timedOut || wasAsleep) {
+      const BOOL asleep = [self isDisplayAsleep];
+      if (wasAsleep && !asleep) {
+        result = AVVideoCaptureWoke;
+        break;
+      }
+      wasAsleep = asleep;
+    }
     [self setCapturesCursor:cursorVisibility()];
   }
-  return YES;
+
+  [self stopCapture];
+  return result;
 }
 
 - (void)captureOutput:(AVCaptureOutput *)captureOutput
   didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
          fromConnection:(AVCaptureConnection *)connection {
-  FrameCallbackBlock callback = [self.captureCallbacks objectForKey:connection];
-
-  if (callback != nil) {
-    if (!callback(sampleBuffer)) {
-      @synchronized(self) {
-        [self.session stopRunning];
-        [self.captureCallbacks removeObjectForKey:connection];
-        [self.session removeOutput:[self.videoOutputs objectForKey:connection]];
-        [self.videoOutputs removeObjectForKey:connection];
-        dispatch_semaphore_signal([self.captureSignals objectForKey:connection]);
-        [self.captureSignals removeObjectForKey:connection];
-        [self.session startRunning];
-      }
+  // Keep at most one pending frame. Only the capture thread calls the pipeline,
+  // so an idle poll can never race a delivery or outlive the caller's callbacks.
+  @synchronized(self) {
+    CMSampleBufferRef previous = _latestFrame;
+    _latestFrame = (CMSampleBufferRef) CFRetain(sampleBuffer);
+    if (previous) {
+      CFRelease(previous);
+    } else {
+      dispatch_semaphore_signal(_frameReady);
     }
   }
 }
