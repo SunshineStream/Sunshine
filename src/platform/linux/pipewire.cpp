@@ -30,6 +30,7 @@
 #include "cuda.h"
 #include "display_geometry.h"
 #include "graphics.h"
+#include "src/config.h"
 #include "src/main.h"
 #include "src/platform/common.h"
 #include "src/video.h"
@@ -515,6 +516,32 @@ namespace pipewire {
   }
 
   /**
+   * @brief Decide whether to offer DMA-BUF formats before the memory formats.
+   * @param mem_type Encoder memory type.
+   * @param format_count Number of locally available DMA-BUF formats.
+   * @param display_is_nvidia Whether the compositor renders on NVIDIA for CUDA import.
+   * @param force_vaapi_memory Whether the user requested memory buffers for VA-API.
+   * @return True when DMA-BUF should participate in PipeWire negotiation.
+   */
+  static bool should_offer_dmabuf(platf::mem_type_e mem_type, int format_count, bool display_is_nvidia, bool force_vaapi_memory) {
+    if (format_count <= 0) {
+      return false;
+    }
+
+    using enum platf::mem_type_e;
+    switch (mem_type) {
+      case vaapi:
+        return !force_vaapi_memory;
+      case cuda:
+        return display_is_nvidia;
+      case vulkan:
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  /**
    * @brief DMA-BUF format and modifier list advertised by PipeWire.
    */
   struct dmabuf_format_info_t {
@@ -753,13 +780,8 @@ namespace pipewire {
         int n_params = 0;
         std::array<const struct spa_pod *, MAX_PARAMS> params;
 
-        // Add preferred parameters for DMA-BUF with modifiers
-        // Use DMA-BUF for VAAPI, or for CUDA when the display GPU is NVIDIA (pure NVIDIA system).
-        // On hybrid GPU systems (Intel+NVIDIA), DMA-BUFs come from the Intel GPU and cannot
-        // be imported into CUDA, so we fall back to memory buffers in that case.
-        bool use_dmabuf = n_dmabuf_infos > 0 && (mem_type == platf::mem_type_e::vaapi ||
-                                                 mem_type == platf::mem_type_e::vulkan ||
-                                                 (mem_type == platf::mem_type_e::cuda && display_is_nvidia));
+        // Import can fail after successful negotiation. Offering only memory formats avoids that path.
+        const bool use_dmabuf = should_offer_dmabuf(mem_type, n_dmabuf_infos, display_is_nvidia, config::video.vaapi.pipewire_memory);
         // Explicit sync needs a consumer that reports when its reads of the DMA-BUF complete, which the
         // GL to CUDA converter does through egl::finish_reads(), and a PipeWire library that knows it.
         stream_data.sync.requested = use_dmabuf && mem_type == platf::mem_type_e::cuda && supports_sync_timeline(pw_get_library_version());
