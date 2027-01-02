@@ -970,20 +970,13 @@ namespace vk {
       VkMemoryRequirements mem_req;
       vkGetImageMemoryRequirements(vk_dev.dev, src.image, &mem_req);
 
-      VkImportMemoryFdInfoKHR import_fd = {.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR};
-      import_fd.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
-      import_fd.fd = fd;  // Vulkan takes ownership
-
-      VkMemoryAllocateInfo alloc_info = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-      alloc_info.pNext = &import_fd;
-      alloc_info.allocationSize = mem_req.size;
-      alloc_info.memoryTypeIndex = find_memory_type(
+      const auto memory_type = find_memory_type(
         fd_props.memoryTypeBits ? fd_props.memoryTypeBits : mem_req.memoryTypeBits,
         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
       );
 
       VkDeviceMemory src_mem = VK_NULL_HANDLE;
-      res = vkAllocateMemory(vk_dev.dev, &alloc_info, nullptr, &src_mem);
+      res = import_dmabuf_memory(vk_dev.dev, src.image, fd, mem_req.size, memory_type, &src_mem);
       if (res != VK_SUCCESS) {
         BOOST_LOG(error) << "vkAllocateMemory for DMA-BUF failed: " << res;
         vkDestroyImage(vk_dev.dev, src.image, nullptr);

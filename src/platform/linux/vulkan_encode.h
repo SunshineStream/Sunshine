@@ -10,6 +10,10 @@
 #include <map>
 #include <vector>
 
+#ifdef SUNSHINE_BUILD_VULKAN
+  #include <vulkan/vulkan.h>
+#endif
+
 extern "C" struct AVBufferRef;
 
 namespace vk {
@@ -58,5 +62,40 @@ namespace vk {
    * @return True when FFmpeg Vulkan Video encoding is available.
    */
   bool validate();
+
+#if defined(SUNSHINE_BUILD_VULKAN) || defined(DOXYGEN)
+  /**
+   * @brief Import a DMA-BUF as memory dedicated to the image it will be bound to.
+   *
+   * @tparam Allocate Callable type used to allocate the memory.
+   * @param dev Vulkan device that owns the image.
+   * @param image Image created for the DMA-BUF.
+   * @param fd DMA-BUF file descriptor. The driver owns it after a successful import.
+   * @param size Allocation size from the image's memory requirements.
+   * @param memory_type Index of the memory type to import into.
+   * @param memory Imported memory, set on success.
+   * @param allocate Memory allocation function, replaceable in unit tests.
+   * @return Result of the allocation.
+   */
+  template<typename Allocate = decltype(&vkAllocateMemory)>
+  VkResult import_dmabuf_memory(VkDevice dev, VkImage image, int fd, VkDeviceSize size, std::uint32_t memory_type, VkDeviceMemory *memory, Allocate allocate = &vkAllocateMemory) {
+    // Drivers can require a dedicated allocation to import a tiled DMA-BUF. NVIDIA's own driver reports that only for
+    // the format (VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT), not for the image (requiresDedicatedAllocation), and
+    // without one the import can succeed but read as black.
+    VkMemoryDedicatedAllocateInfo dedicated = {.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
+    dedicated.image = image;
+
+    VkImportMemoryFdInfoKHR import_fd = {.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR};
+    import_fd.pNext = &dedicated;
+    import_fd.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+    import_fd.fd = fd;
+
+    VkMemoryAllocateInfo alloc_info = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    alloc_info.pNext = &import_fd;
+    alloc_info.allocationSize = size;
+    alloc_info.memoryTypeIndex = memory_type;
+    return allocate(dev, &alloc_info, nullptr, memory);
+  }
+#endif
 
 }  // namespace vk
