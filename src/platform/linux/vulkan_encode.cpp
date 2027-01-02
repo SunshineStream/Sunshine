@@ -455,31 +455,18 @@ namespace vk {
   } while (0)
 
   /**
-   * @brief Vulkan encode device that keeps converted frames in GPU memory.
+   * @brief Configure Vulkan encoding for frames converted in system memory or on the GPU.
+   *
+   * The default software converter uploads RAM frames with av_hwframe_transfer_data.
+   * Only the DMA-BUF path supplies its own hardware conversion pipeline.
    */
-  class vk_vram_t: public platf::avcodec_encode_device_t {
+  class vk_t: public platf::avcodec_encode_device_t {
   public:
-    ~vk_vram_t() override {
-      cleanup_pipeline();
-    }
-
     /**
-     * @brief Initialize Vulkan encode device and conversion resources.
-     *
-     * @param in_width In width.
-     * @param in_height In height.
-     * @param in_offset_x In offset x.
-     * @param in_offset_y In offset y.
-     * @return 0 on success; nonzero or negative platform status on failure.
+     * @brief Use the same render device selection for both conversion paths.
      */
-    int init(int in_width, int in_height, int in_offset_x = 0, int in_offset_y = 0) {
-      width = in_width;
-      height = in_height;
-      offset_x = in_offset_x;
-      offset_y = in_offset_y;
-      hardware = true;
-      avcodec_encode_device_t::init_hw_device = &init_hw_device;
-      return 0;
+    vk_t() {
+      init_hw_device = &vulkan_init_avcodec_hardware_input_buffer;
     }
 
     /**
@@ -544,6 +531,34 @@ namespace vk {
           }
         }
       }
+    }
+  };
+
+  /**
+   * @brief Vulkan encode device that keeps converted frames in GPU memory.
+   */
+  class vk_vram_t: public vk_t {
+  public:
+    ~vk_vram_t() override {
+      cleanup_pipeline();
+    }
+
+    /**
+     * @brief Initialize Vulkan encode device and conversion resources.
+     *
+     * @param in_width In width.
+     * @param in_height In height.
+     * @param in_offset_x In offset x.
+     * @param in_offset_y In offset y.
+     * @return 0 on success; nonzero or negative platform status on failure.
+     */
+    int init(int in_width, int in_height, int in_offset_x = 0, int in_offset_y = 0) {
+      width = in_width;
+      height = in_height;
+      offset_x = in_offset_x;
+      offset_y = in_offset_y;
+      hardware = true;
+      return 0;
     }
 
     /**
@@ -1343,10 +1358,6 @@ namespace vk {
       }
     }
 
-    static int init_hw_device(platf::avcodec_encode_device_t *, AVBufferRef **hw_device_buf) {
-      return create_vulkan_hwdevice(hw_device_buf);
-    }
-
     // Dimensions
     int width = 0;
     int height = 0;
@@ -1459,7 +1470,7 @@ namespace vk {
   }
 
   std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_encode_device_ram(int, int) {
-    return nullptr;
+    return std::make_unique<vk_t>();
   }
 
 }  // namespace vk

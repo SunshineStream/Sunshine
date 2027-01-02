@@ -5,10 +5,40 @@
 #pragma once
 
 // standard includes
+#include <algorithm>
 #include <chrono>
+#include <cstdint>
+#include <map>
 #include <optional>
+#include <vector>
+
+#ifdef SUNSHINE_BUILD_DRM
+  // lib includes
+  #include <drm_fourcc.h>
+#endif
 
 namespace platf::kms {
+#ifdef SUNSHINE_BUILD_DRM
+  /**
+   * @brief Check whether a known scanout layout requires a copy through system memory.
+   *
+   * Implicit modifiers and unqueried formats have no reliable compatibility information.
+   * Keep the existing direct import attempt in those cases.
+   *
+   * @param formats Sampleable modifiers by DRM fourcc on the encoding device.
+   * @param fourcc DRM pixel format of the active framebuffer.
+   * @param modifier DRM layout modifier of the active framebuffer.
+   * @return True if the encoder advertises other layouts for this format but omits this one.
+   */
+  inline bool needs_ram_capture(const std::map<std::uint32_t, std::vector<std::uint64_t>> &formats, std::uint32_t fourcc, std::uint64_t modifier) {
+    if (modifier == DRM_FORMAT_MOD_INVALID) {
+      return false;
+    }
+    const auto it = formats.find(fourcc);
+    return it != formats.end() && !it->second.empty() && std::ranges::find(it->second, modifier) == it->second.end();
+  }
+#endif
+
   /**
    * @brief Decides when a captured plane that has lost its framebuffer should be picked again.
    *
