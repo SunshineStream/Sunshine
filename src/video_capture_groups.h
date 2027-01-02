@@ -201,27 +201,49 @@ namespace video {
     platf::capture_outputs_t outputs;  ///< Native names and currently valid client selectors.
     int index = 0;  ///< Slot to open in the native list.
     std::uint64_t generation = 0;  ///< Last switch consumed by this worker.
-    std::string identity;  ///< Last selected output, retained across a failed probe.
+    std::string identity;  ///< Expected client selector, retained across a failed probe.
 
     /**
      * @brief Commit a display switch only after the backend opens the selected output.
      * @param probe Fresh outputs from the capture backend.
      * @param configured Native display name configured for startup.
      * @param request Latest switch observed by this worker.
-     * @param open_display Opens the native name with its expected selector.
-     * @return The opened display, or an empty result if the next probe should retry the previous output.
+     * @param open_display Opens the capture target with its expected selector.
+     * @return The opened display, or an empty result to retry on the next probe.
      */
     auto try_open(platf::capture_outputs_t probe, const std::string &configured, const display_switch_state_t::request_t &request, const auto &open_display) {
       auto candidate = *this;
       candidate.refresh(std::move(probe), configured, request);
-      auto display = open_display(candidate.outputs.names[candidate.index], candidate.identity);
+      auto display = open_display(candidate.outputs.target(candidate.index), candidate.identity);
       if (display) {
         *this = std::move(candidate);
-      } else {
-        // Consume a failed switch so the next probe starts from the last working display.
+      } else if (request.name) {
+        // Fall back after a failed client switch. Local hotkeys stay pending until capture opens.
         generation = candidate.generation;
       }
       return display;
+    }
+
+    /**
+     * @brief Find the last capture target even if its selector became ambiguous.
+     * @param probe Fresh outputs from the capture backend.
+     * @param configured Native display name configured for startup.
+     * @return The matching slot or the first output when the previous one disappeared.
+     */
+    int previous_index(const platf::capture_outputs_t &probe, const std::string &configured) const {
+      const auto find_slot = [](const auto &keys, const auto &wanted) {
+        const auto match = std::ranges::find(keys, wanted);
+        return match == keys.end() ? 0 : static_cast<int>(match - keys.begin());
+      };
+      if (!outputs.targets.empty() && !probe.targets.empty()) {
+        return find_slot(probe.targets, outputs.targets[index]);
+      }
+      if (!identity.empty()) {
+        // A numeric native name may now refer to a different connector.
+        return find_slot(probe.selectors, identity);
+      }
+      const auto &native = outputs.names.empty() || outputs.names[index].empty() ? configured : outputs.names[index];
+      return find_slot(probe.names, native);
     }
 
     /**
@@ -245,12 +267,7 @@ namespace video {
         return;
       }
 
-      // A numeric native name may now refer to a different connector.
-      const auto &keys = identity.empty() ? probe.names : probe.selectors;
-      const auto &native = outputs.names.empty() || outputs.names[index].empty() ? configured : outputs.names[index];
-      const auto &wanted = identity.empty() ? native : identity;
-      const auto match = std::ranges::find(keys, wanted);
-      index = match == keys.end() ? 0 : static_cast<int>(match - keys.begin());
+      index = previous_index(probe, configured);
       outputs = std::move(probe);
       // Native startup and hotkeys can use a connector name shared by multiple cards.
       const bool native_selection = identity.empty() || (request.index.has_value() && request.generation != generation);

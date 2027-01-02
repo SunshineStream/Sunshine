@@ -215,6 +215,64 @@ TEST(KmsDisplayEnumerationTest, RechecksAllCardsAtOpenAndPreservesHotkeys) {
 }
 
 /**
+ * @brief A duplicate on a filtered card hides a selector without moving the current capture.
+ */
+TEST(KmsDisplayEnumerationTest, KeepsCurrentOutputWhenItsSelectorBecomesAmbiguous) {
+  platf::kms::display_enumeration_t current;
+  current.cards.push_back({"/dev/dri/card0", {}});
+  current.outputs.emplace_back("DP-1", 0U, 31U, 51U);
+  current.outputs.emplace_back("DP-2", 0U, 32U, 52U);
+  current.active_connectors = {"DP-1", "DP-2"};
+  const auto open = [&current](const std::string &name, std::string_view selector) {
+    return current.accepts_selection(name, selector) && current.display_index(name).has_value();
+  };
+  video::capture_selection_t worker;
+  ASSERT_TRUE(worker.try_open(current.capture_outputs(), "DP-2", {}, open));
+  current.active_connectors.emplace_back("DP-2");
+  ASSERT_TRUE(worker.try_open(current.capture_outputs(), "", {}, open));
+  EXPECT_EQ(worker.outputs.names.at(worker.index), "DP-2");
+  EXPECT_TRUE(worker.outputs.selectors.at(worker.index).empty());
+  EXPECT_TRUE(worker.identity.empty());
+
+  std::ranges::reverse(current.outputs);
+  ASSERT_TRUE(worker.try_open(current.capture_outputs(), "", {}, open));
+  EXPECT_EQ(worker.index, 0);
+  current.active_connectors.pop_back();
+  ASSERT_TRUE(worker.try_open(current.capture_outputs(), "", {}, open));
+  EXPECT_EQ(worker.identity, "DP-2");
+}
+
+/**
+ * @brief Reordering cards must not redirect capture to a different connector with the same name.
+ */
+TEST(KmsDisplayEnumerationTest, ReopensTheSameCardAndRejectsStaleTargets) {
+  platf::kms::display_enumeration_t current;
+  current.cards.push_back({"/dev/dri/card0", {}});
+  current.outputs.emplace_back("DP-2", 0U, 31U, 51U);
+  current.active_connectors = {"DP-2"};
+  const auto open = [&current](const std::string &name, std::string_view selector) {
+    const auto index = current.display_index(name);
+    return current.accepts_selection(name, selector) && index && current.outputs.at(*index).plane_id == 31U;
+  };
+  video::capture_selection_t worker;
+  const auto initial = current.capture_outputs();
+  ASSERT_TRUE(worker.try_open(initial, "", {}, open));
+  current.cards.insert(current.cards.begin(), {"/dev/dri/card1", {}});
+  current.outputs.front().card_index = 1;
+  current.outputs.insert(current.outputs.begin(), {"DP-2", 0U, 32U, 52U});
+  current.active_connectors.emplace_back("DP-2");
+  EXPECT_FALSE(worker.try_open(initial, "", {}, open));
+  const auto ambiguous = current.capture_outputs();
+  ASSERT_TRUE(worker.try_open(ambiguous, "", {}, open));
+  EXPECT_EQ(worker.index, 1);
+  EXPECT_TRUE(worker.identity.empty());
+  current.outputs.pop_back();
+  EXPECT_FALSE(worker.try_open(ambiguous, "", {}, [&current](const auto &name, auto selector) {
+    return current.accepts_selection(name, selector);
+  }));
+}
+
+/**
  * @brief A connector that becomes ambiguous during open cannot satisfy a client switch.
  */
 TEST(KmsDisplayEnumerationTest, RejectsASecondConnectorAppearingDuringOpen) {

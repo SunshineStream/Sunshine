@@ -146,13 +146,32 @@ namespace platf::kms {
     }
 
     /**
+     * @brief Identify a connector independently of card order and client visibility.
+     * @param output Display in this enumeration.
+     * @return Connector name qualified by its DRM device path when available.
+     */
+    std::string capture_target(const output_t &output) const {
+      if (output.card_index >= cards.size() || cards[output.card_index].path.empty()) {
+        return output.name;
+      }
+      return cards[output.card_index].path + "/" + output.name;
+    }
+
+    /**
      * @brief Check a named switch against the enumeration shared by both KMS capture paths.
      *
-     * @param name Native display name supplied to KMS.
+     * @param name Native display name or card-qualified capture target.
      * @param expected_selector Connector selected by the worker, or empty for legacy fallback.
      * @return True if fallback is allowed or the requested connector is still unambiguous.
      */
     bool accepts_selection(std::string_view name, std::string_view expected_selector) const {
+      if (name.starts_with('/')) {
+        const auto index = display_index(name);
+        if (!index) {
+          return false;
+        }
+        name = outputs[*index].name;
+      }
       return expected_selector.empty() ||
              (name == expected_selector && std::ranges::count(outputs, name, &output_t::name) == 1 &&
               std::ranges::count(active_connectors, name) < 2);
@@ -166,13 +185,14 @@ namespace platf::kms {
       capture_outputs_t result;
       for (const auto &output : outputs) {
         result.names.push_back(output.name);
+        result.targets.push_back(capture_target(output));
         result.selectors.push_back(accepts_selection(output.name, output.name) ? output.name : std::string {});
       }
       return result;
     }
 
     /**
-     * @brief Map a connector name or a legacy numeric display name to a capture index.
+     * @brief Map a capture target, connector name or legacy numeric display name to a capture index.
      *
      * @param name Display name from the stream or host configuration.
      * @return Display index, zero for the default name, or no value for an unknown connector.
@@ -188,7 +208,11 @@ namespace platf::kms {
         return index;
       }
 
-      auto position = std::ranges::find(outputs, name, &output_t::name);
+      const auto position = name.starts_with('/') ?
+                              std::ranges::find(outputs, name, [this](const output_t &output) {
+                                return capture_target(output);
+                              }) :
+                              std::ranges::find(outputs, name, &output_t::name);
       if (position == outputs.end()) {
         return std::nullopt;
       }

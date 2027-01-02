@@ -1066,8 +1066,18 @@ namespace platf {
    * for local shortcuts without offering it to streaming clients.
    */
   struct capture_outputs_t {
-    std::vector<std::string> names;  ///< Native names passed to display().
+    std::vector<std::string> names;  ///< Native names used by configuration and hotkeys.
     std::vector<std::string> selectors;  ///< Stable, selectable identities or empty strings.
+    std::vector<std::string> targets {};  ///< Optional backend-specific names for reopening the same device, in hotkey order.
+
+    /**
+     * @brief Get the backend's capture target without exposing it to clients.
+     * @param index Slot in the current probe.
+     * @return The device-specific target, or the native name on backends without one.
+     */
+    const std::string &target(std::size_t index) const {
+      return targets.empty() ? names[index] : targets[index];
+    }
 
     /**
      * @brief Use native names as selectors when the backend already provides stable identities.

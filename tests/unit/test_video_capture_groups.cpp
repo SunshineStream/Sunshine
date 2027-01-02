@@ -260,6 +260,29 @@ TEST(VideoCaptureMonitorTest, ResolvesStableSelectorsBeforeOpeningNumericSlots) 
 }
 
 /**
+ * @brief A transient open failure must leave a local hotkey pending until its output opens.
+ */
+TEST(VideoCaptureMonitorTest, RetriesHotkeyAfterFailedOpen) {
+  video::capture_selection_t worker;
+  const auto probe = platf::capture_outputs_t::named({"Left", "Right"});
+  worker.refresh(probe, "Left", {});
+  const video::display_switch_state_t::request_t hotkey {1, 1, {}};
+  EXPECT_FALSE(worker.try_open(probe, "", hotkey, [](const auto &name, const auto &selector) {
+    EXPECT_EQ(name, "Right");
+    EXPECT_EQ(selector, "Right");
+    return false;
+  }));
+  EXPECT_EQ(worker.generation, 0U);
+  EXPECT_EQ(worker.identity, "Left");
+
+  ASSERT_TRUE(worker.try_open(probe, "", hotkey, [](const auto &name, const auto &selector) {
+    return name == "Right" && selector == "Right";
+  }));
+  EXPECT_EQ(worker.generation, 1U);
+  EXPECT_EQ(worker.identity, "Right");
+}
+
+/**
  * @brief Consume a failed switch and reprobe the last working output even if its slot moved.
  */
 TEST(VideoCaptureMonitorTest, FailedOpenKeepsLastSuccessfulSelection) {
