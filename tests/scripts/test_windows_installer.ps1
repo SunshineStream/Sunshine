@@ -64,8 +64,15 @@ foreach ($source in 'msi', 'exe') {
         throw 'The release executable must be newer than the PR build'
     }
 
+    # A quiet upgrade must preserve the startup type selected in Windows Services.
+    $startupType = if ($source -eq 'msi') { 'Manual' } else { 'Disabled' }
+    Set-Service -Name SunshineService -StartupType $startupType
     Invoke-Setup -File $installer -Arguments @('-quiet', '-norestart', '-log', 'install.log') -Log 'install.log'
     Assert-SunshineInstalled -ExpectedVersion $version
+    $actualStartupType = (Get-Service -Name SunshineService).StartType
+    if ($actualStartupType -ne $startupType) {
+        throw "Expected SunshineService startup type $startupType after quiet setup, found $actualStartupType"
+    }
 
     # A second setup must stop before detection, even when the same bundle is installed.
     $guardName = 'Global\SunshineSetup-863ACB3E-6886-44FD-81B7-CBEEDB93B3C1'

@@ -286,7 +286,7 @@ if ($Action -eq "install") {
         -Color "Yellow"
     Write-Information ""
 
-    $totalSteps = 6
+    $totalSteps = 5
     $currentStep = 0
 
     # Reset permissions on the install directory
@@ -402,24 +402,17 @@ if ($Action -eq "install") {
         -Activity "Installing Sunshine" `
         -Status "Installing service" `
         -PercentComplete (($currentStep / $totalSteps) * 100)
-    $installServiceScript = Join-Path $RootDir "scripts\install-service.bat"
+    # The optional Launch on Startup component supplies autostart-service.bat.
+    # Only an interactive selection should override a saved service startup type.
+    $serviceArguments = ""
+    if (Test-Path -LiteralPath (Join-Path $ScriptDir "autostart-service.bat") -PathType Leaf) {
+        $serviceArguments = if ($Silent) { "auto-if-new" } else { "auto" }
+    }
     Invoke-ScriptIfExist `
-        -ScriptPath $installServiceScript `
+        -ScriptPath (Join-Path $ScriptDir "install-service.bat") `
+        -Arguments $serviceArguments `
         -Description "Installing Windows Service" `
         -Emoji "⚡"
-    Write-Information ""
-
-    # 5. Configure autostart
-    $currentStep++
-    Write-Progress `
-        -Activity "Installing Sunshine" `
-        -Status "Configuring autostart" `
-        -PercentComplete (($currentStep / $totalSteps) * 100)
-    $autostartScript = Join-Path $RootDir "scripts\autostart-service.bat"
-    Invoke-ScriptIfExist `
-        -ScriptPath $autostartScript `
-        -Description "Configuring autostart" `
-        -Emoji "🚀"
     Write-Information ""
 
     Write-Progress -Activity "Installing Sunshine" -Completed
