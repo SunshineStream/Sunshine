@@ -212,9 +212,8 @@ namespace wl {
    * @brief Move the earliest time of the next damage-driven request on by one captured frame.
    *
    * Every captured frame costs one frame interval of budget, which holds an output that changes
-   * faster than the stream to the stream's rate. A frame that arrives after the budget ran out
-   * resets it to a quarter interval before the frame's own time, so a source running at the
-   * stream's rate is asked for with room to spare.
+   * faster than the stream to the stream's rate. If the frame arrives after the next deadline,
+   * restart the schedule at the frame's timestamp so the next request is already due.
    *
    * @param next_request Earliest request time before this frame.
    * @param frame_time Time the compositor presented the captured frame.

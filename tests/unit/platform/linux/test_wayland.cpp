@@ -335,18 +335,42 @@ TEST(WaylandCaptureTest, KeepsPacedCaptureWithoutProtocolOrRates) {
   EXPECT_FALSE(wl::use_damage_capture(3, 0.0, 120000));
 }
 
+TEST(WaylandCaptureTest, DamageRequestsSustainSixtyFpsAcrossOutputRefreshRates) {
+  using namespace std::chrono_literals;
+  constexpr auto second = std::chrono::nanoseconds {1s};
+  constexpr auto delay = second / 60;
+  const std::chrono::steady_clock::time_point start {1s};
+
+  for (const int hz : {90, 100, 120, 144, 165, 180}) {
+    SCOPED_TRACE(hz);
+    const auto refresh = second / hz;
+    auto frame = start;
+    auto request = std::chrono::steady_clock::time_point {};
+
+    // An animated output answers on the first refresh after each request.
+    // At 90 Hz, always missing the next refresh would cap capture at 45 fps.
+    for (int i = 0; i < 60; ++i) {
+      request = wl::next_damage_request(request, frame, delay);
+      const auto ticks = (request - start) / refresh + 1;
+      frame = start + ticks * refresh;
+    }
+
+    EXPECT_GE(frame - start, second - delay);
+    EXPECT_LE(frame - start, second + refresh);
+  }
+}
+
 TEST(WaylandCaptureTest, DamageRequestBudgetFollowsASourceAtTheStreamRate) {
   using namespace std::chrono_literals;
   constexpr std::chrono::nanoseconds delay = 16ms;
   const std::chrono::steady_clock::time_point start {1s};
 
-  // Frames one interval apart: the next request is always allowed a quarter interval before
-  // the next frame is due, however long that goes on.
+  // At the stream rate the whole interval was spent waiting for this frame.
   auto next_request = std::chrono::steady_clock::time_point {};
   for (int i = 0; i < 100; ++i) {
     const auto frame_time = start + i * delay;
     next_request = wl::next_damage_request(next_request, frame_time, delay);
-    EXPECT_EQ(next_request, frame_time + delay - delay / 4);
+    EXPECT_EQ(next_request, frame_time);
   }
 }
 
@@ -373,7 +397,8 @@ TEST(WaylandCaptureTest, DamageRequestBudgetResetsAfterALateFrame) {
   auto next_request = wl::next_damage_request({}, start, delay);
   const auto late = start + 1s;
   next_request = wl::next_damage_request(next_request, late, delay);
-  EXPECT_EQ(next_request, late + delay - delay / 4);
+  EXPECT_EQ(next_request, late);
+  EXPECT_EQ(wl::next_damage_request(next_request, late + 1ms, delay), late + delay);
 }
 
 TEST(WaylandCaptureTest, WaitsOnlyForADamageRequestWithinOneInterval) {
