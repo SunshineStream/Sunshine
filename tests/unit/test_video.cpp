@@ -431,6 +431,48 @@ struct EncoderProbeResultsTest: testing::Test {
   }
 };
 
+TEST_F(EncoderProbeResultsTest, AutomaticAv1FallbackDoesNotRetryFailedHevcDevice) {
+  video::encoder_t encoder {"amdvce"sv, {}, {}, {}, {}, {}, {}, 0};
+  const std::array candidates {&encoder};
+  std::vector<int> attempts;
+  auto *selected = video::select_automatic_encoder(candidates, 0, 2, [&attempts](video::encoder_t &candidate) {
+    attempts.push_back(video::format_h264);
+    candidate.h264[video::encoder_t::PASSED] = true;
+    video::probe_optional_formats(candidate, true, true, [&attempts](const video::config_t &config) {
+      attempts.push_back(config.videoFormat);
+      return attempts.size() == 2 ? video::encoder_device_failed : 0;
+    });
+    return true;
+  });
+
+  ASSERT_EQ(selected, &encoder);
+  EXPECT_EQ(attempts, (std::vector {video::format_h264, video::format_hevc}));
+  EXPECT_TRUE(selected->h264[video::encoder_t::PASSED]);
+  EXPECT_TRUE(selected->hevc.capabilities.none());
+  EXPECT_TRUE(selected->av1.capabilities.none());
+}
+
+TEST_F(EncoderProbeResultsTest, AutomaticSelectionPrefersMatchingEncoderOverFallback) {
+  video::encoder_t first {"first"sv, {}, {}, {}, {}, {}, {}, 0};
+  video::encoder_t second {"second"sv, {}, {}, {}, {}, {}, {}, 0};
+  const std::array candidates {&first, &second};
+  second.av1[video::encoder_t::PASSED] = true;
+  second.av1[video::encoder_t::DYNAMIC_RANGE_YUV444] = true;
+  const auto available = [](video::encoder_t &) {
+    return true;
+  };
+  EXPECT_EQ(video::select_automatic_encoder(candidates, 0, 0, available), &first);
+  EXPECT_EQ(video::select_automatic_encoder(candidates, 0, 2, available), &second);
+  EXPECT_EQ(video::select_automatic_encoder(candidates, 0, 3, available), &first);
+  EXPECT_EQ(video::select_automatic_encoder(candidates, 0, 4, available), &second);
+  EXPECT_EQ(video::select_automatic_encoder(candidates, 0, 5, available), &second);
+  EXPECT_EQ(video::select_automatic_encoder(candidates, 2, 2, available), &first);
+  EXPECT_EQ(video::select_automatic_encoder(candidates, 0, 2, [](video::encoder_t &) {
+              return false;
+            }),
+            nullptr);
+}
+
 TEST_F(EncoderProbeResultsTest, FailedHevcDeviceStopsProbingUntilTheNextPass) {
   video::encoder_t encoder {"amdvce"sv, {}, {}, {}, {}, {}, {}, 0};
   encoder.h264.capabilities.set();

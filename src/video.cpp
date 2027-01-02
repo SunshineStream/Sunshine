@@ -3677,6 +3677,46 @@ namespace video {
     return encoder && !(encoder->flags & ALWAYS_REPROBE);
   }
 
+  encoder_t *select_automatic_encoder(std::span<encoder_t *const> candidates, int hevc_mode, int av1_mode, const std::function<bool(encoder_t &)> &validate) {
+    const auto supports_mode = [](const encoder_t::codec_t &codec, int mode) {
+      if (mode < 2) {
+        return true;
+      }
+      if (!codec[encoder_t::PASSED]) {
+        return false;
+      }
+      switch (mode) {
+        case 3:
+          return codec[encoder_t::DYNAMIC_RANGE];
+        case 4:
+          return codec[encoder_t::DYNAMIC_RANGE_YUV444];
+        case 5:
+          return codec[encoder_t::DYNAMIC_RANGE] || codec[encoder_t::DYNAMIC_RANGE_YUV444];
+        default:
+          return true;
+      }
+    };
+
+    encoder_t *fallback = nullptr;
+    for (auto *encoder : candidates) {
+      if (!validate(*encoder)) {
+        continue;
+      }
+      if (supports_mode(encoder->hevc, hevc_mode) && supports_mode(encoder->av1, av1_mode)) {
+        return encoder;
+      }
+      // Reuse the first working H.264 result without reopening a failed device.
+      if (!fallback) {
+        fallback = encoder;
+      }
+    }
+
+    if (hevc_mode >= 2 || av1_mode >= 2) {
+      BOOST_LOG(error) << "Couldn't find any working encoder that meets codec requirements"sv;
+    }
+    return fallback;
+  }
+
   int probe_encoders() {
     if (!allow_encoder_probing(display_device::enumerate_devices())) {
       // Error already logged
@@ -3765,71 +3805,14 @@ namespace video {
 
     BOOST_LOG(info) << "// Testing for available encoders, this may generate errors. You can safely ignore those errors. //"sv;
 
-    // If we haven't found an encoder yet, but we want one with specific codec support, search for that now.
-    if (chosen_encoder == nullptr && (active_hevc_mode >= 2 || active_av1_mode >= 2)) {
-      KITTY_WHILE_LOOP(auto pos = std::begin(encoder_list), pos != std::end(encoder_list), {
-        auto encoder = *pos;
-
-        // Remove the encoder from the list entirely if it fails validation
-        if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder)) {
-          pos = encoder_list.erase(pos);
-          continue;
-        }
-
-        // Skip it if it doesn't support the specified codec at all
-        if ((active_hevc_mode >= 2 && !encoder->hevc[encoder_t::PASSED]) || (active_av1_mode >= 2 && !encoder->av1[encoder_t::PASSED])) {
-          pos++;
-          continue;
-        }
-
-        // Skip it if it doesn't support HDR on the specified codec
-        if ((active_hevc_mode == 5 && !encoder->hevc[encoder_t::DYNAMIC_RANGE] && !encoder->hevc[encoder_t::DYNAMIC_RANGE_YUV444]) || (active_av1_mode == 5 && !encoder->av1[encoder_t::DYNAMIC_RANGE] && !encoder->av1[encoder_t::DYNAMIC_RANGE_YUV444])) {
-          pos++;
-          continue;
-        }
-
-        // Skip it if it doesn't support HDR on the specified codec
-        if ((active_hevc_mode == 4 && !encoder->hevc[encoder_t::DYNAMIC_RANGE_YUV444]) || (active_av1_mode == 4 && !encoder->av1[encoder_t::DYNAMIC_RANGE_YUV444])) {
-          pos++;
-          continue;
-        }
-
-        // Skip it if it doesn't support HDR on the specified codec
-        if ((active_hevc_mode == 3 && !encoder->hevc[encoder_t::DYNAMIC_RANGE]) || (active_av1_mode == 3 && !encoder->av1[encoder_t::DYNAMIC_RANGE])) {
-          pos++;
-          continue;
-        }
-
-        chosen_encoder = encoder;
-        break;
+    if (!chosen_encoder) {
+      chosen_encoder = select_automatic_encoder(encoder_list, active_hevc_mode, active_av1_mode, [previous_encoder](encoder_t &encoder) {
+        return validate_encoder(encoder, previous_encoder && previous_encoder != &encoder);
       });
-
-      if (chosen_encoder == nullptr) {
-        BOOST_LOG(error) << "Couldn't find any working encoder that meets codec requirements"sv;
+      if (chosen_encoder) {
+        adjust_encoder_constraints_hevc(chosen_encoder);
+        adjust_encoder_constraints_av1(chosen_encoder);
       }
-    }
-
-    // If no encoder was specified or the specified encoder was unusable, keep trying
-    // the remaining encoders until we find one that passes validation.
-    if (chosen_encoder == nullptr) {
-      KITTY_WHILE_LOOP(auto pos = std::begin(encoder_list), pos != std::end(encoder_list), {
-        auto encoder = *pos;
-
-        // If we've used a previous encoder and it's not this one, we expect this encoder to
-        // fail to validate. It will use a slightly different order of checks to more quickly
-        // eliminate failing encoders.
-        if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder)) {
-          pos = encoder_list.erase(pos);
-          continue;
-        }
-
-        // We will return an encoder here even if it fails one of the codec requirements specified by the user
-        adjust_encoder_constraints_hevc(encoder);
-        adjust_encoder_constraints_av1(encoder);
-
-        chosen_encoder = encoder;
-        break;
-      });
     }
 
     if (chosen_encoder) {
