@@ -26,6 +26,7 @@ extern "C" {
 #include "src/platform/common.h"
 #include "src/utility.h"
 #include "src/video.h"
+#include "vaapi.h"
 
 using namespace std::literals;
 
@@ -126,6 +127,62 @@ namespace va {
    * @return 0 when the buffer is initialized; negative FFmpeg error code on failure.
    */
   int vaapi_init_avcodec_hardware_input_buffer(platf::avcodec_encode_device_t *encode_device, AVBufferRef **hw_device_buf);
+
+  void apply_rate_control(AVCodecContext &codec_ctx, AVDictionary **options, const char *vendor, unsigned int supported_modes, const config::video_t &video) {
+    // Prefer VBR and default to a single-frame VBV for these configurations:
+    // - Intel GPUs
+    // - AV1
+    //
+    // VBR ensures the bitstream isn't full of filler data for bitrate undershoots and
+    // single frame VBV ensures that we don't have large bitrate overshoots (at least
+    // as much as they can be avoided without pre-analysis).
+    //
+    // Other configurations default to CBR with the standard VBV to limit bitrate spikes.
+    // An explicit buffer setting takes precedence independently of the rate control mode.
+    auto auto_whitelist = false;
+    auto rc_mode = video.vaapi.vaapi_rc_str;
+    auto rc_vbv = "with standard VBV size";
+    auto rc_whitelist = "";
+    auto rc_val = video.vaapi.vaapi_rc.value_or(0);
+
+    // Detect whitelisted configurations
+    if ((vendor && std::string_view(vendor).contains("Intel")) || codec_ctx.codec_id == AV_CODEC_ID_AV1) {
+      auto_whitelist = true;
+      rc_whitelist = " (whitelist override)";
+    }
+
+    // First try user config, else fall back to auto-detection that respects whitelist
+    if (rc_val > 0 && supported_modes & rc_val) {
+      // override whitelist if the user-specified RC is supported
+      auto_whitelist = false;
+      rc_whitelist = "";
+    } else if (supported_modes & VA_RC_VBR && auto_whitelist) {
+      rc_mode = "vbr";
+      rc_val = VA_RC_VBR;
+    } else if (supported_modes & VA_RC_CBR) {
+      rc_mode = "cbr";
+      rc_val = VA_RC_CBR;
+    } else {
+      rc_mode = "cqp";
+      rc_val = VA_RC_CQP;
+    }
+
+    if (video.vaapi.strict_rc_buffer.value_or(auto_whitelist)) {
+      codec_ctx.rc_buffer_size = codec_ctx.bit_rate * codec_ctx.framerate.den / codec_ctx.framerate.num;
+      rc_vbv = "with single frame VBV size";
+    }
+
+    // ffmpeg's rc_mode values don't align with VAAPI's rc_val values, so transform string to uppercase
+    std::transform(rc_mode.begin(), rc_mode.end(), rc_mode.begin(), [](unsigned char c) {
+      return std::toupper(c);
+    });
+    av_dict_set(options, "rc_mode", rc_mode.c_str(), 0);
+    if (rc_val == VA_RC_CQP || rc_val == VA_RC_ICQ || rc_val == VA_RC_QVBR) {
+      BOOST_LOG(warning) << "[VAAPI] Applying QP for compatible rate control method (QP value: "sv << video.qp << ")"sv;
+      av_dict_set_int(options, "qp", video.qp, 0);
+    }
+    BOOST_LOG(info) << "[VAAPI] Using "sv << rc_mode << " rate control "sv << rc_vbv << rc_whitelist;
+  }
 
   /**
    * @brief VAAPI encode device that imports captured frames into VA surfaces.
@@ -336,63 +393,7 @@ namespace va {
         codec_ctx->slices = slice_attr.value;
       }
 
-      // Use VBR with a single frame VBV when the user forces it and for known good cases:
-      // - Intel GPUs
-      // - AV1
-      //
-      // VBR ensures the bitstream isn't full of filler data for bitrate undershoots and
-      // single frame VBV ensures that we don't have large bitrate overshoots (at least
-      // as much as they can be avoided without pre-analysis).
-      //
-      // When we have to resort to the default 1 second VBV for encoding quality reasons,
-      // we stick to CBR in order to avoid encoding huge frames after bitrate undershoots
-      // leave headroom available in the RC window.
-      //
-      // If a user-supplied rate control is detected, override the whitelist logic to allow
-      // full user control of both the rate control and strict VBV settings.
-      auto auto_whitelist = false;
-      auto rc_mode = config::video.vaapi.vaapi_rc_str;
-      auto rc_vbv = "with standard VBV size";
-      auto rc_whitelist = "";
-      auto rc_val = config::video.vaapi.vaapi_rc.value_or(0);
-
-      // Detect whitelisted configurations
-      if ((vendor && std::string_view(vendor).contains("Intel") == true) || codec_ctx->codec_id == AV_CODEC_ID_AV1) {
-        auto_whitelist = true;
-        rc_whitelist = " (whitelist override)";
-      }
-
-      // First try user config, else fall back to auto-detection that respects whitelist
-      if (rc_val > 0 && rc_attr.value & rc_val) {
-        // override whitelist if the user-specified RC is supported
-        auto_whitelist = false;
-        rc_whitelist = "";
-      } else if (rc_attr.value & VA_RC_VBR && auto_whitelist) {
-        rc_mode = "vbr";
-        rc_val = VA_RC_VBR;
-      } else if (rc_attr.value & VA_RC_CBR) {
-        rc_mode = "cbr";
-        rc_val = VA_RC_CBR;
-      } else {
-        rc_mode = "cqp";
-        rc_val = VA_RC_CQP;
-      }
-
-      if (config::video.vaapi.strict_rc_buffer || auto_whitelist) {
-        codec_ctx->rc_buffer_size = codec_ctx->bit_rate * codec_ctx->framerate.den / codec_ctx->framerate.num;
-        rc_vbv = "with single frame VBV size";
-      }
-
-      // ffmpeg's rc_mode values don't align with VAAPI's rc_val values, so transform string to uppercase
-      std::transform(rc_mode.begin(), rc_mode.end(), rc_mode.begin(), [](unsigned char c) {
-        return std::toupper(c);
-      });
-      av_dict_set(options, "rc_mode", rc_mode.c_str(), 0);
-      if (rc_val == VA_RC_CQP || rc_val == VA_RC_ICQ || rc_val == VA_RC_QVBR) {
-        BOOST_LOG(warning) << "[VAAPI] Applying QP for compatible rate control method (QP value: "sv << config::video.qp << ")"sv;
-        av_dict_set_int(options, "qp", config::video.qp, 0);
-      }
-      BOOST_LOG(info) << "[VAAPI] Using "sv << rc_mode << " rate control "sv << rc_vbv << rc_whitelist;
+      apply_rate_control(*codec_ctx, options, vendor, rc_attr.value, config::video);
     }
 
     /**
