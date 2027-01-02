@@ -155,9 +155,13 @@ TEST(DxgiEnumerationTest, ListsDisplaysOfEveryAdapter) {
   fake_dxgi::adapter_t second {L"Second", {&secondary}};
   fake_dxgi::factory_t factory {{&first, &second}};
 
-  const auto names = platf::dxgi::enum_display_names(&factory, can_capture);
+  const auto outputs = platf::dxgi::enum_display_names(&factory, can_capture, L"");
 
-  EXPECT_EQ(names, (std::vector {R"(\\.\DISPLAY1)"s, R"(\\.\DISPLAY2)"s}));
+  EXPECT_EQ(outputs.selectors, outputs.names);
+  EXPECT_EQ(outputs.names, (std::vector {R"(\\.\DISPLAY1)"s, R"(\\.\DISPLAY2)"s}));
+  const auto pinned = platf::dxgi::enum_display_names(&factory, can_capture, L"First");
+  EXPECT_EQ(pinned.names, outputs.names);
+  EXPECT_EQ(pinned.selectors, (std::vector {R"(\\.\DISPLAY1)"s, ""s}));
   expect_released({&first.references, &second.references, &primary.references, &secondary.references});
 }
 
@@ -167,9 +171,10 @@ TEST(DxgiEnumerationTest, ListsNothingWhenAdapterEnumerationFailsAfterDisplay) {
   fake_dxgi::factory_t factory {{&first}};
   factory.adapters_end = E_FAIL;
 
-  const auto names = platf::dxgi::enum_display_names(&factory, can_capture);
+  const auto outputs = platf::dxgi::enum_display_names(&factory, can_capture, L"");
 
-  EXPECT_TRUE(names.empty());
+  EXPECT_TRUE(outputs.names.empty());
+  EXPECT_TRUE(outputs.selectors.empty());
   expect_released({&first.references, &primary.references});
 }
 
@@ -181,9 +186,10 @@ TEST(DxgiEnumerationTest, ListsNothingWhenOutputEnumerationFailsAfterDisplay) {
   first.outputs_end = E_FAIL;
   fake_dxgi::factory_t factory {{&first, &second}};
 
-  const auto names = platf::dxgi::enum_display_names(&factory, can_capture);
+  const auto outputs = platf::dxgi::enum_display_names(&factory, can_capture, L"");
 
-  EXPECT_TRUE(names.empty());
+  EXPECT_TRUE(outputs.names.empty());
+  EXPECT_TRUE(outputs.selectors.empty());
   EXPECT_EQ(second.enum_outputs_calls, 0u);
   expect_released({&first.references, &second.references, &primary.references, &secondary.references});
 }
@@ -195,9 +201,10 @@ TEST(DxgiEnumerationTest, ListsNothingWhenLaterAdapterOutputsFail) {
   second.outputs_end = DXGI_ERROR_NOT_CURRENTLY_AVAILABLE;
   fake_dxgi::factory_t factory {{&first, &second}};
 
-  const auto names = platf::dxgi::enum_display_names(&factory, can_capture);
+  const auto outputs = platf::dxgi::enum_display_names(&factory, can_capture, L"");
 
-  EXPECT_TRUE(names.empty());
+  EXPECT_TRUE(outputs.names.empty());
+  EXPECT_TRUE(outputs.selectors.empty());
   expect_released({&first.references, &second.references, &primary.references});
 }
 
@@ -205,6 +212,6 @@ TEST(DxgiEnumerationTest, ListsNothingWhenFirstAdapterEnumerationFails) {
   fake_dxgi::factory_t factory;
   factory.adapters_end = E_FAIL;
 
-  EXPECT_TRUE(platf::dxgi::enum_display_names(&factory, can_capture).empty());
+  EXPECT_TRUE(platf::dxgi::enum_display_names(&factory, can_capture, L"").names.empty());
 }
 #endif

@@ -17,6 +17,7 @@
   #include <memory>
   #include <optional>
   #include <string>
+  #include <string_view>
   #include <utility>
   #include <vector>
 
@@ -726,6 +727,15 @@ namespace cuda {
      */
     std::optional<nv12_planes_t> convert_to_nv12(const std::vector<std::uint8_t> &bgra, int width, int height, const video::sunshine_colorspace_t &colorspace);
     #if !defined(__CUDACC__)
+    /**
+     * @brief Open a display using an injected NvFBC function table.
+     * @param funcs Driver functions supplying the status at open.
+     * @param name Native slot from the worker probe.
+     * @param selector Expected selector, or empty for numeric selection.
+     * @return Session parameters chosen at open, or no value if the selection failed.
+     */
+    std::optional<NVFBC_CREATE_CAPTURE_SESSION_PARAMS> init_nvfbc_display(const NVFBC_API_FUNCTION_LIST &funcs, std::string_view name, std::string_view selector);
+
     /**
      * @brief Run NvFBC display session reinitialization against an injected function table.
      *

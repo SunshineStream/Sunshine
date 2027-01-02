@@ -861,9 +861,9 @@ namespace platf {
       }
 
       /**
-       * @brief Refresh the monitor list reported by the display server.
+       * @brief List DRM connectors in resource order, skipping connectors that could not be read.
        *
-       * @param conn_type_count Conn type count.
+       * @param conn_type_count Running totals of readable connectors by DRM type.
        * @return Connector descriptors for monitors known to the DRM card.
        */
       std::vector<connector_t> monitors(conn_type_count_t &conn_type_count) {
@@ -874,8 +874,11 @@ namespace platf {
         }
 
         std::vector<connector_t> monitors;
-        std::for_each_n(resources->connectors, resources->count_connectors, [this, &conn_type_count, &monitors](std::uint32_t id) {
+        for (const auto id : std::views::counted(resources->connectors, resources->count_connectors)) {
           auto conn = connector(id);
+          if (!conn) {
+            continue;
+          }
 
           std::uint32_t crtc_id = 0;
 
@@ -895,7 +898,7 @@ namespace platf {
             conn->connector_id,
             conn->connection == DRM_MODE_CONNECTED,
           });
-        });
+        }
 
         return monitors;
       }
@@ -2357,6 +2360,16 @@ namespace platf {
   }
 
   /**
+   * @brief Format the card-local connector name used by KMS and display selectors.
+   * @param type DRM connector type.
+   * @param index Connector number within that type.
+   * @return The native output name.
+   */
+  static std::string kms_connector_name(std::uint32_t type, std::uint32_t index) {
+    return std::format("{}-{}", drmModeGetConnectorTypeName(type), index);
+  }
+
+  /**
    * @brief Enumerate the displays, planes, and geometry available to one KMS backend.
    *
    * @param hwdevice_type Hardware device type requested for capture or encode.
@@ -2391,6 +2404,14 @@ namespace platf {
         continue;
       }
 
+      // Different encoders can each see one DP-1 on different cards.
+      const auto connectors = card.monitors(conn_type_count);
+      for (const auto &connector : connectors) {
+        if (connector.crtc_id != 0) {
+          enumeration.active_connectors.push_back(kms_connector_name(connector.type, connector.index));
+        }
+      }
+
       // Skip non-Nvidia cards if we're looking for CUDA devices
       // unless NVENC is selected manually by the user
       if (hwdevice_type == mem_type_e::cuda && !card.is_nvidia()) {
@@ -2410,7 +2431,7 @@ namespace platf {
         continue;
       }
 
-      auto crtc_to_monitor = kms::map_crtc_to_monitor(card.monitors(conn_type_count));
+      auto crtc_to_monitor = kms::map_crtc_to_monitor(connectors);
 
       auto end = std::end(card);
       for (auto plane = std::begin(card); plane != end; ++plane) {
@@ -2449,7 +2470,7 @@ namespace platf {
         if (it == crtc_to_monitor.end()) {
           continue;
         }
-        const auto output_name = std::format("{}-{}", drmModeGetConnectorTypeName(it->second.type), it->second.index);
+        const auto output_name = kms_connector_name(it->second.type, it->second.index);
         it->second.viewport = platf::touch_port_t {
           .offset_x = (int) crtc->x,
           .offset_y = (int) crtc->y,
@@ -2486,13 +2507,12 @@ namespace platf {
    * @brief Enumerate display names accepted by the KMS backend.
    *
    * @param hwdevice_type Hardware device type requested for capture or encode.
-   * @return KMS display names, or an empty list when KMS capture is unavailable.
+   * @return Native KMS names and unambiguous client selectors in capture order.
    */
-  std::vector<std::string> kms_display_names(mem_type_e hwdevice_type) {
-    auto enumeration = enumerate_kms_displays(hwdevice_type);
-    auto display_names = enumeration.outputs | std::views::transform(&kms::output_t::name) | std::ranges::to<std::vector>();
-    BOOST_LOG(debug) << "Final KMS display_names return list: " << (display_names | std::views::join_with(' ') | std::ranges::to<std::string>());
-    return display_names;
+  capture_outputs_t kms_capture_outputs(mem_type_e hwdevice_type) {
+    auto outputs = enumerate_kms_displays(hwdevice_type).capture_outputs();
+    BOOST_LOG(debug) << "Final KMS display_names return list: " << (outputs.names | std::views::join_with(' ') | std::ranges::to<std::string>());
+    return outputs;
   }
 
   /**
@@ -2501,10 +2521,15 @@ namespace platf {
    * @param hwdevice_type Hardware device type requested for capture or encode.
    * @param display_name Display name.
    * @param config Configuration values to apply.
+   * @param expected_selector Connector that must still be present when opening a named output.
    * @return KMS display backend, or nullptr when initialization fails.
    */
-  std::shared_ptr<display_t> kms_display(mem_type_e hwdevice_type, const std::string &display_name, const ::video::config_t &config) {
+  std::shared_ptr<display_t> kms_display(mem_type_e hwdevice_type, const std::string &display_name, const ::video::config_t &config, std::string_view expected_selector) {
     const auto enumeration = enumerate_kms_displays(hwdevice_type);
+    if (!enumeration.accepts_selection(display_name, expected_selector)) {
+      return nullptr;
+    }
+
     if (hwdevice_type == mem_type_e::vaapi || hwdevice_type == mem_type_e::cuda || hwdevice_type == mem_type_e::vulkan) {
       auto disp = std::make_shared<kms::display_vram_t>(hwdevice_type);
       if (!disp->init(display_name, config, enumeration)) {

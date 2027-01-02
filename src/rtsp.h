@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 
 // local includes
 #include "crypto.h"
@@ -129,6 +130,13 @@ namespace rtsp_stream {
    * @return Count of active sessions.
    */
   int session_count();
+
+  /**
+   * @brief Check whether a paired client currently has a running stream.
+   * @param cert PEM certificate of the requesting HTTPS connection.
+   * @return True only for a live session owned by that certificate.
+   */
+  bool has_running_session(std::string_view cert);
 
   /**
    * @brief Terminates all running streaming sessions.

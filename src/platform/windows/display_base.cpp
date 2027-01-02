@@ -1029,10 +1029,9 @@ namespace platf::dxgi {
 
 namespace platf {
   /**
-   * Pick a display adapter and capture method.
-   * @param hwdevice_type enables possible use of hardware encoder
+   * @brief Pick a display adapter and capture method for the requested hardware device.
    */
-  std::shared_ptr<display_t> display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config) {
+  std::shared_ptr<display_t> display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config, [[maybe_unused]] std::string_view expected_selector) {
     if (config::video.capture == "ddx" || config::video.capture.empty()) {
       if (hwdevice_type == mem_type_e::dxgi) {
         auto disp = std::make_shared<dxgi::display_ddup_vram_t>();
@@ -1069,8 +1068,8 @@ namespace platf {
     return nullptr;
   }
 
-  std::vector<std::string> dxgi::enum_display_names(IDXGIFactory1 *factory, const output_probe_t &can_capture) {
-    std::vector<std::string> display_names;
+  capture_outputs_t dxgi::enum_display_names(IDXGIFactory1 *factory, const output_probe_t &can_capture, const std::wstring &adapter_name) {
+    capture_outputs_t outputs;
 
     auto outputs_status = S_OK;
     const HRESULT status = for_each_adapter<adapter_t>(factory, [&](adapter_t &adapter) {  // NOSONAR(cpp:S1188): the lambda is the body of the enumeration loop.
@@ -1089,6 +1088,7 @@ namespace platf {
         << std::endl
         << "    ====== OUTPUT ======"sv << std::endl;
 
+      const bool eligible = adapter_name.empty() || adapter_desc.Description == adapter_name;
       outputs_status = for_each_output<output_t>(adapter.get(), [&](output_t &output) {
         DXGI_OUTPUT_DESC desc;
         output->GetDesc(&desc);
@@ -1106,7 +1106,8 @@ namespace platf {
 
         // Don't include the display in the list if we can't actually capture it
         if (desc.AttachedToDesktop && can_capture(adapter, output)) {
-          display_names.emplace_back(std::move(device_name));
+          outputs.selectors.emplace_back(eligible ? device_name : std::string {});
+          outputs.names.emplace_back(std::move(device_name));
         }
 
         return true;
@@ -1124,10 +1125,10 @@ namespace platf {
       return {};
     }
 
-    return display_names;
+    return outputs;
   }
 
-  std::vector<std::string> display_names(mem_type_e) {
+  capture_outputs_t capture_outputs(mem_type_e) {
     BOOST_LOG(debug) << "Detecting monitors..."sv;
 
     // We sync the thread desktop once before we start the enumeration process
@@ -1146,7 +1147,8 @@ namespace platf {
 
     return dxgi::enum_display_names(factory.get(), [](dxgi::adapter_t &adapter, dxgi::output_t &output) {
       return dxgi::test_dxgi_duplication(adapter, output, true);
-    });
+    },
+                                    utf_utils::from_utf8(config::video.adapter_name));
   }
 
   /**

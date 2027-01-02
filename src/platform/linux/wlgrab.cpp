@@ -941,8 +941,8 @@ namespace platf {
   /**
    * @brief Enumerate capture display names reported by the Wayland compositor.
    */
-  std::vector<std::string> wl_display_names() {
-    std::vector<std::string> display_names;
+  capture_outputs_t wl_display_names() {
+    capture_outputs_t outputs;
 
     wl::display_t display;
     if (display.init()) {
@@ -977,12 +977,13 @@ namespace platf {
 
       BOOST_LOG(info) << "[wlgrab] Monitor " << x << " is "sv << monitor->name << ": "sv << monitor->description;
 
-      display_names.emplace_back(monitor->name.empty() ? std::to_string(x) : monitor->name);
+      outputs.names.emplace_back(monitor->name.empty() ? std::to_string(x) : monitor->name);
+      outputs.selectors.emplace_back(monitor->name);
     }
 
     BOOST_LOG(info) << "[wlgrab] --------- End of Wayland monitor list ---------"sv;
 
-    return display_names;
+    return outputs;
   }
 
 }  // namespace platf

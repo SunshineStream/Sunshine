@@ -9,11 +9,21 @@
 // standard includes
 #include <algorithm>
 #include <array>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
 
 // local includes
 #include "src/platform/linux/display_geometry.h"
 #include "src/platform/linux/kms_display.h"
 #include "src/video.h"
+#include "src/video_capture_groups.h"
+
+#if defined(__linux__) || defined(__FreeBSD__)
+  // local includes
+  #include "src/platform/linux/misc.h"
+#endif
 
 namespace {
   /**
@@ -84,6 +94,221 @@ TEST(KmsDisplayEnumerationTest, KeepsPlaneAndDesktopGeometryWithTheSelectedBacke
   EXPECT_EQ(software_display.env_width, 3200);
   EXPECT_EQ(software_display.env_offset_x, -1280);
 }
+
+/**
+ * @brief A connector lost after the worker probe must not redirect a named switch to the first KMS plane.
+ */
+TEST(KmsDisplayEnumerationTest, RejectsRemovalDuringOpenAndReopensTheLastDisplay) {
+  video::capture_selection_t worker;
+  const auto probe = platf::capture_outputs_t::named({"DP-1", "DP-2", "DP-3"});
+  worker.refresh(probe, "DP-3", {});
+  const video::display_switch_state_t::request_t request {1, {}, std::make_shared<const std::string>("DP-2")};
+
+  platf::kms::display_enumeration_t current;
+  current.outputs.emplace_back("DP-1", 0U, 31U, 51U);
+  current.outputs.emplace_back("DP-3", 0U, 33U, 53U);
+  const auto open = [&current](const std::string &name, std::string_view selector) {
+    return current.accepts_selection(name, selector);
+  };
+  EXPECT_FALSE(worker.try_open(probe, "DP-1", request, open));
+  EXPECT_EQ(worker.identity, "DP-3");
+  EXPECT_EQ(worker.index, 2);
+  EXPECT_TRUE(worker.try_open(platf::capture_outputs_t::named({"DP-1", "DP-3"}), "DP-1", request, open));
+  EXPECT_EQ(worker.identity, "DP-3");
+  EXPECT_EQ(worker.index, 1);
+}
+
+/**
+ * @brief KMS requires a unique match only when the worker supplies an output identity.
+ */
+TEST(KmsDisplayEnumerationTest, DistinguishesNamedSwitchesFromLegacyFallback) {
+  platf::kms::display_enumeration_t current;
+  current.outputs.emplace_back("DP-1", 0U, 31U, 51U);
+  EXPECT_TRUE(current.accepts_selection("DP-1", "DP-1"));
+  EXPECT_FALSE(current.accepts_selection("DP-2", "DP-1"));
+  current.outputs.emplace_back("DP-1", 1U, 32U, 52U);
+  EXPECT_FALSE(current.accepts_selection("DP-1", "DP-1"));
+  EXPECT_TRUE(current.accepts_selection("0", {}));
+  EXPECT_TRUE(current.accepts_selection("DP-2", {}));
+  EXPECT_TRUE(current.accepts_selection({}, {}));
+}
+
+/**
+ * @brief A native display name shared by two cards must still work at startup and on a hotkey.
+ */
+TEST(KmsDisplayEnumerationTest, KeepsNativeCaptureWhenCardsShareAConnectorName) {
+  platf::kms::display_enumeration_t current;
+  current.outputs.emplace_back("DP-1", 0U, 31U, 51U);
+  current.outputs.emplace_back("DP-1", 1U, 32U, 52U);
+  current.outputs.emplace_back("DP-2", 1U, 33U, 53U);
+  const auto probe = platf::capture_outputs_t::named({"DP-1", "DP-1", "DP-2"});
+  const auto open = [&current](const std::string &name, std::string_view selector) {
+    return current.accepts_selection(name, selector) && current.display_index(name).has_value();
+  };
+
+  video::capture_selection_t worker;
+  EXPECT_TRUE(worker.try_open(probe, "", {}, open));
+  EXPECT_TRUE(worker.identity.empty());
+  ASSERT_TRUE(worker.try_open(probe, "", {1, 2, {}}, open));
+  EXPECT_EQ(worker.identity, "DP-2");
+  EXPECT_TRUE(worker.try_open(probe, "", {2, 0, {}}, open));
+  EXPECT_EQ(worker.index, 0);
+  EXPECT_TRUE(worker.identity.empty());
+}
+
+/**
+ * @brief Two backends can each have one DP-1 and still capture different monitors.
+ */
+TEST(KmsDisplayEnumerationTest, HidesSharedConnectorNamesAcrossFilteredCards) {
+  platf::kms::display_enumeration_t cuda;
+  platf::kms::display_enumeration_t vaapi;
+  cuda.cards.push_back({"/dev/dri/card0", {}});
+  vaapi.cards.push_back({"/dev/dri/card1", {}});
+  cuda.outputs.emplace_back("DP-1", 0U, 31U, 51U);
+  vaapi.outputs.emplace_back("DP-1", 0U, 32U, 52U);
+  cuda.active_connectors = {"DP-1", "DP-1"};
+  vaapi.active_connectors = cuda.active_connectors;
+
+  video::display_switch_state_t state;
+  video::encoder_t modern {};
+  video::encoder_t legacy {};
+  state.start_worker();
+  state.start_worker();
+  state.publish(modern, cuda.capture_outputs().selectors, 0);
+  state.publish(legacy, vaapi.capture_outputs().selectors, 0);
+  EXPECT_TRUE(state.displays().empty());
+  EXPECT_FALSE(state.select("DP-1"));
+  EXPECT_FALSE(cuda.accepts_selection("DP-1", "DP-1"));
+  EXPECT_FALSE(vaapi.accepts_selection("DP-1", "DP-1"));
+  state.stop_worker();
+  state.stop_worker();
+}
+
+/**
+ * @brief A duplicate on a filtered card blocks a pending switch without changing native slots.
+ */
+TEST(KmsDisplayEnumerationTest, RechecksAllCardsAtOpenAndPreservesHotkeys) {
+  platf::kms::display_enumeration_t current;
+  current.outputs.emplace_back("DP-1", 0U, 31U, 51U);
+  current.outputs.emplace_back("DP-2", 0U, 32U, 52U);
+  current.active_connectors = {"DP-1", "DP-2"};
+  const auto probe = current.capture_outputs();
+  EXPECT_EQ(probe.selectors, probe.names);
+  video::capture_selection_t worker;
+  const auto open = [&current](const std::string &name, std::string_view selector) {
+    return current.accepts_selection(name, selector) && current.display_index(name).has_value();
+  };
+  ASSERT_TRUE(worker.try_open(probe, "DP-2", {}, open));
+  current.active_connectors.emplace_back("DP-1");
+  const video::display_switch_state_t::request_t request {1, {}, std::make_shared<const std::string>("DP-1")};
+  EXPECT_FALSE(worker.try_open(probe, "", request, open));
+  EXPECT_EQ(worker.identity, "DP-2");
+
+  const auto refreshed = current.capture_outputs();
+  EXPECT_EQ(refreshed.names, probe.names);
+  EXPECT_EQ(refreshed.selectors, (std::vector<std::string> {"", "DP-2"}));
+  ASSERT_TRUE(worker.try_open(refreshed, "", {2, 0, {}}, open));
+  EXPECT_EQ(worker.index, 0);
+  EXPECT_TRUE(worker.identity.empty());
+  ASSERT_TRUE(worker.try_open(refreshed, "", {3, 1, {}}, open));
+  EXPECT_EQ(worker.identity, "DP-2");
+}
+
+/**
+ * @brief A duplicate on a filtered card hides a selector without moving the current capture.
+ */
+TEST(KmsDisplayEnumerationTest, KeepsCurrentOutputWhenItsSelectorBecomesAmbiguous) {
+  platf::kms::display_enumeration_t current;
+  current.cards.push_back({"/dev/dri/card0", {}});
+  current.outputs.emplace_back("DP-1", 0U, 31U, 51U);
+  current.outputs.emplace_back("DP-2", 0U, 32U, 52U);
+  current.active_connectors = {"DP-1", "DP-2"};
+  const auto open = [&current](const std::string &name, std::string_view selector) {
+    return current.accepts_selection(name, selector) && current.display_index(name).has_value();
+  };
+  video::capture_selection_t worker;
+  ASSERT_TRUE(worker.try_open(current.capture_outputs(), "DP-2", {}, open));
+  current.active_connectors.emplace_back("DP-2");
+  ASSERT_TRUE(worker.try_open(current.capture_outputs(), "", {}, open));
+  EXPECT_EQ(worker.outputs.names.at(worker.index), "DP-2");
+  EXPECT_TRUE(worker.outputs.selectors.at(worker.index).empty());
+  EXPECT_TRUE(worker.identity.empty());
+
+  std::ranges::reverse(current.outputs);
+  ASSERT_TRUE(worker.try_open(current.capture_outputs(), "", {}, open));
+  EXPECT_EQ(worker.index, 0);
+  current.active_connectors.pop_back();
+  ASSERT_TRUE(worker.try_open(current.capture_outputs(), "", {}, open));
+  EXPECT_EQ(worker.identity, "DP-2");
+}
+
+/**
+ * @brief Reordering cards must not redirect capture to a different connector with the same name.
+ */
+TEST(KmsDisplayEnumerationTest, ReopensTheSameCardAndRejectsStaleTargets) {
+  platf::kms::display_enumeration_t current;
+  current.cards.push_back({"/dev/dri/card0", {}});
+  current.outputs.emplace_back("DP-2", 0U, 31U, 51U);
+  current.active_connectors = {"DP-2"};
+  const auto open = [&current](const std::string &name, std::string_view selector) {
+    const auto index = current.display_index(name);
+    return current.accepts_selection(name, selector) && index.has_value() && current.outputs.at(*index).plane_id == 31U;
+  };
+  video::capture_selection_t worker;
+  const auto initial = current.capture_outputs();
+  ASSERT_TRUE(worker.try_open(initial, "", {}, open));
+  EXPECT_TRUE(current.accepts_selection("/dev/dri/card0/DP-2", "DP-2"));
+  current.cards.insert(current.cards.begin(), {"/dev/dri/card1", {}});
+  current.outputs.front().card_index = 1;
+  current.outputs.emplace(current.outputs.begin(), "DP-2", 0U, 32U, 52U);
+  current.active_connectors.emplace_back("DP-2");
+  EXPECT_FALSE(worker.try_open(initial, "", {}, open));
+  const auto ambiguous = current.capture_outputs();
+  ASSERT_TRUE(worker.try_open(ambiguous, "", {}, open));
+  EXPECT_EQ(worker.index, 1);
+  EXPECT_TRUE(worker.identity.empty());
+  current.outputs.pop_back();
+  EXPECT_FALSE(worker.try_open(ambiguous, "", {}, [&current](const auto &name, auto selector) {
+    return current.accepts_selection(name, selector);
+  }));
+}
+
+/**
+ * @brief A connector that becomes ambiguous during open cannot satisfy a client switch.
+ */
+TEST(KmsDisplayEnumerationTest, RejectsASecondConnectorAppearingDuringOpen) {
+  video::capture_selection_t worker;
+  const auto probe = platf::capture_outputs_t::named({"DP-1", "DP-2"});
+  worker.refresh(probe, "DP-2", {});
+  const video::display_switch_state_t::request_t request {1, {}, std::make_shared<const std::string>("DP-1")};
+
+  platf::kms::display_enumeration_t current;
+  current.outputs.emplace_back("DP-1", 0U, 31U, 51U);
+  current.outputs.emplace_back("DP-1", 1U, 32U, 52U);
+  current.outputs.emplace_back("DP-2", 1U, 33U, 53U);
+  const auto open = [&current](const std::string &name, std::string_view selector) {
+    return current.accepts_selection(name, selector);
+  };
+  EXPECT_FALSE(worker.try_open(probe, "", request, open));
+  EXPECT_EQ(worker.identity, "DP-2");
+  EXPECT_TRUE(worker.try_open(platf::capture_outputs_t::named({"DP-1", "DP-1", "DP-2"}), "", request, open));
+  EXPECT_EQ(worker.index, 2);
+  EXPECT_EQ(worker.identity, "DP-2");
+}
+
+#if defined(__linux__) || defined(__FreeBSD__)
+/**
+ * @brief A backend returning its first output cannot satisfy a switch to a different connector.
+ */
+TEST(DisplaySelectionTest, RejectsAReplacementOutputButAllowsLegacyFallback) {
+  const auto opened = std::make_shared<geometry_display_t>();
+  opened->output_name = "DP-1";
+  EXPECT_FALSE(platf::checked_display(nullptr, "DP-1"));
+  EXPECT_FALSE(platf::checked_display(opened, "DP-2"));
+  EXPECT_EQ(platf::checked_display(opened, "DP-1"), opened);
+  EXPECT_EQ(platf::checked_display(opened, {}), opened);
+}
+#endif
 
 /**
  * @brief Outputs on cards skipped for the memory type still belong to the compositor desktop.

@@ -1272,8 +1272,8 @@ namespace platf {
    * @param allow_start_timeout True if "Start" DBus call is allowed to time out.
    * @return Portal display names, or an empty list when portal discovery fails.
    */
-  std::vector<std::string> portal_display_names(bool allow_start_timeout) {
-    std::vector<std::string> display_names;
+  capture_outputs_t portal_display_names(bool allow_start_timeout) {
+    capture_outputs_t outputs;
     auto dbus = std::make_shared<portal::dbus_t>();
 
     if (dbus->init() < 0) {
@@ -1288,12 +1288,13 @@ namespace platf {
 
     for (auto stream_ : dbus->pipewire_streams) {
       BOOST_LOG(info) << "[portalgrab] Found stream for display id/name: '"sv << stream_.monitor_name << "' position: "sv << stream_.pos_x << "x"sv << stream_.pos_y << " resolution: "sv << stream_.width << "x"sv << stream_.height;
-      display_names.emplace_back(stream_.to_display_name());
+      outputs.names.emplace_back(stream_.to_display_name());
+      outputs.selectors.emplace_back(stream_.monitor_name);
     }
     // Release the portal session as soon as possible to properly release related resources early.
     dbus.reset();
 
     // Return currently active display names
-    return display_names;
+    return outputs;
   }
 }  // namespace platf

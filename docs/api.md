@@ -108,3 +108,6 @@ curl -u user:pass -H "X-CSRF-Token: your_token_here" \
 
 ## GET /api/virtual-input/status
 @copydoc confighttp::getVirtualInputStatus()
+
+## GameStream display controls
+@copydoc nvhttp::display_request()
