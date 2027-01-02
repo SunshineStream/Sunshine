@@ -60,7 +60,7 @@ namespace video {
           if (std::ranges::count(displays, *name) == 1) {
             display_index = static_cast<int>(std::ranges::find(displays, *name) - displays.begin());
           }
-        } else if (index) {
+        } else if (index.has_value()) {
           display_index = std::clamp(*index, 0, static_cast<int>(displays.size()) - 1);
         }
         applied_generation = generation;
@@ -122,7 +122,7 @@ namespace video {
           const bool active = std::ranges::all_of(outputs_, [&name](const auto &entry) {
             return entry.second.active == name;
           });
-          result.push_back({name, active});
+          result.emplace_back(name, active);
         }
       }
       return result;
