@@ -101,6 +101,30 @@ namespace {
   }
 
   /**
+   * @brief Deliver KWin startup callbacks without creating a compositor or a PipeWire thread.
+   */
+  struct kwin_probe_t {
+    platf::mem_type_e mem_type;  ///< Encoder being probed.
+    int n_dmabuf_infos;  ///< Available display formats.
+    bool display_is_nvidia = false;  ///< Whether CUDA can import display buffers.
+    std::shared_ptr<pipewire::shared_state_t> shared_state = std::make_shared<pipewire::shared_state_t>();  ///< Callback state.
+    pipewire::stream_data_t data {};  ///< Stream receiving synthetic events.
+
+    /**
+     * @brief Replay KWin's initial format rejection, or an error after capture started.
+     * @param started Whether the stream reached the streaming state first.
+     */
+    void reject_format(bool started = false) {
+      data.shared = shared_state;
+      pipewire::pipewire_t::on_stream_state_changed(&data, PW_STREAM_STATE_CONNECTING, PW_STREAM_STATE_PAUSED, nullptr);
+      if (started) {
+        pipewire::pipewire_t::on_stream_state_changed(&data, PW_STREAM_STATE_PAUSED, PW_STREAM_STATE_STREAMING, nullptr);
+      }
+      pipewire::pipewire_t::on_stream_state_changed(&data, started ? PW_STREAM_STATE_STREAMING : PW_STREAM_STATE_PAUSED, PW_STREAM_STATE_ERROR, "no more input formats");
+    }
+  };
+
+  /**
    * @brief Drive display startup and capture with synthetic formats and recording converter factories.
    */
   class negotiation_display_t: public test_display_t {
@@ -738,6 +762,73 @@ TEST_F(PipeWireDisplayTest, PendingVulkanProbeKeepsPortalStartupRetryReachable) 
 }
     #endif
   #endif
+
+TEST(PipeWireStreamStateTest, KWinRetriesRejectedDmaBufOfferWithFreshMemoryStream) {
+  for (const auto type : {platf::mem_type_e::vaapi, platf::mem_type_e::cuda}) {
+    std::weak_ptr<kwin_probe_t> first;
+    std::vector<bool> attempts;
+    const auto display = pipewire::pipewire_display_t::open_with_memory_fallback([type, &first, &attempts](bool allow_dmabuf) {
+      EXPECT_TRUE(first.expired());
+      attempts.push_back(allow_dmabuf);
+      auto stream = std::make_shared<kwin_probe_t>(type, allow_dmabuf ? 1 : 0, true);
+      if (allow_dmabuf) {
+        first = stream;
+        stream->reject_format();
+      } else {
+        stream->data.shared = stream->shared_state;
+        apply_raw_format(stream->data, false, [](pw_stream *, const spa_pod **, uint32_t) {
+          return 0;
+        });
+      }
+      return stream;
+    });
+    EXPECT_EQ(attempts, (std::vector<bool> {true, false}));
+    ASSERT_NE(display, nullptr);
+    EXPECT_EQ(display->shared_state->buffer_type.load(), SPA_DATA_MemPtr);
+  }
+}
+
+TEST(PipeWireStreamStateTest, KWinRejectsDeadProbesAndOnlyRetriesWhenTheOfferCanChange) {
+  using enum platf::mem_type_e;
+  const auto check = [](platf::mem_type_e type, int formats, bool nvidia, int expected_attempts) {
+    int attempts = 0;
+    const auto display = pipewire::pipewire_display_t::open_with_memory_fallback([type, formats, nvidia, &attempts](bool allow_dmabuf) {
+      ++attempts;
+      auto stream = std::make_shared<kwin_probe_t>(type, allow_dmabuf ? formats : 0, nvidia);
+      stream->reject_format();
+      return stream;
+    });
+    EXPECT_EQ(display, nullptr);
+    EXPECT_EQ(attempts, expected_attempts);
+  };
+  check(vaapi, 1, false, 2);
+  check(vaapi, 0, false, 1);
+  check(cuda, 1, false, 1);
+  check(vulkan, 1, false, 1);
+  check(system, 1, false, 1);
+}
+
+TEST(PipeWireStreamStateTest, KWinLeavesPendingAndPreviouslyStreamingDisplaysAlone) {
+  for (const bool started : {false, true}) {
+    auto stream = std::make_shared<kwin_probe_t>(platf::mem_type_e::vaapi, 1);
+    if (started) {
+      stream->reject_format(true);
+    }
+    const auto display = pipewire::pipewire_display_t::open_with_memory_fallback([&stream](bool allow_dmabuf) {
+      EXPECT_TRUE(allow_dmabuf);
+      return stream;
+    });
+    EXPECT_EQ(display, stream);
+  }
+}
+
+TEST(PipeWireStreamStateTest, KWinDoesNotRetryAnUnopenedDisplay) {
+  const auto display = pipewire::pipewire_display_t::open_with_memory_fallback([](bool allow_dmabuf) {
+    EXPECT_TRUE(allow_dmabuf);
+    return std::shared_ptr<kwin_probe_t> {};
+  });
+  EXPECT_EQ(display, nullptr);
+}
 
 TEST(PipeWireStreamStateTest, RecordsStartupUntilTheStreamIsReplaced) {
   pipewire::stream_data_t data {};
