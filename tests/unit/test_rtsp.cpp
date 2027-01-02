@@ -126,7 +126,7 @@ TEST(RtspLaunchTest, CleanupOwnsTheSlotUntilUndoReturns) {
   auto first = std::make_shared<rtsp_stream::launch_session_t>();
   first->id = 12;
   int undos = 0;
-  first->on_abandoned = [&] {
+  first->on_abandoned = [&pending, &undos] {
     ++undos;
     EXPECT_FALSE(pending.reserve());
   };

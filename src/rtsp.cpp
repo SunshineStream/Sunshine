@@ -446,7 +446,7 @@ namespace rtsp_stream {
   }
 
   std::shared_ptr<pending_launch_t::reservation_t> pending_launch_t::reserve_locked() {
-    auto reservation = std::shared_ptr<reservation_t> {new reservation_t {*this}};
+    auto reservation = std::make_shared<reservation_t>(reservation_t {*this});
     owner = reservation;
     return reservation;
   }
