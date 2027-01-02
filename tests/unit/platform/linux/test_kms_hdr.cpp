@@ -7,8 +7,11 @@
 #include "../../../tests_common.h"
 
 // standard includes
+#include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
+#include <string_view>
 
 // local includes
 #include "src/platform/linux/kms_hdr.h"
@@ -23,7 +26,120 @@ namespace {
   };
 
   const blob_t snapshot {4, "A\0BC"};  ///< Original metadata retained after the kernel drops its ID.
+
+  /**
+   * @brief Connector identity used by the simulated DRM card.
+   */
+  struct connector_t {
+    std::uint32_t crtc_id;  ///< Display controller to which the connector is attached.
+    std::uint32_t connector_id;  ///< Connector property owner.
+  };
+
+  /**
+   * @brief Simulate connector properties and short-lived DRM blobs without a display.
+   */
+  struct card_t {
+    std::optional<std::uint64_t> id;  ///< Advertised HDR property value.
+    bool readable = true;  ///< Whether the advertised blob still exists.
+    int queries = 0;  ///< Number of property lookups.
+    int reads = 0;  ///< Number of blob lookups.
+
+    /**
+     * @brief Return the property set of the selected connector.
+     * @param connector Connector whose properties were requested.
+     * @return Simulated property set containing the advertised HDR value.
+     */
+    std::optional<std::uint64_t> connector_props(std::uint32_t connector) {
+      EXPECT_EQ(connector, 135u);
+      ++queries;
+      return id;
+    }
+
+    /**
+     * @brief Check the requested property name.
+     * @param props Property set returned by the card.
+     * @param name Requested property.
+     * @return HDR blob ID when the property exists.
+     */
+    std::optional<std::uint64_t> prop_value_by_name(std::optional<std::uint64_t> props, std::string_view name) const {
+      EXPECT_EQ(name, "HDR_OUTPUT_METADATA");
+      EXPECT_EQ(props, id);
+      return props;
+    }
+
+    /**
+     * @brief Attempt to read the currently advertised blob.
+     * @param requested Blob ID requested by capture.
+     * @return Owned metadata or null when the blob has disappeared.
+     */
+    std::unique_ptr<blob_t> property_blob(std::uint64_t requested) {
+      EXPECT_EQ(requested, id);
+      ++reads;
+      return readable ? std::make_unique<blob_t>(snapshot) : nullptr;
+    }
+  };
+
+  /**
+   * @brief Mirrored outputs on CRTC 7 followed by an unrelated display.
+   */
+  constexpr std::array connectors {connector_t {7, 113}, connector_t {7, 135}, connector_t {8, 160}};
 }  // namespace
+
+TEST(KmsHdrMetadataTest, ReadsOnlyTheSelectedConnectorAndRetainsItsOriginalSnapshot) {
+  platf::kms::hdr_metadata_t<std::unique_ptr<blob_t>> metadata;
+  card_t card {159};
+  ASSERT_TRUE(metadata.load(card, connectors, 7));
+  ASSERT_NE(metadata.snapshot, nullptr);
+  const auto *initial = metadata.snapshot.get();
+  EXPECT_FALSE(metadata.changed(card));
+  EXPECT_EQ(card.reads, 1);
+
+  card.id = 146;
+  card.readable = false;
+  EXPECT_FALSE(metadata.changed(card));
+  EXPECT_EQ(metadata.id, 159u);
+  card.readable = true;
+  EXPECT_FALSE(metadata.changed(card));
+  EXPECT_EQ(metadata.id, 146u);
+  EXPECT_EQ(metadata.snapshot.get(), initial);
+  EXPECT_FALSE(metadata.changed(card));
+  EXPECT_EQ(card.reads, 3);
+
+  EXPECT_TRUE(metadata.load(card, connectors, 9));
+  EXPECT_FALSE(metadata.connector_id.has_value());
+  EXPECT_EQ(metadata.snapshot, nullptr);
+  EXPECT_FALSE(metadata.changed(card));
+  EXPECT_EQ(card.queries, 5);
+}
+
+TEST(KmsHdrMetadataTest, ClearsThePreviousSnapshotWithoutReadingAnInactiveProperty) {
+  platf::kms::hdr_metadata_t<std::unique_ptr<blob_t>> metadata;
+  card_t card {};
+  for (const auto inactive : {std::optional<std::uint64_t> {0}, std::optional<std::uint64_t> {}}) {
+    card.id = 159;
+    ASSERT_TRUE(metadata.load(card, connectors, 7));
+    ASSERT_NE(metadata.snapshot, nullptr);
+    EXPECT_EQ(metadata.id, 159u);
+    card.id = inactive;
+    EXPECT_TRUE(metadata.load(card, connectors, 7));
+    EXPECT_EQ(metadata.snapshot, nullptr);
+    EXPECT_EQ(metadata.id, inactive);
+  }
+  EXPECT_EQ(card.reads, 2);
+}
+
+TEST(KmsHdrMetadataTest, DiscardsStaleMetadataWhenTheNewBlobDisappears) {
+  platf::kms::hdr_metadata_t<std::unique_ptr<blob_t>> metadata;
+  card_t card {159};
+  ASSERT_TRUE(metadata.load(card, connectors, 7));
+  card.id = 146;
+  card.readable = false;
+  EXPECT_FALSE(metadata.load(card, connectors, 7));
+  EXPECT_EQ(metadata.id, 146u);
+  EXPECT_EQ(metadata.snapshot, nullptr);
+  card.readable = true;
+  EXPECT_TRUE(metadata.changed(card));
+}
 
 TEST(KmsHdrMetadataTest, TracksIdenticalReplacementsWithoutReadingRetiredIds) {
   std::optional<std::uint64_t> id = 159;

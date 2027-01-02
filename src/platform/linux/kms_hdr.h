@@ -44,4 +44,72 @@ namespace platf::kms {
     cached_id = id;
     return false;
   }
+
+  /**
+   * @brief Keep the HDR property and its initial payload for the captured connector.
+   * @tparam BlobPtr Owning pointer to a DRM property blob.
+   */
+  template<class BlobPtr>
+  struct hdr_metadata_t {
+    std::optional<std::uint32_t> connector_id;  ///< Connector used to read the HDR property.
+    std::optional<std::uint64_t> id;  ///< Last matching blob ID, tracked by the capture thread.
+    BlobPtr snapshot;  ///< Immutable metadata shared by capture and encoder setup.
+
+    /**
+     * @brief Select the captured connector and retain its current HDR metadata.
+     *
+     * As in display initialization, the last matching connector supplies the
+     * metadata when several connectors share a CRTC.
+     *
+     * @param card DRM card providing connector properties and blobs.
+     * @param connectors Connected displays on the card.
+     * @param crtc_id Display controller used by the captured plane.
+     * @return False only if the connector advertised a blob that could not be read.
+     */
+    template<class Card, class Connectors>
+    bool load(Card &card, const Connectors &connectors, std::uint32_t crtc_id) {
+      connector_id.reset();
+      for (const auto &connector : connectors) {
+        if (connector.crtc_id == crtc_id) {
+          connector_id = connector.connector_id;
+        }
+      }
+
+      id = read_id(card);
+      if (!id.value_or(0)) {
+        snapshot.reset();
+        return true;
+      }
+
+      snapshot = card.property_blob(*id);
+      return static_cast<bool>(snapshot);
+    }
+
+    /**
+     * @brief Compare the selected connector's current property with the retained snapshot.
+     * @param card DRM card providing connector properties and blobs.
+     * @return True when capture needs to restart.
+     */
+    template<class Card>
+    bool changed(Card &card) {
+      return hdr_metadata_changed(id, snapshot.get(), read_id(card), [&card](std::uint64_t blob_id) {
+        return card.property_blob(blob_id);
+      });
+    }
+
+  private:
+    /**
+     * @brief Query the HDR property of the captured connector.
+     * @param card DRM card providing connector properties.
+     * @return Blob ID, zero for a disabled property or no value without a connector or property.
+     */
+    template<class Card>
+    std::optional<std::uint64_t> read_id(Card &card) const {
+      if (!connector_id) {
+        return std::nullopt;
+      }
+      const auto props = card.connector_props(*connector_id);
+      return card.prop_value_by_name(props, "HDR_OUTPUT_METADATA");
+    }
+  };
 }  // namespace platf::kms
